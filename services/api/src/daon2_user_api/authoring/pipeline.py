@@ -202,6 +202,17 @@ def evidence_for(used: Sequence[str], pack: ContextPack, knowledge: Sequence[Map
     return rows
 
 
+def rule_document_label(template: AuthoringTemplate) -> str:
+    """사례 대조 프롬프트에 쓰는 문서 이름("<문서 이름> 초안"). 템플릿 제목은 동작 문구일 수 있어 style·analysis로 정한다."""
+    if template.style == "terms":
+        return "보험 약관"
+    if template.style == "contract":
+        return "계약서"
+    if template.style == "proposal":
+        return "RFP 대응 제안서" if template.analysis == "rfp_requirements" else "제안서"
+    return template.title.removesuffix(" 초안")
+
+
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None) -> None:
@@ -1058,7 +1069,7 @@ class AuthoringPipeline:
                 return {"id": spec["id"], "title": spec["title"], "status": "skipped", "reason": "connector_not_registered"}
             if not connector.get("virtual"):
                 # 실제 Daon2는 게시 규칙 UUID·승인 범위·구조화 사실을 받는다. 템플릿의 가상 규칙 ID로 본문을 보내지 않고 노트북 승인 범위 규칙과 대조한다.
-                return self._terms_rule_consistency(ctx, sections, template.title)
+                return self._terms_rule_consistency(ctx, sections, rule_document_label(template))
             result = self._connectors.call(self._connector_ctx(ctx), connector["connector_id"], "ruleset_evaluate", {"ruleset_id": spec["ruleset_id"], "draft": draft}).structured["results"]
             return {"id": spec["id"], "title": spec["title"], "status": "done", "results": result}
         except (ConnectorError, McpError) as error:

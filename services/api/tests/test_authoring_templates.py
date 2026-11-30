@@ -218,6 +218,21 @@ class TermsTests(unittest.TestCase):
         self.assertEqual(check["reason"], "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다")
         self.assertEqual(self.connectors.calls, [])
 
+    def test_rule_document_label_per_builtin_template_and_prompts(self):
+        from daon2_user_api.authoring.pipeline import rule_document_label
+        from daon2_user_api.authoring.rule_consistency import interpretation_prompt, mapping_prompt
+
+        expected = {"insurance_terms_draft": "보험 약관", "contract_draft": "계약서",
+                    "rfp_response_proposal": "RFP 대응 제안서", "reference_proposal_draft": "제안서"}
+        for template_id, label in expected.items():
+            template, _ = answered(template_id, [])
+            self.assertEqual(rule_document_label(template), label, template_id)
+            prompts = (mapping_prompt([{"key": "r1", "name": "규칙", "purpose": "목적"}], [{"key": "s1", "title": "제1조", "text": "본문"}], document_label=label),
+                       interpretation_prompt({"name": "규칙", "purpose": "목적", "result": "결과"}, {"title": "제1조", "text": "본문"}, [], {}, document_label=label))
+            for prompt in prompts:
+                self.assertIn(f"{label} 초안", prompt.system)
+                self.assertNotIn("초안 초안", prompt.system + prompt.user)
+
     def test_rule_consistency_error_does_not_fail_generation(self):
         from daon2_user_api.question_external_evidence import ExternalEvidenceError
 
