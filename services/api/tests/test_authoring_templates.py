@@ -343,6 +343,24 @@ class ExportTests(unittest.TestCase):
             self.assertIn(needle, text, needle)
         self.assertNotIn("부록 A. 요구사항 대응표", text)
 
+    def test_docx_rule_consistency_section(self):
+        from types import SimpleNamespace
+        notice = "참고 점검입니다. 규칙 판정은 Daon2 승인 규칙의 시뮬레이션이고, 초안 해석은 모델이 읽은 결과입니다. 최종 판단은 담당자가 합니다."
+        scenario = {"facts": [{"label": "가입 연령", "value_text": "65세 이상"}], "daon2": "applies", "draft": "not_applies", "quote": "65세 이상은 가입할 수 없다", "quote_mismatch": False}
+        check = {"id": "terms_rule_consistency", "title": "승인 규칙 사례 대조", "status": "done", "notice": notice, "packages": [],
+                 "summary": {"match": 1, "mismatch": 1, "no_clause": 1, "undetermined": 1},
+                 "rules": [{"ruleset_id": "r1", "revision": 2, "name": "불일치규칙갑", "work_package_name": "wp", "verdict": "mismatch", "section_key": "a", "section_title": "제2조", "scenarios": [scenario], "evidence": []},
+                           {"ruleset_id": "r2", "revision": 1, "name": "판정불가규칙을", "work_package_name": "wp", "verdict": "undetermined", "reason": "미지원 조건", "section_key": "a", "section_title": "제2조", "scenarios": [], "evidence": []},
+                           {"ruleset_id": "r3", "revision": 1, "name": "일치규칙병", "work_package_name": "wp", "verdict": "match", "section_key": "a", "section_title": "제1조", "scenarios": [], "evidence": []},
+                           {"ruleset_id": "r4", "revision": 1, "name": "조항없음규칙정", "work_package_name": "wp", "verdict": "no_clause", "section_key": None, "section_title": None, "scenarios": [], "evidence": []}]}
+        document = {"title": "초안", "notice": "AI", "style": "terms", "sections": [{"key": "a", "title": "A", "paragraphs": []}], "checks": [check], "coverage": [], "open_items": [], "assumptions": []}
+        text = self.docx_text(SimpleNamespace(content={"document": document}, evidence=[]))
+        for needle in ("승인 규칙 사례 대조", "일치 1 · 불일치 1 · 대응 조항 없음 1 · 판정 불가 1", "최종 판단은 담당자가 합니다", "불일치규칙갑", "65세 이상", "결론 적용", "결론 미적용",
+                       "65세 이상은 가입할 수 없다", "판정불가규칙을", "미지원 조건", "일치규칙병", "조항없음규칙정"):
+            self.assertIn(needle, text, needle)
+        for header in ("규칙", "사례", "Daon2", "초안", "인용"):
+            self.assertIn(f">{header}<", text, header)
+
     def test_contract_docx_has_law_crosscheck_table_and_disclaimer(self):
         test = ContractTests("test_generate_builds_law_crosscheck_with_safe_relations_and_law_evidence")
         test.setUp()

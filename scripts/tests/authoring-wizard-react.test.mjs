@@ -452,3 +452,44 @@ test("고를 소스가 없을 때 처리 상태에 맞는 안내를 보인다", 
     } finally { await view.close(); }
   }
 });
+
+const RULE_CHECK = { id: "terms_rule_consistency", title: "승인 규칙 사례 대조", status: "done",
+  notice: "참고 점검입니다. 규칙 판정은 Daon2 승인 규칙의 시뮬레이션이고, 초안 해석은 모델이 읽은 결과입니다. 최종 판단은 담당자가 합니다.",
+  summary: { match: 1, mismatch: 1, no_clause: 1, undetermined: 1 }, packages: [],
+  rules: [
+    { ruleset_id: "rs-match", revision: 1, name: "동일 규칙", work_package_name: "wp", verdict: "match", section_key: "a", section_title: "제1조", scenarios: [], evidence: [] },
+    { ruleset_id: "rs-none", revision: 1, name: "조항 없는 규칙", work_package_name: "wp", verdict: "no_clause", section_key: null, section_title: null,
+      scenarios: [{ facts: [{ label: "숨김조건", value_text: "예" }], daon2: "applies", draft: "not_stated", quote: "", quote_mismatch: false }], evidence: [] },
+    { ruleset_id: "rs-undet", revision: 1, name: "판정불가 규칙", work_package_name: "wp", verdict: "undetermined", reason: "미지원 조건", section_key: "a", section_title: "제1조", scenarios: [], evidence: [] },
+    { ruleset_id: "rs-mis", revision: 2, name: "엇갈림 규칙", work_package_name: "wp", verdict: "mismatch", section_key: "b", section_title: "제2조",
+      scenarios: [{ facts: [{ label: "가입 연령", value_text: "65세 이상" }], daon2: "applies", draft: "not_applies", quote: "65세 이상은 가입할 수 없다", quote_mismatch: false },
+        { facts: [{ label: "갱신 횟수", value_text: "3회" }], daon2: "needs_review", draft: "not_stated", quote: "", quote_mismatch: true }],
+      evidence: [{ evidence_id: "ev-1", resolved: false }, { evidence_id: "ev-2", document_name: "보험업감독규정", locator: "제3조", html: "<script>x</script>" }] }] };
+
+test("승인 규칙 사례 대조: 불일치를 먼저 보이고 행을 펼치면 사례와 인용·근거가 보이며, 대응 조항 없음은 이름만 보인다", async () => {
+  const done = { ...BASE_ONLY, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...TERMS_DOC, checks: [RULE_CHECK] } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "점검"));
+    const t = text(view);
+    for (const needle of ["승인 규칙 사례 대조", "일치 1 · 불일치 1 · 대응 조항 없음 1 · 판정 불가 1", "최종 판단은 담당자가 합니다.",
+      "엇갈림 규칙", "가입 연령", "65세 이상", "결론 적용", "결론 미적용", "확인 필요", "초안에 없음", "65세 이상은 가입할 수 없다", "ev-1", "보험업감독규정", "제3조", "미지원 조건", "제2조"]) assert.ok(t.includes(needle), needle);
+    assert.ok(!t.includes("숨김조건") && !t.includes("<script>"));
+    const order = ["엇갈림 규칙", "판정불가 규칙", "동일 규칙", "조항 없는 규칙"].map((name) => t.indexOf(name));
+    assert.ok(order.every((v) => v >= 0) && order.every((v, i) => i === 0 || v > order[i - 1]), order.join());
+    const list = findElements(view.container, (n) => n.getAttribute?.("data-rule-list") !== null && n.getAttribute?.("data-rule-list") !== undefined)[0];
+    assert.equal(list.style.overflow, "auto");
+  } finally { await view.close(); }
+});
+
+test("승인 규칙 사례 대조: 건너뛴 점검은 기존 건너뜀 문구로 보인다", async () => {
+  const skipped = { id: "terms_rule_consistency", title: "승인 규칙 사례 대조", status: "skipped", reason: "승인 규칙 없음" };
+  const done = { ...BASE_ONLY, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...TERMS_DOC, checks: [skipped] } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "점검"));
+    assert.ok(text(view).includes("점검하지 못했습니다(승인 규칙 없음)"));
+  } finally { await view.close(); }
+});

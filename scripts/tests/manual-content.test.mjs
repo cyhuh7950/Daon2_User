@@ -492,3 +492,15 @@ test("WO-N9 2-22 데이터 집계 절은 원본·공개 사본에 필수 내용�
     assert.match(markdown, /\| 표 파일\(XLSX·CSV\)을 집계해 집계표·차트·계산 근거 만들기 \| 2-22 \|/u, "부록 C 2-22");
   });
 });
+
+test("N10 사용자 설명서는 승인 규칙 사례 대조 점검을 두 사본에 같은 문단으로 설명한다", async () => {
+  const paragraphs = [];
+  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) {
+    const markdown = await readFile(new URL(file, root), "utf8");
+    const paragraph = markdown.split(/\r?\n\r?\n/u).find((block) => block.includes("승인 규칙 사례 대조"));
+    assert.ok(paragraph, file);
+    for (const required of [/일치/u, /불일치/u, /대응 조항 없음/u, /판정 불가/u, /최종 판단은 담당자가 합니다/u, /사례 값만/u]) assert.match(paragraph, required, file);
+    paragraphs.push(paragraph);
+  }
+  assert.equal(paragraphs[0], paragraphs[1]);
+});
