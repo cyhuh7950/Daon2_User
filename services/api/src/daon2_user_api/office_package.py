@@ -23,7 +23,11 @@ _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError,
                ValueError, RuntimeError, NotImplementedError, zlib.error)
 _CONTENT_TYPES = "[Content_Types].xml"
-_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_HYPERLINK_TYPES = frozenset((
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink",
+))
+_REL_NS ="http://schemas.openxmlformats.org/package/2006/relationships"
 
 
 def preflight_zip_members(content: bytes, members: list[zipfile.ZipInfo], *,
@@ -72,7 +76,7 @@ def _check_relationships(data: bytes) -> None:
         if (rel.get("TargetMode") or "").lower() != "external":
             continue
         # 하이퍼링크는 저장만 하고 따라가지 않으므로 허용한다. 그 밖의 외부 대상은 거부한다.
-        if not (rel.get("Type") or "").endswith("/hyperlink"):
+        if rel.get("Type") not in _HYPERLINK_TYPES:
             raise SourceRejected("EXTERNAL_LINK_NOT_ALLOWED")
 
 
@@ -121,13 +125,12 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
 
     def inspect(member: zipfile.ZipInfo, chunk: bytes) -> None:
         name = member.filename
-        if not _is_xml_part(name):
-            return
+        # 라이브러리는 확장자가 아니라 콘텐츠 형식으로 XML을 해석하므로 모든 항목을 본다.
         window = carry.get(name, b"") + chunk
         carry[name] = window[-_CARRY:]
         if _has_doctype(window):
             raise SourceRejected("UNSUPPORTED_FORMAT")
-        if name == _CONTENT_TYPES or name.lower().endswith(".rels"):
+        if _is_xml_part(name) and (name == _CONTENT_TYPES or name.lower().endswith(".rels")):
             buffer = collected.setdefault(name, bytearray())
             buffer.extend(chunk)
             if len(buffer) > _COLLECT_MAX:

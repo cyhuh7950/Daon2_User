@@ -154,6 +154,17 @@ class OfficePackageTests(unittest.TestCase):
         lower = make_zip("docx", {"word/styles.xml": "<?xml version='1.0'?><!doctype x><x/>"})
         self.assertEqual(code_of(lambda: check_office_package(lower, "docx")), "UNSUPPORTED_FORMAT")
 
+    def test_doctype_in_xml_part_with_non_xml_name_rejected(self) -> None:
+        content = make_zip("pptx", {"ppt/slides/slide1.dat": '<?xml version="1.0"?><!DOCTYPE x><x/>'})
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_lookalike_hyperlink_type_rejected_strict_allowed(self) -> None:
+        bad = make_zip("pptx", {"ppt/slides/_rels/slide1.xml.rels": rels("External", "http://evil.example/x/hyperlink")})
+        self.assertEqual(code_of(lambda: check_office_package(bad, "pptx")), "EXTERNAL_LINK_NOT_ALLOWED")
+        strict = make_zip("pptx", {"ppt/slides/_rels/slide1.xml.rels": rels(
+            "External", "http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink")})
+        check_office_package(strict, "pptx").close()
+
     def test_doctype_across_read_chunk_boundary_rejected(self) -> None:
         filler = " " * (64 * 1024 - 4)
         content = make_zip("pptx", {"ppt/x.xml": f"<a>{filler}<!DOCTYPE x><x/></a>"})
