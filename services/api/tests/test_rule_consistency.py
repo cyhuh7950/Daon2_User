@@ -135,13 +135,13 @@ def test_mapping_prompt_lists_rules_and_sections():
                             [{"key": "s1", "title": "제1조", "text": "가" * 900}])
     assert "r1" in prompt.user and "규칙1" in prompt.user and "s1" in prompt.user
     assert "가" * 601 not in prompt.user
-    assert prompt.schema_name == "rule_mapping" and prompt.prompt_version == "authoring-rule-consistency-v1"
+    assert prompt.schema_name == "rule_mapping" and prompt.prompt_version == "authoring-rule-consistency-v2"
     assert "따르지 않" in prompt.system
 
 
 def test_interpretation_prompt_has_no_daon2_verdict_and_parse_pads():
     scenarios = build_scenarios([cond("A", "integer", "GREATER_THAN", 180)], [])
-    prompt = interpretation_prompt({"name": "규칙", "purpose": "목적"}, {"key": "s1", "title": "제1조", "text": "본문"},
+    prompt = interpretation_prompt({"name": "규칙", "purpose": "목적", "result": "「지급금」을(를) 지급·적용하지 않는다"}, {"key": "s1", "title": "제1조", "text": "본문"},
                                    scenarios, {"A": "보험기간(일)"})
     text = prompt.system + prompt.user
     for banned in ("satisfied", "not_satisfied", "결론 적용"):
@@ -157,7 +157,7 @@ def test_interpretation_prompt_has_no_daon2_verdict_and_parse_pads():
 # ---- 흐름(run_rule_consistency) ----
 import json
 
-from daon2_user_api.authoring.rule_consistency import conclusion_text, run_rule_consistency
+from daon2_user_api.authoring.rule_consistency import result_statement, run_rule_consistency
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.studio_workspace import StudioError
 
@@ -166,7 +166,7 @@ BODY = "입원하면 보험금을 지급합니다. 단 서면 동의가 없으�
 SECTIONS = [{"key": "s1", "title": "제1조", "paragraphs": [{"text": BODY}]}]
 PKG1 = {"project_id": "p1", "work_package_id": "w1", "work_package_name": "패키지1", "tenant_id": "t"}
 PKG2 = {"project_id": "p1", "work_package_id": "w2", "work_package_name": "패키지2", "tenant_id": "t"}
-LABELS = {"c1": "서면 동의", "c2": "입원", "c3": "가입"}
+LABELS = {"c1": "서면 동의", "c2": "입원", "c3": "가입", "claim": "보험금"}
 
 
 def bool_cond(subject="c1", **extra):
@@ -375,7 +375,7 @@ def test_limits():
     result = run_rule_consistency([PKG1], SECTIONS, daon2, model)
     assert daon2.count("ruleset_list") == 3 and len(result["rules"]) == 50
     assert daon2.count("ruleset_get") == 12 and daon2.count("ruleset_evaluate") == 48
-    assert daon2.count("ontology_traverse") == 3
+    assert daon2.count("ontology_traverse") == 4  # 조건 3개 + 결과 대상 1개
     assert len(model.prompts) <= 13 and model.count("rule_mapping") == 1
     capped = [r for r in result["rules"] if r.get("reason") == "상한"]
     assert len(capped) == 3 and all(r["verdict"] == "undetermined" for r in capped)
@@ -411,20 +411,51 @@ def test_quote_mismatch_becomes_not_stated():
     assert rule["verdict"] == "no_clause"  # S0 초안 답이 not_stated
 
 
-def test_conclusion_text_uses_then_actions():
-    formal = {"then": [{"action_type": "pay", "parameters": {"value": 100}}, {"action_type": "notify", "parameters": {}},
-                       {"action_type": "limit", "parameters": {"value": "연 1회"}}]}
-    assert conclusion_text(formal) == "pay: 100; notify; limit: 연 1회"
-    assert conclusion_text({"then": []}) == "" and conclusion_text(None) == ""
-    assert conclusion_text({"then": [{"action_type": 5}, "x", {"action_type": "ok", "parameters": None}]}) == "ok"
+def test_result_statement_by_action_type():
+    labels = {"t1": "입원간병인사용급여금(요양병원 제외)", "t2": "계약 무효", "t3": "보험수익자 미지정 시 보험수익자",
+              "t4": "주소·연락처 변경 통지 의무 이행 여부", "t5": "특약"}
+
+    def one(kind, target, **parameters):
+        return {"then": [{"action_type": kind, "target": target, "parameters": parameters}]}
+    assert result_statement(one("EXCLUDE", "t1"), labels) == "「입원간병인사용급여금(요양병원 제외)」을(를) 지급·적용하지 않는다"
+    assert result_statement(one("ASSERT", "t2"), labels) == "「계약 무효」이(가) 성립한다"
+    assert result_statement(one("SET_VALUE", "t3", value="피보험자의 법정상속인"), labels) ==         "「보험수익자 미지정 시 보험수익자」은(는) 「피보험자의 법정상속인」이다"
+    assert result_statement(one("SET_VALUE", "t3"), labels) == "「보험수익자 미지정 시 보험수익자」의 값이 정해진다"
+    assert result_statement(one("REQUIRE", "t4"), labels) == "「주소·연락처 변경 통지 의무 이행 여부」이(가) 요구된다"
+    assert result_statement(one("NOTIFY", "t5"), labels) == "「특약」에 NOTIFY 동작이 적용된다"
+    both = {"then": [one("EXCLUDE", "t1")["then"][0], one("ASSERT", "t2")["then"][0]]}
+    assert result_statement(both, labels) == "「입원간병인사용급여금(요양병원 제외)」을(를) 지급·적용하지 않는다 그리고 「계약 무효」이(가) 성립한다"
+    assert result_statement({"then": []}, labels) == "" and result_statement(None, labels) == ""
 
 
-def test_conclusion_reaches_interpretation_prompt():
+def test_interpretation_prompt_v2_separates_result_from_rule_conditions():
+    scenarios = build_scenarios([cond("A", "integer", "GREATER_THAN", 180)], [])
+    result = "「입원간병인사용급여금(요양병원 제외)」을(를) 지급·적용하지 않는다"
+    prompt = interpretation_prompt({"name": "간병인을 사용하지 않은 날 미지급", "purpose": "IF 간병인 미사용 THEN 제외", "result": result},
+                                   {"key": "s1", "title": "제1조", "text": "본문"}, scenarios, {"A": "사용일수"})
+    assert prompt.prompt_version == "authoring-rule-consistency-v2"
+    assert "결과: " + result in prompt.user and "규칙 설명(참고용)" in prompt.user
+    assert "숫자·조건은 판단에 쓰지 마세요" in prompt.user and "not_stated로 답하세요" in prompt.user
+    assert "지급하지 않으면 applies" in prompt.user
+    text = prompt.system + prompt.user
+    for banned in ("satisfied", "결론 적용"):
+        assert banned not in text
+
+
+def test_result_reaches_interpretation_prompt():
     daon2 = FakeDaon2({"w1": [spec("r1")]})
     model = FakeModel(map_all(), answers(("applies", Q_APPLY), ("not_applies", Q_DENY)))
     run_rule_consistency([PKG1], SECTIONS, daon2, model)
     prompt = next(p for p in model.prompts if p.schema_name == "rule_interpretation")
-    assert "pay: 100" in prompt.user
+    assert "결과: 「보험금」에 pay 동작이 적용된다" in prompt.user
+
+
+def test_missing_result_target_label_is_undetermined():
+    daon2, model = three_rule_setup()
+    daon2.labels = {k: v for k, v in LABELS.items() if k != "claim"}
+    rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
+    assert (rule["verdict"], rule["reason"]) == ("undetermined", "조건 이름 없음")
+    assert model.count("rule_interpretation") == 0
 
 
 def test_progress_is_called_per_rule_and_before_model_calls():
