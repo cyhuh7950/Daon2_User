@@ -129,7 +129,8 @@ class SourceIngestTests(unittest.TestCase):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], bytes(content))
 
     def test_ooxml_rejects_encryption_without_caller_flag(self) -> None:
-        with self.assertRaisesRegex(SourceRejected, "^ENCRYPTED_SOURCE$"):
+        # DOCX는 작업 3부터 read_docx(check_office_package)가 먼저 거부한다(코드 통일은 작업 4).
+        with self.assertRaisesRegex(SourceRejected, "^SOURCE_ENCRYPTED$"):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], encrypted_zip())
 
     def test_ooxml_actual_compression_bomb_rejected_before_any_member_read(self) -> None:
@@ -138,7 +139,7 @@ class SourceIngestTests(unittest.TestCase):
             member = archive.infolist()[0]
             self.assertGreater(member.file_size / member.compress_size, 100)
         with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("bomb must not be decompressed")):
-            with self.assertRaisesRegex(SourceRejected, "^COMPRESSION_BOMB$"):
+            with self.assertRaisesRegex(SourceRejected, "^LIMIT_EXCEEDED$"):
                 self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], content)
 
     def test_ooxml_crc_validation_reads_bounded_chunks_to_eof(self) -> None:
@@ -167,7 +168,7 @@ class SourceIngestTests(unittest.TestCase):
             archive.writestr("word/document.xml", b"<document>valid</document>")
             archive.writestr("word/media/image.bin", b"A" * 200000)
         with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("preflight must inspect all members")):
-            with self.assertRaisesRegex(SourceRejected, "^COMPRESSION_BOMB$"):
+            with self.assertRaisesRegex(SourceRejected, "^LIMIT_EXCEEDED$"):
                 self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], buffer.getvalue())
 
     def test_suspicious_content_returns_flags_without_echoing_source(self) -> None:
