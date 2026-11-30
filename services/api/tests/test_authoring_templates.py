@@ -213,9 +213,21 @@ class TermsTests(unittest.TestCase):
         document = self._generate_completed()["document"]
         self.assertEqual(next(c for c in document["checks"] if c["id"] == "terms_rule_consistency")["status"], "skipped")
 
-    def _generate_completed(self):
-        from daon2_user_api.authoring.pipeline import AuthoringPipeline  # noqa: F401
+    def test_prepare_failure_is_skipped_and_generation_completes(self):
+        from types import SimpleNamespace
 
+        from daon2_user_api.question_external_evidence import ExternalEvidenceError
+
+        def prepare(ctx):
+            raise ExternalEvidenceError("unavailable", "지식 서비스 실패")
+
+        self._live(SimpleNamespace(prepare=prepare))
+        check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, [])
+        self.assertEqual((check["id"], check["status"], check["reason"]), ("terms_rule_consistency", "skipped", "점검을 실행하지 못했습니다"))
+        document = self._generate_completed()["document"]
+        self.assertEqual(next(c for c in document["checks"] if c["id"] == "terms_rule_consistency")["status"], "skipped")
+
+    def _generate_completed(self):
         # 점검의 모델 호출(rule_mapping)은 예외를 던지고 본문 작성 호출만 정상 응답한다
         self.llm.responder = lambda prompt: terms_responder(prompt) if prompt.schema_name == "authoring_section" else (_ for _ in ()).throw(RuntimeError("x"))
         result = self.generate()

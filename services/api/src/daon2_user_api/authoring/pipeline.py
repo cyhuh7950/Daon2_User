@@ -1069,12 +1069,12 @@ class AuthoringPipeline:
     def _terms_rule_consistency(self, ctx: GenerationContext, sections: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         """약관 초안을 노트북 승인 범위의 Daon2 규칙 사례와 대조한다. 점검이 실패해도 작성은 실패시키지 않는다."""
         skipped = {"id": RULE_CONSISTENCY_ID, "title": RULE_CONSISTENCY_TITLE, "status": "skipped"}
-        target = self._evidence.prepare(ctx.context) if self._evidence is not None else None
-        if target is None:
-            return {**skipped, "reason": "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다"}
-        if target.daon2_connector_id is None:
-            return {**skipped, "reason": "connector_not_registered"}
         try:
+            target = self._evidence.prepare(ctx.context) if self._evidence is not None else None
+            if target is None:
+                return {**skipped, "reason": "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다"}
+            if target.daon2_connector_id is None:
+                return {**skipped, "reason": "connector_not_registered"}
             return run_rule_consistency(
                 target.packages, sections, lambda package, tool, arguments: self._evidence.daon2_call(target, package, tool, arguments),
                 lambda prompt: self._llm.generate(ctx.context, prompt).data)
