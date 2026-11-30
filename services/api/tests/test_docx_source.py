@@ -163,6 +163,34 @@ def real_like_docx():
     return _save(document)
 
 
+MC_NS = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
+A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+WPS_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape'
+V_NS = 'urn:schemas-microsoft-com:vml'
+
+
+def box_content(*texts, inner=''):
+    return '<w:txbxContent>' + ''.join(paragraph(t) for t in texts) + inner + '</w:txbxContent>'
+
+
+def drawing_box(*texts, inner=''):
+    """Word 2010 글상자(wps:txbx). 시험용 최소 모양."""
+    return (f'<w:drawing><wp:anchor xmlns:wp="{WP_NS}"><a:graphic xmlns:a="{A_NS}"><a:graphicData uri="{WPS_NS}">'
+            f'<wps:wsp xmlns:wps="{WPS_NS}"><wps:txbx>{box_content(*texts, inner=inner)}</wps:txbx></wps:wsp>'
+            '</a:graphicData></a:graphic></wp:anchor></w:drawing>')
+
+
+def vml_box(*texts):
+    """예전 VML 글상자(v:textbox)."""
+    return f'<w:pict><v:shape xmlns:v="{V_NS}"><v:textbox>{box_content(*texts)}</v:textbox></v:shape></w:pict>'
+
+
+def alternate(choice, fallback):
+    return (f'<mc:AlternateContent xmlns:mc="{MC_NS}"><mc:Choice Requires="wps">{choice}</mc:Choice>'
+            f'<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>')
+
+
 class DocxSourceTests(unittest.TestCase):
     def reject(self, content, code=None):
         with self.assertRaisesRegex(SourceRejected, code or '^(CORRUPTED_SOURCE|UNSUPPORTED_FORMAT)$'):
@@ -346,6 +374,78 @@ class DocxSourceTests(unittest.TestCase):
         self.assertEqual([b['block_id'] for b in parts[1][1]], ['hd:1:p:1', 'ft:1:p:1', 'hd:2:p:1', 'fn:1:p:1', 'fn:1:p:2'])
         self.assertEqual(docx_parts(read_docx(docx_bytes(''))), [])
         self.assertEqual([b for _, blocks in docx_parts(real) for b in blocks], list(real.blocks))
+
+    def test_text_boxes_follow_their_anchor_paragraph(self):
+        body = (
+            paragraph('앞 문단')
+            + '<w:p><w:r><w:t>anchor</w:t></w:r><w:r>' + alternate(drawing_box('box A1', 'box A2'), vml_box('box A1', 'box A2')) + '</w:r>'
+            + '<w:r>' + vml_box('box B') + '</w:r></w:p>'
+            + '<w:p><w:r><w:t>vis</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr>' + drawing_box('hidden box') + '</w:r></w:p>'
+            + table([['<w:p><w:r><w:t>cell</w:t></w:r><w:r>' + drawing_box('cell box') + '</w:r></w:p>']])
+            + '<w:p><w:r>' + alternate('<w:drawing/>', vml_box('fallback box')) + '</w:r></w:p>'
+            + '<w:p><w:r>' + drawing_box('outer', inner='<w:p><w:r>' + drawing_box('inner') + '</w:r></w:p>') + '</w:r></w:p>'
+            + paragraph('끝')
+        )
+        content = docx_bytes(body)
+        document = read_docx(content)
+        self.assertEqual([(b['block_id'], b['kind'], b['text']) for b in document.blocks], [
+            ('p:1', 'body', '앞 문단'),
+            ('p:2', 'body', 'anchor'),
+            ('tx:1:p:1', 'textbox', 'box A1'), ('tx:1:p:2', 'textbox', 'box A2'),  # 두 갈래 중 한 번만
+            ('tx:2:p:1', 'textbox', 'box B'),
+            ('p:3', 'body', 'vis'),  # 숨김 런의 글상자는 뽑지 않는다
+            ('t:4:r:1:c:1:p:1', 'table', 'cell'), ('tx:3:p:1', 'textbox', 'cell box'),
+            ('p:5', 'body', ''), ('tx:4:p:1', 'textbox', 'fallback box'),
+            ('p:6', 'body', ''), ('tx:5:p:1', 'textbox', 'outer'), ('tx:5:p:2', 'textbox', ''), ('tx:6:p:1', 'textbox', 'inner'),
+            ('p:7', 'body', '끝'),
+        ])
+        self.assertEqual({b['block_type'] for b in document.blocks if b['kind'] == 'textbox'}, {'textbox_paragraph'})
+        self.assertEqual([b['ordinal'] for b in document.blocks], list(range(1, 16)))
+        view = read_docx_block_view(document, encode_docx_block('tx:1:p:1', 0, 3))
+        self.assertEqual([b['block_id'] for b in view['blocks']], ['tx:1:p:1', 'tx:1:p:2'])
+        self.assertEqual(decode_docx_block(encode_docx_block('tx:20000:p:20000', 0, 1)), ('tx:20000:p:20000', 0, 1))
+        for block in ('tx:0:p:1', 'tx:20001:p:1', 'tx:1:r:1:c:1:p:1'):
+            with self.subTest(block=block):
+                with self.assertRaises(SourceRejected): encode_docx_block(block, 0, 1)
+        parts = docx_parts(document)
+        self.assertEqual([[b['block_id'] for b in blocks] for _, blocks in parts], [[b['block_id'] for b in document.blocks]])
+        # 머리말 안 글상자는 읽지 않는다(본문·표 칸만).
+        from docx import Document
+        from docx.oxml import parse_xml
+        source = Document()
+        source.add_paragraph('x')
+        header = source.sections[0].header.paragraphs[0]
+        header.text = '머리말'
+        header._p.append(parse_xml(f'<w:r xmlns:w="{W}">{drawing_box("hd box")}</w:r>'))
+        self.assertEqual(self.rows(_save(source)), [('p:1', 'body', 'x'), ('hd:1:p:1', 'header', '머리말')])
+
+    def test_docx_parts_cap_long_parts_at_paragraph_boundaries(self):
+        styles = '<w:style w:type="paragraph" w:styleId="H1"><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        h1 = lambda text: paragraph(text, properties='<w:pPr><w:pStyle w:val="H1"/></w:pPr>')
+        content = docx_bytes(h1('A') + paragraph('a' * 2500) * 5 + h1('B') + paragraph('b')
+                             + h1('C') + paragraph('c' * 7000) + paragraph('z') + paragraph('end'), styles=styles)
+        document = read_docx(content)
+        parts = docx_parts(document)
+        self.assertEqual([(n, [b['block_id'] for b in blocks]) for n, blocks in parts], [
+            (1, ['p:1', 'p:2', 'p:3']), (2, ['p:4', 'p:5']), (3, ['p:6']),
+            (4, ['p:7', 'p:8']), (5, ['p:9']), (6, ['p:10']), (7, ['p:11', 'p:12'])])
+        self.assertTrue(all(sum(len(b['text']) for b in blocks) <= 6000 for _, blocks in parts if len(blocks) > 1))
+        self.assertEqual(parts, docx_parts(read_docx(content)))  # 다시 읽어도 같은 번호
+        # 제목 1이 없으면 3,000자 규칙 뒤에도 6,000자 넘는 표는 문단 경계에서 나눈다.
+        wide = read_docx(docx_bytes(table([[paragraph('x' * 4000), paragraph('y' * 4000)]]) + paragraph('w')))
+        self.assertEqual([[b['block_id'] for b in blocks] for _, blocks in docx_parts(wide)],
+                         [['t:1:r:1:c:1:p:1'], ['t:1:r:1:c:2:p:1'], ['p:2']])
+        # 머리말·꼬리말·각주 부분도 같은 상한.
+        from docx import Document
+        source = Document()
+        source.add_paragraph('본문')
+        header = source.sections[0].header
+        header.paragraphs[0].text = 'h' * 4000
+        header.add_paragraph('i' * 4000)
+        source.sections[0].footer.paragraphs[0].text = 'f' * 100
+        tail = docx_parts(read_docx(_save(source)))
+        self.assertEqual([[b['block_id'] for b in blocks] for _, blocks in tail],
+                         [['p:1'], ['hd:1:p:1'], ['hd:1:p:2', 'ft:1:p:1']])
 
     def test_text_limit(self):
         full = paragraph('A' * 20000) * 100

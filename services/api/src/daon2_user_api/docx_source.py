@@ -2,8 +2,9 @@
 
 zip 수준 안전 검사(`check_office_package`)를 먼저 하고 python-docx로 연다.
 기존 엄격 해석기(docx-structure-v1)가 받던 파일은 같은 블록 번호·글자·순서를 낸다.
-새로 받는 구조: 머리말 `hd:S:p:N`, 꼬리말 `ft:S:p:N`(S = 절 번호), 각주 `fn:N:p:K`(N = 본문 참조 순서).
-숨김 글자(w:vanish)·지운 글자·필드 코드·그림·포함 개체(OLE)는 뽑지 않는다. 자동 번호의 번호 글자는 붙이지 않는다.
+새로 받는 구조: 머리말 `hd:S:p:N`, 꼬리말 `ft:S:p:N`(S = 절 번호), 각주 `fn:N:p:K`(N = 본문 참조 순서),
+본문(표 칸 포함) 글상자 `tx:N:p:K`(N = 본문 순서의 글상자 번호, 고정한 문단 블록 바로 뒤).
+숨김 글자(w:vanish)·지운 글자·필드 코드·그림·포함 개체(OLE)는 뽑지 않는다. 머리말·꼬리말·각주 안 글상자는 읽지 않는다. 자동 번호의 번호 글자는 붙이지 않는다.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from .source_ingest import SourceRejected
 _W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 _R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 _M = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+_MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
 _RT_STYLES = _R + '/styles'
 _RT_FOOTNOTES = _R + '/footnotes'
 _VERSION = 'docx-structure-v2'
@@ -31,11 +33,14 @@ _MAX_INDEX = 20000
 _MAX_PARAGRAPH_CHARS = 20000
 _MAX_TOTAL_CHARS = 2_000_000
 _PART_CHARS = 3000
+_PART_MAX_CHARS = 6000
 _N = '[1-9][0-9]*'
-_ID = re.compile(rf'(?:p:{_N}|t:{_N}:r:{_N}:c:{_N}:p:{_N}|(?:hd|ft|fn):{_N}:p:{_N})\Z')
+_ID = re.compile(rf'(?:p:{_N}|t:{_N}:r:{_N}:c:{_N}:p:{_N}|(?:hd|ft|fn|tx):{_N}:p:{_N})\Z')
 _BLOCK_TYPES = {'body': 'paragraph', 'table': 'table_cell_paragraph', 'header': 'header_paragraph',
-                'footer': 'footer_paragraph', 'footnote': 'footnote_paragraph'}
+                'footer': 'footer_paragraph', 'footnote': 'footnote_paragraph', 'textbox': 'textbox_paragraph'}
 _BODY_KINDS = frozenset(('body', 'table'))
+# 본문 순서에 들어가는 종류(글상자는 고정한 문단 바로 뒤).
+_MAIN_KINDS = frozenset(('body', 'table', 'textbox'))
 _OFF = frozenset(('0', 'false', 'off'))
 _OUTLINE_VALUES = frozenset(str(i) for i in range(10))
 _REFERENCE_ORDER = {'default': 0, 'first': 1, 'even': 2}
@@ -222,12 +227,40 @@ class _Styles:
         return self._vanish[style_id]
 
 
+def _top_textboxes(node):
+    """노드 아래 가장 바깥 글상자 내용(w:txbxContent). 안쪽 글상자는 그 문단을 읽을 때 따로 찾는다."""
+    found = []
+    stack = list(node)[::-1]
+    while stack:
+        element = stack.pop()
+        if element.tag == _w('txbxContent'):
+            found.append(element)
+        elif element.tag == f'{{{_MC}}}AlternateContent':
+            found.extend(_alternate_textboxes(element))
+        elif isinstance(element.tag, str):
+            stack.extend(list(element)[::-1])
+    return found
+
+
+def _alternate_textboxes(element):
+    """호환 묶음은 한 갈래만 읽어 글자가 두 번 나오지 않게 한다.
+
+    글상자가 있는 mc:Choice(wps:txbx)를 먼저, 없으면 mc:Fallback(VML v:textbox).
+    """
+    for choice in element.iterchildren(f'{{{_MC}}}Choice'):
+        boxes = _top_textboxes(choice)
+        if boxes: return boxes
+    fallback = element.find(f'{{{_MC}}}Fallback')
+    return _top_textboxes(fallback) if fallback is not None else []
+
+
 class _Reader:
     def __init__(self, styles):
         self.styles = styles
         self.blocks = []
         self.total = 0
         self.footnote_refs = None  # 본문을 읽는 동안만 각주 참조를 모은다
+        self.textboxes = None  # 본문을 읽는 동안만 글상자 번호를 센다
 
     def hidden(self, run, paragraph_style):
         properties = run.find(_w('rPr'))
@@ -239,7 +272,7 @@ class _Reader:
             if value is not None: return value
         return bool(self.styles.default_vanish)
 
-    def run(self, run, paragraph_style, pieces):
+    def run(self, run, paragraph_style, pieces, boxes):
         if self.hidden(run, paragraph_style): return
         for item in run:
             tag = item.tag
@@ -250,16 +283,20 @@ class _Reader:
             elif tag == _w('footnoteReference') and self.footnote_refs is not None:
                 ident = item.get(_w('id'))
                 if ident is not None and ident not in self.footnote_refs: self.footnote_refs.append(ident)
+            elif tag == f'{{{_MC}}}AlternateContent':
+                if self.textboxes is not None: boxes.extend(_alternate_textboxes(item))
+            elif tag == _w('drawing') or tag == _w('pict'):
+                if self.textboxes is not None: boxes.extend(_top_textboxes(item))
             # 지운 글자·필드 코드·그림·포함 개체·기호 글꼴은 뽑지 않는다.
 
-    def inline(self, node, paragraph_style, pieces):
+    def inline(self, node, paragraph_style, pieces, boxes):
         for child in node:
             tag = child.tag
-            if tag == _w('r'): self.run(child, paragraph_style, pieces)
+            if tag == _w('r'): self.run(child, paragraph_style, pieces, boxes)
             elif tag == _w('sdt'):
                 content = child.find(_w('sdtContent'))
-                if content is not None: self.inline(content, paragraph_style, pieces)
-            elif tag in _INLINE_CONTAINERS: self.inline(child, paragraph_style, pieces)
+                if content is not None: self.inline(content, paragraph_style, pieces, boxes)
+            elif tag in _INLINE_CONTAINERS: self.inline(child, paragraph_style, pieces, boxes)
             elif tag in _MATH: pieces.extend(t.text or '' for t in child.iter(f'{{{_M}}}t'))
             # 문단 속성·지운 글자(w:del·w:moveFrom)·책갈피·주석 범위는 글자가 아니다.
 
@@ -270,17 +307,21 @@ class _Reader:
         outline = self.styles.outline(paragraph_style)
         direct = _outline(properties)
         if direct is not None: outline = direct
-        pieces = []
-        self.inline(node, paragraph_style, pieces)
+        pieces, boxes = [], []
+        self.inline(node, paragraph_style, pieces, boxes)
         text = ''.join(pieces)
         if len(text) > _MAX_PARAGRAPH_CHARS: _reject('LIMIT_EXCEEDED')
         self.total += len(text)
         if self.total > _MAX_TOTAL_CHARS or len(self.blocks) >= _MAX_BLOCKS: _reject('LIMIT_EXCEEDED')
         self.blocks.append({'block_id': block_id, 'ordinal': len(self.blocks) + 1, 'block_type': _BLOCK_TYPES[kind],
                             'text': text, 'style_id': style_id, 'outline_level': outline, 'table': table, 'kind': kind})
+        # 이 문단에 고정된 글상자는 문단 블록 바로 뒤에 `tx:N:p:K`로 낸다(N = 본문 순서의 글상자 번호).
+        for box in boxes:
+            self.textboxes = _limit(self.textboxes + 1)
+            self.story('textbox', f'tx:{self.textboxes}', box)
 
     def body(self, body):
-        self.footnote_refs = []
+        self.footnote_refs, self.textboxes = [], 0
         for body_index, item in enumerate(_containers(body), 1):
             _limit(body_index)
             if item.tag == _w('p'):
@@ -291,7 +332,7 @@ class _Reader:
                     _limit(para_index)
                     self.paragraph('table', f't:{body_index}:r:{row}:c:{column}:p:{para_index}', node,
                                    {'body_index': body_index, 'row': row, 'column': column, 'paragraph': para_index})
-        refs, self.footnote_refs = self.footnote_refs, None
+        refs, self.footnote_refs, self.textboxes = self.footnote_refs, None, None
         return refs
 
     def story(self, kind, prefix, root):
@@ -388,35 +429,55 @@ def read_docx(content: bytes) -> DocxDocument:
     return DocxDocument(digest, tuple(blocks), native)
 
 
-def _body_unit(block):
-    return block['table']['body_index'] if block['table'] is not None else int(block['block_id'][2:])
+def _capped(units):
+    """6,000자를 넘는 부분을 단위(문단·표) 경계에서 더 나눈다.
+
+    6,000자 넘는 단위는 그 안의 문단 경계에서 나누고, 6,000자 넘는 문단 하나는 혼자 둔다.
+    """
+    pieces, current, size = [], [], 0
+    for unit in units:
+        length = sum(len(b['text']) for b in unit)
+        for sub in ([unit] if length <= _PART_MAX_CHARS else [[b] for b in unit]):
+            sub_length = sum(len(b['text']) for b in sub)
+            if current and size + sub_length > _PART_MAX_CHARS:
+                pieces.append(current)
+                current, size = [], 0
+            current.extend(sub)
+            size += sub_length
+    if current: pieces.append(current)
+    return pieces
 
 
 def docx_parts(document: DocxDocument) -> list[tuple[int, list[dict[str, object]]]]:
     """본문을 제목 1(outline_level 0) 문단에서 끊는다. 제목 1이 없으면 3,000자 근처 문단 경계에서 끊는다.
 
-    표는 나누지 않는다. 머리말·꼬리말·각주는 마지막 부분 뒤 별도 부분. 부분 번호는 1부터.
+    표와, 문단에 고정된 글상자는 그 문단과 함께 둔다. 그 뒤 6,000자를 넘는 부분은 문단 경계에서 더 나눈다.
+    머리말·꼬리말·각주는 마지막 부분 뒤 별도 부분(같은 6,000자 상한). 부분 번호는 1부터.
     """
-    units = []
+    units = []  # 본문 수준 단위: 문단 하나 또는 표 전체(고정된 글상자 포함)
     for block in document.blocks:
-        if block['kind'] not in _BODY_KINDS: continue
-        key = _body_unit(block)
+        if block['kind'] not in _MAIN_KINDS: continue
+        if block['kind'] == 'textbox' and units:
+            units[-1][1].append(block)
+            continue
+        key = block['table']['body_index'] if block['kind'] == 'table' else block['block_id']
         if units and units[-1][0] == key: units[-1][1].append(block)
         else: units.append((key, [block]))
-    headed = any(b['kind'] == 'body' and b['outline_level'] == 0 for _, blocks in units for b in blocks)
-    parts, current, size = [], [], 0
+    headed = any(blocks[0]['kind'] == 'body' and blocks[0]['outline_level'] == 0 for _, blocks in units)
+    groups, current, size = [], [], 0
     for _key, blocks in units:
         length = sum(len(b['text']) for b in blocks)
         if headed: split = blocks[0]['kind'] == 'body' and blocks[0]['outline_level'] == 0
         else: split = size > 0 and size + length > _PART_CHARS
         if split and current:
-            parts.append(current)
+            groups.append(current)
             current, size = [], 0
-        current.extend(blocks)
+        current.append(blocks)
         size += length
-    if current: parts.append(current)
-    extra = [b for b in document.blocks if b['kind'] not in _BODY_KINDS]
-    if extra: parts.append(extra)
+    if current: groups.append(current)
+    extra = [[b] for b in document.blocks if b['kind'] not in _MAIN_KINDS]
+    if extra: groups.append(extra)
+    parts = [piece for group in groups for piece in _capped(group)]
     return [(number, blocks) for number, blocks in enumerate(parts, 1)]
 
 
