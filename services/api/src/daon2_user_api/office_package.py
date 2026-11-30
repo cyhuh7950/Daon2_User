@@ -149,10 +149,27 @@ def _root_parser() -> etree.XMLPullParser:
                                load_dtd=False, huge_tree=False)
 
 
+def _safe_member_name(name: str) -> bool:
+    """디스크에 풀지 않더라도 경로를 벗어나는 이름은 받지 않는다.
+
+    원래 이름(orig_filename)을 본다. Windows의 zipfile은 읽을 때 \\를 /로 바꾸기 때문이다.
+    끝이 /인 폴더 항목은 실제 도구가 흔히 넣으므로 허용한다.
+    """
+    if not name or name.startswith("/") or any(c in name for c in "\\:\0"):
+        return False
+    segments = name.split("/")
+    if name.endswith("/"):
+        segments = segments[:-1]
+    return not any(segment in {"", ".", ".."} for segment in segments)
+
+
 def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str) -> None:
     members = archive.infolist()
     if len(members) > OFFICE_MAX_MEMBERS:
         raise SourceRejected("LIMIT_EXCEEDED")
+    for member in members:
+        if not _safe_member_name(member.orig_filename):
+            raise SourceRejected("CORRUPTED_SOURCE")
     names = [member.filename for member in members]
     if len(set(names)) != len(names):
         raise SourceRejected("CORRUPTED_SOURCE")

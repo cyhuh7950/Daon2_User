@@ -139,6 +139,36 @@ def mark_cells(xml, attributes):
     return pieces[0] + ''.join(('<a:tc %s>' % attributes[n] if n in attributes else '<a:tc>') + piece for n, piece in enumerate(pieces[1:]))
 
 
+DGM = 'http://schemas.openxmlformats.org/drawingml/2006/diagram'
+
+
+def smartart_frame(object_id=7, key='rIdDm'):
+    return (f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{object_id}" name="diagram"/>'
+            '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm/>'
+            f'<a:graphic><a:graphicData uri="{DGM}"><dgm:relIds xmlns:dgm="{DGM}" r:dm="{key}"/>'
+            '</a:graphicData></a:graphic></p:graphicFrame>')
+
+
+def smartart_point(model, text_paragraphs=None, kind=None):
+    body = '' if text_paragraphs is None else '<dgm:t><a:bodyPr/><a:lstStyle/>' + ''.join(paragraph(t) for t in text_paragraphs) + '</dgm:t>'
+    return f'<dgm:pt modelId="{model}"' + (f' type="{kind}"' if kind else '') + f'>{body}</dgm:pt>'
+
+
+SMARTART_DATA = (f'<dgm:dataModel xmlns:dgm="{DGM}" xmlns:a="{A}"><dgm:ptLst>'
+                 + smartart_point(0, [''], 'doc') + smartart_point(1, ['대표']) + smartart_point(2, kind='pres')
+                 + smartart_point(3, ['']) + smartart_point(4, ['팀장', '', '부팀장']) + smartart_point(5, kind='parTrans')
+                 + '</dgm:ptLst><dgm:cxnLst/></dgm:dataModel>')
+
+
+def with_smartart(parts, data=SMARTART_DATA, slide_no=1):
+    """슬라이드에 SmartArt 데이터 파트를 붙인다(python-pptx로는 만들 수 없어 손으로 만든다)."""
+    name = 'ppt/diagrams/data1.xml'
+    parts[name] = data
+    parts['[Content_Types].xml'] = parts['[Content_Types].xml'].replace('</Types>', f'<Override PartName="/{name}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/></Types>')
+    parts[f'ppt/slides/_rels/slide{slide_no}.xml.rels'] = relationships([('layout', 'slideLayout', '../slideLayouts/slideLayout1.xml'), ('rIdDm', 'diagramData', '../diagrams/data1.xml')])
+    return parts
+
+
 def notes(objects):
     return slide(objects).replace('p:sld', 'p:notes')
 
@@ -399,6 +429,45 @@ class PptxSourceTests(unittest.TestCase):
                           ('s:1:nt:3:p:1', 'notes', 'notes_paragraph', '첫 메모'),
                           ('s:1:nt:3:p:2', 'notes', 'notes_paragraph', '둘째 메모')])
 
+    def test_smartart_text_is_extracted(self):
+        parts = with_smartart(pptx_parts([slide(shape() + smartart_frame(7) + shape(9, [paragraph('뒤')]))]))
+        result = read_pptx(zip_bytes(parts))
+        self.assertEqual([(b['block_id'], b['kind'], b['block_type'], b['object_id'], b['text']) for b in result.blocks],
+                         [('s:1:sp:2:p:1', 'shape', 'shape_paragraph', 2, 'value'),
+                          ('s:1:dg:7:p:1', 'smartart', 'shape_paragraph', 7, '대표'),
+                          ('s:1:dg:7:p:2', 'smartart', 'shape_paragraph', 7, '팀장'),
+                          ('s:1:dg:7:p:3', 'smartart', 'shape_paragraph', 7, '부팀장'),
+                          ('s:1:sp:9:p:1', 'shape', 'shape_paragraph', 9, '뒤')])
+        view = read_pptx_block_view(result, encode_pptx_block('s:1:dg:7:p:2', 0, 2))
+        self.assertEqual(view['selected_block_id'], 's:1:dg:7:p:2')
+        # 데이터 파트가 없거나 깨졌으면 그 SmartArt만 건너뛴다.
+        broken = {
+            'missing_relationship': with_smartart(pptx_parts([slide(shape() + smartart_frame(7, key='rIdNone'))])),
+            'broken_xml': with_smartart(pptx_parts([slide(shape() + smartart_frame(7))]), data='<dgm:dataModel'),
+            'wrong_root': with_smartart(pptx_parts([slide(shape() + smartart_frame(7))]), data=f'<a:theme xmlns:a="{A}"/>'),
+            'no_relationship_ids': pptx_parts([slide(shape() + smartart_frame(7).replace(f'<dgm:relIds xmlns:dgm="{DGM}" r:dm="rIdDm"/>', ''))]),
+        }
+        for name, parts in broken.items():
+            with self.subTest(name=name): self.assertEqual(self.texts(parts), ['value'])
+        too_long = SMARTART_DATA.replace('대표', '가' * 20001)
+        self.reject(with_smartart(pptx_parts([slide(smartart_frame(7))]), data=too_long), '^LIMIT_EXCEEDED$')
+
+    def test_duplicate_object_ids_get_occurrence_numbers(self):
+        parts = pptx_parts([slide(shape(2, [paragraph('첫째')]) + shape(2, [paragraph('둘째'), paragraph('')]) + table(2, rows=(('칸',),)) + shape(3))])
+        parts = with_notes(parts, notes(shape(4, [paragraph('메모1')], placeholder='<p:ph type="body"/>') + shape(4, [paragraph('메모2')])))
+        result = read_pptx(zip_bytes(parts))
+        self.assertEqual([(b['block_id'], b['object_id'], b['text']) for b in result.blocks],
+                         [('s:1:sp:2:p:1', 2, '첫째'), ('s:1:sp:2:d:2:p:1', 2, '둘째'), ('s:1:sp:2:d:2:p:2', 2, ''),
+                          ('s:1:tb:2:d:3:r:1:c:1:p:1', 2, '칸'), ('s:1:sp:3:p:1', 3, 'value'),
+                          ('s:1:nt:4:p:1', 4, '메모1'), ('s:1:nt:4:d:2:p:1', 4, '메모2')])
+        for block in result.blocks:
+            if not block['text']: continue
+            with self.subTest(block=block['block_id']):
+                view = read_pptx_block_view(result, encode_pptx_block(block['block_id'], 0, len(block['text'])))
+                self.assertEqual(view['selected_block_id'], block['block_id'])
+        # 옛 형식 번호도 그대로 풀린다.
+        self.assertEqual(decode_pptx_block('{"block":"s:1:sp:2:p:1","start":0,"end":2}'), ('s:1:sp:2:p:1', 0, 2))
+
     def test_alternate_content_uses_fallback(self):
         alternate = (f'<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="p14">{shape(4, [paragraph("choice")])}</mc:Choice>'
                      f'<mc:Fallback>{shape(5, [paragraph("fallback")])}</mc:Fallback></mc:AlternateContent>')
@@ -423,7 +492,6 @@ class PptxSourceTests(unittest.TestCase):
         cases['slide_without_shape_tree'] = parts
         parts = pptx_parts(); parts['ppt/presentation.xml'] = f'<p:notPresentation {NS}/>'
         cases['wrong_presentation_root'] = parts
-        cases['duplicate_object_id'] = pptx_parts([slide(shape() + shape())])
         cases['invalid_object_id'] = pptx_parts([slide(shape().replace('id="2"', 'id="abc"'))])
         cases['zero_object_id'] = pptx_parts([slide(shape().replace('id="2"', 'id="0"'))])
         for name, parts in cases.items():
@@ -481,7 +549,9 @@ class PptxSourceTests(unittest.TestCase):
         for block, start, end in [('s:0:sp:2:p:1', 0, 1), ('s:301:sp:2:p:1', 0, 1), ('s:1:sp:4294967296:p:1', 0, 1), ('s:1:sp:0:p:1', 0, 1),
                                   ('s:01:sp:2:p:1', 0, 1), ('s:1:tb:3:r:1001:c:1:p:1', 0, 1), ('s:1:tb:3:r:1:c:1001:p:1', 0, 1),
                                   ('s:1:sp:2:p:10001', 0, 1), ('s:1:nt:2:p:10001', 0, 1), ('s:1:nt:2:r:1:c:1:p:1', 0, 1), ('s:1:xx:2:p:1', 0, 1),
-                                  ('s:1:sp:2:p:1', True, 2), ('s:1:sp:2:p:1', 0, 20001), ('s:1:sp:2:p:1', 1, 1), ('s:1:sp:2:p:1', -1, 1)]:
+                                  ('s:1:sp:2:p:1', True, 2), ('s:1:sp:2:p:1', 0, 20001), ('s:1:sp:2:p:1', 1, 1), ('s:1:sp:2:p:1', -1, 1),
+                                  ('s:1:sp:2:d:1:p:1', 0, 1), ('s:1:sp:2:d:0:p:1', 0, 1), ('s:1:sp:2:d:02:p:1', 0, 1),
+                                  ('s:1:dg:7:p:10001', 0, 1), ('s:1:dg:7:r:1:c:1:p:1', 0, 1), ('s:1:tb:2:r:1:c:1:d:2:p:1', 0, 1)]:
             with self.subTest(block=block, start=start, end=end):
                 with self.assertRaises(SourceRejected): encode_pptx_block(block, start, end)
         for value in ('{"block":"s:1:sp:2:p:1","start":0,"end":1,"extra":0}', '{"block":"s:1:sp:2:p:1","start":0,"start":1,"end":2}', '{"block":"s:1:sp:2:p:1","start":"0","end":1}', '{"end":1,"start":0,"block":"s:1:sp:2:p:1"}', 'null', '[]'):
@@ -491,6 +561,10 @@ class PptxSourceTests(unittest.TestCase):
             with self.assertRaises(SourceRejected): read_pptx_block_view(result, locator)
         self.assertEqual(decode_pptx_block('{"block":"s:300:tb:4294967295:r:1000:c:1000:p:10000","start":0,"end":20000}'), ('s:300:tb:4294967295:r:1000:c:1000:p:10000', 0, 20000))
         self.assertEqual(decode_pptx_block('{"block":"s:300:nt:4294967295:p:10000","start":19999,"end":20000}'), ('s:300:nt:4294967295:p:10000', 19999, 20000))
+        for block in ('s:1:sp:2:d:2:p:1', 's:300:tb:4294967295:d:1000000:r:1000:c:1000:p:10000', 's:1:nt:4:d:3:p:1', 's:1:dg:7:p:3', 's:1:dg:7:d:2:p:1'):
+            with self.subTest(block=block):
+                self.assertEqual(decode_pptx_block(encode_pptx_block(block, 0, 1)), (block, 0, 1))
+        with self.assertRaises(SourceRejected): encode_pptx_block('s:1:sp:2:d:1000001:p:1', 0, 1)
 
     def test_view_of_long_paragraphs_keeps_selected_block(self):
         result = read_pptx(zip_bytes(pptx_parts([slide(shape(2, [paragraph('a' * 15000), paragraph('b' * 15000), paragraph('c' * 15000)]))])))

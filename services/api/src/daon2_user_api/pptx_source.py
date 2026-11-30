@@ -11,6 +11,7 @@ import io
 import json
 import re
 
+from lxml import etree
 from pptx import Presentation
 
 from .office_package import check_office_package
@@ -23,6 +24,7 @@ _C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
 _MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
 _TABLE_URI = 'http://schemas.openxmlformats.org/drawingml/2006/table'
 _CHART_URI = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+_DGM = 'http://schemas.openxmlformats.org/drawingml/2006/diagram'
 _VERSION = 'pptx-structure-v2'
 _MAX_VIEW_JSON = 32 * 1024
 _MAX_SLIDES = 300
@@ -32,11 +34,14 @@ _MAX_COLUMNS = 1000
 _MAX_PARAGRAPH_CHARS = 20000
 _MAX_TOTAL_CHARS = 2_000_000
 _MAX_OBJECT_ID = 4294967295
-_ID = re.compile(r's:([1-9][0-9]*):(?:sp:([1-9][0-9]*):p:([1-9][0-9]*)'
-                 r'|tb:([1-9][0-9]*):r:([1-9][0-9]*):c:([1-9][0-9]*):p:([1-9][0-9]*)'
-                 r'|nt:([1-9][0-9]*):p:([1-9][0-9]*))\Z')
-_BLOCK_TYPES = {'shape': 'shape_paragraph', 'table': 'table_cell_paragraph',
-                'notes': 'notes_paragraph', 'chart_title': 'chart_title_paragraph'}
+_MAX_OCCURRENCE = 1_000_000
+_N = '[1-9][0-9]*'
+# 같은 장에서 같은 개체 번호가 두 번째부터 나오면 `:d:M`(M ≥ 2)을 붙인다.
+_ID = re.compile(rf's:(?P<slide>{_N}):(?:'
+                 rf'(?P<space>sp|nt|dg):(?P<ident>{_N})(?::d:(?P<dup>{_N}))?:p:(?P<para>{_N})'
+                 rf'|tb:(?P<table>{_N})(?::d:(?P<table_dup>{_N}))?:r:(?P<row>{_N}):c:(?P<col>{_N}):p:(?P<table_para>{_N}))\Z')
+_BLOCK_TYPES = {'shape': 'shape_paragraph', 'table': 'table_cell_paragraph', 'notes': 'notes_paragraph',
+                'chart_title': 'chart_title_paragraph', 'smartart': 'shape_paragraph'}
 # 노트 페이지에서 글자를 뽑지 않는 개체 틀(그림 자리·머리말·날짜·번호).
 _NOTES_SKIPPED_PLACEHOLDERS = frozenset(('sldImg', 'hdr', 'ftr', 'dt', 'sldNum'))
 
@@ -73,17 +78,6 @@ def _reject(code='CORRUPTED_SOURCE'):
 
 def _dump(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-
-
-def _check_member_names(archive):
-    """디스크에 풀지 않지만, 경로를 벗어나는 이름은 예전처럼 거부한다."""
-    for name in archive.namelist():
-        segments = name.split('/')
-        if name.endswith('/'):
-            segments = segments[:-1]  # 폴더 항목은 허용
-        if (not name or '\\' in name or '\0' in name or name.startswith('/')
-                or any(segment in {'', '.', '..'} for segment in segments)):
-            _reject()
 
 
 def _paragraph_text(paragraph):
@@ -150,7 +144,17 @@ class _Collector:
                             'table': table, 'kind': kind})
 
 
-def _table_blocks(collector, table, slide_no, ident):
+def _object_key(ident, occurrence):
+    if occurrence > _MAX_OCCURRENCE: _reject('LIMIT_EXCEEDED')
+    return f'{ident}' if occurrence == 1 else f'{ident}:d:{occurrence}'
+
+
+def _occurrence(seen, ident):
+    seen[ident] = seen.get(ident, 0) + 1
+    return _object_key(ident, seen[ident])
+
+
+def _table_blocks(collector, table, slide_no, ident, key):
     rows = list(table.iterchildren(_q(_A, 'tr')))
     if len(rows) > _MAX_ROWS: _reject('LIMIT_EXCEEDED')
     for row_no, row in enumerate(rows, 1):
@@ -160,7 +164,7 @@ def _table_blocks(collector, table, slide_no, ident):
             # 병합으로 이어진 칸은 건너뛰고 시작 칸 글자만 낸다.
             if cell.get('hMerge') in {'1', 'true'} or cell.get('vMerge') in {'1', 'true'}: continue
             for para_no, text in enumerate(_paragraphs(cell.find(_q(_A, 'txBody'))), 1):
-                collector.add('table', f's:{slide_no}:tb:{ident}:r:{row_no}:c:{col_no}:p:{para_no}', slide_no, ident,
+                collector.add('table', f's:{slide_no}:tb:{key}:r:{row_no}:c:{col_no}:p:{para_no}', slide_no, ident,
                               text, {'row': row_no, 'column': col_no, 'paragraph': para_no})
 
 
@@ -175,10 +179,33 @@ def _chart_title_paragraphs(part, data):
     return _paragraphs(title)
 
 
+_SAFE_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+
+
+def _smartart_paragraphs(part, data):
+    """SmartArt 데이터 파트의 점(dgm:pt) 글자를 문서 순서로. 파트가 없거나 깨졌으면 빈 목록."""
+    try:
+        ids = data.find(_q(_DGM, 'relIds'))
+        key = ids.get(_q(_R, 'dm')) if ids is not None else None
+        if not key: return []
+        root = etree.fromstring(part.related_part(key).blob, _SAFE_PARSER)
+        if root.tag != _q(_DGM, 'dataModel'): return []
+        points = root.find(_q(_DGM, 'ptLst'))
+        bodies = [pt.find(_q(_DGM, 't')) for pt in (points.iterchildren(_q(_DGM, 'pt')) if points is not None else ())]
+    except SourceRejected:
+        raise
+    except Exception:
+        return []
+    texts = [text for body in bodies if body is not None for text in _paragraphs(body) if text]
+    if len(texts) > _MAX_PARAGRAPHS: _reject('LIMIT_EXCEEDED')
+    return texts
+
+
 def _slide_blocks(collector, part, root, slide_no):
     tree = root.find(f'{_q(_P, "cSld")}/{_q(_P, "spTree")}')
     if tree is None: _reject()
     stack = [iter(list(_shape_children(tree)))]
+    seen = {}
     while stack:
         element = next(stack[-1], None)
         if element is None:
@@ -192,20 +219,25 @@ def _slide_blocks(collector, part, root, slide_no):
         elif tag == _q(_P, 'sp'):
             ident, hidden = _object_id(element, 'nvSpPr')
             if hidden: continue
+            key = _occurrence(seen, ident)
             for n, text in enumerate(_paragraphs(element.find(_q(_P, 'txBody'))), 1):
-                collector.add('shape', f's:{slide_no}:sp:{ident}:p:{n}', slide_no, ident, text)
+                collector.add('shape', f's:{slide_no}:sp:{key}:p:{n}', slide_no, ident, text)
         elif tag == _q(_P, 'graphicFrame'):
             ident, hidden = _object_id(element, 'nvGraphicFramePr')
             if hidden: continue
+            key = _occurrence(seen, ident)
             data = element.find(f'{_q(_A, "graphic")}/{_q(_A, "graphicData")}')
             if data is None: continue
             if data.get('uri') == _TABLE_URI:
                 table = data.find(_q(_A, 'tbl'))
-                if table is not None: _table_blocks(collector, table, slide_no, ident)
+                if table is not None: _table_blocks(collector, table, slide_no, ident, key)
             elif data.get('uri') == _CHART_URI:
                 for n, text in enumerate(_chart_title_paragraphs(part, data), 1):
-                    collector.add('chart_title', f's:{slide_no}:sp:{ident}:p:{n}', slide_no, ident, text)
-            # SmartArt·OLE 개체는 해석하지 않는다.
+                    collector.add('chart_title', f's:{slide_no}:sp:{key}:p:{n}', slide_no, ident, text)
+            elif data.get('uri') == _DGM:
+                for n, text in enumerate(_smartart_paragraphs(part, data), 1):
+                    collector.add('smartart', f's:{slide_no}:dg:{key}:p:{n}', slide_no, ident, text)
+            # OLE 개체는 해석하지 않는다.
         # 그림·연결선·잉크 등은 글자가 없으므로 건너뛴다.
 
 
@@ -213,6 +245,7 @@ def _notes_blocks(collector, root, slide_no):
     if root.tag != _q(_P, 'notes'): _reject()
     tree = root.find(f'{_q(_P, "cSld")}/{_q(_P, "spTree")}')
     if tree is None: return
+    seen = {}
     for element in _shape_children(tree):
         if element.tag != _q(_P, 'sp'): continue
         if _placeholder_type(element) in _NOTES_SKIPPED_PLACEHOLDERS: continue
@@ -220,16 +253,13 @@ def _notes_blocks(collector, root, slide_no):
         if hidden: continue
         texts = _paragraphs(element.find(_q(_P, 'txBody')))
         if not any(texts): continue  # 빈 노트 칸은 근거가 아니다(v1도 블록을 내지 않음).
+        key = _occurrence(seen, ident)
         for n, text in enumerate(texts, 1):
-            collector.add('notes', f's:{slide_no}:nt:{ident}:p:{n}', slide_no, ident, text)
+            collector.add('notes', f's:{slide_no}:nt:{key}:p:{n}', slide_no, ident, text)
 
 
 def _extract(content):
-    archive = check_office_package(content, 'pptx')
-    try:
-        _check_member_names(archive)
-    finally:
-        archive.close()
+    check_office_package(content, 'pptx').close()
     deck = Presentation(io.BytesIO(content))
     presentation = deck.part._element
     if presentation.tag != _q(_P, 'presentation'): _reject()
@@ -276,11 +306,13 @@ def _locator(block_id, start, end):
     if not isinstance(block_id, str) or len(block_id) > 100: _reject()
     match = _ID.fullmatch(block_id)
     if match is None: _reject()
-    slide, sp, para, tb, row, col, table_para, nt, notes_para = match.groups()
-    ident = int(sp or tb or nt)
-    paragraph = int(para or table_para or notes_para)
-    if int(slide) > _MAX_SLIDES or ident > _MAX_OBJECT_ID or paragraph > _MAX_PARAGRAPHS: _reject()
-    if row and (int(row) > _MAX_ROWS or int(col) > _MAX_COLUMNS): _reject()
+    parts = match.groupdict()
+    ident = int(parts['ident'] or parts['table'])
+    paragraph = int(parts['para'] or parts['table_para'])
+    duplicate = parts['dup'] or parts['table_dup']
+    if int(parts['slide']) > _MAX_SLIDES or ident > _MAX_OBJECT_ID or paragraph > _MAX_PARAGRAPHS: _reject()
+    if duplicate is not None and not 2 <= int(duplicate) <= _MAX_OCCURRENCE: _reject()
+    if parts['row'] and (int(parts['row']) > _MAX_ROWS or int(parts['col']) > _MAX_COLUMNS): _reject()
     if type(start) is not int or type(end) is not int or not 0 <= start < end <= _MAX_PARAGRAPH_CHARS: _reject()
 
 

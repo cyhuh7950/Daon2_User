@@ -268,6 +268,21 @@ class OfficePackageTests(unittest.TestCase):
         crc[crc.index(b"A" * 100) + 150000] ^= 0xFF
         self.assertEqual(code_of(lambda: check_office_package(bytes(crc), "pptx")), "CORRUPTED_SOURCE")
 
+    def test_unsafe_member_names_rejected(self) -> None:
+        for kind in ("pptx", "docx"):
+            for name in ("../escape.xml", "/absolute.xml", "ppt/../escape.xml", "ppt/./x.xml", "ppt//x.xml",
+                         "C:/drive.xml", "ppt/a:b.xml"):
+                with self.subTest(kind=kind, name=name):
+                    content = make_zip(kind, {name: "<part/>"})
+                    self.assertEqual(code_of(lambda: check_office_package(content, kind)), "CORRUPTED_SOURCE")
+            # 역슬래시(Windows zipfile은 \를 /로 바꿈)와 NUL(zipfile이 쓸 때 잘라냄)은 이름 바이트를 직접 고친다.
+            for raw in (b"ppt\\escape.xml", b"ppt/nul\0ab.xml"):
+                content = make_zip(kind, {"pptXescape.xml": "<part/>"}).replace(b"pptXescape.xml", raw)
+                with self.subTest(kind=kind, name=raw):
+                    self.assertEqual(code_of(lambda: check_office_package(content, kind)), "CORRUPTED_SOURCE")
+            # 폴더 항목(끝이 /)은 실제 도구가 흔히 넣으므로 받는다.
+            check_office_package(make_zip(kind, {"ppt/": b"", "word/": b""}), kind).close()
+
     def test_missing_main_part_rejected(self) -> None:
         for kind, other in (("pptx", "docx"), ("docx", "pptx")):
             with self.subTest(kind=kind):
