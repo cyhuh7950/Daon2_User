@@ -56,11 +56,6 @@ def scan_zip_members(archive: zipfile.ZipFile, on_chunk: Callable[[zipfile.ZipIn
                     on_chunk(member, chunk)
 
 
-def _is_xml_part(name: str) -> bool:
-    lowered = name.lower()
-    return lowered.endswith(".xml") or lowered.endswith(".rels")
-
-
 def _has_doctype(data: bytes) -> bool:
     # UTF-16 등 널 바이트가 섞인 문서도 같이 잡는다.
     return b"<!doctype" in data.lower() or b"<!doctype" in data.replace(b"\x00", b"").lower()
@@ -105,24 +100,19 @@ def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
     return archive
 
 
-_BINARY_PREFIXES = ("image/", "audio/", "video/", "font/", "application/x-font")
-_OLE_TYPE = "application/vnd.openxmlformats-officedocument.oleobject"
 _TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_WHITESPACE = " \t\r\n"
 
 
-def _is_binary_media(content_type: str | None) -> bool:
-    if content_type is None:
-        return False
-    lowered = content_type.lower().strip()
-    return lowered.startswith(_BINARY_PREFIXES) or lowered == _OLE_TYPE
+def _check_content_types(archive: zipfile.ZipFile) -> None:
+    """[Content_Types].xml의 중복 Override·Default(대소문자 무시)를 거부한다.
 
-
-def _content_type_resolver(archive: zipfile.ZipFile) -> Callable[[str], str | None]:
-    """[Content_Types].xml로 항목 이름의 콘텐츠 형식을 찾는다(Override 우선, 없으면 Default)."""
+    DOCTYPE 검사 제외 여부는 여기서 정하지 않는다(항목 자체 내용으로 판정).
+    """
     try:
         info = archive.getinfo(_CONTENT_TYPES)
     except KeyError:
-        return lambda name: None
+        return
     if info.file_size > _COLLECT_MAX:
         raise SourceRejected("LIMIT_EXCEEDED")
     raw = archive.read(info)
@@ -133,29 +123,95 @@ def _content_type_resolver(archive: zipfile.ZipFile) -> Callable[[str], str | No
         root = etree.fromstring(raw, parser)
     except etree.XMLSyntaxError:
         raise SourceRejected("CORRUPTED_SOURCE") from None
-    defaults: dict[str, str] = {}
-    overrides: dict[str, str] = {}
+    seen: set[tuple[str, str]] = set()
     for element in root:
-        if element.tag == f"{{{_TYPES_NS}}}Default" and element.get("Extension") and element.get("ContentType"):
-            key = element.get("Extension").lower()
-            if key in defaults:
-                # 라이브러리는 대소문자를 구분하지 않고 마지막 항목을 쓰므로 중복은 거부한다.
-                raise SourceRejected("UNSUPPORTED_FORMAT")
-            defaults[key] = element.get("ContentType")
-        elif element.tag == f"{{{_TYPES_NS}}}Override" and element.get("PartName") and element.get("ContentType"):
-            key = element.get("PartName").lstrip("/").lower()
-            if key in overrides:
-                raise SourceRejected("UNSUPPORTED_FORMAT")
-            overrides[key] = element.get("ContentType")
+        if element.tag == f"{{{_TYPES_NS}}}Default":
+            key = ("default", (element.get("Extension") or "").lower())
+        elif element.tag == f"{{{_TYPES_NS}}}Override":
+            key = ("override", (element.get("PartName") or "").lstrip("/").lower())
+        else:
+            continue
+        if key in seen:
+            # 라이브러리는 대소문자를 구분하지 않고 마지막 항목을 쓰므로 중복은 거부한다.
+            raise SourceRejected("UNSUPPORTED_FORMAT")
+        seen.add(key)
 
-    def resolve(name: str) -> str | None:
-        name = name.lower()
-        if name in overrides:
-            return overrides[name]
-        extension = name.rsplit(".", 1)[1].lower() if "." in name.rsplit("/", 1)[-1] else ""
-        return defaults.get(extension)
 
-    return resolve
+def _decode_head(data: bytes) -> str:
+    """항목 앞부분을 표식 해석용 문자열로 바꾼다. UTF-16은 정식 해독, 그 밖은 ASCII 호환으로 본다."""
+    if data.startswith(b"\xff\xfe"):
+        encoding, data = "utf-16-le", data[2:]
+    elif data.startswith(b"\xfe\xff"):
+        encoding, data = "utf-16-be", data[2:]
+    elif data.startswith(b"<\x00"):
+        encoding = "utf-16-le"
+    elif data.startswith(b"\x00<"):
+        encoding = "utf-16-be"
+    else:
+        if data.startswith(b"\xef\xbb\xbf"):
+            data = data[3:]
+        return data.decode("latin-1")
+    text = data[:len(data) - len(data) % 2].decode(encoding, errors="replace")
+    return text[1:] if text.startswith("\ufeff") else text
+
+
+def _skip_doctype(text: str, start: int) -> int:
+    """<!DOCTYPE 다음 위치에서 시작해 DOCTYPE을 닫는 '>' 다음 위치를 돌려준다. 못 찾으면 -1."""
+    index, depth, quote = start, 0, None
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif depth and text.startswith("<!--", index):
+            end = text.find("-->", index + 4)
+            if end < 0:
+                return -1
+            index = end + 3
+            continue
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+        elif char == ">" and depth == 0:
+            return index + 1
+        index += 1
+    return -1
+
+
+def _is_svg_document(head: bytes) -> bool:
+    """BOM·XML 선언·공백·주석·처리 지시·DOCTYPE 뒤 첫 요소의 지역 이름이 svg인지 본다."""
+    text = _decode_head(head)
+    index, seen_doctype = 0, False
+    while True:
+        while index < len(text) and text[index] in _WHITESPACE:
+            index += 1
+        if text.startswith("<!--", index):
+            end = text.find("-->", index + 4)
+            if end < 0:
+                return False
+            index = end + 3
+        elif text.startswith("<?", index):
+            end = text.find("?>", index + 2)
+            if end < 0:
+                return False
+            index = end + 2
+        elif text.startswith("<!DOCTYPE", index) and not seen_doctype:
+            index = _skip_doctype(text, index + len("<!DOCTYPE"))
+            if index < 0:
+                return False
+            seen_doctype = True
+        elif text.startswith("<", index):
+            end = index + 1
+            while end < len(text) and text[end] not in _WHITESPACE + "/>":
+                end += 1
+            if end >= len(text):
+                return False
+            return text[index + 1:end].rsplit(":", 1)[-1] == "svg"
+        else:
+            return False
 
 
 def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str) -> None:
@@ -175,20 +231,24 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
 
     collected: dict[str, bytearray] = {}
     carry: dict[str, bytes] = {}
-    resolve_type = _content_type_resolver(archive)
+    svg_members: set[str] = set()
+    _check_content_types(archive)
 
     def inspect(member: zipfile.ZipInfo, chunk: bytes) -> None:
         name = member.filename
-        # 라이브러리는 확장자가 아니라 콘텐츠 형식으로 XML을 해석하므로 이진 매체 형식이
-        # 아닌 항목(형식 미등록 포함)은 모두 DOCTYPE을 검사한다. .rels·콘텐츠 형식 목록은 항상 검사한다.
+        # 콘텐츠 형식 목록이 아니라 항목 자체 내용으로 판정한다. 첫 조각(최대 64KiB)이 SVG 문서로
+        # 확인된 항목만 DOCTYPE 검사에서 뺀다. .rels·콘텐츠 형식 목록은 항상 검사한다.
         always = name == _CONTENT_TYPES or name.lower().endswith(".rels")
-        if not always and _is_binary_media(resolve_type(name)):
+        if name in svg_members:
+            return
+        if name not in carry and not always and _is_svg_document(chunk):
+            svg_members.add(name)
             return
         window = carry.get(name, b"") + chunk
         carry[name] = window[-_CARRY:]
         if _has_doctype(window):
             raise SourceRejected("UNSUPPORTED_FORMAT")
-        if _is_xml_part(name) and (name == _CONTENT_TYPES or name.lower().endswith(".rels")):
+        if always:
             buffer = collected.setdefault(name, bytearray())
             buffer.extend(chunk)
             if len(buffer) > _COLLECT_MAX:

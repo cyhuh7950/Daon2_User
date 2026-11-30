@@ -187,14 +187,54 @@ class OfficePackageTests(unittest.TestCase):
         content = make_zip("pptx", {"ppt/media/a.svg": "<x/>"}, content_types=types)
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
-    def test_uppercase_override_resolves_lowercase_member(self) -> None:
-        svg = "<!DOCTYPE svg><svg/>"
-        image = CONTENT_TYPES.replace(
-            "</Types>", '<Override PartName="/PPT/MEDIA/A.DAT" ContentType="image/svg+xml"/></Types>')
-        check_office_package(make_zip("pptx", {"ppt/media/a.dat": svg}, content_types=image), "pptx").close()
-        xml = CONTENT_TYPES.replace(
-            "</Types>", '<Override PartName="/PPT/MEDIA/A.DAT" ContentType="application/xml"/></Types>')
-        content = make_zip("pptx", {"ppt/media/a.dat": svg}, content_types=xml)
+    def test_leading_slash_override_disguise_rejected(self) -> None:
+        # 라이브러리는 PartName을 "/"로 시작하는 그대로 비교하므로 이 Override는 무시되고 Default(slide)로 해석된다.
+        slide = "<!DOCTYPE x><p:sld xmlns:p=\"urn:x\"/>"
+        for part_name in ("ppt/s.dat", "//ppt/s.dat"):
+            types = CONTENT_TYPES.replace(
+                "</Types>",
+                f'<Override PartName="{part_name}" ContentType="image/png"/>'
+                '<Default Extension="dat" '
+                'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>')
+            content = make_zip("pptx", {"ppt/s.dat": slide}, content_types=types)
+            with self.subTest(part_name=part_name):
+                self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_xml_slide_declared_as_image_with_doctype_rejected(self) -> None:
+        types = CONTENT_TYPES.replace(
+            "</Types>", '<Override PartName="/ppt/slides/slide1.xml" ContentType="image/png"/></Types>')
+        content = make_zip("pptx", {"ppt/slides/slide1.xml": "<!DOCTYPE x><p:sld xmlns:p=\"urn:x\"/>"},
+                           content_types=types)
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_non_svg_root_with_doctype_rejected_even_if_named_svg(self) -> None:
+        types = CONTENT_TYPES.replace("</Types>", '<Default Extension="svg" ContentType="image/svg+xml"/></Types>')
+        for body in ('<?xml version="1.0"?><!DOCTYPE svg><sld/>', "<!DOCTYPE svg><!-- <svg> --><p:sld/>",
+                     "<!DOCTYPE svg><svgx/>"):
+            content = make_zip("pptx", {"ppt/media/x.svg": body}, content_types=types)
+            with self.subTest(body=body):
+                self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_svg_sniffed_regardless_of_content_type(self) -> None:
+        bodies = [
+            "<!DOCTYPE svg><svg/>",
+            '<?xml version="1.0"?>\n<!-- c --><!DOCTYPE svg:svg [<!ENTITY ns "a]>b"><!-- ] -->]>'
+            '\n<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>',
+        ]
+        payloads = [body.encode("utf-8") for body in bodies]
+        payloads.append(b"\xef\xbb\xbf" + bodies[1].encode("utf-8"))
+        payloads.append(bodies[1].encode("utf-16"))
+        payloads.append(bodies[0].encode("utf-16-be"))
+        for payload in payloads:
+            content = make_zip("pptx", {"ppt/media/a.dat": payload})
+            with self.subTest(payload=payload[:20]):
+                check_office_package(content, "pptx").close()
+        utf16_slide = "<!DOCTYPE svg><sld/>".encode("utf-16")
+        content = make_zip("pptx", {"ppt/media/a.dat": utf16_slide})
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_rels_with_svg_root_still_checked(self) -> None:
+        content = make_zip("pptx", {"ppt/_rels/a.xml.rels": "<!DOCTYPE svg><svg/>"})
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
     def test_lookalike_hyperlink_type_rejected_strict_allowed(self) -> None:
