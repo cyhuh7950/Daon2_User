@@ -18,6 +18,69 @@ def _where(item: Mapping[str, Any]) -> str:
     return f"{item.get('locator_value')}쪽" if item.get("locator_kind") == "page" else str(item.get("locator_value") or "")
 
 
+_RULE_VERDICT = {"match": "일치", "mismatch": "불일치", "no_clause": "대응 조항 없음", "undetermined": "판정 불가"}
+_RULE_CASE = {"applies": "결론 적용", "not_applies": "결론 미적용", "needs_review": "확인 필요", "not_stated": "초안에 없음"}
+
+
+def _rule_evidence_text(item: Any) -> str:
+    """Daon2 규칙 근거 항목(evidence_id·resolved·page_no·block_no)을 짧은 위치 글자로 바꾼다. 화면과 같은 규칙."""
+    if not isinstance(item, Mapping):
+        return ""
+    page, block = item.get("page_no"), item.get("block_no")
+    if item.get("resolved") is True and isinstance(page, int) and not isinstance(page, bool):
+        return f"{page}쪽 {block}번 블록" if isinstance(block, int) and not isinstance(block, bool) else f"{page}쪽"
+    evidence_id = str(item.get("evidence_id") or "")
+    return f"{evidence_id} (위치 미확인)" if evidence_id and item.get("resolved") is False else evidence_id
+
+
+def _rule_name_note(rule: Mapping[str, Any]) -> str:
+    """이름 목록에 붙일 표시: 일치의 답하지 않은 사례 수, 인용 불일치(대응 섹션 포함)."""
+    notes = []
+    if rule.get("verdict") == "match" and rule.get("unanswered"):
+        notes.append(f"답하지 않은 사례 {rule['unanswered']}개")
+    if rule.get("quote_mismatch"):
+        notes.append("인용 불일치" + (f" · 대응 조항: {rule['section_title']}" if rule.get("section_title") else ""))
+    return f" ({' · '.join(notes)})" if notes else ""
+
+
+def _rule_consistency_elements(check: Mapping[str, Any]) -> list[tuple]:
+    """승인 규칙 사례 대조: 요약 한 줄·안내, 불일치·판정 불가 표, 일치·대응 조항 없음 이름 목록."""
+    summary = check.get("summary") or {}
+    els: list[tuple] = [("h2", check["title"]),
+                        ("p", " · ".join(f"{_RULE_VERDICT[k]} {summary.get(k, 0)}" for k in _RULE_VERDICT), [])]
+    if check.get("notice"):
+        els.append(("p", str(check["notice"]), []))
+    rules = [r for r in check.get("rules") or [] if isinstance(r, Mapping)]
+    rows = [["규칙", "사례", "Daon2", "초안", "인용"]]
+    for rule in rules:
+        if rule.get("verdict") not in ("mismatch", "undetermined"):
+            continue
+        name = f"{rule.get('name', '')} ({_RULE_VERDICT[rule['verdict']]}{'·' + str(rule['reason']) if rule.get('reason') else ''}{'·인용 불일치' if rule.get('quote_mismatch') else ''})"
+        scenarios = rule.get("scenarios") or []
+        if not scenarios:
+            rows.append([name, "-", "-", "-", "-"])
+        for scenario in scenarios:
+            facts = " / ".join(f"{f.get('label', '')}: {f.get('value_text', '')}" for f in scenario.get("facts") or [])
+            quote = str(scenario.get("quote") or "")
+            if scenario.get("quote_mismatch"):
+                quote = f"{quote} (인용을 본문에서 찾지 못함)".strip()
+            rows.append([name, facts, _RULE_CASE.get(scenario.get("daon2"), str(scenario.get("daon2") or "")),
+                         _RULE_CASE.get(scenario.get("draft"), str(scenario.get("draft") or "")), quote])
+    if len(rows) > 1:
+        els.append(("table", rows))
+    for rule in rules:  # 불일치·판정 불가 규칙의 근거 위치(설계 목표: 규칙 근거와 초안 인용을 함께 보인다)
+        if rule.get("verdict") not in ("mismatch", "undetermined"):
+            continue
+        evidence = [text for text in (_rule_evidence_text(item) for item in rule.get("evidence") or []) if text]
+        if evidence:
+            els += [("p", f"{rule.get('name', '')} 규칙 근거:", []), ("bullets", evidence, [])]
+    for verdict, label in (("match", "일치한 규칙"), ("no_clause", "대응 조항 없음 규칙")):
+        names = [str(r.get("name", "")) + _rule_name_note(r) for r in rules if r.get("verdict") == verdict]
+        if names:
+            els += [("p", f"{label}:", []), ("bullets", names, [])]
+    return els
+
+
 def document_of(output: Mapping[str, Any]) -> Mapping[str, Any]:
     content = (output.get("revision") or {}).get("content") or {}
     document = content.get("document")
@@ -90,6 +153,8 @@ def authored_elements(output: Mapping[str, Any]) -> list[tuple]:
             els += [("h2", check["title"]), ("p", f"혼용 {check['summary'].get('mixed', 0)}건 · 동의어만 사용 {check['summary'].get('synonym_only', 0)}건", [])]
             if check.get("items"):
                 els.append(("bullets", [f"\"{i['found']}\" → 기준 용어 \"{i['preferred']}\" ({i['count']}회)" for i in check["items"]], []))
+        elif check.get("id") == "terms_rule_consistency" and check.get("status") != "skipped":
+            els += _rule_consistency_elements(check)
         elif check.get("results"):
             els += [("h2", check["title"]), ("table", [["규칙", "결과", "설명"], *[[r["rule_id"], r["status"], r.get("message", "")] for r in check["results"]]])]
         elif check.get("status") == "skipped":

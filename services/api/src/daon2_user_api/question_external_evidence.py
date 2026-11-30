@@ -425,6 +425,16 @@ class NotebookKnowledgeEvidence:
                     break
         return list(found.values())
 
+    def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        """업무 패키지 범위(tenant·project·work_package)를 붙여 Daon2 도구를 한 번 호출한다. 실패한 응답은 ExternalEvidenceError, McpError는 그대로 올린다."""
+        if not package.get("tenant_id") or target.daon2_connector_id is None:
+            raise _unavailable()
+        scope = {"tenant_id": package["tenant_id"], "project_id": package["project_id"], "work_package_id": package["work_package_id"]}
+        result = self._connectors.call(target.daon2_context, target.daon2_connector_id, tool, {"scope": scope, **arguments})
+        if result.is_error or not isinstance(result.structured, Mapping):
+            raise _unavailable()
+        return result.structured
+
     def _daon2_evidence(self, target: EvidenceTarget, package: Mapping[str, str], query: str, kind: str, budget: int, extract_facts: Any = None) -> tuple[list[ExternalEvidence], int]:
         """온톨로지와 규칙을 근거 형태로 가져온다. 전문가 승인·게시된 것만 쓰고, 지식이 준비되지 않은 패키지는 건너뛴다."""
         if not package.get("tenant_id") or target.daon2_connector_id is None:

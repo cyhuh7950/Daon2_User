@@ -904,3 +904,39 @@ class QuestionToolServiceTests(unittest.TestCase):
         context = QuestionContext("tenant-a", "ws-a", "actor-a", "trace-a", "policy-a")
         self.assertIsNone(service._question_tools(context))  # noqa: SLF001
         self.assertEqual(self.reads, [])
+
+
+class Daon2CallTests(unittest.TestCase):
+    PACKAGE = {"project_id": "p1", "work_package_id": "w1", "tenant_id": "t-1"}
+
+    def finder(self, response):
+        calls = []
+
+        class Connectors:
+            def call(self, context, connector_id, tool, arguments):
+                calls.append((context, connector_id, tool, dict(arguments)))
+                if isinstance(response, Exception):
+                    raise response
+                return response
+        self.calls = calls
+        return NotebookKnowledgeEvidence(_Scopes([]), Connectors())
+
+    def test_daon2_call_adds_scope_and_rejects_errors(self):
+        finder = self.finder(SimpleNamespace(structured={"ok": 1}, is_error=False))
+        self.assertEqual(finder.daon2_call(daon2_target("A"), self.PACKAGE, "ruleset_list", {"limit": 5}), {"ok": 1})
+        self.assertEqual(self.calls, [("ctx-daon2", "kc-daon2", "ruleset_list", {"scope": {"tenant_id": "t-1", "project_id": "p1", "work_package_id": "w1"}, "limit": 5})])
+        for bad in (SimpleNamespace(structured={"x": 1}, is_error=True), SimpleNamespace(structured=None, is_error=False), SimpleNamespace(structured=[1], is_error=False)):
+            with self.assertRaises(ExternalEvidenceError):
+                self.finder(bad).daon2_call(daon2_target("A"), self.PACKAGE, "ruleset_list", {})
+
+    def test_daon2_call_needs_tenant_and_connection(self):
+        finder = self.finder(SimpleNamespace(structured={}, is_error=False))
+        with self.assertRaises(ExternalEvidenceError):
+            finder.daon2_call(daon2_target("A"), {**self.PACKAGE, "tenant_id": ""}, "ruleset_list", {})
+        with self.assertRaises(ExternalEvidenceError):
+            finder.daon2_call(target("A"), self.PACKAGE, "ruleset_list", {})
+        self.assertEqual(self.calls, [])
+
+    def test_daon2_call_lets_mcp_errors_through(self):
+        with self.assertRaises(McpError):
+            self.finder(McpError("MCP_RATE_LIMITED")).daon2_call(daon2_target("A"), self.PACKAGE, "ruleset_list", {})
