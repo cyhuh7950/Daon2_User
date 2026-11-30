@@ -417,3 +417,28 @@ def test_conclusion_reaches_interpretation_prompt():
     run_rule_consistency([PKG1], SECTIONS, daon2, model)
     prompt = next(p for p in model.prompts if p.schema_name == "rule_interpretation")
     assert "pay: 100" in prompt.user
+
+
+def test_progress_is_called_per_rule_and_before_model_calls():
+    daon2, model = three_rule_setup()
+    notes = []
+    run_rule_consistency([PKG1], SECTIONS, daon2, model, progress=notes.append)
+    assert len(notes) >= 3 + model.count("rule_mapping") + model.count("rule_interpretation")
+    assert any("1/3" in note for note in notes) and any("3/3" in note for note in notes)
+
+
+def test_cancel_during_check_propagates():
+    from daon2_user_api.studio_v2_generation import StudioCancelled
+
+    daon2, _ = three_rule_setup()
+    model = FakeModel(map_all(), StudioCancelled())
+    with pytest.raises(StudioCancelled):
+        run_rule_consistency([PKG1], SECTIONS, daon2, model)
+
+    daon2, model = three_rule_setup()
+
+    def cancel(note):
+        if "2/3" in note:
+            raise StudioCancelled()
+    with pytest.raises(StudioCancelled):
+        run_rule_consistency([PKG1], SECTIONS, daon2, model, progress=cancel)

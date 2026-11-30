@@ -234,6 +234,11 @@ _FAILURES = (McpError, ExternalEvidenceError, ConnectorError, StudioError, Value
 _DAON2_ANSWER = {"satisfied": "applies", "not_satisfied": "not_applies", "needs_review": "needs_review"}
 _VERDICT_ORDER = {"mismatch": 0, "undetermined": 1, "match": 2, "no_clause": 3}
 Daon2Call = Callable[[Mapping[str, str], str, Mapping[str, Any]], Mapping[str, Any]]
+Progress = Callable[[str], None]
+
+
+def _no_progress(note: str) -> None:
+    return None
 
 
 class _Undetermined(Exception):
@@ -265,8 +270,8 @@ def _skipped(reason: str) -> dict[str, Any]:
 class _Run:
     """점검 1회의 호출 수 합계와 조건 이름 캐시."""
 
-    def __init__(self, daon2: Daon2Call, generate: Callable[[StudioPrompt], Mapping[str, Any]]) -> None:
-        self.daon2, self.generate = daon2, generate
+    def __init__(self, daon2: Daon2Call, generate: Callable[[StudioPrompt], Mapping[str, Any]], progress: Progress = _no_progress) -> None:
+        self.daon2, self.generate, self.progress = daon2, generate, progress
         self.evaluate_calls = self.traverse_calls = self.model_calls = 0
         self.labels: dict[tuple[str, str], str] = {}
 
@@ -307,6 +312,7 @@ def _list_rules(packages: Sequence[Mapping[str, str]], run: _Run) -> tuple[list[
             if cursor:
                 arguments["cursor"] = cursor
             calls += 1
+            run.progress("승인 규칙 목록 읽기")  # 작업 lease 연장·취소 확인(취소 예외는 그대로 올라간다)
             try:
                 page = run.daon2(package, "ruleset_list", arguments)
             except _FAILURES:
@@ -340,7 +346,7 @@ def _conditions(formal: Any) -> tuple[list[Mapping[str, Any]], list[list[Mapping
     return formal["if"], groups
 
 
-def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, state: dict[str, Any]) -> str:
+def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, state: dict[str, Any], step: str = "") -> str:
     """규칙 하나의 판정. 근거·사례는 state에 쌓아 두어 판정 불가일 때도 읽은 만큼 남긴다."""
     package, ruleset_id = rule["package"], rule["ruleset_id"]
     detail = run.daon2(package, "ruleset_get", {"ruleset_id": ruleset_id})
@@ -372,6 +378,7 @@ def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, 
         if index == 0 and verdicts[0] != "applies":
             raise _Undetermined("규칙 판정 확인 필요")  # 해석 모델은 부르지 않는다
     body = _squash(str(section.get("text") or ""))[:SECTION_BODY_CHARS]
+    run.progress(f"승인 규칙 대조 {step} 초안 해석")
     run.model_calls += 1
     prompt = interpretation_prompt({"name": rule["name"], "purpose": rule["purpose"], "conclusion": conclusion_text(formal)},
                                    {"title": section.get("title"), "text": body}, scenarios, labels)
@@ -400,15 +407,19 @@ def _row(rule: Mapping[str, Any], verdict: str, section: Mapping[str, Any] | Non
 
 
 def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequence[Mapping[str, Any]], daon2: Daon2Call,
-                         generate: Callable[[StudioPrompt], Mapping[str, Any]]) -> dict[str, Any]:
-    """승인 규칙 사례 대조(설계서 5.1 단계 1~7). 규칙·호출 단위 실패는 그 규칙만 판정 불가로 두고, 못 도는 경우는 건너뛴다."""
-    run = _Run(daon2, generate)
+                         generate: Callable[[StudioPrompt], Mapping[str, Any]], progress: Progress = _no_progress) -> dict[str, Any]:
+    """승인 규칙 사례 대조(설계서 5.1 단계 1~7). 규칙·호출 단위 실패는 그 규칙만 판정 불가로 두고, 못 도는 경우는 건너뛴다.
+
+    progress는 규칙마다·모델 호출 전마다 불러 작업 lease를 연장하고 취소를 확인한다. 취소·lease 상실 예외는
+    _FAILURES가 아니므로 삼키지 않고 호출한 쪽으로 올라간다."""
+    run = _Run(daon2, generate, progress)
     rules, list_failed = _list_rules(packages, run)
     if not rules:
         return _skipped("규칙 목록 읽기 실패" if list_failed else NO_RULES_REASON)
     texts = [{"key": s["key"], "title": s.get("title", ""), "text": "\n".join(str(p.get("text", "")) for p in s.get("paragraphs") or [])}
              for s in sections]
     aliases = [f"R{i + 1}" for i in range(len(rules))]
+    progress("승인 규칙 찾기")
     try:
         run.model_calls += 1
         listing = [{"key": a, "name": r["name"], "purpose": r["purpose"]} for a, r in zip(aliases, rules)]
@@ -417,9 +428,11 @@ def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequen
         return _skipped("규칙 찾기 실패")
     by_key = {t["key"]: t for t in texts}
     results, processed = [], 0
-    for alias, rule in zip(aliases, rules):
+    for index, (alias, rule) in enumerate(zip(aliases, rules)):
         section = by_key.get(mapped[alias]) if mapped[alias] else None
         state: dict[str, Any] = {}
+        step = f"{index + 1}/{len(rules)}"
+        progress(f"승인 규칙 대조 {step}")
         if section is None:
             results.append(_row(rule, "no_clause", None, state))
         elif processed >= MAX_MATCHED_RULES:
@@ -427,7 +440,7 @@ def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequen
         else:
             processed += 1
             try:
-                results.append(_row(rule, _check_rule(rule, section, run, state), section, state))
+                results.append(_row(rule, _check_rule(rule, section, run, state, step), section, state))
             except _Undetermined as undetermined:
                 results.append(_row(rule, "undetermined", section, state, undetermined.reason))
             except _FAILURES:

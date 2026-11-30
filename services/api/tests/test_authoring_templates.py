@@ -213,6 +213,34 @@ class TermsTests(unittest.TestCase):
         document = self._generate_completed()["document"]
         self.assertEqual(next(c for c in document["checks"] if c["id"] == "terms_rule_consistency")["status"], "skipped")
 
+    def test_rule_consistency_renews_lease_and_passes_cancel_check(self):
+        cancel_args = []
+        original = self.llm.generate
+
+        def generate(context, prompt, cancel_check=None):
+            cancel_args.append(cancel_check)
+            return original(context, prompt, cancel_check=cancel_check)
+
+        self.llm.generate = generate
+        self._live(self._scope_evidence(lambda target, package, tool, arguments: self._daon2_with_one_rule(package, tool, arguments)))
+        self.llm.responder = lambda prompt: {"rows": []}
+        ctx, progress = ctx_for("generate")
+        check = self.pipeline.ruleset(ctx, self.template, [{"key": "a", "title": "A", "paragraphs": [{"text": "x"}]}])
+        self.assertEqual(check["status"], "done")
+        self.assertTrue(progress and all(pct == 92 for pct, _ in progress))
+        self.assertEqual(cancel_args, [ctx.cancel_check])
+
+    def test_cancel_or_lease_lost_during_rule_consistency_propagates(self):
+        from daon2_user_api.studio_v2_generation import StudioCancelled
+        from daon2_user_api.studio_v2_queue import StudioV2QueueError
+
+        for error in (StudioCancelled(), StudioV2QueueError("STUDIO_JOB_LEASE_LOST")):
+            def daon2(target, package, tool, arguments, error=error):
+                raise error
+            self._live(self._scope_evidence(daon2))
+            with self.assertRaises(type(error)):
+                self.pipeline.ruleset(ctx_for("generate")[0], self.template, [{"key": "a", "title": "A", "paragraphs": [{"text": "x"}]}])
+
     def test_prepare_failure_is_skipped_and_generation_completes(self):
         from types import SimpleNamespace
 

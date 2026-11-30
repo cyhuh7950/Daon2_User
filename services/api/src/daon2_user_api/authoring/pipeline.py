@@ -15,7 +15,8 @@ from ..mcp_client import McpError
 from ..studio_context_builder import ContextPack, Passage, build_pack
 from ..studio_source_reader import SourceText, StudioSourceReader
 from ..studio_text_generation import StudioPrompt, StudioTextGenerator
-from ..studio_v2_generation import GenerationContext, GenerationResult
+from ..studio_v2_generation import GenerationContext, GenerationResult, StudioCancelled
+from ..studio_v2_queue import StudioV2QueueError
 from ..studio_validation import Warnings, check_anchors, text_field
 from ..studio_workspace import StudioError
 from ..question_external_evidence import ExternalEvidenceError, build_plan_prompt, default_requests, parse_plan, run_planned
@@ -1077,7 +1078,10 @@ class AuthoringPipeline:
                 return {**skipped, "reason": "connector_not_registered"}
             return run_rule_consistency(
                 target.packages, sections, lambda package, tool, arguments: self._evidence.daon2_call(target, package, tool, arguments),
-                lambda prompt: self._llm.generate(ctx.context, prompt).data)
+                lambda prompt: self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data,
+                progress=lambda note: ctx.progress(92, note))
+        except (StudioCancelled, StudioV2QueueError):
+            raise  # 취소·작업 lease 상실은 점검 실패가 아니라 작업 중단이다. 삼키지 않는다.
         except Exception as error:  # 점검을 못 해도 작성된 문서를 실패로 만들지 않는다. 원문 메시지는 비밀값이 섞일 수 있어 남기지 않는다.
             _LOG.warning("약관 승인 규칙 사례 대조 실패: %s", type(error).__name__)
             return {**skipped, "reason": "점검을 실행하지 못했습니다"}
