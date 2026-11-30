@@ -146,7 +146,7 @@ test("실패 Source 실제 React 재처리 클릭은 새 Run POST 후 상태를 
 });
 
 test("실패 Source는 실패할 때만 사유를 따로 조회해 목록 아래에 보인다", async () => {
-  for (const [code, expected] of [["PDF_TEXT_NOT_FOUND", /PDF에서 글자를 찾지 못했습니다/u], [null, /재처리를 눌러 다시 시도해 주세요/u]]) {
+  for (const [code, expected] of [["PDF_TEXT_NOT_FOUND", /PDF에서 글자를 찾지 못했습니다/u], ["OFFICE_TEXT_NOT_FOUND", /PPTX·DOCX에서 글자를 찾지 못했습니다/u], [null, /재처리를 눌러 다시 시도해 주세요/u]]) {
     let workspace;
     const reasonCalls = [];
     try {
@@ -838,6 +838,47 @@ test("PPTX 실제 React 원문은 emoji codepoint 강조·표 위치·safe text�
       }
       else assert.equal(viewer,undefined);
     }finally{pending.resolve();if(workspace)await workspace.cleanup();globalThis.fetch=oldFetch;}
+  });
+});
+
+test('오피스 글자층 근거(pptx_slide·docx_part)는 그 슬라이드·부분의 블록 목록을 원문 창에 그린다',async(t)=>{
+  const cases={
+    slide:{file:'qa.pptx',label:'PPTX 원문',chip:/슬라이드 3/,locator:{kind:'pptx_slide',value:'{"slide":3}'},page:3,content:{source_version_id:'version-1',source_sha256:'a'.repeat(64),serialization_version:'pptx-structure-v2',slide:3,truncated:true,blocks:[
+      {block_id:'s:3:sp:2:p:1',ordinal:7,slide:3,object_id:2,block_type:'shape_paragraph',text:'제목 😀 <script>literal</script>',table:null,kind:'shape'},
+      {block_id:'s:3:sp:2:p:2',ordinal:8,slide:3,object_id:2,block_type:'shape_paragraph',text:'',table:null,kind:'shape'},
+      {block_id:'s:3:tb:5:r:1:c:2:p:1',ordinal:9,slide:3,object_id:5,block_type:'table_cell_paragraph',text:'57000',table:{row:1,column:2,paragraph:1},kind:'table'},
+      {block_id:'s:3:nt:4:p:1',ordinal:10,slide:3,object_id:4,block_type:'notes_paragraph',text:'발표 노트',table:null,kind:'notes'}]}},
+    part:{file:'qa.docx',label:'DOCX 원문',chip:/부분 2/,locator:{kind:'docx_part',value:'{"part":2}'},page:2,content:{source_version_id:'version-1',source_sha256:'b'.repeat(64),serialization_version:'docx-structure-v2',part:2,truncated:false,blocks:[
+      {block_id:'p:12',ordinal:20,block_type:'paragraph',text:'본문 문단',style_id:null,outline_level:0,table:null,kind:'body'},
+      {block_id:'t:13:r:1:c:2:p:1',ordinal:21,block_type:'table_cell_paragraph',text:'KRW',style_id:null,outline_level:null,table:{body_index:13,row:1,column:2,paragraph:1},kind:'table'},
+      {block_id:'fn:1:p:1',ordinal:22,block_type:'footnote_paragraph',text:'각주 글자',style_id:null,outline_level:null,table:null,kind:'footnote'}]}},
+  };
+  for(const [name,item] of Object.entries(cases))for(const scenario of ['success','invalid'])await t.test(`${name}-${scenario}`,async()=>{
+    const oldFetch=globalThis.fetch,calls=[];let workspace;
+    const citation={citation_id:`citation-${name}`,source_id:'source-1',source_version_id:'version-1',evidence_span_id:`span-${name}`,page:item.page,origin:'raw_source',context_item_id:'source-1',locator:item.locator};
+    const content=structuredClone(item.content);if(scenario==='invalid')content.source_version_id='wrong';
+    globalThis.fetch=async(url,init)=>{calls.push({url,init});return Response.json(content);};
+    try{
+      workspace=await mountSourceRetryWorkspace({...adapter,listSources:async()=>[{...sourceRetryPayload,filename:item.file}],listStudioOutputs:async()=>[],citationUrl:value=>citationContentUrl('workspace-1',value,{notebookId:'notebook-1'}),loadNotebookConversation:async()=>({run_id:`run-${name}`,run_result_id:`result-${name}`,answer:'저장된 오피스 답변',insufficient:false,citations:[{...citation,content_url:citationContentUrl('workspace-1',citation,{notebookId:'notebook-1'})}]})},`office-${name}-${scenario}`);
+      const link=findElements(workspace.container,node=>node.tagName==='A'&&isCitationChip(node))[0];
+      assert.ok(link);assert.match(link.textContent,item.chip);assert.doesNotMatch(link.getAttribute('href'),/#page/);
+      await workspace.act(async()=>link.dispatchEvent(new MinimalEvent('click')));
+      assert.equal(calls.length,1);assert.equal(calls[0].init.credentials,'same-origin');
+      const viewer=findElements(workspace.container,node=>node.getAttribute?.('aria-label')===item.label)[0];
+      assert.ok(viewer);
+      if(scenario==='success'){
+        const articles=findElements(viewer,node=>node.tagName==='ARTICLE');
+        assert.equal(articles.length,item.content.blocks.filter(block=>block.text.trim()).length);
+        for(const block of item.content.blocks.filter(block=>block.text.trim()))assert.ok(viewer.textContent.includes(block.text));
+        assert.equal(findElements(viewer,node=>['A','SCRIPT','IMG'].includes(node.tagName)).length,0);
+        assert.ok(findElements(viewer,node=>node.getAttribute?.('class')==='citation-docx-scroll').length);
+        if(name==='slide'){assert.match(viewer.textContent,/노트/);assert.match(viewer.textContent,/표 행 1 · 열 2/);assert.match(viewer.textContent,/앞부분만/);}
+        else{assert.match(viewer.textContent,/각주/);assert.doesNotMatch(viewer.textContent,/앞부분만/);}
+      }else{
+        assert.match(viewer.textContent,/원문을 확인할 수 없습니다/u);
+        assert.match(viewer.textContent,/CITATION_CONTENT_UNAVAILABLE/);
+      }
+    }finally{if(workspace)await workspace.cleanup();globalThis.fetch=oldFetch;}
   });
 });
 

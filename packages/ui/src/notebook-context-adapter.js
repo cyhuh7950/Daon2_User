@@ -2,6 +2,7 @@ import { parseSheetCell, parseImageRegion } from "./product-workspace-model.js";
 import { citationKeys, validCitationDocumentName } from "./answer-presentation.js";
 import { parseDocxBlock } from "./shared-docx-block.js";
 import { parsePptxBlock } from "./shared-pptx-block.js";
+import { parseOfficePage } from "./shared-office-page.js";
 import { parseAudioSegment } from "./shared-audio-segment.js";
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const CONTEXT_KEYS = Object.freeze([
@@ -33,7 +34,7 @@ function validCitation(value) {
     && Number.isSafeInteger(value.page) && value.page >= 1
     && ["raw_source", "daon_knowledge", "mcp_daon_rag"].includes(value.origin)
     && exact(value.locator, ["kind", "value"])
-    && ["page", "section", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment"].includes(value.locator.kind)
+    && ["page", "section", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment", "pptx_slide", "docx_part"].includes(value.locator.kind)
     && typeof value.locator.value === "string" && value.locator.value.length >= 1
     && value.locator.value.length <= 255
     && (value.locator.kind !== "page" || value.locator.value === String(value.page))
@@ -41,6 +42,7 @@ function validCitation(value) {
     && (value.locator.kind !== "sheet_cell" || parseSheetCell(value.locator.value) !== null)
     && (value.locator.kind !== "docx_block" || parseDocxBlock(value.locator.value) !== null)
     && (value.locator.kind !== "pptx_block" || parsePptxBlock(value.locator.value) !== null)
+    && (!["pptx_slide", "docx_part"].includes(value.locator.kind) || parseOfficePage(value.locator.kind, value.locator.value) === value.page)
     && (value.locator.kind !== "audio_segment" || parseAudioSegment(value.locator.value) !== null)
     && (!isCanonicalTextSectionCitation(value) || (
       value.source_version_id === `sv-${value.source_id.slice("src-".length)}`
@@ -103,7 +105,7 @@ export function projectNotebookSelectedContext(value) {
       && typeof item.legal_hold_active === "boolean")
     && conversationValid
     && (value.conversation === null || value.conversation.answer.citations.every(citation =>
-      !(["page", "docx_block", "pptx_block", "audio_segment"].includes(citation.locator.kind) || isWebsiteSectionCitation(citation) || isCanonicalTextSectionCitation(citation) || isLawSectionCitation(citation)) || citation.origin !== "raw_source"
+      !(["page", "docx_block", "pptx_block", "audio_segment", "pptx_slide", "docx_part"].includes(citation.locator.kind) || isWebsiteSectionCitation(citation) || isCanonicalTextSectionCitation(citation) || isLawSectionCitation(citation)) || citation.origin !== "raw_source"
       || (citation.context_item_id === citation.source_id
         && (!isWebsiteSectionCitation(citation) || citation.source_version_id === `web-version-${citation.source_id.slice("web-source-".length)}`)
         && (!isLawSectionCitation(citation) || (citation.source_version_id === `law-version-${citation.source_id.slice('law-source-'.length)}`
@@ -192,7 +194,7 @@ export function createNotebookContextWorkspaceAdapter(baseAdapter, inputContext)
   const loadNotebookConversation = async (options) => {
     if (context.conversation === null || context.conversation_thread_ids.length !== 1) return null;
     const answer = context.conversation.answer;
-    const withContentUrls = (citation) => ["page", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment"].includes(citation.locator.kind)
+    const withContentUrls = (citation) => ["page", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment", "pptx_slide", "docx_part"].includes(citation.locator.kind)
       || isWebsiteSectionCitation(citation) || isCanonicalTextSectionCitation(citation) || isLawSectionCitation(citation);
     if (!answer.citations.some(withContentUrls)) return answer;
     return { ...answer, citations: answer.citations.map((citation) => withContentUrls(citation)
