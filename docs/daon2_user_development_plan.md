@@ -324,7 +324,7 @@
 | [ ] | F5-01 | Daon2-RAG `search_document_evidence`·`get_document_evidence` 연결 | 요청서 R-RAG-01 | M1 | 수신측 가동 필요(현재 기본 OFF·미인수) |
 | [ ] | F5-02 | 서비스 신원·audience·허용 쌍 발급 후 인증 연동 | R-RAG-08 | M1 | 권한 전달 방식 미정(설계서 §16-17) |
 | [ ] | F5-03 | 구조 읽기 도구(`list_*`, `get_document_outline`, `read_document_section`) 전환 | R-RAG-02~05 | M1 | AU-S2 핵심 |
-| [1] | F5-04 | Daon2 온톨로지·RuleSet 도구 전환 | R-D2-01~04 | M1 | WO-N10(#171~#174): 약관 초안에서 실제 Daon2 `ruleset_list`·`ruleset_get`·`ruleset_evaluate`·`ontology_traverse` 호출로 승인 규칙 사례 대조. ysna 실서버 1차에서 활성 보험 패키지 26규칙 판정(일치 4·불일치 2·대응 조항 없음 20·판정 불가 0). 모델의 초안 해석 정확도(6건 중 3건 오판)는 잔여 |
+| [1] | F5-04 | Daon2 온톨로지·RuleSet 도구 전환 | R-D2-01~04 | M1 | WO-N10(#171~#174): 약관 초안에서 실제 Daon2 `ruleset_list`·`ruleset_get`·`ruleset_evaluate`·`ontology_traverse` 호출로 승인 규칙 사례 대조. ysna 실서버 1차에서 활성 보험 패키지 26규칙 판정(일치 4·불일치 2·대응 조항 없음 20·판정 불가 0). 모델 해석 오판 3건은 prompt v2(#176)로 재시험해 일치 3·불일치 1(의도한 180일 한도)·판정 불가 0 |
 | [ ] | F5-05 | GraphRAG·`authoring_template` 프롬프트 전환 | R-D2-05, 07 | M1 | |
 | [ ] | F5-06 | 실서버 Contract v0 필수 시험 100% | §7A.10.4 | M1 | |
 
