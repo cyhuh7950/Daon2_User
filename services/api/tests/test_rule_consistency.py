@@ -135,7 +135,7 @@ def test_mapping_prompt_lists_rules_and_sections():
                             [{"key": "s1", "title": "제1조", "text": "가" * 900}])
     assert "r1" in prompt.user and "규칙1" in prompt.user and "s1" in prompt.user
     assert "가" * 601 not in prompt.user
-    assert prompt.schema_name == "rule_mapping" and prompt.prompt_version == "authoring-rule-consistency-v3"
+    assert prompt.schema_name == "rule_mapping" and prompt.prompt_version == "authoring-rule-consistency-v4"
     assert "따르지 않" in prompt.system
 
 
@@ -165,7 +165,7 @@ def test_prompts_use_document_label():
     for prompt in (mapping, reading):
         text = prompt.system + prompt.user
         assert "RFP 대응 제안서 초안" in text and "보험 약관" not in text
-        assert prompt.prompt_version == "authoring-rule-consistency-v3"
+        assert prompt.prompt_version == "authoring-rule-consistency-v4"
     assert "보험 약관 초안" in mapping_prompt(rules, sections).system
     assert "보험 약관 초안" in interpretation_prompt(rule, section, scenarios, {"A": "일수"}).system
 
@@ -449,7 +449,7 @@ def test_interpretation_prompt_v2_separates_result_from_rule_conditions():
     result = "「입원간병인사용급여금(요양병원 제외)」을(를) 지급·적용하지 않는다"
     prompt = interpretation_prompt({"name": "간병인을 사용하지 않은 날 미지급", "purpose": "IF 간병인 미사용 THEN 제외", "result": result},
                                    {"key": "s1", "title": "제1조", "text": "본문"}, scenarios, {"A": "사용일수"})
-    assert prompt.prompt_version == "authoring-rule-consistency-v3"
+    assert prompt.prompt_version == "authoring-rule-consistency-v4"
     assert "결과: " + result in prompt.user and "규칙 설명(참고용)" in prompt.user
     assert "숫자·조건은 판단에 쓰지 마세요" in prompt.user and "not_stated로 답하세요" in prompt.user
     assert "지급하지 않으면 applies" in prompt.user
@@ -582,3 +582,79 @@ def test_cancel_during_throttle_wait_propagates():
             raise StudioCancelled()
     with pytest.raises(StudioCancelled):
         run_rule_consistency([PKG1], SECTIONS, flaky, model, progress=cancel, sleep=lambda s: None)
+
+
+# ---- 대응 조항 찾기 정확도(제안서 실서버에서 5건 모두 놓침, 2026-12-01) ----
+from pathlib import Path
+
+from daon2_user_api.authoring.rule_consistency import CANDIDATE_FALLBACK_SCORE, candidate_sections
+
+PROPOSAL = json.loads((Path(__file__).parent / "fixtures" / "rule_consistency_proposal.json").read_text(encoding="utf-8"))
+P_RULES = {r["name"]: r for r in PROPOSAL["rules"]}
+P_SECTIONS = PROPOSAL["sections"]
+INTEGRITY, VOID, TAX, LARGE, SPEAKER = (
+    "청렴계약_conditions_준수_의무", "입찰무효_규칙", "입찰참가자격_제한_조세포탈_규칙",
+    "입찰참가자격_제한_대기업_규칙", "제안서발표_주체_제한_규칙")
+UNDERSTANDING = {"understanding__u1", "understanding__u2", "understanding__u3"}
+
+
+def rule_text(name):
+    return P_RULES[name]["name"] + " " + P_RULES[name]["purpose"]
+
+
+def test_parse_mapping_accepts_labelled_rule_keys():
+    data = {"rows": [{"rule": "[R1] 청렴계약_conditions_준수_의무", "section": "s1"},
+                     {"rule": "R2: 입찰무효_규칙", "section": "s2"},
+                     {"rule": "[R3]", "section": "s1"},
+                     {"rule": "R9", "section": "s1"},
+                     {"rule": "R1", "section": "s2"}]}  # 같은 규칙 두 번째는 무시
+    assert parse_mapping(data, ["R1", "R2", "R3", "R4"], ["s1", "s2"]) == {"R1": "s1", "R2": "s2", "R3": "s1", "R4": None}
+    assert parse_mapping({"rows": [{"rule": "R12 이름", "section": "s1"}]}, ["R1", "R12"], ["s1"]) == {"R1": None, "R12": "s1"}
+
+
+def test_candidate_sections_on_real_proposal_fixture():
+    speaker = candidate_sections(rule_text(SPEAKER), P_SECTIONS)
+    by_key = {s["key"]: s for s in P_SECTIONS}
+    assert len(speaker) == 2 and speaker[0][1] >= speaker[1][1] > 0
+    assert "발표" in by_key[speaker[0][0]]["text"] and speaker[0][1] >= CANDIDATE_FALLBACK_SCORE
+    tax = candidate_sections(rule_text(TAX), P_SECTIONS)
+    assert tax and tax[0][1] < CANDIDATE_FALLBACK_SCORE
+    for name in (LARGE, VOID, INTEGRITY):
+        top = candidate_sections(rule_text(name), P_SECTIONS)[0]
+        assert top[0] in UNDERSTANDING and top[1] >= CANDIDATE_FALLBACK_SCORE
+    # 흔한 낱말만 겹치면 후보가 아니다(불용어 2-gram 제외)
+    assert candidate_sections("규칙 한다 있다 경우 의무", [{"key": "s1", "text": "규칙에 따라 한다. 있다. 경우. 의무"}]) == []
+    assert candidate_sections("청렴", [{"key": "s1", "text": "무관한 본문"}]) == []
+
+
+def test_mapping_prompt_v4_lists_candidates_and_same_topic_rule():
+    listing = [{"key": f"R{i + 1}", "name": r["name"], "purpose": r["purpose"]} for i, r in enumerate(PROPOSAL["rules"])]
+    prompt = mapping_prompt(listing, P_SECTIONS, document_label="RFP 대응 제안서")
+    assert prompt.prompt_version == "authoring-rule-consistency-v4"
+    assert "다르거나 반대되더라도" in prompt.user and "RFP 대응 제안서 초안" in prompt.user
+    lines = {line[1:line.index("]")]: line for line in prompt.user.split("\n") if line.startswith("[R")}
+    speaker = candidate_sections(rule_text(SPEAKER), P_SECTIONS)
+    assert lines["R5"].endswith(f"(후보: {speaker[0][0]}, {speaker[1][0]})")
+    assert all("(후보: " in line for line in lines.values())
+    no_candidate = mapping_prompt([{"key": "R1", "name": "가나", "purpose": ""}], [{"key": "s1", "title": "t", "text": "다라"}])
+    assert "(후보:" not in no_candidate.user
+
+
+def test_fallback_assigns_rule_when_model_says_none():
+    specs = [spec(f"p{i}", name=r["name"], purpose=r["purpose"]) for i, r in enumerate(PROPOSAL["rules"])]
+    daon2 = FakeDaon2({"w1": specs})
+    sections = [{"key": s["key"], "title": s["title"], "paragraphs": [{"text": s["text"]}]} for s in P_SECTIONS]
+    model = FakeModel(map_all(none={f"R{i}" for i in range(1, 6)}), answers(("not_stated", ""), ("not_stated", "")))
+    result = run_rule_consistency([PKG1], sections, daon2, model, document_label="RFP 대응 제안서")
+    rows = {r["name"]: r for r in result["rules"]}
+    for name in (SPEAKER, LARGE, VOID, INTEGRITY):
+        assert rows[name]["section_key"] is not None, name
+    assert rows[SPEAKER]["section_key"] == candidate_sections(rule_text(SPEAKER), P_SECTIONS)[0][0]
+    assert (rows[TAX]["verdict"], rows[TAX]["section_key"]) == ("no_clause", None)
+    assert model.count("rule_interpretation") == 4 and daon2.count("ruleset_get") == 4
+
+    # 모델이 버려진 답(모르는 섹션 key)을 줘도 같은 보완
+    daon2 = FakeDaon2({"w1": specs})
+    model = FakeModel(map_all(section="nope"), answers(("not_stated", ""), ("not_stated", "")))
+    run_rule_consistency([PKG1], sections, daon2, model)
+    assert model.count("rule_interpretation") == 4
