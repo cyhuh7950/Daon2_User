@@ -474,3 +474,64 @@ def test_quote_mismatch_mark_survives_no_clause():
     model = FakeModel(map_all(), answers(("applies", "초안에 없는 문장입니다."), ("not_applies", Q_DENY)))
     rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
     assert (rule["verdict"], rule["quote_mismatch"], rule["section_title"]) == ("no_clause", True, "제1조")
+
+
+class Flaky:
+    """지정한 도구의 앞 n번 호출에서 오류를 내고 이후는 가짜 Daon2에 넘긴다."""
+
+    def __init__(self, inner, tool, error, times=None):
+        self.inner, self.tool, self.error, self.times, self.raised = inner, tool, error, times, 0
+
+    def __call__(self, package, tool, arguments):
+        if tool == self.tool and (self.times is None or self.raised < self.times):
+            self.raised += 1
+            raise self.error
+        return self.inner(package, tool, arguments)
+
+
+def test_limit_exceeded_waits_and_retries():
+    base_daon2, base_model = three_rule_setup()
+    expected = run_rule_consistency([PKG1], SECTIONS, base_daon2, base_model)
+
+    daon2, model = three_rule_setup()
+    flaky = Flaky(daon2, "ruleset_evaluate", McpError("LIMIT_EXCEEDED", retryable=True), times=2)
+    sleeps, notes = [], []
+    result = run_rule_consistency([PKG1], SECTIONS, flaky, model, progress=notes.append, sleep=sleeps.append)
+    assert flaky.raised == 2 and sleeps == [5, 5]
+    assert notes.count("Daon2 호출 한도 대기") == 2
+    assert {r["ruleset_id"]: r["verdict"] for r in result["rules"]} == {r["ruleset_id"]: r["verdict"] for r in expected["rules"]}
+    assert result["summary"] == expected["summary"]
+    assert daon2.count("ruleset_evaluate") == base_daon2.count("ruleset_evaluate")  # 실패한 호출은 가짜까지 못 닿음
+
+
+def test_limit_exceeded_gives_up_after_budget():
+    daon2, model = three_rule_setup()
+    flaky = Flaky(daon2, "ruleset_evaluate", McpError("LIMIT_EXCEEDED", retryable=True))
+    sleeps = []
+    result = run_rule_consistency([PKG1], SECTIONS, flaky, model, sleep=sleeps.append)
+    assert 0 < sum(sleeps) <= 300 and set(sleeps) == {5}
+    rules = by_id(result)
+    assert (rules["r1"]["verdict"], rules["r1"]["reason"]) == ("undetermined", "호출 실패")
+    assert result["status"] == "done"
+
+
+def test_other_mcp_errors_are_not_retried():
+    daon2, model = three_rule_setup()
+    flaky = Flaky(daon2, "ruleset_evaluate", McpError("NOT_FOUND"))
+    sleeps = []
+    result = run_rule_consistency([PKG1], SECTIONS, flaky, model, sleep=sleeps.append)
+    assert sleeps == []
+    assert by_id(result)["r1"]["verdict"] == "undetermined"
+
+
+def test_cancel_during_throttle_wait_propagates():
+    from daon2_user_api.studio_v2_generation import StudioCancelled
+
+    daon2, model = three_rule_setup()
+    flaky = Flaky(daon2, "ruleset_evaluate", McpError("LIMIT_EXCEEDED", retryable=True), times=1)
+
+    def cancel(note):
+        if note == "Daon2 호출 한도 대기":
+            raise StudioCancelled()
+    with pytest.raises(StudioCancelled):
+        run_rule_consistency([PKG1], SECTIONS, flaky, model, progress=cancel, sleep=lambda s: None)
