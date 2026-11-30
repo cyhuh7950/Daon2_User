@@ -158,6 +158,19 @@ class OfficePackageTests(unittest.TestCase):
         content = make_zip("pptx", {"ppt/slides/slide1.dat": '<?xml version="1.0"?><!DOCTYPE x><x/>'})
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
+    def test_svg_image_with_doctype_is_allowed(self) -> None:
+        svg = '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd"><svg/>'
+        types = CONTENT_TYPES.replace("</Types>", '<Default Extension="svg" ContentType="image/svg+xml"/></Types>')
+        content = make_zip("pptx", {"ppt/media/image1.svg": svg}, content_types=types)
+        check_office_package(content, "pptx").close()
+        override = CONTENT_TYPES.replace(
+            "</Types>", '<Override PartName="/ppt/media/a.dat" ContentType="image/svg+xml"/></Types>')
+        check_office_package(make_zip("pptx", {"ppt/media/a.dat": svg}, content_types=override), "pptx").close()
+
+    def test_doctype_in_member_with_unlisted_content_type_rejected(self) -> None:
+        content = make_zip("pptx", {"ppt/media/unknown.zzz": '<!DOCTYPE x><x/>'})
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
     def test_lookalike_hyperlink_type_rejected_strict_allowed(self) -> None:
         bad = make_zip("pptx", {"ppt/slides/_rels/slide1.xml.rels": rels("External", "http://evil.example/x/hyperlink")})
         self.assertEqual(code_of(lambda: check_office_package(bad, "pptx")), "EXTERNAL_LINK_NOT_ALLOWED")

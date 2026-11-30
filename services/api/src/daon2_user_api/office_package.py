@@ -105,6 +105,51 @@ def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
     return archive
 
 
+_BINARY_PREFIXES = ("image/", "audio/", "video/", "font/", "application/x-font")
+_OLE_TYPE = "application/vnd.openxmlformats-officedocument.oleobject"
+_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+
+def _is_binary_media(content_type: str | None) -> bool:
+    if content_type is None:
+        return False
+    lowered = content_type.lower().strip()
+    return lowered.startswith(_BINARY_PREFIXES) or lowered == _OLE_TYPE
+
+
+def _content_type_resolver(archive: zipfile.ZipFile) -> Callable[[str], str | None]:
+    """[Content_Types].xml로 항목 이름의 콘텐츠 형식을 찾는다(Override 우선, 없으면 Default)."""
+    try:
+        info = archive.getinfo(_CONTENT_TYPES)
+    except KeyError:
+        return lambda name: None
+    if info.file_size > _COLLECT_MAX:
+        raise SourceRejected("LIMIT_EXCEEDED")
+    raw = archive.read(info)
+    if _has_doctype(raw):
+        raise SourceRejected("UNSUPPORTED_FORMAT")
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+    try:
+        root = etree.fromstring(raw, parser)
+    except etree.XMLSyntaxError:
+        raise SourceRejected("CORRUPTED_SOURCE") from None
+    defaults: dict[str, str] = {}
+    overrides: dict[str, str] = {}
+    for element in root:
+        if element.tag == f"{{{_TYPES_NS}}}Default" and element.get("Extension") and element.get("ContentType"):
+            defaults[element.get("Extension").lower()] = element.get("ContentType")
+        elif element.tag == f"{{{_TYPES_NS}}}Override" and element.get("PartName") and element.get("ContentType"):
+            overrides[element.get("PartName").lstrip("/")] = element.get("ContentType")
+
+    def resolve(name: str) -> str | None:
+        if name in overrides:
+            return overrides[name]
+        extension = name.rsplit(".", 1)[1].lower() if "." in name.rsplit("/", 1)[-1] else ""
+        return defaults.get(extension)
+
+    return resolve
+
+
 def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str) -> None:
     members = archive.infolist()
     if len(members) > OFFICE_MAX_MEMBERS:
@@ -122,10 +167,15 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
 
     collected: dict[str, bytearray] = {}
     carry: dict[str, bytes] = {}
+    resolve_type = _content_type_resolver(archive)
 
     def inspect(member: zipfile.ZipInfo, chunk: bytes) -> None:
         name = member.filename
-        # 라이브러리는 확장자가 아니라 콘텐츠 형식으로 XML을 해석하므로 모든 항목을 본다.
+        # 라이브러리는 확장자가 아니라 콘텐츠 형식으로 XML을 해석하므로 이진 매체 형식이
+        # 아닌 항목(형식 미등록 포함)은 모두 DOCTYPE을 검사한다. .rels·콘텐츠 형식 목록은 항상 검사한다.
+        always = name == _CONTENT_TYPES or name.lower().endswith(".rels")
+        if not always and _is_binary_media(resolve_type(name)):
+            return
         window = carry.get(name, b"") + chunk
         carry[name] = window[-_CARRY:]
         if _has_doctype(window):
