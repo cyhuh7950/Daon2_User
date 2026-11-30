@@ -171,6 +171,32 @@ class OfficePackageTests(unittest.TestCase):
         content = make_zip("pptx", {"ppt/media/unknown.zzz": '<!DOCTYPE x><x/>'})
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
+    def test_duplicate_override_differing_in_case_rejected(self) -> None:
+        types = CONTENT_TYPES.replace(
+            "</Types>",
+            '<Override PartName="/ppt/slides/slide1.xml" ContentType="image/png"/>'
+            '<Override PartName="/PPT/SLIDES/SLIDE1.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>')
+        content = make_zip("pptx", {"ppt/slides/slide1.xml": "<!DOCTYPE x><x/>"}, content_types=types)
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_duplicate_default_extension_differing_in_case_rejected(self) -> None:
+        types = CONTENT_TYPES.replace(
+            "</Types>", '<Default Extension="svg" ContentType="image/svg+xml"/>'
+            '<Default Extension="SVG" ContentType="application/xml"/></Types>')
+        content = make_zip("pptx", {"ppt/media/a.svg": "<x/>"}, content_types=types)
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_uppercase_override_resolves_lowercase_member(self) -> None:
+        svg = "<!DOCTYPE svg><svg/>"
+        image = CONTENT_TYPES.replace(
+            "</Types>", '<Override PartName="/PPT/MEDIA/A.DAT" ContentType="image/svg+xml"/></Types>')
+        check_office_package(make_zip("pptx", {"ppt/media/a.dat": svg}, content_types=image), "pptx").close()
+        xml = CONTENT_TYPES.replace(
+            "</Types>", '<Override PartName="/PPT/MEDIA/A.DAT" ContentType="application/xml"/></Types>')
+        content = make_zip("pptx", {"ppt/media/a.dat": svg}, content_types=xml)
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
     def test_lookalike_hyperlink_type_rejected_strict_allowed(self) -> None:
         bad = make_zip("pptx", {"ppt/slides/_rels/slide1.xml.rels": rels("External", "http://evil.example/x/hyperlink")})
         self.assertEqual(code_of(lambda: check_office_package(bad, "pptx")), "EXTERNAL_LINK_NOT_ALLOWED")

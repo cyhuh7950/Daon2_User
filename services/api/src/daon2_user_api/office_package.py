@@ -137,11 +137,19 @@ def _content_type_resolver(archive: zipfile.ZipFile) -> Callable[[str], str | No
     overrides: dict[str, str] = {}
     for element in root:
         if element.tag == f"{{{_TYPES_NS}}}Default" and element.get("Extension") and element.get("ContentType"):
-            defaults[element.get("Extension").lower()] = element.get("ContentType")
+            key = element.get("Extension").lower()
+            if key in defaults:
+                # 라이브러리는 대소문자를 구분하지 않고 마지막 항목을 쓰므로 중복은 거부한다.
+                raise SourceRejected("UNSUPPORTED_FORMAT")
+            defaults[key] = element.get("ContentType")
         elif element.tag == f"{{{_TYPES_NS}}}Override" and element.get("PartName") and element.get("ContentType"):
-            overrides[element.get("PartName").lstrip("/")] = element.get("ContentType")
+            key = element.get("PartName").lstrip("/").lower()
+            if key in overrides:
+                raise SourceRejected("UNSUPPORTED_FORMAT")
+            overrides[key] = element.get("ContentType")
 
     def resolve(name: str) -> str | None:
+        name = name.lower()
         if name in overrides:
             return overrides[name]
         extension = name.rsplit(".", 1)[1].lower() if "." in name.rsplit("/", 1)[-1] else ""
