@@ -11,12 +11,16 @@ RUN pip install --no-cache-dir \
     httpx==0.28.1 \
     imageio-ffmpeg==0.6.0 \
     lameenc==1.9.0 \
+    lxml==6.2.1 \
     minio==7.2.20 \
     pillow==12.3.0 \
     pypdf==6.21.2 \
     'psycopg[binary,pool]==3.3.4' \
+    python-docx==1.2.0 \
+    python-pptx==1.0.2 \
     reportlab==4.4.9 \
-    uvicorn==0.51.0
+    uvicorn==0.51.0 \
+    xlsxwriter==3.3.5
 ENV PYTHONPATH=/app/src
 ENV PYTHONUNBUFFERED=1
 ENV DAON_API_BIND_HOST=0.0.0.0

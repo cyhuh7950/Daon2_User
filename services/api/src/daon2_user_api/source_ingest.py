@@ -104,25 +104,16 @@ class SourceIngestor:
 
     @staticmethod
     def _validate_ooxml(content: bytes) -> None:
+        from .office_package import preflight_zip_members, scan_zip_members
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                members = archive.infolist()
-                # Preflight every member before decompressing any content.
-                for member in members:
-                    local_flags = int.from_bytes(
-                        content[member.header_offset + 6:member.header_offset + 8], "little",
-                    )
-                    if (member.flag_bits | local_flags) & 0x41:
-                        raise SourceRejected("ENCRYPTED_SOURCE")
-                for member in members:
-                    if member.file_size > 100 * member.compress_size:
-                        raise SourceRejected("COMPRESSION_BOMB")
-                for member in members:
-                    # Reading to EOF checks the member's CRC without retaining
-                    # decompressed files or extracting anything to disk.
-                    with archive.open(member) as stream:
-                        while stream.read(64 * 1024):
-                            pass
+                # 하나도 풀기 전에 모든 항목의 암호화 표시와 압축률을 먼저 본다.
+                preflight_zip_members(
+                    content, archive.infolist(),
+                    encrypted_code="ENCRYPTED_SOURCE", ratio_code="COMPRESSION_BOMB",
+                )
+                # 끝까지 읽어 CRC만 확인한다(내용을 보관하거나 디스크에 풀지 않는다).
+                scan_zip_members(archive)
         except SourceRejected:
             raise
         except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError,
