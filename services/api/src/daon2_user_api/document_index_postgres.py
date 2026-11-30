@@ -126,6 +126,8 @@ class PostgresDocumentIndex:
         block_source = result.lineage.get('source_format') == 'docx'
         slide_source = result.lineage.get('source_format') == 'pptx'
         audio_source = result.lineage.get('source_format') == 'wav'
+        # WO-N11 ⓪ 오피스 글자층: 슬라이드(PPTX)·부분(DOCX) 글자 전체를 하나씩 색인하고 그 번호로 근거를 연다.
+        office_kind = {'pptx_text': 'pptx_slide', 'docx_text': 'docx_part'}.get(str(result.lineage.get('source_format')))
         # WO-N9 집계 전용 XLSX: 근거 구간 0개로 색인판만 만들고 판을 준비 완료로 바꾼다.
         aggregation_only = cell_source and result.lineage.get('aggregation_only') == 'true'
         if not page_texts and not cell_source and not block_source and not slide_source and not audio_source:
@@ -133,7 +135,7 @@ class PostgresDocumentIndex:
 
         chunks: list[dict[str, object]] = []
         all_facts_located = True
-        for ordinal, fact in (() if cell_source or block_source or slide_source or audio_source else enumerate(result.semantic.key_facts, start=1)):
+        for ordinal, fact in (() if cell_source or block_source or slide_source or audio_source or office_kind else enumerate(result.semantic.key_facts, start=1)):
             normalized_fact = self._normalized(fact)
             page = next((
                 page_number for page_number, page_text in page_texts
@@ -170,8 +172,25 @@ class PostgresDocumentIndex:
                     'source_version_id': result.source_version_id, 'page': 1, 'text': segment['text'],
                     'evidence_span_id': self._opaque_id('span', chunk_id, segment['locator_value']),
                     'evidence_kind': 'audio_segment_fact', 'locator_value': segment['locator_value']})
+        if office_kind:
+            from .office_text_understanding import encode_office_locator
+            parser = result.parser
+            if (parser.role != 'office_text_layer' or parser.pages != tuple(page for page, _ in parser.page_texts)
+                    or page_texts != parser.page_texts or parser.regions or parser.cell_evidence
+                    or parser.block_evidence or parser.slide_evidence or parser.audio_evidence):
+                raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
+            try:
+                for page, page_text in page_texts:
+                    locator_value = encode_office_locator(office_kind, page)
+                    chunk_id = self._opaque_id('chunk', result.source_version_id, office_kind, str(page), page_text)
+                    chunks.append({'chunk_id': chunk_id, 'source_id': result.source_id,
+                        'source_version_id': result.source_version_id, 'page': page, 'text': page_text,
+                        'evidence_span_id': self._opaque_id('span', chunk_id, locator_value),
+                        'evidence_kind': office_kind + '_text', 'locator_value': locator_value})
+            except ValueError:
+                raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409) from None
         if block_source:
-            from .docx_document_understanding import validate_block_evidence
+            from .office_text_understanding import validate_block_evidence
             validate_block_evidence(result.parser.block_evidence, result.semantic.key_facts)
             if result.parser.pages or result.parser.page_texts or result.parser.regions or result.parser.cell_evidence or result.parser.role != 'validation_only':
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
@@ -182,7 +201,7 @@ class PostgresDocumentIndex:
                     'evidence_span_id': self._opaque_id('span', chunk_id, block['locator_value']),
                     'evidence_kind': 'docx_block_fact', 'locator_value': block['locator_value']})
         if slide_source:
-            from .pptx_document_understanding import validate_slide_evidence
+            from .office_text_understanding import validate_slide_evidence
             validate_slide_evidence(result.parser.slide_evidence, result.semantic.key_facts)
             if result.parser.pages or result.parser.page_texts or result.parser.regions or result.parser.cell_evidence or result.parser.block_evidence or result.parser.role != 'validation_only':
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
@@ -250,6 +269,8 @@ class PostgresDocumentIndex:
             strategy = 'native_pptx_facts_with_block_validation'
         if audio_source:
             strategy = 'native_audio_facts_with_transcript_validation'
+        if office_kind:
+            strategy = 'office_text_layer_pages'
         if not all_facts_located:
             if text_source:
                 raise DocumentUnderstandingError("TEXT_UNDERSTANDING_UNGROUNDED", status=409)
@@ -347,6 +368,14 @@ class PostgresDocumentIndex:
                         'slide_evidence': list(result.parser.slide_evidence)}
                     if extraction is None or extraction[0] != expected:
                         raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
+                if office_kind or isinstance(canonical_lineage, dict) and canonical_lineage.get('source_format') in {'pptx_text', 'docx_text'}:
+                    # 저장된 이해 결과의 글자층과 색인하려는 글자층이 같아야 한다.
+                    parser_payload = understanding_payload.get('parser_validation')
+                    if (not office_kind or not isinstance(parser_payload, dict) or canonical_lineage != dict(result.lineage)
+                        or parser_payload.get('role') != 'office_text_layer'
+                        or parser_payload.get('pages') != list(result.parser.pages)
+                        or parser_payload.get('page_texts') != [{'page': page, 'text': text} for page, text in result.parser.page_texts]):
+                        raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
                 if cell_source or isinstance(canonical_lineage, dict) and canonical_lineage.get('source_format') == 'xlsx':
                     parser_payload = understanding_payload.get('parser_validation')
                     if not cell_source or understanding_payload.get('source_version_id') != result.source_version_id or not isinstance(parser_payload, dict) or parser_payload.get('cell_evidence') != list(result.parser.cell_evidence) or canonical_lineage != dict(result.lineage) or any(not re.fullmatch(r'[0-9a-f]{64}', str(result.lineage.get(key, ''))) for key in (('source_digest',) if aggregation_only else ('source_digest', 'native_input_digest'))) or result.lineage.get('reconciliation') != 'matched':
@@ -424,6 +453,8 @@ class PostgresDocumentIndex:
                         evidence_payload['locator'] = {'kind': 'docx_block', 'value': chunk['locator_value']}
                     if slide_source:
                         evidence_payload['locator'] = {'kind': 'pptx_block', 'value': chunk['locator_value']}
+                    if office_kind:
+                        evidence_payload['locator'] = {'kind': office_kind, 'value': chunk['locator_value']}
                     if audio_source:
                         evidence_payload['locator'] = {'kind': 'audio_segment', 'value': chunk['locator_value']}
                         evidence_payload['transcript_sha256'] = result.lineage['transcript_sha256']
@@ -489,6 +520,9 @@ class PostgresDocumentIndex:
             block_context = payload.get('strategy') == 'native_docx_facts_with_block_validation'
             slide_context = payload.get('strategy') == 'native_pptx_facts_with_block_validation'
             audio_context = payload.get('strategy') == 'native_audio_facts_with_transcript_validation'
+            office_context = payload.get('strategy') == 'office_text_layer_pages'
+            if office_context and payload.get('source_version_id') != source_version_id:
+                raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409)
             if audio_context:
                 from .audio_document_understanding import read_canonical_audio_transcript
                 if payload.get('source_version_id') != source_version_id or not 1 <= len(raw_chunks) <= 5:
@@ -500,7 +534,7 @@ class PostgresDocumentIndex:
                 raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409)
             matches: list[IndexedEvidenceChunk] = []
             for raw in raw_chunks:
-                if (block_context or slide_context or audio_context) and (not isinstance(raw, dict) or raw.get('source_version_id') != source_version_id):
+                if (block_context or slide_context or audio_context or office_context) and (not isinstance(raw, dict) or raw.get('source_version_id') != source_version_id):
                     raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409)
                 if not isinstance(raw, dict) or str(raw.get("source_version_id", "")) != source_version_id:
                     continue
@@ -509,6 +543,17 @@ class PostgresDocumentIndex:
                 docx_block = raw.get('evidence_kind') == 'docx_block_fact'
                 pptx_block = raw.get('evidence_kind') == 'pptx_block_fact'
                 audio_segment = raw.get('evidence_kind') == 'audio_segment_fact'
+                office_kind = {'pptx_slide_text': 'pptx_slide', 'docx_part_text': 'docx_part'}.get(str(raw.get('evidence_kind')))
+                if office_context != bool(office_kind):
+                    raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409)
+                if office_kind:
+                    from .office_text_understanding import decode_office_locator
+                    try:
+                        number = decode_office_locator(office_kind, raw.get('locator_value'))
+                    except ValueError:
+                        raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409) from None
+                    if raw.get('page') != number or raw.get('source_id') != source_id or not isinstance(raw.get('text'), str):
+                        raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409)
                 if audio_context and not audio_segment:
                     raise DocumentUnderstandingError('DOCUMENT_INDEX_SNAPSHOT_INVALID', status=409)
                 if slide_context and not pptx_block:
@@ -567,8 +612,8 @@ class PostgresDocumentIndex:
                     str(raw["chunk_id"]), source_id, source_version_id,
                     int(raw["page"]), str(raw["text"]), str(raw["evidence_span_id"]),
                     len(overlap) / len(query_tokens),
-                    'audio_segment' if audio_segment else 'pptx_block' if pptx_block else 'docx_block' if docx_block else 'sheet_cell' if sheet_cell else "image_region" if image_region else "section" if raw.get("evidence_kind") == "text_source_verbatim_fact" else "page",
-                    str(raw["locator_value"]) if image_region or sheet_cell or docx_block or pptx_block or audio_segment else None,
+                    office_kind if office_kind else 'audio_segment' if audio_segment else 'pptx_block' if pptx_block else 'docx_block' if docx_block else 'sheet_cell' if sheet_cell else "image_region" if image_region else "section" if raw.get("evidence_kind") == "text_source_verbatim_fact" else "page",
+                    str(raw["locator_value"]) if office_kind or image_region or sheet_cell or docx_block or pptx_block or audio_segment else None,
                 ))
             return tuple(sorted(
                 matches, key=lambda item: (-item.score, item.page, item.chunk_id),

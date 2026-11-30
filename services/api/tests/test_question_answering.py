@@ -511,7 +511,7 @@ class AudioQuestionGroundingTests(unittest.TestCase):
         payload = OllamaTextGenerationAdapter.provider_payload(request, selection)
         evidence = json.loads(payload['messages'][1]['content'])['evidence']
         self.assertEqual(evidence, [{'chunk_id': 'audio', 'text': 'ABC', 'locator': {'segment': 's:1', 'start_ms': 1000, 'end_ms': 2000, 'start': 0, 'end': 3}}])
-        from test_docx_document_understanding import Transport
+        from legacy_office_results import Transport
         prepared = OllamaTextGenerationAdapter(transport=Transport()).prepare_qa_structured_payload(request, selection, payload)
         branches = prepared['format']['anyOf']
         self.assertEqual(branches[0]['properties']['cited_chunk_ids']['const'], ['audio'])

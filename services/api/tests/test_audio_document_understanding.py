@@ -18,7 +18,7 @@ from daon2_user_api.document_processing import DocumentProcessingContext, Stored
 from daon2_user_api.document_understanding_adapter import DocumentUnderstandingError
 from daon2_user_api.workspace_model_defaults import ResolvedModel
 from test_audio_source import wav_bytes
-from test_docx_document_understanding import Transport
+from legacy_office_results import Transport
 
 
 class AudioUnderstandingTests(unittest.TestCase):

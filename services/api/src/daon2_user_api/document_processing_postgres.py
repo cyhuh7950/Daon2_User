@@ -764,17 +764,26 @@ class PostgresDocumentProcessingRepository:
             read_audio_result_transcript(original, result)
             if result.lineage.get('policy_version') != context.policy_version or result.lineage.get('trace_id') != context.trace_id:
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
+        if result.lineage.get('source_format') in {'pptx_text', 'docx_text'}:
+            # 오피스 글자층(WO-N11 ⓪): 슬라이드·부분마다 글자를 쪽처럼 저장한다. 블록 근거는 섞지 않는다.
+            parser = result.parser
+            if (parser.role != 'office_text_layer' or result.lineage.get('parser_role') != 'office_text_layer'
+                    or not parser.page_texts or parser.pages != tuple(page for page, _ in parser.page_texts)
+                    or any(type(page) is not int or page < 1 or not isinstance(text, str) or not text.strip() for page, text in parser.page_texts)
+                    or len(set(parser.pages)) != len(parser.pages)
+                    or parser.regions or parser.cell_evidence or parser.block_evidence or parser.slide_evidence or parser.audio_evidence):
+                raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
         if block_source:
             if result.parser.pages or result.parser.page_texts or result.parser.regions or result.parser.cell_evidence or result.parser.role != 'validation_only':
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
             if result.status == 'ready':
-                from .docx_document_understanding import validate_block_evidence
+                from .office_text_understanding import validate_block_evidence
                 validate_block_evidence(result.parser.block_evidence, result.semantic.key_facts)
         if slide_source:
             if result.parser.pages or result.parser.page_texts or result.parser.regions or result.parser.cell_evidence or result.parser.block_evidence or result.parser.role != 'validation_only':
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
             if result.status == 'ready':
-                from .pptx_document_understanding import validate_slide_evidence
+                from .office_text_understanding import validate_slide_evidence
                 validate_slide_evidence(result.parser.slide_evidence, result.semantic.key_facts)
         if cell_source and result.lineage.get('aggregation_only') is not None:
             # WO-N9 집계 전용: 근거 0개 결과는 묶인 원본이 실제로 한도를 넘을 때만 받는다.

@@ -116,18 +116,18 @@ def _grounded(facts: list[str], text: str) -> tuple[str, ...]:
     return tuple(kept[:_MAX_FACTS])
 
 
-def _lead_lines(extracted: PdfText) -> tuple[str, ...]:
+def _lead_lines(page_texts: tuple[tuple[int, str], ...]) -> tuple[str, ...]:
     """모델이 원문 문장을 하나도 주지 못했을 때 쓰는 원문 앞부분의 줄."""
     low, high = _FALLBACK_LINE
     lines: list[str] = []
-    for _, text in extracted.page_texts:
+    for _, text in page_texts:
         for line in text.splitlines():
             cleaned = " ".join(line.split())
             if low <= len(cleaned) <= high and cleaned not in lines:
                 lines.append(cleaned)
             if len(lines) == _MAX_FACTS:
                 return tuple(lines)
-    return tuple(lines) or (" ".join(extracted.page_texts[0][1].split())[:high],)
+    return tuple(lines) or (" ".join(page_texts[0][1].split())[:high],)
 
 
 def _parsed(raw: object) -> tuple[str, str, list[str]]:
@@ -140,12 +140,19 @@ def _parsed(raw: object) -> tuple[str, str, list[str]]:
     return title.strip()[:_MAX_TITLE_CHARS], summary.strip(), [fact for fact in facts if isinstance(fact, str)]
 
 
-class PdfTextDocumentAdapter:
+class TextLayerDocumentAdapter:
+    """서버가 뽑은 글자층(쪽·슬라이드·부분마다 글자)을 그대로 저장하고, 앞부분만 글 모델에 보내 제목·요약을 만든다.
+
+    PDF·PPTX·DOCX 글자층이 함께 쓴다. 하위 클래스는 `_prompt`와 `understand`(글자 뽑기)만 정한다.
+    """
+
+    _prompt = _PROMPT
+
     def __init__(self, transport) -> None:  # type: ignore[no-untyped-def]
         self._transport = transport
 
     def _ask(self, selection: ResolvedModel, sent: str) -> object:
-        messages = [{"role": "system", "content": _PROMPT}, {"role": "user", "content": sent}]
+        messages = [{"role": "system", "content": self._prompt}, {"role": "user", "content": sent}]
         if selection.provider_code == "OLLAMA":
             try:
                 base = OllamaTextGenerationAdapter._base_url(TextModelSelection(
@@ -181,6 +188,45 @@ class PdfTextDocumentAdapter:
                 continue
         return None
 
+    def _text_layer_result(
+        self, document: StoredSourceDocument, selection: ResolvedModel, context: DocumentProcessingContext,
+        page_texts: tuple[tuple[int, str], ...], *, authorize_egress: Callable[[int], None],
+        role: str, lineage: Mapping[str, str],
+    ) -> DocumentUnderstandingResult:
+        """글자층 전부를 본문으로 두고, 보내는 앞부분의 바이트로 외부 전송을 판정한 뒤 제목·요약만 모델에 맡긴다."""
+        full = "\n\n".join(text for _, text in page_texts)
+        flat = "\n".join(" ".join(text.split()) for _, text in page_texts)
+        head = flat.encode("utf-8")[:_MAX_SENT_BYTES].decode("utf-8", "ignore").strip()
+        sent = head if selection.provider_kind in _INTERNAL_KINDS else mask_text(head).encode("utf-8")[:_MAX_SENT_BYTES].decode("utf-8", "ignore")
+        authorize_egress(len(sent.encode("utf-8")))
+        understood = self._understood(selection, sent)
+        title, summary, facts = understood or (document.filename.rsplit(".", 1)[0][:_MAX_TITLE_CHARS], "", [])
+        key_facts = _grounded(facts, full) or _lead_lines(page_texts)
+        summary_from_model = bool(summary) and len(summary) <= _MAX_SUMMARY_CHARS and _evidence_anchors(summary).issubset(_evidence_anchors(full))
+        return DocumentUnderstandingResult(
+            document.source_id, document.source_version_id, "ready",
+            ("vision_llm_understanding", "parser_ocr_validation", "evidence_reconciliation"),
+            SemanticUnderstanding(title, summary if summary_from_model else " ".join(key_facts)[:_MAX_SUMMARY_CHARS], key_facts),
+            ParserValidation(full, full, "", tuple(number for number, _ in page_texts), page_texts, role),
+            {
+                "provider_code": selection.provider_code,
+                "semantic_connection_id": selection.connection_id,
+                "semantic_credential_version": str(selection.credential_version),
+                "semantic_deployment_id": selection.deployment_id,
+                "semantic_model_id": selection.model_id,
+                "parser_role": role,
+                **lineage,
+                "sent_bytes": str(len(sent.encode("utf-8"))),
+                "summary_source": "model" if summary_from_model else "grounded_facts",
+                "title_source": "model" if understood else "filename",
+                "binding_version": str(selection.default_version),
+                "policy_version": context.policy_version,
+                "trace_id": context.trace_id,
+            },
+        )
+
+
+class PdfTextDocumentAdapter(TextLayerDocumentAdapter):
     def understand(
         self, document: StoredSourceDocument, selection: ResolvedModel, context: DocumentProcessingContext,
         *, authorize_egress: Callable[[int], None],
@@ -188,35 +234,11 @@ class PdfTextDocumentAdapter:
         if selection.capability != "text_generation":
             raise DocumentUnderstandingError("DOCUMENT_PROVIDER_ADAPTER_UNAVAILABLE", status=503)
         extracted = read_pdf_text(document.content)
-        full = "\n\n".join(text for _, text in extracted.page_texts)
-        flat = "\n".join(" ".join(text.split()) for _, text in extracted.page_texts)
-        head = flat.encode("utf-8")[:_MAX_SENT_BYTES].decode("utf-8", "ignore").strip()
-        sent = head if selection.provider_kind in _INTERNAL_KINDS else mask_text(head).encode("utf-8")[:_MAX_SENT_BYTES].decode("utf-8", "ignore")
-        authorize_egress(len(sent.encode("utf-8")))
-        understood = self._understood(selection, sent)
-        title, summary, facts = understood or (document.filename.rsplit(".", 1)[0][:_MAX_TITLE_CHARS], "", [])
-        key_facts = _grounded(facts, full) or _lead_lines(extracted)
-        summary_from_model = bool(summary) and len(summary) <= _MAX_SUMMARY_CHARS and _evidence_anchors(summary).issubset(_evidence_anchors(full))
-        return DocumentUnderstandingResult(
-            document.source_id, document.source_version_id, "ready",
-            ("vision_llm_understanding", "parser_ocr_validation", "evidence_reconciliation"),
-            SemanticUnderstanding(title, summary if summary_from_model else " ".join(key_facts)[:_MAX_SUMMARY_CHARS], key_facts),
-            ParserValidation(full, full, "", tuple(number for number, _ in extracted.page_texts), extracted.page_texts, "pdf_text_layer"),
-            {
-                "provider_code": selection.provider_code,
-                "semantic_connection_id": selection.connection_id,
-                "semantic_credential_version": str(selection.credential_version),
-                "semantic_deployment_id": selection.deployment_id,
-                "semantic_model_id": selection.model_id,
-                "parser_role": "pdf_text_layer",
+        return self._text_layer_result(
+            document, selection, context, extracted.page_texts, authorize_egress=authorize_egress,
+            role="pdf_text_layer", lineage={
                 "source_format": "pdf_text",
                 "pages_without_text": str(extracted.pages_without_text),
-                "sent_bytes": str(len(sent.encode("utf-8"))),
-                "summary_source": "model" if summary_from_model else "grounded_facts",
-                "title_source": "model" if understood else "filename",
-                "binding_version": str(selection.default_version),
                 "prompt_version": "pdf-text-understanding-v1",
-                "policy_version": context.policy_version,
-                "trace_id": context.trace_id,
             },
         )
