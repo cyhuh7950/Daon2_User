@@ -250,6 +250,44 @@ class OfficeProcessingRouteTests(unittest.TestCase):
         self.assertEqual(repository.events[-1], ('fail', ('run-cp3', 'OFFICE_TEXT_NOT_FOUND', False)))
 
 
+class OfficeQuestionRequestSizeTests(unittest.TestCase):
+    def test_question_context_from_ten_office_chunks_stays_under_request_cap(self):
+        """색인 조각 10개로 만든 질문 요청이 질문 답변 요청 상한(64KiB) 검사를 통과한다(장 전체를 조각으로 쓰면 넘는다)."""
+        from unittest.mock import patch
+        from test_document_index_postgres import FakeCloudStore
+        from daon2_user_api.document_index_postgres import IndexedEvidenceChunk, PostgresDocumentIndex
+        from daon2_user_api.question_answering import GroundedQuestionRequest, OpenAICompatibleTextGenerationAdapter, TextModelSelection
+        from daon2_user_api.question_answering_service import _QaMediaBridgeDiagnosticAdapter
+        body = '사업 범위와 일정은 계약 조건에 따라 정한다 납품 기한 ' * 40
+        content = deck(*[slide(shape(2, [paragraph(f'{n}-{k} {body}') for k in range(6)])) for n in range(1, 11)])
+        result = understand(Transport(reply(facts=())), stored(content))
+        self.assertTrue(all(len(text) > 6000 for _, text in result.parser.page_texts))
+        cloud = FakeCloudStore()
+        cloud.connection.understanding_payload = {
+            'source_id': result.source_id, 'source_version_id': result.source_version_id, 'status': 'ready',
+            'semantic': {'key_facts': list(result.semantic.key_facts)},
+            'parser_validation': {'role': 'office_text_layer', 'pages': list(result.parser.pages),
+                                  'page_texts': [{'page': p, 'text': t} for p, t in result.parser.page_texts]},
+            'lineage': dict(result.lineage)}
+        index = PostgresDocumentIndex(cloud)
+        index.index_result(CONTEXT, result)
+        found = index.search(CONTEXT, source_id=result.source_id, source_version_id=result.source_version_id, query='납품 기한 계약', limit=10)
+        self.assertEqual(len(found), 10)
+        selection = TextModelSelection('UPSTAGE', 'https://api.upstage.ai/v1', 'profile', 'deployment', 'solar', 1, 'external_api')
+        adapter = object.__new__(_QaMediaBridgeDiagnosticAdapter)
+
+        def check(evidence):
+            payload = OpenAICompatibleTextGenerationAdapter.provider_payload(GroundedQuestionRequest('납품 기한은?', evidence, 'trace-cp3'), selection)
+            with patch.object(OpenAICompatibleTextGenerationAdapter, '_post', side_effect=RuntimeError('sent')):
+                adapter._post(selection, payload)  # 상한을 넘으면 ValueError, 넘지 않으면 실제 전송 단계(RuntimeError)
+        with self.assertRaisesRegex(RuntimeError, 'sent'):
+            check(found)
+        whole = tuple(IndexedEvidenceChunk(f'chunk-{p}', result.source_id, result.source_version_id, p, t, f'span-{p}', 1.0,
+                                           'pptx_slide', f'{{"slide":{p}}}') for p, t in result.parser.page_texts)
+        with self.assertRaisesRegex(ValueError, 'TEXT_GENERATION_FAILED'):
+            check(whole)
+
+
 class LargeOfficeDocumentTests(unittest.TestCase):
     def test_large_office_document_completes(self):
         """300장·약 150만 자 덱을 이해(가짜 모델)·색인까지 한 번에 돌린다. 걸린 시간과 최대 메모리를 잰다."""
@@ -276,7 +314,9 @@ class LargeOfficeDocumentTests(unittest.TestCase):
         print(f'\n[large-office] slides=300 chars={characters} bytes={len(content)} seconds={elapsed:.2f} peak_mib={peak / 1048576:.1f}')
         self.assertEqual(len(result.parser.page_texts), 300)
         self.assertGreater(characters, 1_400_000)
-        self.assertEqual(len(cloud.connection.index_payload['chunks']), 300)
+        chunks = cloud.connection.index_payload['chunks']
+        self.assertEqual(len({c['page'] for c in chunks}), 300)
+        self.assertTrue(all(len(c['text']) <= 1200 for c in chunks))
         self.assertLess(elapsed, 600)
         self.assertLess(peak, 384 * 1024 * 1024)
 

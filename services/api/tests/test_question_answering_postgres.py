@@ -374,14 +374,14 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
                 self.cloud.connection.ready_row = tuple(current)
                 with self.assertRaises(QuestionRepositoryError): self.repository.read_citation_content(context, 'citation-pptx')
 
-    def office_citation(self, kind):
+    def office_citation(self, kind, longest=False):
         from dataclasses import replace
         from legacy_office_results import DOCX_MIME, PPTX_MIME
         from test_office_text_understanding import Transport, reply, sample_deck, sample_docx, stored, understand
         from daon2_user_api.office_text_understanding import encode_office_locator
         raw = sample_deck() if kind == 'pptx' else sample_docx()
         result = understand(Transport(reply()), stored(raw, kind))
-        page, text = result.parser.page_texts[-1]
+        page, text = max(result.parser.page_texts, key=lambda item: len(item[1])) if longest else result.parser.page_texts[-1]
         row = list(self.cloud.connection.ready_row)
         row[3], row[6], row[7], row[8] = f'qa.{kind}', hashlib.sha256(raw).hexdigest(), len(raw), PPTX_MIME if kind == 'pptx' else DOCX_MIME
         self.cloud.connection.ready_row = tuple(row); self.repository._object_storage.content = raw
@@ -432,6 +432,23 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
                         else: self.cloud.connection.citation_row = (*citation[:2], *pages, ev, *citation[4 + 1:9], stored_locator)
                         self.cloud.connection.ready_row = tuple(current)
                         with self.assertRaises(QuestionRepositoryError): self.repository.read_citation_content(context, f'citation-{kind}')
+
+    def test_viewer_opens_whole_part_from_any_chunk(self):
+        from daon2_user_api.office_text_understanding import office_chunks
+        context, raw, row, page, text, locator, evidence, citation = self.office_citation('docx', longest=True)
+        pieces = office_chunks(text)
+        self.assertGreater(len(pieces), 1)
+        views = []
+        for piece in pieces:
+            self.cloud.connection.citation_row = (*citation[:4], dict(evidence, text=piece), *citation[5:])
+            content, actual = self.repository.read_citation_content(context, 'citation-docx')
+            self.assertEqual(actual, locator)
+            views.append(json.loads(content.content))
+        self.assertTrue(all(view == views[0] and view['part'] == page for view in views))
+        self.assertIn(pieces[-1], '\n'.join(b['text'] for b in views[0]['blocks']))
+        for forged in ('   ', pieces[0] + 'forged'):
+            self.cloud.connection.citation_row = (*citation[:4], dict(evidence, text=forged), *citation[5:])
+            with self.assertRaises(QuestionRepositoryError): self.repository.read_citation_content(context, 'citation-docx')
 
     def test_viewer_office_page_larger_than_256kib_returns_leading_blocks(self):
         from dataclasses import replace

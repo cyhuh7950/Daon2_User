@@ -65,6 +65,39 @@ def office_page_text(blocks) -> str:  # type: ignore[no-untyped-def]
     return _clean('\n'.join(block['text'] for block in blocks if block['text'].strip())).strip()
 
 
+OFFICE_CHUNK_MAX_CHARS = 1200
+
+
+def office_chunks(text: str, limit: int = OFFICE_CHUNK_MAX_CHARS) -> list[str]:
+    """한 슬라이드·부분 글자를 색인 조각(각 `limit`자 이하)으로 나눈다. 순서대로, 각 조각은 원래 글자의 연속 구간이다.
+
+    블록(줄) 경계에서 모으고, `limit`자를 넘는 블록 하나는 공백 앞(없으면 글자 경계)에서 자른다.
+    공백만인 조각은 버린다. 질문 답변 요청(64KiB)·외부 전송 크기를 조각 몇 개로 묶어도 넘지 않게 한다.
+    """
+    spans: list[tuple[int, int]] = []  # 블록(줄) 하나 또는 긴 블록의 한 토막
+    start = 0
+    for line in text.split('\n'):
+        end = start + len(line)
+        position = start
+        while end - position > limit:
+            cut = text.rfind(' ', position + 1, position + limit + 1)
+            cut = cut if cut > position else position + limit
+            spans.append((position, cut))
+            position = cut
+        spans.append((position, end))
+        start = end + 1
+    chunks: list[str] = []
+    first = last = None
+    for low, high in spans:
+        if first is not None and high - first > limit:
+            chunks.append(text[first:last])
+            first = None
+        if first is None: first = low
+        last = high
+    if first is not None: chunks.append(text[first:last])
+    return [chunk for chunk in chunks if chunk.strip()]
+
+
 def _pages(kind: str, document) -> list[tuple[int, list[dict[str, object]]]]:  # type: ignore[no-untyped-def]
     if kind == PPTX_SLIDE:
         slides: dict[int, list[dict[str, object]]] = {}

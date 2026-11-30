@@ -242,12 +242,56 @@ class PostgresDocumentIndexTests(unittest.TestCase):
                 self.index.index_result(self.context, result)
                 payload = self.cloud.connection.index_payload
                 self.assertEqual(payload['strategy'], 'office_text_layer_pages')
-                self.assertEqual([(c['page'], c['text']) for c in payload['chunks']], list(result.parser.page_texts))
+                texts = dict(result.parser.page_texts)
+                self.assertEqual(sorted({c['page'] for c in payload['chunks']}), sorted(texts))
+                self.assertEqual([c['page'] for c in payload['chunks']], sorted(c['page'] for c in payload['chunks']))
                 self.assertTrue(all(c['evidence_kind'] == f'{locator_kind}_text' for c in payload['chunks']))
-                self.assertEqual([json.loads(c['locator_value']) for c in payload['chunks']],
-                                 [{key: page} for page, _ in result.parser.page_texts])
-                self.assertEqual(self.cloud.connection.inserts.count('evidence_spans'), len(result.parser.page_texts))
+                self.assertTrue(all(json.loads(c['locator_value']) == {key: c['page']} for c in payload['chunks']))
+                self.assertTrue(all(len(c['text']) <= 1200 and c['text'] in texts[c['page']] for c in payload['chunks']))
+                self.assertEqual(len({c['chunk_id'] for c in payload['chunks']}), len(payload['chunks']))
+                self.assertEqual(self.cloud.connection.inserts.count('evidence_spans'), len(payload['chunks']))
                 self.assertEqual(self.cloud.connection.source_state, 'ready')
+
+    def test_office_part_is_split_into_bounded_chunks_with_the_same_locator(self):
+        from test_docx_source import docx_bytes, paragraph
+        from test_office_text_understanding import Transport, reply, stored, understand
+        from daon2_user_api.office_text_understanding import office_chunks
+        # 한 부분(약 6,000자): 짧은 문단 여럿 + 공백 없는 2,500자 문단 + 공백 있는 긴 문단
+        body = paragraph('Scope', properties='<w:pPr><w:outlineLvl w:val="0"/></w:pPr>')
+        body += ''.join(paragraph(f'Clause {n}. ' + 'The supplier shall deliver the goods on time. ' * 6) for n in range(1, 9))
+        body += paragraph('가' * 2500) + paragraph('word ' * 230)
+        content = docx_bytes(body)
+        result = understand(Transport(reply()), stored(content, 'docx'))
+        self.assertEqual(len(result.parser.page_texts), 1)
+        (part, text), = result.parser.page_texts
+        self.assertGreater(len(text), 5500)
+        self.cloud.connection.understanding_payload = {
+            'source_id': result.source_id, 'source_version_id': result.source_version_id, 'status': 'ready',
+            'semantic': {'key_facts': list(result.semantic.key_facts)},
+            'parser_validation': {'role': 'office_text_layer', 'pages': list(result.parser.pages),
+                                  'page_texts': [{'page': p, 'text': t} for p, t in result.parser.page_texts]},
+            'lineage': dict(result.lineage)}
+        self.index.index_result(self.context, result)
+        chunks = self.cloud.connection.index_payload['chunks']
+        self.assertGreaterEqual(len(chunks), 5)
+        self.assertTrue(all(len(c['text']) <= 1200 for c in chunks))
+        self.assertTrue(all(c['locator_value'] == '{"part":1}' and c['page'] == 1 for c in chunks))
+        offsets, cursor = [], 0
+        for chunk in chunks:  # 원래 글자의 연속 구간이고 순서대로다
+            found = text.find(chunk['text'], cursor)
+            self.assertGreaterEqual(found, 0)
+            offsets.append(found); cursor = found + len(chunk['text'])
+        self.assertEqual(''.join(text.split()), ''.join(''.join(c['text'] for c in chunks).split()))
+        # 문단 경계에서 나눈다: 1,200자 이하 문단은 한 조각 안에 통째로 있다.
+        for line in text.split('\n'):
+            if len(line) <= 1200: self.assertTrue(any(line in c['text'] for c in chunks), line[:30])
+        self.assertEqual(office_chunks('a' * 2500), ['a' * 1200, 'a' * 1200, 'a' * 100])
+        self.assertEqual(office_chunks('ab cd', limit=3), ['ab', ' cd'])
+        self.assertEqual(office_chunks('x\n \ny', limit=3), ['x\n ', 'y'])
+        chunks_found = self.index.search(self.context, source_id=result.source_id, source_version_id=result.source_version_id,
+                                         query='supplier goods', limit=10)
+        self.assertTrue(chunks_found)
+        self.assertTrue(all(c.locator_kind == 'docx_part' and c.locator_value == '{"part":1}' and len(c.text) <= 1200 for c in chunks_found))
 
     def test_index_office_rejects_tampered_canonical_text_before_writes(self):
         from dataclasses import replace

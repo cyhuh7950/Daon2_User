@@ -1136,8 +1136,8 @@ class PostgresQuestionAnsweringRepository:
                 else:
                     from .docx_source import read_docx
                     document = read_docx(content)
-                # 색인할 때와 같은 글자인지 확인한다(원본·해석기가 바뀌었으면 열지 않는다).
-                if office_page_text(office_page_blocks(office_kind, document, number)) != evidence['text']:
+                # 근거 조각이 지금 원본의 그 장·부분 글자 안에 그대로 있는지 확인한다(원본·해석기가 바뀌었으면 열지 않는다).
+                if not evidence['text'].strip() or evidence['text'] not in office_page_text(office_page_blocks(office_kind, document, number)):
                     raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=409)
                 view = office_page_view(office_kind, document, number, source_version_id)
             except (SourceRejected, ValueError):

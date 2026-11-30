@@ -173,20 +173,22 @@ class PostgresDocumentIndex:
                     'evidence_span_id': self._opaque_id('span', chunk_id, segment['locator_value']),
                     'evidence_kind': 'audio_segment_fact', 'locator_value': segment['locator_value']})
         if office_kind:
-            from .office_text_understanding import encode_office_locator
+            from .office_text_understanding import encode_office_locator, office_chunks
             parser = result.parser
             if (parser.role != 'office_text_layer' or parser.pages != tuple(page for page, _ in parser.page_texts)
                     or page_texts != parser.page_texts or parser.regions or parser.cell_evidence
                     or parser.block_evidence or parser.slide_evidence or parser.audio_evidence):
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
             try:
+                # 장·부분을 1,200자 이하 조각으로 나눈다. 조각마다 같은 위치(그 장·부분)를 가져 근거 보기는 장·부분 전체를 연다.
                 for page, page_text in page_texts:
                     locator_value = encode_office_locator(office_kind, page)
-                    chunk_id = self._opaque_id('chunk', result.source_version_id, office_kind, str(page), page_text)
-                    chunks.append({'chunk_id': chunk_id, 'source_id': result.source_id,
-                        'source_version_id': result.source_version_id, 'page': page, 'text': page_text,
-                        'evidence_span_id': self._opaque_id('span', chunk_id, locator_value),
-                        'evidence_kind': office_kind + '_text', 'locator_value': locator_value})
+                    for ordinal, piece in enumerate(office_chunks(page_text), 1):
+                        chunk_id = self._opaque_id('chunk', result.source_version_id, office_kind, str(page), str(ordinal), piece)
+                        chunks.append({'chunk_id': chunk_id, 'source_id': result.source_id,
+                            'source_version_id': result.source_version_id, 'page': page, 'text': piece,
+                            'evidence_span_id': self._opaque_id('span', chunk_id, locator_value),
+                            'evidence_kind': office_kind + '_text', 'locator_value': locator_value})
             except ValueError:
                 raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409) from None
         if block_source:
