@@ -124,12 +124,11 @@ class SourceUploadRuntimeTests(unittest.IsolatedAsyncioTestCase):
         encrypted = bytearray(buffer.getvalue())
         struct.pack_into("<H", encrypted, 6, 1)
         struct.pack_into("<H", encrypted, encrypted.index(b"PK\x01\x02") + 8, 1)
-        # The existing HTTP safe-error mapper exposes corruption, but masks
-        # encryption/bomb internals. Exact internal codes are tested at ingest.
+        # DOCX는 공통 거부 코드(작업 1)를 그대로 공개 오류 코드로 내보낸다.
         for content, code, public_code in (
             (buffer.getvalue()[:-22], "CORRUPTED_SOURCE", "CORRUPTED_SOURCE"),
-            (bytes(encrypted), "ENCRYPTED_SOURCE", "INVALID_REQUEST"),
-            (buffer.getvalue(), "COMPRESSION_BOMB", "INVALID_REQUEST"),
+            (bytes(encrypted), "SOURCE_ENCRYPTED", "SOURCE_ENCRYPTED"),
+            (buffer.getvalue(), "LIMIT_EXCEEDED", "LIMIT_EXCEEDED"),
         ):
             with self.subTest(code=code), self._authenticated():
                 response = await self.client.post(

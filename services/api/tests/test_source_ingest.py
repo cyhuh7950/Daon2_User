@@ -117,6 +117,40 @@ class SourceIngestTests(unittest.TestCase):
                 result = self.ingestor.register_file(f"source.{extension}", mime, content)
                 self.assertEqual(result.status, "accepted")
 
+    def test_real_like_pptx_and_docx_upload_accepted(self) -> None:
+        from test_docx_source import real_like_docx
+        from test_pptx_source import real_like_deck
+        deck, _ids = real_like_deck()
+        for extension, content in (("pptx", deck), ("docx", real_like_docx())):
+            with self.subTest(extension=extension):
+                result = self.ingestor.register_file(
+                    f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], content)
+                self.assertEqual(result.status, "accepted")
+
+    def test_macro_external_doctype_upload_rejected_with_code(self) -> None:
+        from test_office_package import CONTENT_TYPES, HYPERLINK, IMAGE, make_zip, rels
+        cases = (
+            ("pptx", make_zip("pptx", {"ppt/slides/slide1.xml": "<!DOCTYPE x><x/>"}), "UNSUPPORTED_FORMAT"),
+            ("docx", make_zip("docx", {"word/_rels/document.xml.rels": rels("External", IMAGE)}),
+             "EXTERNAL_LINK_NOT_ALLOWED"),
+            ("docx", make_zip("docx", {"word/vbaProject.bin": b"x"}), "MACRO_NOT_ALLOWED"),
+            ("pptx", make_zip("pptx", {"ppt/vbaProject.bin": b"x"}), "MACRO_NOT_ALLOWED"),
+        )
+        for extension, content, code in cases:
+            with self.subTest(extension=extension, code=code):
+                with self.assertRaisesRegex(SourceRejected, f"^{code}$"):
+                    self.ingestor.register_file(
+                        f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], content)
+
+    def test_pptx_docx_registration_does_not_run_legacy_ooxml_scan(self) -> None:
+        from test_docx_source import docx_bytes
+        from test_pptx_source import pptx_bytes
+        with patch.object(SourceIngestor, "_validate_ooxml", side_effect=AssertionError("legacy scan must not run")):
+            for extension, content in (("pptx", pptx_bytes()), ("docx", docx_bytes())):
+                with self.subTest(extension=extension):
+                    self.ingestor.register_file(
+                        f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], content)
+
     def test_ooxml_rejects_truncated_zip_without_caller_corruption_flag(self) -> None:
         with self.assertRaisesRegex(SourceRejected, "^CORRUPTED_SOURCE$"):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], ooxml_zip()[:-22])

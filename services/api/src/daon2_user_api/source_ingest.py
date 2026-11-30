@@ -158,7 +158,8 @@ class SourceIngestor:
         if extension == ".pptx":
             from .pptx_source import read_pptx
             read_pptx(content)
-        if extension in {".docx", ".pptx", ".xlsx"}:
+        if extension == ".xlsx":
+            # DOCX·PPTX는 위 read_*가 check_office_package로 안전 검사를 이미 마쳤다.
             self._validate_ooxml(content)
         if extension in {".png", ".jpg", ".jpeg"}:
             from .image_document_understanding import normalize_image

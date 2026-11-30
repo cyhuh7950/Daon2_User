@@ -1033,6 +1033,25 @@ class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
                 self.repository.load_source_document(self.context, source, processing_run_id=run)
         self.assertFalse(any('transition_canon_state' in sql for sql, _ in connection.statements))
 
+    def test_real_like_pptx_and_docx_load_without_not_ready(self):
+        from test_docx_source import real_like_docx
+        from test_pptx_source import real_like_deck
+        deck, _ids = real_like_deck()
+        base = 'application/vnd.openxmlformats-officedocument.'
+        for name, raw, mime in (
+            ('qa.pptx', deck, base + 'presentationml.presentation'),
+            ('qa.docx', real_like_docx(), base + 'wordprocessingml.document'),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+                connection = self._bound_fixture()
+                connection.db.execute('UPDATE source_versions SET canonical_json=?', (json.dumps({'filename': name}),))
+                connection.db.execute('UPDATE object_records SET digest_sha256=?,byte_size=?,content_type=?',
+                    (hashlib.sha256(raw).hexdigest(), len(raw), mime))
+                self.repository._object_storage.content = raw
+                document = self.repository.load_source_document(self.context, 'source-cp3', processing_run_id='run-cp3')
+                self.assertEqual(document.content, raw)
+
     def test_xlsx_original_and_completion_preserve_exact_cells_without_fake_pages(self):
         from test_xlsx_source import parts, zipped
         connection = self.cloud.connection
