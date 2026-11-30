@@ -181,12 +181,41 @@ class TermsTests(unittest.TestCase):
         self.assertEqual(calls, [(target, "w1", "ruleset_list")])
         self.assertEqual(self.connectors.calls, [])  # 가상 평가 호출 경로는 쓰지 않는다
 
-    def test_live_contract_still_skips_with_old_reason(self):
+    def test_live_proposal_rule_consistency_runs_with_scope(self):
+        template, _ = answered("rfp_response_proposal", [])
+        calls = []
+        evidence = self._scope_evidence(None)
+
+        def real_call(tgt, package, tool, arguments):
+            calls.append(tool)
+            return self._daon2_with_one_rule(package, tool, arguments)
+
+        evidence.daon2_call = real_call
+        self._live(evidence)
+        prompts = []
+
+        def responder(prompt):
+            prompts.append(prompt)
+            return {"rows": []}
+
+        self.llm.responder = responder
+        sections = [{"key": "scope", "title": "범위", "paragraphs": [{"text": "수행 범위는 다음과 같다."}]}]
+        check = self.pipeline.ruleset(ctx_for("generate")[0], template, sections)
+        self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "done"))
+        self.assertEqual(calls, ["ruleset_list"])
+        self.assertIn(f"{template.title} 초안", prompts[0].system)
+        self.assertNotIn("보험 약관", prompts[0].system)
+        self.assertEqual(self.connectors.calls, [])
+
+    def test_live_contract_rule_consistency_without_scope_skips(self):
+        from types import SimpleNamespace
+
         template, _ = answered("contract_draft", [])
-        self._live(self._scope_evidence(lambda *a: self.fail("호출 없음")))
+        self._live(SimpleNamespace(prepare=lambda ctx: None))
         check = self.pipeline.ruleset(ctx_for("generate")[0], template, [])
+        self.assertEqual(check["id"], "terms_rule_consistency")
         self.assertEqual(check["status"], "skipped")
-        self.assertEqual(check["reason"], "실제 Daon2의 게시 RuleSet과 작성 항목이 연결되지 않았습니다")
+        self.assertEqual(check["reason"], "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다")
         self.assertEqual(self.connectors.calls, [])
 
     def test_rule_consistency_error_does_not_fail_generation(self):
