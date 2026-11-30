@@ -181,13 +181,57 @@ class TermsTests(unittest.TestCase):
         self.assertEqual(calls, [(target, "w1", "ruleset_list")])
         self.assertEqual(self.connectors.calls, [])  # 가상 평가 호출 경로는 쓰지 않는다
 
-    def test_live_contract_still_skips_with_old_reason(self):
-        template, _ = answered("contract_draft", [])
-        self._live(self._scope_evidence(lambda *a: self.fail("호출 없음")))
-        check = self.pipeline.ruleset(ctx_for("generate")[0], template, [])
-        self.assertEqual(check["status"], "skipped")
-        self.assertEqual(check["reason"], "실제 Daon2의 게시 RuleSet과 작성 항목이 연결되지 않았습니다")
+    def test_live_proposal_rule_consistency_runs_with_scope(self):
+        template, _ = answered("rfp_response_proposal", [])
+        calls = []
+        evidence = self._scope_evidence(None)
+
+        def real_call(tgt, package, tool, arguments):
+            calls.append(tool)
+            return self._daon2_with_one_rule(package, tool, arguments)
+
+        evidence.daon2_call = real_call
+        self._live(evidence)
+        prompts = []
+
+        def responder(prompt):
+            prompts.append(prompt)
+            return {"rows": []}
+
+        self.llm.responder = responder
+        sections = [{"key": "scope", "title": "범위", "paragraphs": [{"text": "수행 범위는 다음과 같다."}]}]
+        check = self.pipeline.ruleset(ctx_for("generate")[0], template, sections)
+        self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "done"))
+        self.assertEqual(calls, ["ruleset_list"])
+        self.assertIn(f"{template.title} 초안", prompts[0].system)
+        self.assertNotIn("보험 약관", prompts[0].system)
         self.assertEqual(self.connectors.calls, [])
+
+    def test_live_contract_rule_consistency_without_scope_skips(self):
+        from types import SimpleNamespace
+
+        template, _ = answered("contract_draft", [])
+        self._live(SimpleNamespace(prepare=lambda ctx: None))
+        check = self.pipeline.ruleset(ctx_for("generate")[0], template, [])
+        self.assertEqual(check["id"], "terms_rule_consistency")
+        self.assertEqual(check["status"], "skipped")
+        self.assertEqual(check["reason"], "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다")
+        self.assertEqual(self.connectors.calls, [])
+
+    def test_rule_document_label_per_builtin_template_and_prompts(self):
+        from daon2_user_api.authoring.pipeline import rule_document_label
+        from daon2_user_api.authoring.rule_consistency import interpretation_prompt, mapping_prompt
+
+        expected = {"insurance_terms_draft": "보험 약관", "contract_draft": "계약서",
+                    "rfp_response_proposal": "RFP 대응 제안서", "reference_proposal_draft": "제안서"}
+        for template_id, label in expected.items():
+            template, _ = answered(template_id, [])
+            self.assertEqual(rule_document_label(template), label, template_id)
+            prompts = (mapping_prompt([{"key": "r1", "name": "규칙", "purpose": "목적"}], [{"key": "s1", "title": "제1조", "text": "본문"}], document_label=label),
+                       interpretation_prompt({"name": "규칙", "purpose": "목적", "result": "결과"}, {"title": "제1조", "text": "본문"}, [], {}, document_label=label))
+            for prompt in prompts:
+                self.assertIn(f"{label} 초안", prompt.system)
+                self.assertNotIn("초안 초안", prompt.system + prompt.user)
 
     def test_rule_consistency_error_does_not_fail_generation(self):
         from daon2_user_api.question_external_evidence import ExternalEvidenceError

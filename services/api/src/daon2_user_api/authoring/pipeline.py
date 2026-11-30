@@ -202,6 +202,17 @@ def evidence_for(used: Sequence[str], pack: ContextPack, knowledge: Sequence[Map
     return rows
 
 
+def rule_document_label(template: AuthoringTemplate) -> str:
+    """사례 대조 프롬프트에 쓰는 문서 이름("<문서 이름> 초안"). 템플릿 제목은 동작 문구일 수 있어 style·analysis로 정한다."""
+    if template.style == "terms":
+        return "보험 약관"
+    if template.style == "contract":
+        return "계약서"
+    if template.style == "proposal":
+        return "RFP 대응 제안서" if template.analysis == "rfp_requirements" else "제안서"
+    return template.title.removesuffix(" 초안")
+
+
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None) -> None:
@@ -1056,19 +1067,16 @@ class AuthoringPipeline:
             connector = self._ops_connector(ctx)
             if connector is None:
                 return {"id": spec["id"], "title": spec["title"], "status": "skipped", "reason": "connector_not_registered"}
-            if not connector.get("virtual") and template.style == "terms":
-                return self._terms_rule_consistency(ctx, sections)
             if not connector.get("virtual"):
-                # 실제 Daon2는 게시 규칙 UUID·승인 범위·구조화 사실을 받는다. 템플릿의 가상 규칙 ID로 본문을 보내지 않는다.
-                return {"id": spec["id"], "title": spec["title"], "status": "skipped",
-                        "reason": "실제 Daon2의 게시 RuleSet과 작성 항목이 연결되지 않았습니다"}
+                # 실제 Daon2는 게시 규칙 UUID·승인 범위·구조화 사실을 받는다. 템플릿의 가상 규칙 ID로 본문을 보내지 않고 노트북 승인 범위 규칙과 대조한다.
+                return self._terms_rule_consistency(ctx, sections, rule_document_label(template))
             result = self._connectors.call(self._connector_ctx(ctx), connector["connector_id"], "ruleset_evaluate", {"ruleset_id": spec["ruleset_id"], "draft": draft}).structured["results"]
             return {"id": spec["id"], "title": spec["title"], "status": "done", "results": result}
         except (ConnectorError, McpError) as error:
             return {"id": spec["id"], "title": spec["title"], "status": "skipped", "reason": error.code}
 
-    def _terms_rule_consistency(self, ctx: GenerationContext, sections: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        """약관 초안을 노트북 승인 범위의 Daon2 규칙 사례와 대조한다. 점검이 실패해도 작성은 실패시키지 않는다."""
+    def _terms_rule_consistency(self, ctx: GenerationContext, sections: Sequence[Mapping[str, Any]], document_label: str) -> dict[str, Any]:
+        """초안(약관·제안서·계약서)을 노트북 승인 범위의 Daon2 규칙 사례와 대조한다. 점검이 실패해도 작성은 실패시키지 않는다."""
         skipped = {"id": RULE_CONSISTENCY_ID, "title": RULE_CONSISTENCY_TITLE, "status": "skipped"}
         try:
             target = self._evidence.prepare(ctx.context) if self._evidence is not None else None
@@ -1079,7 +1087,7 @@ class AuthoringPipeline:
             return run_rule_consistency(
                 target.packages, sections, lambda package, tool, arguments: self._evidence.daon2_call(target, package, tool, arguments),
                 lambda prompt: self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data,
-                progress=lambda note: ctx.progress(92, note))
+                progress=lambda note: ctx.progress(92, note), document_label=document_label)
         except (StudioCancelled, StudioV2QueueError):
             raise  # 취소·작업 lease 상실은 점검 실패가 아니라 작업 중단이다. 삼키지 않는다.
         except Exception as error:  # 점검을 못 해도 작성된 문서를 실패로 만들지 않는다. 원문 메시지는 비밀값이 섞일 수 있어 남기지 않는다.

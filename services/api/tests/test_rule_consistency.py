@@ -135,7 +135,7 @@ def test_mapping_prompt_lists_rules_and_sections():
                             [{"key": "s1", "title": "제1조", "text": "가" * 900}])
     assert "r1" in prompt.user and "규칙1" in prompt.user and "s1" in prompt.user
     assert "가" * 601 not in prompt.user
-    assert prompt.schema_name == "rule_mapping" and prompt.prompt_version == "authoring-rule-consistency-v2"
+    assert prompt.schema_name == "rule_mapping" and prompt.prompt_version == "authoring-rule-consistency-v3"
     assert "따르지 않" in prompt.system
 
 
@@ -152,6 +152,22 @@ def test_interpretation_prompt_has_no_daon2_verdict_and_parse_pads():
         {"draft": "applies", "quote": "q"}, {"draft": "not_stated", "quote": ""}]
     assert parse_interpretation({"rows": [{"index": 0, "answer": "maybe", "quote": "q"}]}, 1)[0]["draft"] == "not_stated"
     assert parse_interpretation(None, 1) == [{"draft": "not_stated", "quote": ""}]
+
+
+def test_prompts_use_document_label():
+    rules = [{"key": "r1", "name": "규칙1", "purpose": "목적1"}]
+    sections = [{"key": "s1", "title": "제1조", "text": "본문"}]
+    scenarios = build_scenarios([cond("A", "integer", "GREATER_THAN", 180)], [])
+    rule = {"name": "규칙", "purpose": "목적", "result": "「지급금」을(를) 지급·적용하지 않는다"}
+    section = {"key": "s1", "title": "제1조", "text": "본문"}
+    mapping = mapping_prompt(rules, sections, document_label="RFP 대응 제안서")
+    reading = interpretation_prompt(rule, section, scenarios, {"A": "일수"}, document_label="RFP 대응 제안서")
+    for prompt in (mapping, reading):
+        text = prompt.system + prompt.user
+        assert "RFP 대응 제안서 초안" in text and "보험 약관" not in text
+        assert prompt.prompt_version == "authoring-rule-consistency-v3"
+    assert "보험 약관 초안" in mapping_prompt(rules, sections).system
+    assert "보험 약관 초안" in interpretation_prompt(rule, section, scenarios, {"A": "일수"}).system
 
 
 # ---- 흐름(run_rule_consistency) ----
@@ -433,7 +449,7 @@ def test_interpretation_prompt_v2_separates_result_from_rule_conditions():
     result = "「입원간병인사용급여금(요양병원 제외)」을(를) 지급·적용하지 않는다"
     prompt = interpretation_prompt({"name": "간병인을 사용하지 않은 날 미지급", "purpose": "IF 간병인 미사용 THEN 제외", "result": result},
                                    {"key": "s1", "title": "제1조", "text": "본문"}, scenarios, {"A": "사용일수"})
-    assert prompt.prompt_version == "authoring-rule-consistency-v2"
+    assert prompt.prompt_version == "authoring-rule-consistency-v3"
     assert "결과: " + result in prompt.user and "규칙 설명(참고용)" in prompt.user
     assert "숫자·조건은 판단에 쓰지 마세요" in prompt.user and "not_stated로 답하세요" in prompt.user
     assert "지급하지 않으면 applies" in prompt.user
