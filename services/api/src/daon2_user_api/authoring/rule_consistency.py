@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
@@ -230,6 +231,8 @@ def parse_interpretation(data: Any, count: int) -> list[dict[str, str]]:
 # ---- 흐름(설계서 5.1) ----
 LIST_PAGE = 20
 NO_RULES_REASON = "승인 범위에 평가할 규칙이 없습니다"
+THROTTLE_WAIT_SECONDS = 5  # 연결 분당 호출 한도에 걸렸을 때 한 번 기다리는 시간
+MAX_THROTTLE_WAIT_SECONDS = 300  # 점검 1회 전체 누적 대기 상한
 _FAILURES = (McpError, ExternalEvidenceError, ConnectorError, StudioError, ValueError, KeyError, TypeError)
 _DAON2_ANSWER = {"satisfied": "applies", "not_satisfied": "not_applies", "needs_review": "needs_review"}
 _VERDICT_ORDER = {"mismatch": 0, "undetermined": 1, "match": 2, "no_clause": 3}
@@ -270,10 +273,24 @@ def _skipped(reason: str) -> dict[str, Any]:
 class _Run:
     """점검 1회의 호출 수 합계와 조건 이름 캐시."""
 
-    def __init__(self, daon2: Daon2Call, generate: Callable[[StudioPrompt], Mapping[str, Any]], progress: Progress = _no_progress) -> None:
-        self.daon2, self.generate, self.progress = daon2, generate, progress
+    def __init__(self, daon2: Daon2Call, generate: Callable[[StudioPrompt], Mapping[str, Any]], progress: Progress = _no_progress,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self.daon2, self.generate, self.progress, self.sleep = daon2, generate, progress, sleep
+        self.waited = 0
         self.evaluate_calls = self.traverse_calls = self.model_calls = 0
         self.labels: dict[tuple[str, str], str] = {}
+
+    def call(self, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Any:
+        """Daon2 호출의 단일 경로. 연결 분당 한도(LIMIT_EXCEEDED)에 걸리면 기다렸다 다시 부른다(점검 1회 누적 상한 있음)."""
+        while True:
+            try:
+                return self.daon2(package, tool, arguments)
+            except McpError as error:
+                if error.code != "LIMIT_EXCEEDED" or self.waited + THROTTLE_WAIT_SECONDS > MAX_THROTTLE_WAIT_SECONDS:
+                    raise
+            self.progress("Daon2 호출 한도 대기")  # 작업 lease 연장·취소 확인(취소 예외는 그대로 올라간다)
+            self.waited += THROTTLE_WAIT_SECONDS
+            self.sleep(THROTTLE_WAIT_SECONDS)
 
     def label(self, package: Mapping[str, str], subject: str) -> str:
         key = (str(package["work_package_id"]), subject)
@@ -282,7 +299,7 @@ class _Run:
                 raise _Undetermined("상한")
             self.traverse_calls += 1
             try:
-                graph = self.daon2(package, "ontology_traverse", {"concept_id": subject, "depth": 1, "max_nodes": 1})
+                graph = self.call(package, "ontology_traverse", {"concept_id": subject, "depth": 1, "max_nodes": 1})
             except _FAILURES:
                 graph = {}
             nodes = graph.get("nodes") if graph.get("provenance") == DAON2_APPROVED else None
@@ -294,7 +311,7 @@ class _Run:
     def evaluate(self, package: Mapping[str, str], ruleset_id: str, scenario: Scenario) -> str:
         self.evaluate_calls += 1
         facts = [{"key": fact.subject, "value": fact.value} for fact in scenario.facts]
-        out = self.daon2(package, "ruleset_evaluate", {"ruleset_ids": [ruleset_id], "facts": facts})
+        out = self.call(package, "ruleset_evaluate", {"ruleset_ids": [ruleset_id], "facts": facts})
         results = out.get("results")
         item = next((r for r in results if isinstance(r, Mapping) and r.get("ruleset_id") == ruleset_id), None) if isinstance(results, list) else None
         if out.get("provenance") != DAON2_APPROVED or item is None or item.get("published") is not True:
@@ -314,7 +331,7 @@ def _list_rules(packages: Sequence[Mapping[str, str]], run: _Run) -> tuple[list[
             calls += 1
             run.progress("승인 규칙 목록 읽기")  # 작업 lease 연장·취소 확인(취소 예외는 그대로 올라간다)
             try:
-                page = run.daon2(package, "ruleset_list", arguments)
+                page = run.call(package, "ruleset_list", arguments)
             except _FAILURES:
                 failed = True
                 break
@@ -349,7 +366,7 @@ def _conditions(formal: Any) -> tuple[list[Mapping[str, Any]], list[list[Mapping
 def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, state: dict[str, Any], step: str = "") -> str:
     """규칙 하나의 판정. 근거·사례는 state에 쌓아 두어 판정 불가일 때도 읽은 만큼 남긴다."""
     package, ruleset_id = rule["package"], rule["ruleset_id"]
-    detail = run.daon2(package, "ruleset_get", {"ruleset_id": ruleset_id})
+    detail = run.call(package, "ruleset_get", {"ruleset_id": ruleset_id})
     if detail.get("provenance") != DAON2_APPROVED or detail.get("published") is not True:
         raise _Undetermined("승인 표지 없음")
     evidence = detail.get("evidence")
@@ -410,12 +427,13 @@ def _row(rule: Mapping[str, Any], verdict: str, section: Mapping[str, Any] | Non
 
 
 def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequence[Mapping[str, Any]], daon2: Daon2Call,
-                         generate: Callable[[StudioPrompt], Mapping[str, Any]], progress: Progress = _no_progress) -> dict[str, Any]:
+                         generate: Callable[[StudioPrompt], Mapping[str, Any]], progress: Progress = _no_progress,
+                         sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
     """승인 규칙 사례 대조(설계서 5.1 단계 1~7). 규칙·호출 단위 실패는 그 규칙만 판정 불가로 두고, 못 도는 경우는 건너뛴다.
 
     progress는 규칙마다·모델 호출 전마다 불러 작업 lease를 연장하고 취소를 확인한다. 취소·lease 상실 예외는
     _FAILURES가 아니므로 삼키지 않고 호출한 쪽으로 올라간다."""
-    run = _Run(daon2, generate, progress)
+    run = _Run(daon2, generate, progress, sleep)
     rules, list_failed = _list_rules(packages, run)
     if not rules:
         return _skipped("규칙 목록 읽기 실패" if list_failed else NO_RULES_REASON)
