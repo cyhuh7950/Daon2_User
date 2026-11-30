@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import re
 from dataclasses import replace
 from typing import Any, Callable, Mapping, Sequence
@@ -20,6 +21,7 @@ from ..studio_workspace import StudioError
 from ..question_external_evidence import ExternalEvidenceError, build_plan_prompt, default_requests, parse_plan, run_planned
 from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
 from .checks import evidence_integrity, term_consistency
+from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
@@ -103,6 +105,9 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
     text = _REFERENCE_FIXTURE_NOTICE.sub("", text)
     text = _REFERENCE_PARTY.sub(lambda m: f"{m['role']}: 이전 이름 제외", text)
     return replace(passage, filename="참고 제안서", heading=None, text=text.strip())
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class KnowledgeCollector:
@@ -1050,6 +1055,8 @@ class AuthoringPipeline:
             connector = self._ops_connector(ctx)
             if connector is None:
                 return {"id": spec["id"], "title": spec["title"], "status": "skipped", "reason": "connector_not_registered"}
+            if not connector.get("virtual") and template.style == "terms":
+                return self._terms_rule_consistency(ctx, sections)
             if not connector.get("virtual"):
                 # 실제 Daon2는 게시 규칙 UUID·승인 범위·구조화 사실을 받는다. 템플릿의 가상 규칙 ID로 본문을 보내지 않는다.
                 return {"id": spec["id"], "title": spec["title"], "status": "skipped",
@@ -1058,6 +1065,22 @@ class AuthoringPipeline:
             return {"id": spec["id"], "title": spec["title"], "status": "done", "results": result}
         except (ConnectorError, McpError) as error:
             return {"id": spec["id"], "title": spec["title"], "status": "skipped", "reason": error.code}
+
+    def _terms_rule_consistency(self, ctx: GenerationContext, sections: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """약관 초안을 노트북 승인 범위의 Daon2 규칙 사례와 대조한다. 점검이 실패해도 작성은 실패시키지 않는다."""
+        skipped = {"id": RULE_CONSISTENCY_ID, "title": RULE_CONSISTENCY_TITLE, "status": "skipped"}
+        target = self._evidence.prepare(ctx.context) if self._evidence is not None else None
+        if target is None:
+            return {**skipped, "reason": "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다"}
+        if target.daon2_connector_id is None:
+            return {**skipped, "reason": "connector_not_registered"}
+        try:
+            return run_rule_consistency(
+                target.packages, sections, lambda package, tool, arguments: self._evidence.daon2_call(target, package, tool, arguments),
+                lambda prompt: self._llm.generate(ctx.context, prompt).data)
+        except Exception as error:  # 점검을 못 해도 작성된 문서를 실패로 만들지 않는다. 원문 메시지는 비밀값이 섞일 수 있어 남기지 않는다.
+            _LOG.warning("약관 승인 규칙 사례 대조 실패: %s", type(error).__name__)
+            return {**skipped, "reason": "점검을 실행하지 못했습니다"}
 
     def law_crosscheck(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]],
                        knowledge: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

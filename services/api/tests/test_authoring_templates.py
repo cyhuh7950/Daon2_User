@@ -129,11 +129,98 @@ class TermsTests(unittest.TestCase):
         with self.assertRaises(AuthoringError):
             S.apply_answers(self.template, S.new_session(self.template), [{"key": "product_type", "value": "해상보험"}])
 
-    def test_live_ruleset_does_not_receive_unmapped_virtual_draft(self):
+    def _live(self, evidence):
         self.connectors.list = lambda ctx: [{"connector_id": CONNECTOR, "kind": "daon2", "status": "verified", "virtual": False}]
+        self.pipeline._evidence = evidence
+
+    def _scope_evidence(self, daon2_call, connector_id="kc-" + "d" * 32):
+        from types import SimpleNamespace
+
+        target = SimpleNamespace(daon2_connector_id=connector_id, packages=(
+            {"tenant_id": "t1", "project_id": "p1", "work_package_id": "w1", "work_package_name": "보험"},))
+        return SimpleNamespace(prepare=lambda ctx: target, daon2_call=daon2_call)
+
+    @staticmethod
+    def _daon2_with_one_rule(package, tool, arguments):
+        if tool == "ruleset_list":
+            return {"provenance": "EXPERT_APPROVED", "rulesets": [
+                {"ruleset_id": "r1", "revision": 1, "name": "수익자 규칙", "purpose": "수익자 지정", "published": True, "package_version": 6}]}
+        raise AssertionError(tool)
+
+    def test_live_terms_without_notebook_scope_skips_with_scope_reason_and_no_calls(self):
+        from types import SimpleNamespace
+
+        self._live(SimpleNamespace(prepare=lambda ctx: None))
         check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, [])
-        self.assertEqual((check["status"], check["reason"]), ("skipped", "실제 Daon2의 게시 RuleSet과 작성 항목이 연결되지 않았습니다"))
+        self.assertEqual(check, {"id": "terms_rule_consistency", "title": "승인 규칙 사례 대조", "status": "skipped",
+                                 "reason": "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다"})
         self.assertEqual(self.connectors.calls, [])
+
+    def test_live_terms_without_daon2_connector_in_scope_skips_as_not_registered(self):
+        self._live(self._scope_evidence(lambda *a: self.fail("호출 없음"), connector_id=None))
+        check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, [])
+        self.assertEqual((check["id"], check["status"], check["reason"]), ("terms_rule_consistency", "skipped", "connector_not_registered"))
+
+    def test_live_terms_rule_consistency_runs_with_scope(self):
+        calls = []
+
+        evidence = self._scope_evidence(None)
+        target = evidence.prepare(None)
+
+        def real_call(tgt, package, tool, arguments):
+            calls.append((tgt, package["work_package_id"], tool))
+            return self._daon2_with_one_rule(package, tool, arguments)
+
+        evidence.daon2_call = real_call
+        self._live(evidence)
+        self.llm.responder = lambda prompt: {"rows": []} if prompt.schema_name == "rule_mapping" else self.fail(prompt.schema_name)
+        sections = [{"key": "premium", "title": "보험료", "paragraphs": [{"text": "보험료는 매월 납입한다."}]}]
+        check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, sections)
+        self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "done"))
+        self.assertEqual(check["summary"]["no_clause"], 1)
+        self.assertEqual(calls, [(target, "w1", "ruleset_list")])
+        self.assertEqual(self.connectors.calls, [])  # 가상 평가 호출 경로는 쓰지 않는다
+
+    def test_live_contract_still_skips_with_old_reason(self):
+        template, _ = answered("contract_draft", [])
+        self._live(self._scope_evidence(lambda *a: self.fail("호출 없음")))
+        check = self.pipeline.ruleset(ctx_for("generate")[0], template, [])
+        self.assertEqual(check["status"], "skipped")
+        self.assertEqual(check["reason"], "실제 Daon2의 게시 RuleSet과 작성 항목이 연결되지 않았습니다")
+        self.assertEqual(self.connectors.calls, [])
+
+    def test_rule_consistency_error_does_not_fail_generation(self):
+        from daon2_user_api.question_external_evidence import ExternalEvidenceError
+
+        def failing(tgt, package, tool, arguments):
+            raise ExternalEvidenceError("unavailable", "Daon2 호출 실패")
+
+        self._live(self._scope_evidence(failing))
+        check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, [])
+        self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "skipped"))
+        document = self._generate_completed()["document"]
+        self.assertEqual(next(c for c in document["checks"] if c["id"] == "terms_rule_consistency")["status"], "skipped")
+
+    def test_unexpected_exception_in_rule_consistency_is_skipped_not_raised(self):
+        evidence = self._scope_evidence(lambda target, package, tool, arguments: self._daon2_with_one_rule(package, tool, arguments))
+        self._live(evidence)
+        self.llm.responder = lambda prompt: (_ for _ in ()).throw(RuntimeError("모델 연결 secret-token-xyz"))
+        with self.assertLogs("daon2_user_api.authoring.pipeline", level="WARNING") as logs:
+            check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, [{"key": "a", "title": "A", "paragraphs": [{"text": "x"}]}])
+        self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "skipped"))
+        self.assertTrue(check["reason"])
+        self.assertNotIn("secret-token-xyz", check["reason"] + " ".join(logs.output))
+        document = self._generate_completed()["document"]
+        self.assertEqual(next(c for c in document["checks"] if c["id"] == "terms_rule_consistency")["status"], "skipped")
+
+    def _generate_completed(self):
+        from daon2_user_api.authoring.pipeline import AuthoringPipeline  # noqa: F401
+
+        # 점검의 모델 호출(rule_mapping)은 예외를 던지고 본문 작성 호출만 정상 응답한다
+        self.llm.responder = lambda prompt: terms_responder(prompt) if prompt.schema_name == "authoring_section" else (_ for _ in ()).throw(RuntimeError("x"))
+        result = self.generate()
+        self.assertEqual(result.content["state"], "completed")
+        return result.content
 
     def test_registered_ontology_without_approved_notebook_scope_explains_scope(self):
         from types import SimpleNamespace
