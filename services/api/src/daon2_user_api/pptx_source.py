@@ -1,134 +1,48 @@
-"""Bounded Transitional PPTX structure. No rendering, extraction or semantics."""
+"""PPTX 글자 뽑기(python-pptx 기반). 그리기·모델 해석은 하지 않는다.
+
+zip 수준 안전 검사(`check_office_package`)를 먼저 하고 python-pptx로 연다.
+기존 엄격 해석기(pptx-structure-v1)가 받던 파일은 같은 블록 번호·글자·순서를 낸다.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
 import io
 import json
-import posixpath
 import re
-import zipfile
-import zlib
-from xml.etree import ElementTree as ET
 
+from pptx import Presentation
+
+from .office_package import check_office_package
 from .source_ingest import SourceRejected
 
 _P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 _A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 _R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
-_CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
-_VERSION = 'pptx-structure-v1'
-_MAX_BYTES = 32 * 1024 * 1024
-_MAX_JSON = 32 * 1024
-_ID = re.compile(r's:([1-9][0-9]*):(?:sp:([1-9][0-9]*):p:([1-9][0-9]*)|tb:([1-9][0-9]*):r:([1-9][0-9]*):c:([1-9][0-9]*):p:([1-9][0-9]*))\Z')
-_PARTS = (
-    (r'ppt/presentation\.xml', 'presentation', _P, 'presentation'),
-    (r'ppt/slides/slide[1-9][0-9]*\.xml', 'slide', _P, 'sld'),
-    (r'ppt/slideLayouts/slideLayout[1-9][0-9]*\.xml', 'slideLayout', _P, 'sldLayout'),
-    (r'ppt/slideMasters/slideMaster[1-9][0-9]*\.xml', 'slideMaster', _P, 'sldMaster'),
-    (r'ppt/notesSlides/notesSlide[1-9][0-9]*\.xml', 'notesSlide', _P, 'notes'),
-    (r'ppt/notesMasters/notesMaster[1-9][0-9]*\.xml', 'notesMaster', _P, 'notesMaster'),
-    (r'ppt/handoutMasters/handoutMaster[1-9][0-9]*\.xml', 'handoutMaster', _P, 'handoutMaster'),
-    (r'ppt/theme/theme[1-9][0-9]*\.xml', 'theme', _A, 'theme'),
-    (r'ppt/presProps\.xml', 'presProps', _P, 'presentationPr'),
-    (r'ppt/viewProps\.xml', 'viewProps', _P, 'viewPr'),
-    (r'ppt/tableStyles\.xml', 'tableStyles', _A, 'tblStyleLst'),
-    (r'ppt/printerSettings/printerSettings[1-9][0-9]*\.bin', 'printerSettings', None, None),
-    (r'docProps/core\.xml', 'core-properties', 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties', 'coreProperties'),
-    (r'docProps/app\.xml', 'extended-properties', 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties', 'Properties'),
-    (r'docProps/thumbnail\.(?:jpeg|png)', 'thumbnail', None, None),
-)
-_P_TAGS = frozenset(('presentation sld sldLayout sldMaster notes notesMaster handoutMaster '
-    'sldIdLst sldId sldMasterIdLst sldMasterId notesMasterIdLst notesMasterId '
-    'handoutMasterIdLst handoutMasterId sldLayoutIdLst sldLayoutId sldSz notesSz '
-    'defaultTextStyle cSld spTree nvGrpSpPr cNvPr cNvGrpSpPr nvPr grpSpPr '
-    'sp nvSpPr cNvSpPr spPr txBody ph graphicFrame nvGraphicFramePr cNvGraphicFramePr '
-    'xfrm style lnRef fillRef effectRef fontRef clrMap clrMapOvr bg bgPr bgRef '
-    'txStyles titleStyle bodyStyle otherStyle notesStyle hf extLst ext '
-    'presentationPr viewPr normalViewPr restoredLeft restoredTop slideViewPr cSldViewPr '
-    'cViewPr scale sx sy origin guideLst guide gridSpacing notesTextViewPr sorterViewPr '
-    'outlineViewPr outlineViewSlideLst outlineViewSlide notesViewPr').split())
-_A_TAGS = frozenset(('txBody spPr style sx sy bodyPr lstStyle p pPr r rPr t br tab endParaRPr defRPr defPPr '
-    'normAutofit noAutofit spAutoFit xfrm off ext chOff chExt prstGeom avLst gd '
-    'custGeom gdLst ahLst ahXY ahPolar cxnLst cxn pos rect pathLst path moveTo '
-    'lnTo arcTo quadBezTo cubicBezTo close pt ln noFill solidFill gradFill gsLst gs '
-    'lin path fillToRect tile flip miter round bevel prstDash custDash ds headEnd tailEnd '
-    'schemeClr srgbClr sysClr scrgbClr hslClr prstClr tint shade alpha alphaOff alphaMod '
-    'hue hueOff hueMod sat satOff satMod lum lumOff lumMod comp inv gray gamma invGamma '
-    'effectLst effectDag outerShdw innerShdw glow softEdge reflection blur duotone '
-    'scene3d camera lightRig rot backdrop anchor norm up sp3d bevelT bevelB extrusionClr contourClr '
-    'spLocks graphicFrameLocks grpSpLocks graphic graphicData tbl tblPr tblGrid gridCol '
-    'tr tc tcPr tableStyleId lnL lnR lnT lnB lnTlToBr lnBlToTr cell3D '
-    'masterClrMapping overrideClrMapping latin ea cs sym hlinkClick hlinkMouseOver '
-    'tabLst spcBef spcAft lnSpc spcPts spcPct buNone buChar buAutoNum buFont buSzPct '
-    'buSzPts buSzTx buClr buClrTx buFontTx fld '
-    'theme themeElements clrScheme dk1 lt1 dk2 lt2 accent1 accent2 accent3 accent4 accent5 accent6 '
-    'hlink folHlink fontScheme majorFont minorFont font fmtScheme fillStyleLst lnStyleLst '
-    'effectStyleLst effectStyle bgFillStyleLst objectDefaults spDef lnDef txDef extraClrSchemeLst '
-    'extraClrScheme clrMap custClrLst custClr tblStyleLst tblStyle tblBg wholeTbl band1H band2H '
-    'band1V band2V lastCol firstCol lastRow firstRow seCell swCell neCell nwCell tcStyle tcTxStyle '
-    'tcBdr left right top bottom insideH insideV tl2br tr2bl fill fillRef lnRef effectRef fontRef '
-    'extLst ext').split()) | frozenset(f'lvl{n}pPr' for n in range(1, 10))
-_BULLETS = frozenset(('buChar', 'buAutoNum'))
-_TEXT_PARENTS = {
-    f'{{{_P}}}cSld': {f'{{{_P}}}{tag}' for tag in ('sld', 'sldLayout', 'sldMaster', 'notes', 'notesMaster', 'handoutMaster')},
-    f'{{{_P}}}nvSpPr': {f'{{{_P}}}sp'},
-    f'{{{_P}}}nvGraphicFramePr': {f'{{{_P}}}graphicFrame'},
-    f'{{{_P}}}nvGrpSpPr': {f'{{{_P}}}spTree'},
-    f'{{{_P}}}grpSpPr': {f'{{{_P}}}spTree'},
-    f'{{{_P}}}nvPr': {f'{{{_P}}}{tag}' for tag in ('nvSpPr', 'nvGraphicFramePr', 'nvGrpSpPr')},
-    f'{{{_P}}}spPr': {f'{{{_P}}}sp'},
-    f'{{{_P}}}txStyles': {f'{{{_P}}}sldMaster'},
-    f'{{{_P}}}notesStyle': {f'{{{_P}}}notesMaster'},
-    f'{{{_P}}}titleStyle': {f'{{{_P}}}txStyles'},
-    f'{{{_P}}}bodyStyle': {f'{{{_P}}}txStyles'},
-    f'{{{_P}}}otherStyle': {f'{{{_P}}}txStyles'},
-    f'{{{_P}}}defaultTextStyle': {f'{{{_P}}}presentation'},
-    f'{{{_P}}}sldIdLst': {f'{{{_P}}}presentation'},
-    f'{{{_P}}}sldId': {f'{{{_P}}}sldIdLst'},
-    f'{{{_P}}}sldLayoutIdLst': {f'{{{_P}}}sldMaster'},
-    f'{{{_P}}}sldLayoutId': {f'{{{_P}}}sldLayoutIdLst'},
-    f'{{{_A}}}t': {f'{{{_A}}}r', f'{{{_A}}}fld'},
-    f'{{{_A}}}p': {f'{{{_P}}}txBody', f'{{{_A}}}txBody'},
-    f'{{{_A}}}bodyPr': {f'{{{_P}}}txBody', f'{{{_A}}}txBody', f'{{{_A}}}spDef', f'{{{_A}}}txDef', f'{{{_A}}}lnDef'},
-    f'{{{_A}}}lstStyle': {f'{{{_P}}}txBody', f'{{{_A}}}txBody', f'{{{_A}}}spDef', f'{{{_A}}}txDef', f'{{{_A}}}lnDef'},
-    f'{{{_A}}}r': {f'{{{_A}}}p'},
-    f'{{{_A}}}br': {f'{{{_A}}}p'},
-    f'{{{_A}}}tab': {f'{{{_A}}}p', f'{{{_A}}}tabLst'},
-    f'{{{_A}}}fld': {f'{{{_A}}}p'},
-    f'{{{_A}}}pPr': {f'{{{_A}}}p'},
-    f'{{{_A}}}rPr': {f'{{{_A}}}r', f'{{{_A}}}fld', f'{{{_A}}}br'},
-    f'{{{_A}}}endParaRPr': {f'{{{_A}}}p'},
-    f'{{{_P}}}txBody': {f'{{{_P}}}sp'},
-    f'{{{_A}}}txBody': {f'{{{_A}}}tc'},
-    f'{{{_P}}}sp': {f'{{{_P}}}spTree'},
-    f'{{{_P}}}graphicFrame': {f'{{{_P}}}spTree'},
-    f'{{{_P}}}spTree': {f'{{{_P}}}cSld'},
-    f'{{{_P}}}ph': {f'{{{_P}}}nvPr'},
-    f'{{{_P}}}cNvPr': {f'{{{_P}}}nvSpPr', f'{{{_P}}}nvGraphicFramePr', f'{{{_P}}}nvGrpSpPr'},
-    f'{{{_A}}}graphic': {f'{{{_P}}}graphicFrame'},
-    f'{{{_A}}}graphicData': {f'{{{_A}}}graphic'},
-    f'{{{_A}}}tbl': {f'{{{_A}}}graphicData'},
-    f'{{{_A}}}tr': {f'{{{_A}}}tbl'},
-    f'{{{_A}}}tc': {f'{{{_A}}}tr'},
-}
-_P14 = 'http://schemas.microsoft.com/office/powerpoint/2010/main'
-_EXTENSIONS = {
-    '{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}': ('creationId', {f'{{{_P}}}cSld'}),
-    '{E76CE94A-603C-4142-B9EB-6D1370010A27}': ('discardImageEditData', {f'{{{_P}}}presentationPr'}),
-    '{D31A062A-798A-4329-ABDD-BBA856620510}': ('defaultImageDpi', {f'{{{_P}}}presentationPr'}),
-}
-_REL_TARGETS = {
-    'root': {'presentation', 'core-properties', 'extended-properties', 'thumbnail'},
-    'presentation': {'slide', 'slideMaster', 'notesMaster', 'handoutMaster', 'theme', 'presProps', 'viewProps', 'tableStyles', 'printerSettings'},
-    'slide': {'slideLayout', 'notesSlide'},
-    'slideLayout': {'slideMaster'},
-    'slideMaster': {'slideLayout', 'theme'},
-    'notesSlide': {'slide', 'notesMaster'},
-    'notesMaster': {'theme'},
-    'handoutMaster': {'theme'},
-}
+_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+_MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+_TABLE_URI = 'http://schemas.openxmlformats.org/drawingml/2006/table'
+_CHART_URI = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+_VERSION = 'pptx-structure-v2'
+_MAX_VIEW_JSON = 32 * 1024
+_MAX_SLIDES = 300
+_MAX_PARAGRAPHS = 10000
+_MAX_ROWS = 1000
+_MAX_COLUMNS = 1000
+_MAX_PARAGRAPH_CHARS = 20000
+_MAX_TOTAL_CHARS = 2_000_000
+_MAX_OBJECT_ID = 4294967295
+_ID = re.compile(r's:([1-9][0-9]*):(?:sp:([1-9][0-9]*):p:([1-9][0-9]*)'
+                 r'|tb:([1-9][0-9]*):r:([1-9][0-9]*):c:([1-9][0-9]*):p:([1-9][0-9]*)'
+                 r'|nt:([1-9][0-9]*):p:([1-9][0-9]*))\Z')
+_BLOCK_TYPES = {'shape': 'shape_paragraph', 'table': 'table_cell_paragraph',
+                'notes': 'notes_paragraph', 'chart_title': 'chart_title_paragraph'}
+# 노트 페이지에서 글자를 뽑지 않는 개체 틀(그림 자리·머리말·날짜·번호).
+_NOTES_SKIPPED_PLACEHOLDERS = frozenset(('sldImg', 'hdr', 'ftr', 'dt', 'sldNum'))
+
+
+def _q(namespace, tag):
+    return f'{{{namespace}}}{tag}'
 
 
 class _FrozenDict(dict):
@@ -161,429 +75,213 @@ def _dump(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
-def _part(name):
-    for pattern, kind, namespace, root in _PARTS:
-        if re.fullmatch(pattern, name): return kind, namespace, root
-    _reject('UNSUPPORTED_FORMAT')
+def _check_member_names(archive):
+    """디스크에 풀지 않지만, 경로를 벗어나는 이름은 예전처럼 거부한다."""
+    for name in archive.namelist():
+        segments = name.split('/')
+        if name.endswith('/'):
+            segments = segments[:-1]  # 폴더 항목은 허용
+        if (not name or '\\' in name or '\0' in name or name.startswith('/')
+                or any(segment in {'', '.', '..'} for segment in segments)):
+            _reject()
 
 
-def _rels_name(name):
-    return posixpath.join(posixpath.dirname(name), '_rels', posixpath.basename(name) + '.rels')
-
-
-def _content_type(kind):
-    special = {
-        'theme': 'application/vnd.openxmlformats-officedocument.theme+xml',
-        'tableStyles': 'application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml',
-        'core-properties': 'application/vnd.openxmlformats-package.core-properties+xml',
-        'extended-properties': 'application/vnd.openxmlformats-officedocument.extended-properties+xml',
-        'printerSettings': 'application/vnd.openxmlformats-officedocument.presentationml.printerSettings',
-    }
-    return special.get(kind, 'application/vnd.openxmlformats-officedocument.presentationml.' + ('presentation.main' if kind == 'presentation' else kind) + '+xml')
-
-
-def _package(content):
-    if not isinstance(content, bytes) or not 0 < len(content) <= 25 * 1024 * 1024: _reject()
-    try:
-        roots, names = {}, set()
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            members = archive.infolist()
-            if not 1 <= len(members) <= 256: _reject()
-            for member in members:
-                name = member.filename
-                if name in names or '\\' in name or ':' in name or '\0' in name or name.startswith('/') or any(s in {'', '.', '..'} for s in name.split('/')): _reject()
-                names.add(name)
-                offset = member.header_offset
-                if offset < 0 or offset + 30 > len(content) or content[offset:offset + 4] != b'PK\x03\x04': _reject()
-                if (member.flag_bits | int.from_bytes(content[offset + 6:offset + 8], 'little')) & 0x41: _reject('ENCRYPTED_SOURCE')
-            if any(m.file_size > 100 * m.compress_size for m in members): _reject('COMPRESSION_BOMB')
-            if sum(m.file_size for m in members) > _MAX_BYTES: _reject()
-            total = 0
-            for member in members:
-                parser = ET.XMLPullParser(events=('start', 'end')) if member.filename.endswith(('.xml', '.rels')) else None
-                root, depth, scan = None, 0, b''
-                with archive.open(member) as stream:
-                    while chunk := stream.read(64 * 1024):
-                        total += len(chunk)
-                        if total > _MAX_BYTES: _reject()
-                        if parser is None: continue
-                        check = scan + chunk.replace(b'\0', b'').upper()
-                        if b'<!DOCTYPE' in check or b'<!ENTITY' in check: _reject()
-                        scan = check[-32:]
-                        parser.feed(chunk)
-                        for event, node in parser.read_events():
-                            if event == 'start':
-                                depth += 1
-                                if depth > 64: _reject()
-                                if root is None: root = node
-                            else: depth -= 1
-                    if parser is not None:
-                        parser.close()
-                        for event, node in parser.read_events():
-                            if event == 'start':
-                                depth += 1
-                                if depth > 64: _reject()
-                                if root is None: root = node
-                            else: depth -= 1
-                        if root is None or depth: _reject()
-                        roots[member.filename] = root
-        for name in names:
-            if name == '[Content_Types].xml' or name == '_rels/.rels': continue
-            if name.endswith('.rels'):
-                match = re.fullmatch(r'(.*)/_rels/([^/]+)\.rels', name)
-                if match is None or f'{match[1]}/{match[2]}' not in names: _reject()
-            else:
-                _, namespace, root = _part(name)
-                if namespace and roots[name].tag != f'{{{namespace}}}{root}': _reject()
-        types = roots.get('[Content_Types].xml')
-        if types is None or types.tag != f'{{{_CT}}}Types': _reject()
-        defaults, overrides = {}, {}
-        for item in types:
-            if item.tag == f'{{{_CT}}}Default':
-                key = item.get('Extension'); target = defaults
-            elif item.tag == f'{{{_CT}}}Override':
-                key = item.get('PartName'); target = overrides
-                if not key or not key.startswith('/') or key[1:] not in names: _reject()
-            else: _reject()
-            if not key or key in target or not item.get('ContentType'): _reject()
-            target[key] = item.get('ContentType')
-        for name in names - {'[Content_Types].xml'}:
-            declared = overrides.get('/' + name, defaults.get(name.rsplit('.', 1)[-1]))
-            if name.endswith('.rels'):
-                expected = 'application/vnd.openxmlformats-package.relationships+xml'
-            else:
-                kind, _, _ = _part(name)
-                expected = ('image/jpeg' if name.endswith('.jpeg') else 'image/png') if kind == 'thumbnail' else _content_type(kind)
-            if declared != expected: _reject('UNSUPPORTED_FORMAT')
-        relations = {}
-        for name, root in roots.items():
-            if not name.endswith('.rels'): continue
-            if root.tag != f'{{{_REL}}}Relationships': _reject()
-            records = {}
-            base = '' if name == '_rels/.rels' else posixpath.dirname(posixpath.dirname(name))
-            owner = 'root' if name == '_rels/.rels' else _part(posixpath.join(base, posixpath.basename(name)[:-5]))[0]
-            targets = set()
-            for item in root:
-                key, target, rel_type = item.get('Id'), item.get('Target', ''), item.get('Type', '')
-                if item.tag != f'{{{_REL}}}Relationship' or not key or key in records: _reject()
-                if item.get('TargetMode', 'Internal') != 'Internal' or not target or any(c in target for c in '\\:?#\0') or target.startswith('/'): _reject('UNSUPPORTED_FORMAT')
-                resolved = posixpath.normpath(posixpath.join(base, target))
-                if resolved.startswith('../') or resolved not in names: _reject()
-                kind, _, _ = _part(resolved)
-                if kind not in _REL_TARGETS.get(owner, set()) or resolved in targets: _reject('UNSUPPORTED_FORMAT')
-                targets.add(resolved)
-                allowed_type = {
-                    'presentation': _R + '/officeDocument',
-                    'core-properties': 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties',
-                    'thumbnail': 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail',
-                }.get(kind, _R + '/' + kind)
-                if rel_type != allowed_type: _reject('UNSUPPORTED_FORMAT')
-                records[key] = (kind, resolved)
-            relations[name] = records
-        mains = [path for kind, path in relations.get('_rels/.rels', {}).values() if kind == 'presentation']
-        if mains != ['ppt/presentation.xml']: _reject()
-        return roots, relations
-    except SourceRejected: raise
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, ET.ParseError, EOFError, OSError, ValueError, RuntimeError, NotImplementedError, zlib.error):
-        _reject()
-
-
-def _kind(node, namespace):
-    if not isinstance(node.tag, str) or not node.tag.startswith('{' + namespace + '}'): _reject('UNSUPPORTED_FORMAT')
-    return node.tag[len(namespace) + 2:]
-
-
-def _children(node, namespace, allowed):
-    for child in node:
-        if _kind(child, namespace) not in allowed: _reject('UNSUPPORTED_FORMAT')
-
-
-def _tree(root, *, template=False):
-    """Explicit syntax vocabulary. Content is read only at exact parent positions."""
-    parents = {child: parent for parent in root.iter() for child in parent}
-    for node in root.iter():
-        parent = parents.get(node)
-        expected = _TEXT_PARENTS.get(node.tag)
-        if expected is not None and (parent is None or parent.tag not in expected): _reject('UNSUPPORTED_FORMAT')
-        if node.tag.startswith('{' + _P + '}'):
-            kind = _kind(node, _P)
-            if kind not in _P_TAGS: _reject('UNSUPPORTED_FORMAT')
-        elif node.tag.startswith('{' + _A + '}'):
-            kind = _kind(node, _A)
-            if kind not in _A_TAGS: _reject('UNSUPPORTED_FORMAT')
-            if not template and kind in _BULLETS | {'fld', 'hlinkClick', 'hlinkMouseOver'}: _reject('UNSUPPORTED_FORMAT')
-        elif node.tag.startswith('{' + _P14 + '}'):
-            kind = _kind(node, _P14)
-            if parent is None or parent.tag != f'{{{_P}}}ext': _reject('UNSUPPORTED_FORMAT')
-            rule = _EXTENSIONS.get(parent.get('uri'))
-            if rule is None or kind != rule[0] or len(node): _reject('UNSUPPORTED_FORMAT')
-        else: _reject('UNSUPPORTED_FORMAT')
-        if node.tag == f'{{{_P}}}ext':
-            rule = _EXTENSIONS.get(node.get('uri'))
-            wrapper = parents.get(parent)
-            if rule is None or len(node) != 1 or parent is None or parent.tag != f'{{{_P}}}extLst' or wrapper is None or wrapper.tag not in rule[1]: _reject('UNSUPPORTED_FORMAT')
-        if node.tag == f'{{{_A}}}ext' and (parent is None or parent.tag not in {f'{{{_A}}}xfrm', f'{{{_P}}}xfrm'}): _reject('UNSUPPORTED_FORMAT')
-        if node.tag == f'{{{_A}}}extLst' and len(node): _reject('UNSUPPORTED_FORMAT')
-        if node.get('hidden') not in (None, '0', 'false') or node.get('vanish') not in (None, '0', 'false'): _reject('UNSUPPORTED_FORMAT')
-        if kind != 't' and node.text and node.text.strip():
-            if kind != 'tableStyleId': _reject('UNSUPPORTED_FORMAT')
-        if node.tail and node.tail.strip(): _reject()
-
-
-def _one(node, tag, *, required=True):
-    found = node.findall(tag)
-    if len(found) > 1 or (required and not found): _reject()
-    return found[0] if found else None
+def _paragraph_text(paragraph):
+    """v1과 같은 규칙: 글자 묶음의 a:t, 줄바꿈은 \\n, a:tab은 \\t. 필드 글자도 넣는다."""
+    pieces = []
+    for child in paragraph:
+        tag = child.tag
+        if tag == _q(_A, 'r') or tag == _q(_A, 'fld'):
+            pieces.extend(t.text or '' for t in child.iterchildren(_q(_A, 't')))
+        elif tag == _q(_A, 'br'):
+            pieces.append('\n')
+        elif tag == _q(_A, 'tab'):
+            pieces.append('\t')
+    text = ''.join(pieces)
+    if len(text) > _MAX_PARAGRAPH_CHARS: _reject('LIMIT_EXCEEDED')
+    return text
 
 
 def _paragraphs(body):
-    _children(body, _A, {'bodyPr', 'lstStyle', 'p'})
-    _one(body, f'{{{_A}}}bodyPr')
-    _one(body, f'{{{_A}}}lstStyle', required=False)
-    result = []
-    for para in body.findall(f'{{{_A}}}p'):
-        _children(para, _A, {'pPr', 'r', 'br', 'tab', 'endParaRPr'})
-        _one(para, f'{{{_A}}}pPr', required=False)
-        text = []
-        for child in para:
-            kind = _kind(child, _A)
-            if kind == 'r':
-                _children(child, _A, {'rPr', 't'})
-                value = _one(child, f'{{{_A}}}t')
-                if len(value): _reject('UNSUPPORTED_FORMAT')
-                text.append(value.text or '')
-            elif kind == 'br':
-                _children(child, _A, {'rPr'}); text.append('\n')
-            elif kind == 'tab':
-                if len(child): _reject()
-                text.append('\t')
-        value = ''.join(text)
-        if len(value) > 2000: _reject()
-        result.append(value)
-    return result
+    if body is None: return []
+    found = list(body.iterchildren(_q(_A, 'p')))
+    if len(found) > _MAX_PARAGRAPHS: _reject('LIMIT_EXCEEDED')
+    return [_paragraph_text(p) for p in found]
 
 
-def _object_id(obj):
-    wrapper = _one(obj, f'{{{_P}}}' + ('nvSpPr' if obj.tag == f'{{{_P}}}sp' else 'nvGraphicFramePr'))
-    _children(wrapper, _P, {'cNvPr', 'cNvSpPr', 'cNvGraphicFramePr', 'nvPr'})
-    _one(wrapper, f'{{{_P}}}' + ('cNvSpPr' if obj.tag == f'{{{_P}}}sp' else 'cNvGraphicFramePr'))
-    nonvisual = _one(wrapper, f'{{{_P}}}nvPr')
-    _children(nonvisual, _P, {'ph'})
-    props = _one(wrapper, f'{{{_P}}}cNvPr')
+def _object_id(element, wrapper):
+    props = element.find(f'{_q(_P, wrapper)}/{_q(_P, "cNvPr")}')
+    if props is None: _reject()
     raw = props.get('id', '')
-    if not re.fullmatch('[1-9][0-9]{0,9}', raw) or int(raw) > 4294967295: _reject()
-    return int(raw)
+    if not re.fullmatch('[1-9][0-9]{0,9}', raw) or int(raw) > _MAX_OBJECT_ID: _reject()
+    return int(raw), props.get('hidden') in {'1', 'true'}
 
 
-def _placeholder(obj):
-    found = obj.findall(f'{{{_P}}}nvSpPr/{{{_P}}}nvPr/{{{_P}}}ph')
-    if len(found) > 1: _reject()
-    return found[0] if found else None
+def _placeholder_type(element):
+    ph = element.find(f'{_q(_P, "nvSpPr")}/{_q(_P, "nvPr")}/{_q(_P, "ph")}')
+    if ph is None: return None
+    return ph.get('type', 'body')
 
 
-def _sp_tree(root):
-    common = _one(root, f'{{{_P}}}cSld')
-    _children(common, _P, {'spTree', 'bg', 'extLst'})
-    tree = _one(common, f'{{{_P}}}spTree')
-    _children(tree, _P, {'nvGrpSpPr', 'grpSpPr', 'sp', 'graphicFrame'})
-    return tree
+def _shape_children(container):
+    """도형 트리의 개체를 문서 순서로 낸다. 호환 묶음(mc:AlternateContent)은 대체 내용을 쓴다."""
+    for child in container:
+        if child.tag == _q(_MC, 'AlternateContent'):
+            fallback = child.find(_q(_MC, 'Fallback'))
+            if fallback is not None:
+                yield from _shape_children(fallback)
+        elif isinstance(child.tag, str):
+            yield child
 
 
-def _linked(roots, relations, name, kind):
-    matches = [target for typ, target in relations.get(_rels_name(name), {}).values() if typ == kind]
-    if len(matches) != 1: _reject()
-    return matches[0], roots[matches[0]]
+class _Collector:
+    def __init__(self):
+        self.blocks = []
+        self.ids = set()
+        self.total = 0
+
+    def add(self, kind, block_id, slide_no, object_id, text, table=None):
+        if block_id in self.ids: _reject()  # 같은 장에 같은 개체 번호가 둘
+        self.ids.add(block_id)
+        self.total += len(text)
+        if self.total > _MAX_TOTAL_CHARS: _reject('LIMIT_EXCEEDED')
+        self.blocks.append({'block_id': block_id, 'ordinal': len(self.blocks) + 1, 'slide': slide_no,
+                            'object_id': object_id, 'block_type': _BLOCK_TYPES[kind], 'text': text,
+                            'table': table, 'kind': kind})
 
 
-def _template(root, *, visible=True):
-    _tree(root, template=True)
-    _children(root, _P, {'cSld', 'clrMap', 'clrMapOvr', 'sldLayoutIdLst', 'txStyles', 'notesStyle', 'hf', 'extLst'})
-    ids = set()
-    for obj in _sp_tree(root):
-        if obj.tag in {f'{{{_P}}}nvGrpSpPr', f'{{{_P}}}grpSpPr'}: continue
-        if obj.tag != f'{{{_P}}}sp': _reject('UNSUPPORTED_FORMAT')
-        ident = _object_id(obj)
-        if ident in ids: _reject()
-        ids.add(ident)
-        ph = _placeholder(obj)
-        if ph is None and visible and any((n.text or '') for n in obj.findall(f'.//{{{_A}}}t')): _reject('UNSUPPORTED_FORMAT')
-        if ph is not None:
-            # dt/ftr/sldNum fields are inactive without an explicit hf switch.
-            if ph.get('type') in {'dt', 'ftr', 'sldNum'}:
-                hf = root.find(f'{{{_P}}}hf')
-                flag = {'dt': 'dt', 'ftr': 'ftr', 'sldNum': 'sldNum'}[ph.get('type')]
-                if hf is not None and hf.get(flag) in {'1', 'true'}: _reject('UNSUPPORTED_FORMAT')
+def _table_blocks(collector, table, slide_no, ident):
+    rows = list(table.iterchildren(_q(_A, 'tr')))
+    if len(rows) > _MAX_ROWS: _reject('LIMIT_EXCEEDED')
+    for row_no, row in enumerate(rows, 1):
+        cells = list(row.iterchildren(_q(_A, 'tc')))
+        if len(cells) > _MAX_COLUMNS: _reject('LIMIT_EXCEEDED')
+        for col_no, cell in enumerate(cells, 1):
+            # 병합으로 이어진 칸은 건너뛰고 시작 칸 글자만 낸다.
+            if cell.get('hMerge') in {'1', 'true'} or cell.get('vMerge') in {'1', 'true'}: continue
+            for para_no, text in enumerate(_paragraphs(cell.find(_q(_A, 'txBody'))), 1):
+                collector.add('table', f's:{slide_no}:tb:{ident}:r:{row_no}:c:{col_no}:p:{para_no}', slide_no, ident,
+                              text, {'row': row_no, 'column': col_no, 'paragraph': para_no})
 
 
-def _inherited_bullets(obj, layout, master, presentation):
-    body = obj.find(f'{{{_P}}}txBody')
-    if body is None: return
-    ph = _placeholder(obj)
-    ph_type = ph.get('type', 'body') if ph is not None else 'other'
-    candidates = []
-    if ph is not None:
-        for root in (layout, master):
-            for candidate in _sp_tree(root).findall(f'{{{_P}}}sp'):
-                other = _placeholder(candidate)
-                if other is not None and (other.get('idx', '0') == ph.get('idx', '0') or other.get('type', 'body') == ph_type):
-                    candidates.append(candidate.find(f'{{{_P}}}txBody'))
-    style = 'titleStyle' if ph_type in {'title', 'ctrTitle'} else 'bodyStyle' if ph is not None else 'otherStyle'
-    candidates += [master.find(f'{{{_P}}}txStyles/{{{_P}}}{style}'), presentation.find(f'{{{_P}}}defaultTextStyle')]
-    for para in body.findall(f'{{{_A}}}p'):
-        local = para.find(f'{{{_A}}}pPr')
-        if local is not None and local.find(f'{{{_A}}}buNone') is not None: continue
-        raw = local.get('lvl', '0') if local is not None else '0'
-        if not re.fullmatch('[0-8]', raw): _reject()
-        level = f'{{{_A}}}lvl{int(raw) + 1}pPr'
-        props = [body.find(f'{{{_A}}}lstStyle/{level}')]
-        props.append(body.find(f'{{{_A}}}lstStyle/{{{_A}}}defPPr'))
-        for candidate in candidates:
-            if candidate is None: continue
-            props.append(candidate.find(level))
-            props.append(candidate.find(f'{{{_A}}}defPPr'))
-            props.append(candidate.find(f'{{{_A}}}lstStyle/{level}'))
-            # A matching placeholder's first paragraph can supply its default.
-            props.append(candidate.find(f'{{{_A}}}p/{{{_A}}}pPr'))
-        for prop in props:
-            if prop is None: continue
-            if prop.find(f'{{{_A}}}buNone') is not None: break
-            if any(prop.find(f'{{{_A}}}{tag}') is not None for tag in _BULLETS): _reject('UNSUPPORTED_FORMAT')
+def _chart_title_paragraphs(part, data):
+    key = None
+    for child in data:
+        if child.tag == _q(_C, 'chart'):
+            key = child.get(_q(_R, 'id'))
+    if not key: return []
+    chart = part.related_part(key)
+    title = chart._element.find(f'{_q(_C, "chart")}/{_q(_C, "title")}/{_q(_C, "tx")}/{_q(_C, "rich")}')
+    return _paragraphs(title)
 
 
-def _metadata(root, *, core):
-    """Normal package properties are non-source metadata, never model input."""
-    cp = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties'
-    ep = 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'
-    dc = 'http://purl.org/dc/elements/1.1/'
-    dt = 'http://purl.org/dc/terms/'
-    vt = 'http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes'
-    if core:
-        allowed = {f'{{{cp}}}{key}' for key in ('coreProperties', 'keywords', 'lastModifiedBy', 'revision', 'lastPrinted', 'category', 'contentStatus', 'version')}
-        allowed |= {f'{{{dc}}}{key}' for key in ('title', 'subject', 'creator', 'description', 'identifier', 'language')}
-        allowed |= {f'{{{dt}}}{key}' for key in ('created', 'modified')}
-    else:
-        allowed = {f'{{{ep}}}{key}' for key in ('Properties', 'Template', 'Manager', 'Company', 'Pages', 'Words', 'Characters', 'PresentationFormat', 'Lines', 'Paragraphs', 'Slides', 'Notes', 'TotalTime', 'HiddenSlides', 'MMClips', 'ScaleCrop', 'HeadingPairs', 'TitlesOfParts', 'LinksUpToDate', 'CharactersWithSpaces', 'SharedDoc', 'HyperlinkBase', 'HLinks', 'HyperlinksChanged', 'DigSig', 'Application', 'AppVersion', 'DocSecurity')}
-        allowed |= {f'{{{vt}}}{key}' for key in ('vector', 'variant', 'lpstr', 'lpwstr', 'i4', 'ui4', 'bool')}
-    for node in root.iter():
-        if node.tag not in allowed: _reject('UNSUPPORTED_FORMAT')
-        if node is not root and core and len(node): _reject('UNSUPPORTED_FORMAT')
+def _slide_blocks(collector, part, root, slide_no):
+    tree = root.find(f'{_q(_P, "cSld")}/{_q(_P, "spTree")}')
+    if tree is None: _reject()
+    stack = [iter(list(_shape_children(tree)))]
+    while stack:
+        element = next(stack[-1], None)
+        if element is None:
+            stack.pop(); continue
+        tag = element.tag
+        if tag == _q(_P, 'grpSp'):
+            # 묶음 번호는 블록 번호에 쓰지 않으므로 숨김 여부만 본다.
+            props = element.find(f'{_q(_P, "nvGrpSpPr")}/{_q(_P, "cNvPr")}')
+            hidden = props is not None and props.get('hidden') in {'1', 'true'}
+            if not hidden: stack.append(iter(list(_shape_children(element))))
+        elif tag == _q(_P, 'sp'):
+            ident, hidden = _object_id(element, 'nvSpPr')
+            if hidden: continue
+            for n, text in enumerate(_paragraphs(element.find(_q(_P, 'txBody'))), 1):
+                collector.add('shape', f's:{slide_no}:sp:{ident}:p:{n}', slide_no, ident, text)
+        elif tag == _q(_P, 'graphicFrame'):
+            ident, hidden = _object_id(element, 'nvGraphicFramePr')
+            if hidden: continue
+            data = element.find(f'{_q(_A, "graphic")}/{_q(_A, "graphicData")}')
+            if data is None: continue
+            if data.get('uri') == _TABLE_URI:
+                table = data.find(_q(_A, 'tbl'))
+                if table is not None: _table_blocks(collector, table, slide_no, ident)
+            elif data.get('uri') == _CHART_URI:
+                for n, text in enumerate(_chart_title_paragraphs(part, data), 1):
+                    collector.add('chart_title', f's:{slide_no}:sp:{ident}:p:{n}', slide_no, ident, text)
+            # SmartArt·OLE 개체는 해석하지 않는다.
+        # 그림·연결선·잉크 등은 글자가 없으므로 건너뛴다.
+
+
+def _notes_blocks(collector, root, slide_no):
+    if root.tag != _q(_P, 'notes'): _reject()
+    tree = root.find(f'{_q(_P, "cSld")}/{_q(_P, "spTree")}')
+    if tree is None: return
+    for element in _shape_children(tree):
+        if element.tag != _q(_P, 'sp'): continue
+        if _placeholder_type(element) in _NOTES_SKIPPED_PLACEHOLDERS: continue
+        ident, hidden = _object_id(element, 'nvSpPr')
+        if hidden: continue
+        texts = _paragraphs(element.find(_q(_P, 'txBody')))
+        if not any(texts): continue  # 빈 노트 칸은 근거가 아니다(v1도 블록을 내지 않음).
+        for n, text in enumerate(texts, 1):
+            collector.add('notes', f's:{slide_no}:nt:{ident}:p:{n}', slide_no, ident, text)
+
+
+def _extract(content):
+    archive = check_office_package(content, 'pptx')
+    try:
+        _check_member_names(archive)
+    finally:
+        archive.close()
+    deck = Presentation(io.BytesIO(content))
+    presentation = deck.part._element
+    if presentation.tag != _q(_P, 'presentation'): _reject()
+    listing = presentation.find(_q(_P, 'sldIdLst'))
+    entries = list(listing.iterchildren(_q(_P, 'sldId'))) if listing is not None else []
+    if len(entries) > _MAX_SLIDES: _reject('LIMIT_EXCEEDED')
+    collector = _Collector()
+    # 장 번호는 숨김 장을 포함한 프레젠테이션 순서(PowerPoint 번호와 같다).
+    for slide_no, entry in enumerate(entries, 1):
+        key = entry.get(_q(_R, 'id'))
+        if not key: _reject()
+        part = deck.part.related_part(key)
+        root = part._element
+        if root.tag != _q(_P, 'sld'): _reject()
+        if root.get('show') in {'0', 'false'}: continue
+        _slide_blocks(collector, part, root, slide_no)
+        # 노트 파트가 없으면 만들지 않도록 관계를 직접 찾는다.
+        for rel in part.rels.values():
+            if not rel.is_external and rel.reltype == _R + '/notesSlide':
+                _notes_blocks(collector, rel.target_part._element, slide_no)
+                break
+    return collector.blocks
 
 
 def read_pptx(content: bytes) -> PptxDocument:
-    roots, relations = _package(content)
-    presentation = roots['ppt/presentation.xml']
-    _tree(presentation, template=True)
-    _children(presentation, _P, {'sldIdLst', 'sldMasterIdLst', 'notesMasterIdLst', 'handoutMasterIdLst', 'sldSz', 'notesSz', 'defaultTextStyle', 'extLst'})
-    listing = _one(presentation, f'{{{_P}}}sldIdLst')
-    _children(listing, _P, {'sldId'})
-    if not 1 <= len(listing) <= 16: _reject()
-    selected, slide_ids, rel_ids = [], set(), set()
-    mapping = relations.get('ppt/_rels/presentation.xml.rels', {})
-    for node in listing:
-        raw, key = node.get('id', ''), node.get(f'{{{_R}}}id')
-        if not re.fullmatch('[1-9][0-9]{0,9}', raw) or int(raw) > 4294967295 or raw in slide_ids or key in rel_ids or mapping.get(key, (None,))[0] != 'slide': _reject()
-        slide_ids.add(raw); rel_ids.add(key); selected.append(mapping[key][1])
-    actual = {name for name in roots if re.fullmatch(r'ppt/slides/slide[1-9][0-9]*\.xml', name)}
-    if set(selected) != actual or len(set(selected)) != len(selected): _reject()
-    # Even unselected ordinary template parts must use known syntax, but their
-    # guide strings/latent numbering are not actual slide facts.
-    for name, root in roots.items():
-        if name in {'docProps/core.xml', 'docProps/app.xml'}: _metadata(root, core=name.endswith('core.xml'))
-        if re.fullmatch(r'ppt/(?:slideLayouts/slideLayout|slideMasters/slideMaster)[1-9][0-9]*\.xml', name): _tree(root, template=True)
-        if name.startswith(('ppt/notesSlides/', 'ppt/notesMasters/', 'ppt/handoutMasters/')) and name.endswith('.xml'):
-            _tree(root, template=True)
-            if name.startswith('ppt/notesSlides/'):
-                for obj in _sp_tree(root).findall(f'{{{_P}}}sp'):
-                    ph = _placeholder(obj)
-                    if ph is None or ph.get('type') == 'body':
-                        if any((n.text or '') for n in obj.findall(f'.//{{{_A}}}t')): _reject('UNSUPPORTED_FORMAT')
-                    else:
-                        # Nonempty user runs remain unsupported even when labelled
-                        # as a date/slide-number placeholder. Only the built-in
-                        # template field is non-source metadata.
-                        allowed = {'dt': 'datetimeFigureOut', 'sldNum': 'slidenum'}.get(ph.get('type'))
-                        for para in obj.findall(f'{{{_P}}}txBody/{{{_A}}}p'):
-                            for child in para:
-                                if child.tag == f'{{{_A}}}fld':
-                                    if allowed is None or child.get('type') != allowed: _reject('UNSUPPORTED_FORMAT')
-                                elif any((n.text or '') for n in child.iter(f'{{{_A}}}t')): _reject('UNSUPPORTED_FORMAT')
-            elif name.startswith('ppt/notesMasters/'):
-                _template(root)
-            elif any((n.text or '') for n in root.findall(f'.//{{{_A}}}t')): _reject('UNSUPPORTED_FORMAT')
-        if (name.startswith('ppt/theme/') or name in {'ppt/presProps.xml', 'ppt/viewProps.xml', 'ppt/tableStyles.xml'}) and name.endswith('.xml'):
-            _tree(root, template=True)
-            source_nodes = {f'{{{_P}}}{tag}' for tag in ('sp', 'graphicFrame', 'txBody')}
-            source_nodes |= {f'{{{_A}}}{tag}' for tag in ('txBody', 'p', 'r', 't', 'fld', 'tbl', 'tr', 'tc')}
-            if any(node.tag in source_nodes for node in root.iter()): _reject('UNSUPPORTED_FORMAT')
-    blocks, objects, cells = [], 0, 0
-
-    def append(text, ident, slide_no, object_id, table=None):
-        blocks.append({'block_id': ident, 'ordinal': len(blocks) + 1, 'slide': slide_no, 'object_id': object_id,
-                       'block_type': 'table_cell_paragraph' if table is not None else 'shape_paragraph', 'text': text, 'table': table})
-        if len(blocks) > 128 or sum(bool(b['text']) for b in blocks) > 32: _reject()
-
-    for slide_no, name in enumerate(selected, 1):
-        root = roots[name]
-        if root.get('show') not in (None, '1', 'true'): _reject('UNSUPPORTED_FORMAT')
-        _tree(root)
-        _children(root, _P, {'cSld', 'clrMapOvr', 'extLst'})
-        layout_name, layout = _linked(roots, relations, name, 'slideLayout')
-        master_name, master = _linked(roots, relations, layout_name, 'slideMaster')
-        _linked(roots, relations, master_name, 'theme')
-        _template(layout)
-        _template(master, visible=root.get('showMasterSp') not in {'0', 'false'})
-        ids = set()
-        for obj in _sp_tree(root):
-            if obj.tag in {f'{{{_P}}}nvGrpSpPr', f'{{{_P}}}grpSpPr'}: continue
-            ident = _object_id(obj)
-            if ident in ids: _reject()
-            ids.add(ident); objects += 1
-            if objects > 64: _reject()
-            if obj.tag == f'{{{_P}}}sp':
-                _children(obj, _P, {'nvSpPr', 'spPr', 'txBody', 'style'})
-                _inherited_bullets(obj, layout, master, presentation)
-                body = _one(obj, f'{{{_P}}}txBody', required=False)
-                for n, text in enumerate(_paragraphs(body) if body is not None else [], 1):
-                    append(text, f's:{slide_no}:sp:{ident}:p:{n}', slide_no, ident)
-            else:
-                if any(child.tag not in {f'{{{_P}}}nvGraphicFramePr', f'{{{_P}}}xfrm', f'{{{_A}}}graphic'} for child in obj): _reject('UNSUPPORTED_FORMAT')
-                graphic = _one(obj, f'{{{_A}}}graphic')
-                _children(graphic, _A, {'graphicData'})
-                data = _one(graphic, f'{{{_A}}}graphicData')
-                if data.get('uri') != 'http://schemas.openxmlformats.org/drawingml/2006/table': _reject('UNSUPPORTED_FORMAT')
-                _children(data, _A, {'tbl'})
-                tbl = _one(data, f'{{{_A}}}tbl')
-                _children(tbl, _A, {'tblPr', 'tblGrid', 'tr'})
-                grid = _one(tbl, f'{{{_A}}}tblGrid'); _children(grid, _A, {'gridCol'})
-                if not 1 <= len(grid) <= 64: _reject()
-                rows = tbl.findall(f'{{{_A}}}tr')
-                if not 1 <= len(rows) <= 64: _reject()
-                for row_no, row in enumerate(rows, 1):
-                    _children(row, _A, {'tc'})
-                    if len(row) != len(grid): _reject()
-                    for col_no, cell in enumerate(row, 1):
-                        if any(key in cell.attrib for key in ('gridSpan', 'rowSpan', 'hMerge', 'vMerge')): _reject('UNSUPPORTED_FORMAT')
-                        _children(cell, _A, {'txBody', 'tcPr'})
-                        cells += 1
-                        if cells > 64: _reject()
-                        texts = _paragraphs(_one(cell, f'{{{_A}}}txBody'))
-                        if not texts: _reject()
-                        for para_no, text in enumerate(texts, 1):
-                            append(text, f's:{slide_no}:tb:{ident}:r:{row_no}:c:{col_no}:p:{para_no}', slide_no, ident,
-                                   {'row': row_no, 'column': col_no, 'paragraph': para_no})
+    if not isinstance(content, bytes) or not content: _reject()
+    try:
+        blocks = _extract(content)
+    except SourceRejected:
+        raise
+    except Exception:
+        # python-pptx·lxml의 어떤 예외도 밖으로 내보내지 않는다.
+        raise SourceRejected('CORRUPTED_SOURCE') from None
     digest = hashlib.sha256(content).hexdigest()
     native = _dump({'serialization_version': _VERSION, 'source_sha256': digest, 'blocks': blocks})
-    if len(native.encode('utf-8')) > _MAX_JSON: _reject()
     return PptxDocument(digest, tuple(blocks), native)
+
+
+def pptx_slide_blocks(document: PptxDocument, slide: int) -> list[dict[str, object]]:
+    return [block for block in document.blocks if block['slide'] == slide]
 
 
 def _locator(block_id, start, end):
     if not isinstance(block_id, str) or len(block_id) > 100: _reject()
     match = _ID.fullmatch(block_id)
     if match is None: _reject()
-    slide, sp, para, tb, row, col, table_para = match.groups()
-    if int(slide) > 16 or int(sp or tb) > 4294967295 or int(para or table_para) > 128 or (row and (int(row) > 64 or int(col) > 64)): _reject()
-    if type(start) is not int or type(end) is not int or not 0 <= start < end <= 2000: _reject()
+    slide, sp, para, tb, row, col, table_para, nt, notes_para = match.groups()
+    ident = int(sp or tb or nt)
+    paragraph = int(para or table_para or notes_para)
+    if int(slide) > _MAX_SLIDES or ident > _MAX_OBJECT_ID or paragraph > _MAX_PARAGRAPHS: _reject()
+    if row and (int(row) > _MAX_ROWS or int(col) > _MAX_COLUMNS): _reject()
+    if type(start) is not int or type(end) is not int or not 0 <= start < end <= _MAX_PARAGRAPH_CHARS: _reject()
 
 
 def encode_pptx_block(block_id: str, start: int, end: int) -> str:
@@ -618,7 +316,9 @@ def read_pptx_block_view(document: PptxDocument, locator_value: str) -> dict[str
     index, selected = matches[0]
     if end > len(selected['text']): _reject()
     nearby = [item for item in document.blocks[max(0, index - 1):index + 2] if item['slide'] == selected['slide']]
-    result = {'source_sha256': document.source_sha256, 'serialization_version': _VERSION,
-              'selected_block_id': block, 'selected_start': start, 'selected_end': end, 'blocks': nearby}
-    if len(_dump(result).encode('utf-8')) > _MAX_JSON: _reject()
-    return result
+    for blocks in (nearby, [selected]):
+        # 앞뒤 블록까지 담으면 너무 크면 고른 블록만 담는다.
+        result = {'source_sha256': document.source_sha256, 'serialization_version': _VERSION,
+                  'selected_block_id': block, 'selected_start': start, 'selected_end': end, 'blocks': blocks}
+        if len(_dump(result).encode('utf-8')) <= _MAX_VIEW_JSON: return result
+    _reject()
