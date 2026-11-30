@@ -178,7 +178,15 @@ def spec(rid, subjects=("c1",), **over):
     return {"ruleset_id": rid, "revision": 1, "name": f"규칙{rid}", "purpose": f"{rid} 목적", "published": True,
             "formal": {"if": [bool_cond(s) for s in subjects], "unless": [],
                        "then": [{"action_id": "a", "action_type": "pay", "target": "claim", "parameters": {"value": 100}}]},
-            "evidence": [{"evidence_id": f"e{i}"} for i in range(7)], **over}
+            "evidence": [evidence_item(i) for i in range(7)], **over}
+
+
+def evidence_item(i):
+    """실제 Daon2 ruleset_get.evidence[] 모양(daon2_mcp_knowledge_tools). 1번은 위치를 못 푼 항목."""
+    if i == 1:
+        return {"evidence_id": f"e{i}", "resolved": False}
+    return {"evidence_id": f"e{i}", "resolved": True, "document_id": "doc-1", "document_version": "ver-1",
+            "block_id": f"blk-{i}", "page_no": i + 2, "block_no": i + 1}
 
 
 class FakeDaon2:
@@ -442,3 +450,27 @@ def test_cancel_during_check_propagates():
             raise StudioCancelled()
     with pytest.raises(StudioCancelled):
         run_rule_consistency([PKG1], SECTIONS, daon2, model, progress=cancel)
+
+
+def test_rule_row_keeps_real_evidence_shape():
+    daon2, model = three_rule_setup()
+    rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
+    assert rule["evidence"][0] == evidence_item(0) and rule["evidence"][1] == {"evidence_id": "e1", "resolved": False}
+
+
+def test_rule_row_counts_unanswered_scenarios():
+    daon2 = FakeDaon2({"w1": [spec("r1", ("c1", "c2"))]})
+    model = FakeModel(map_all(), answers(("applies", Q_APPLY), ("not_stated", ""), ("not_applies", Q_DENY)))
+    rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
+    assert (rule["verdict"], rule["unanswered"], rule["quote_mismatch"]) == ("match", 1, False)
+
+    daon2, model = three_rule_setup()
+    rules = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))
+    assert rules["r1"]["unanswered"] == 0 and rules["r3"]["unanswered"] == 0
+
+
+def test_quote_mismatch_mark_survives_no_clause():
+    daon2 = FakeDaon2({"w1": [spec("r1")]})
+    model = FakeModel(map_all(), answers(("applies", "초안에 없는 문장입니다."), ("not_applies", Q_DENY)))
+    rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
+    assert (rule["verdict"], rule["quote_mismatch"], rule["section_title"]) == ("no_clause", True, "제1조")

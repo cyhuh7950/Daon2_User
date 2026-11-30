@@ -390,6 +390,7 @@ def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, 
             row["quote_mismatch"], draft, quote = True, "not_stated", ""
         row["draft"], row["quote"] = draft, quote
         drafts.append(draft)
+    state["unanswered"] = drafts.count("not_stated")  # 설계 5.3 "답하지 않은 사례 n개"(해석한 규칙만 센다)
     verdict = combine_verdict(verdicts, drafts)
     if verdict == "undetermined":
         raise _Undetermined("규칙 판정 확인 필요")
@@ -402,7 +403,9 @@ def _row(rule: Mapping[str, Any], verdict: str, section: Mapping[str, Any] | Non
     if reason:
         row["reason"] = reason
     row.update({"section_key": section.get("key") if section else None, "section_title": section.get("title") if section else None,
-                "scenarios": list(state.get("scenarios", [])), "evidence": list(state.get("evidence", []))})
+                "scenarios": list(state.get("scenarios", [])), "evidence": list(state.get("evidence", [])),
+                "unanswered": int(state.get("unanswered", 0)),
+                "quote_mismatch": any(s.get("quote_mismatch") for s in state.get("scenarios", []))})
     return row
 
 

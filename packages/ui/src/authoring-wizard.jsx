@@ -180,25 +180,39 @@ const RESULT_TABS = {
 const RULE_ORDER = ["mismatch", "undetermined", "match", "no_clause"];
 const RULE_CASE_LABEL = { applies: msg("authoring.rule_case.applies"), not_applies: msg("authoring.rule_case.not_applies"), needs_review: msg("authoring.rule_case.needs_review"), not_stated: msg("authoring.rule_case.not_stated") };
 
-/** Daon2 근거 항목을 짧은 글자로만 보인다(문서 이름·위치, 없으면 근거 번호). 원문 HTML은 쓰지 않는다. */
+/** Daon2 규칙 근거 항목(evidence_id·resolved·page_no·block_no)을 짧은 위치 글자로만 보인다. 못 푼 항목은 근거 번호. 원문 HTML은 쓰지 않는다. */
 function evidenceText(item) {
   if (!item || typeof item !== "object") return "";
-  const where = [item.document_name ?? item.source_name ?? item.title, item.locator ?? item.locator_value].filter((v) => typeof v === "string" && v).join(" ");
-  return where || (typeof item.evidence_id === "string" ? item.evidence_id : "");
+  const isInt = (v) => Number.isInteger(v);
+  if (item.resolved === true && isInt(item.page_no)) {
+    return isInt(item.block_no) ? msg("authoring.rule_case.evidence_at", { page: item.page_no, block: item.block_no }) : msg("authoring.rule_case.evidence_page", { page: item.page_no });
+  }
+  const id = typeof item.evidence_id === "string" ? item.evidence_id : "";
+  return id && item.resolved === false ? msg("authoring.rule_case.evidence_unresolved", { id }) : id;
 }
 
-/** 승인 규칙 사례 대조: 불일치 → 판정 불가 → 일치 → 대응 조항 없음 순. 목록은 칸 안에서 스크롤한다. */
+/** 규칙 행 요약에 붙일 표시: 판정 불가 사유, 일치의 답하지 않은 사례 수, 인용 불일치. */
+function ruleNotes(rule) {
+  const notes = [];
+  if (rule.reason) notes.push(msg("authoring.rule_case.reason", { reason: rule.reason }));
+  if (rule.verdict === "match" && rule.unanswered > 0) notes.push(msg("authoring.rule_case.unanswered", { count: rule.unanswered }));
+  if (rule.quote_mismatch) notes.push(msg("authoring.rule_case.quote_mismatch_mark"));
+  return notes.map((note) => ` — ${note}`).join("");
+}
+
+/** 승인 규칙 사례 대조: 불일치 → 판정 불가 → 일치 → 대응 조항 없음 순. 목록은 칸 안에서 스크롤한다.
+ * 대응 조항 없음은 이름만 접어 보이되, 인용 불일치로 대응 조항 없음이 된 규칙은 표시가 사라지지 않게 펼칠 수 있는 행으로 보인다. */
 function RuleConsistency({ check }) {
   const rules = [...(check.rules ?? [])].sort((a, b) => RULE_ORDER.indexOf(a.verdict) - RULE_ORDER.indexOf(b.verdict));
-  const named = rules.filter((rule) => rule.verdict === "no_clause");
-  const shown = rules.filter((rule) => rule.verdict !== "no_clause");
+  const named = rules.filter((rule) => rule.verdict === "no_clause" && !rule.quote_mismatch);
+  const shown = rules.filter((rule) => rule.verdict !== "no_clause" || rule.quote_mismatch);
   const summary = check.summary ?? {};
   return <div>
     <p>{msg("authoring.check.rule_consistency", { match: summary.match ?? 0, mismatch: summary.mismatch ?? 0, no_clause: summary.no_clause ?? 0, undetermined: summary.undetermined ?? 0 })}</p>
     {check.notice && <p role="note"><small>{check.notice}</small></p>}
     <div data-rule-list="" style={{ overflow: "auto", maxHeight: "60vh", minHeight: 0 }}>
       {shown.map((rule, i) => <details key={`${rule.ruleset_id}-${i}`}>
-        <summary><span className="studio-badge">{msg(`authoring.rule_verdict.${rule.verdict}`)}</span> {rule.name}{rule.reason ? ` — ${msg("authoring.rule_case.reason", { reason: rule.reason })}` : ""}</summary>
+        <summary><span className="studio-badge">{msg(`authoring.rule_verdict.${rule.verdict}`)}</span> {rule.name}{ruleNotes(rule)}</summary>
         {rule.section_title && <p><small>{msg("authoring.rule_case.section", { title: rule.section_title })}</small></p>}
         {(rule.scenarios ?? []).length > 0 && <div style={{ overflowX: "auto" }}><table className="studio-table"><thead><tr><th>{msg("authoring.rule_case.col.facts")}</th><th>{msg("authoring.rule_case.col.daon2")}</th><th>{msg("authoring.rule_case.col.draft")}</th><th>{msg("authoring.rule_case.col.quote")}</th></tr></thead>
           <tbody>{rule.scenarios.map((s, j) => <tr key={j}><td>{(s.facts ?? []).map((f) => `${f.label}: ${f.value_text}`).join(" / ")}</td><td>{RULE_CASE_LABEL[s.daon2] ?? s.daon2}</td><td>{RULE_CASE_LABEL[s.draft] ?? s.draft}</td>
