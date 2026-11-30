@@ -4,10 +4,13 @@ import io
 import math
 import struct
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+
+from lxml import etree
 
 from daon2_user_api import office_package
 from daon2_user_api.office_package import (
@@ -154,10 +157,6 @@ class OfficePackageTests(unittest.TestCase):
         lower = make_zip("docx", {"word/styles.xml": "<?xml version='1.0'?><!doctype x><x/>"})
         self.assertEqual(code_of(lambda: check_office_package(lower, "docx")), "UNSUPPORTED_FORMAT")
 
-    def test_doctype_in_xml_part_with_non_xml_name_rejected(self) -> None:
-        content = make_zip("pptx", {"ppt/slides/slide1.dat": '<?xml version="1.0"?><!DOCTYPE x><x/>'})
-        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
-
     def test_svg_image_with_doctype_is_allowed(self) -> None:
         svg = '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd"><svg/>'
         types = CONTENT_TYPES.replace("</Types>", '<Default Extension="svg" ContentType="image/svg+xml"/></Types>')
@@ -166,10 +165,6 @@ class OfficePackageTests(unittest.TestCase):
         override = CONTENT_TYPES.replace(
             "</Types>", '<Override PartName="/ppt/media/a.dat" ContentType="image/svg+xml"/></Types>')
         check_office_package(make_zip("pptx", {"ppt/media/a.dat": svg}, content_types=override), "pptx").close()
-
-    def test_doctype_in_member_with_unlisted_content_type_rejected(self) -> None:
-        content = make_zip("pptx", {"ppt/media/unknown.zzz": '<!DOCTYPE x><x/>'})
-        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
     def test_duplicate_override_differing_in_case_rejected(self) -> None:
         types = CONTENT_TYPES.replace(
@@ -187,19 +182,6 @@ class OfficePackageTests(unittest.TestCase):
         content = make_zip("pptx", {"ppt/media/a.svg": "<x/>"}, content_types=types)
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
-    def test_leading_slash_override_disguise_rejected(self) -> None:
-        # 라이브러리는 PartName을 "/"로 시작하는 그대로 비교하므로 이 Override는 무시되고 Default(slide)로 해석된다.
-        slide = "<!DOCTYPE x><p:sld xmlns:p=\"urn:x\"/>"
-        for part_name in ("ppt/s.dat", "//ppt/s.dat"):
-            types = CONTENT_TYPES.replace(
-                "</Types>",
-                f'<Override PartName="{part_name}" ContentType="image/png"/>'
-                '<Default Extension="dat" '
-                'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>')
-            content = make_zip("pptx", {"ppt/s.dat": slide}, content_types=types)
-            with self.subTest(part_name=part_name):
-                self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
-
     def test_xml_slide_declared_as_image_with_doctype_rejected(self) -> None:
         types = CONTENT_TYPES.replace(
             "</Types>", '<Override PartName="/ppt/slides/slide1.xml" ContentType="image/png"/></Types>')
@@ -208,14 +190,13 @@ class OfficePackageTests(unittest.TestCase):
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
     def test_non_svg_root_with_doctype_rejected_even_if_named_svg(self) -> None:
-        types = CONTENT_TYPES.replace("</Types>", '<Default Extension="svg" ContentType="image/svg+xml"/></Types>')
-        for body in ('<?xml version="1.0"?><!DOCTYPE svg><sld/>', "<!DOCTYPE svg><!-- <svg> --><p:sld/>",
+        for body in ('<?xml version="1.0"?><!DOCTYPE svg><sld/>', '<!DOCTYPE svg><!-- <svg> --><p:sld xmlns:p="urn:x"/>',
                      "<!DOCTYPE svg><svgx/>"):
-            content = make_zip("pptx", {"ppt/media/x.svg": body}, content_types=types)
+            content = make_zip("pptx", {"ppt/media/image1.svg.xml": body})
             with self.subTest(body=body):
                 self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
 
-    def test_svg_sniffed_regardless_of_content_type(self) -> None:
+    def test_xml_member_with_svg_root_and_doctype_accepted(self) -> None:
         bodies = [
             "<!DOCTYPE svg><svg/>",
             '<?xml version="1.0"?>\n<!-- c --><!DOCTYPE svg:svg [<!ENTITY ns "a]>b"><!-- ] -->]>'
@@ -224,14 +205,37 @@ class OfficePackageTests(unittest.TestCase):
         payloads = [body.encode("utf-8") for body in bodies]
         payloads.append(b"\xef\xbb\xbf" + bodies[1].encode("utf-8"))
         payloads.append(bodies[1].encode("utf-16"))
-        payloads.append(bodies[0].encode("utf-16-be"))
-        for payload in payloads:
-            content = make_zip("pptx", {"ppt/media/a.dat": payload})
-            with self.subTest(payload=payload[:20]):
-                check_office_package(content, "pptx").close()
+        for name in ("ppt/media/a.xml", "ppt/media/B.XML"):
+            for payload in payloads:
+                content = make_zip("pptx", {name: payload})
+                with self.subTest(name=name, payload=payload[:20]):
+                    check_office_package(content, "pptx").close()
         utf16_slide = "<!DOCTYPE svg><sld/>".encode("utf-16")
-        content = make_zip("pptx", {"ppt/media/a.dat": utf16_slide})
+        content = make_zip("pptx", {"ppt/media/a.xml": utf16_slide})
         self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_pi_quote_trick_on_xml_slide_rejected(self) -> None:
+        # 재검토 3: DOCTYPE 내부 처리 지시 속 따옴표로 손 판정기를 속이던 사례. lxml 루트는 sld다.
+        slide = ("<!DOCTYPE x [<!ENTITY e \"INJ\"><?pi ' ?>]>"
+                 '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>'
+                 "<!-- ' ]> <svg -->")
+        content = make_zip("pptx", {"ppt/slides/slide1.xml": slide})
+        self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+
+    def test_mac_printer_settings_plist_accepted(self) -> None:
+        plist = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                 '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict/></plist>')
+        content = make_zip("pptx", {"ppt/printerSettings/printerSettings1.bin": plist})
+        check_office_package(content, "pptx").close()
+
+    def test_library_default_documents_accepted(self) -> None:
+        import docx
+        import pptx
+        for kind, document in (("pptx", pptx.Presentation()), ("docx", docx.Document())):
+            buffer = io.BytesIO()
+            document.save(buffer)
+            with self.subTest(kind=kind):
+                check_office_package(buffer.getvalue(), kind).close()
 
     def test_rels_with_svg_root_still_checked(self) -> None:
         content = make_zip("pptx", {"ppt/_rels/a.xml.rels": "<!DOCTYPE svg><svg/>"})
@@ -287,6 +291,81 @@ class OfficePackageTests(unittest.TestCase):
                     except Exception:
                         continue  # 거부해도 안전하다.
                     self.assertNotIn("TOP-SECRET", "".join(root.itertext()))
+
+
+    def test_library_readers_safe_on_disguised_parts(self) -> None:
+        # 비 .xml 이름의 XML 부품은 검사기가 보지 않으므로 실제 라이브러리 읽기가 안전한지 확인한다.
+        import docx
+        import pptx
+        laughs = '<!ENTITY a "lol">' + "".join(
+            f'<!ENTITY {chr(98 + i)} "{("&" + chr(97 + i) + ";") * 10}">' for i in range(9))
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "secret.txt"
+            secret.write_text("TOP-SECRET", encoding="utf-8")
+            doctype = f'<!DOCTYPE r [{laughs}<!ENTITY x SYSTEM "{secret.as_uri()}">]>'
+            presentation = pptx.Presentation()
+            slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+            slide.shapes.title.text = "MARKER"
+            document = docx.Document()
+            document.add_paragraph("MARKER")
+            cases = []
+            for kind, saved, old, new in (("pptx", presentation, "ppt/slides/slide1.xml", "ppt/slides/slide1.dat"),
+                                          ("docx", document, "word/document.xml", "word/document.dat")):
+                buffer = io.BytesIO()
+                saved.save(buffer)
+                # 외부 엔티티만, 내부 증폭만, 둘 다 참조하는 경우를 각각 만든다.
+                for payload in ("&x;", "&j;", "&x;&j;"):
+                    # docx는 본 파트 이름 확인이 있으므로 원래 document.xml을 참조 없이 남기고 관계만 .dat로 돌린다.
+                    cases.append((kind, payload, disguise(buffer.getvalue(), old, new, doctype, payload,
+                                                          keep_old=kind == "docx")))
+            for kind, payload, content in cases:
+                with self.subTest(kind=kind, payload=payload):
+                    check_office_package(content, kind).close()
+                    opener = pptx.Presentation if kind == "pptx" else docx.Document
+                    started = time.monotonic()
+                    try:
+                        loaded = opener(io.BytesIO(content))
+                    except Exception:
+                        loaded = None  # 빠르게 실패하면 안전하다.
+                    self.assertLess(time.monotonic() - started, 5)
+                    if loaded is None:
+                        continue
+                    if kind == "pptx":
+                        elements = [slide.element for slide in loaded.slides]
+                        self.assertEqual(len(elements), 1)  # 위장 부품이 실제로 읽혔는지 확인
+                    else:
+                        elements = [loaded.element]
+                    text = "".join(etree.tostring(element, encoding="unicode") for element in elements)
+                    self.assertNotIn("MARKER", text)
+                    self.assertNotIn("TOP-SECRET", text)
+                    self.assertNotIn("lollollol", text)
+
+
+def disguise(content: bytes, old: str, new: str, doctype: str, payload: str, *, keep_old: bool = False) -> bytes:
+    """old 부품을 new 이름으로 옮겨 DOCTYPE·엔티티 참조를 넣고, 콘텐츠 형식·관계도 새 이름을 가리키게 한다."""
+    old_base, new_base = old.rsplit("/", 1)[1], new.rsplit("/", 1)[1]
+    old_rels = f"{old.rsplit('/', 1)[0]}/_rels/{old_base}.rels"
+    new_rels = f"{new.rsplit('/', 1)[0]}/_rels/{new_base}.rels"
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for info in source.infolist():
+            name, data = info.filename, source.read(info)
+            if name == old:
+                assert data.count(b"MARKER") == 1
+                if keep_old:
+                    archive.writestr(name, data)
+                declaration_end = data.index(b"?>") + 2
+                data = data[:declaration_end] + doctype.encode() + data[declaration_end:]
+                data = data.replace(b"MARKER", payload.encode())
+                name = new
+            elif name == old_rels:
+                name = new_rels
+            elif name == "[Content_Types].xml" or name.endswith(".rels"):
+                assert name != "[Content_Types].xml" or old_base.encode() in data
+                data = data.replace(old_base.encode(), new_base.encode())
+            archive.writestr(name, data)
+    return buffer.getvalue()
 
 
 if __name__ == "__main__":
