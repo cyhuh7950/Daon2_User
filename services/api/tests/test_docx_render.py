@@ -452,3 +452,49 @@ def test_docpr_ids_unique_when_kpi_cells_grow():
     again = render_document(content, document(), plan, style="proposal", notice=NOTICE, info=template.info,
                             chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
     assert again.content == first.content
+
+
+# ---------------------------------------------------------------- ④ 품질 4: Word로 다시 저장한 틀(문단 안 북마크)
+
+def _pattern_shape(content: bytes) -> list[tuple[str, int, int]]:
+    from daon2_user_api.authoring.docx_patterns import pattern_blocks
+    return [(kind, n, len(elements)) for kind, n, elements in pattern_blocks(Document(io.BytesIO(content)).element.body)]
+
+
+def test_pattern_blocks_read_bookmarks_inside_paragraphs():
+    """북마크 시작·끝이 첫·마지막 문단(표 칸) 안에 있어도 그것을 품은 본문 자식 범위를 같은 패턴으로 읽는다."""
+    template = learning_template()
+    moved = bookmarks_inside_paragraphs(template.content)
+    assert _pattern_shape(moved) == _pattern_shape(template.content) and _pattern_shape(moved)
+
+
+def test_render_word_saved_template_uses_patterns():
+    template = learning_template()
+    moved = bookmarks_inside_paragraphs(template.content)
+    result = render_document(moved, document(), PLAN, style="proposal", notice=NOTICE, info=template.info,
+                             chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
+    expected = render(template)
+    patterns = [kind for kind in expected.used if kind.startswith("pattern:")]
+    assert {"pattern:cover", "pattern:callout", "pattern:table", "pattern:kpi_row"} <= set(patterns)
+    assert [kind for kind in result.used if kind.startswith("pattern:")] == patterns
+    assert "builtin:cover" not in result.used and "builtin:callout" not in result.used
+    root = body(result)
+    starts = {node.get(qn("w:id")): node.get(qn("w:name")) or "" for node in root.iter(qn("w:bookmarkStart"))}
+    assert not [name for name in starts.values() if name.startswith("daon_pattern_")]  # 원본·복제본의 패턴 표시 0
+    assert all(node.get(qn("w:id")) in starts for node in root.iter(qn("w:bookmarkEnd")))  # 짝 없는 끝 없음
+    assert len(list(root)) == len(list(body(expected)))  # 남은 원본 블록 0(본문 단계 북마크 판과 같은 수)
+
+
+def test_reclean_word_saved_template_keeps_patterns():
+    from daon2_user_api.authoring.template_maker import make_template
+
+    template = learning_template()
+    moved = bookmarks_inside_paragraphs(template.content)
+    again = make_template(moved, "docx")
+    assert _pattern_shape(again.content) == _pattern_shape(template.content)
+    plain = make_template(template.content, "docx")  # 본문 단계 북마크 판을 다시 정리한 결과와 같다(다시 정리는 남긴 블록 수를 센다)
+    assert again.info["patterns"] == plain.info["patterns"]
+    assert [p["type"] for p in again.info["patterns"]] == [p["type"] for p in template.info["patterns"]]
+    from daon2_user_api.authoring.docx_patterns import cover_roles, pattern_blocks
+    cover = [elements for kind, _, elements in pattern_blocks(Document(io.BytesIO(again.content)).element.body) if kind == "cover"][0]
+    assert set(cover_roles(cover)) == {"title", "subtitle", "author", "date"}
