@@ -47,6 +47,7 @@ from .docx_patterns import (
     pattern_blocks,
     shape_key,
 )
+from .docx_styles import direct_heading_format
 from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count, pattern_type_of
 
 _LOG = logging.getLogger(__name__)
@@ -673,6 +674,7 @@ def _make_docx(content: bytes) -> tuple[bytes, dict]:
     body = doc.element.body
     usage = _docx_style_usage(body, doc)
     styles = _docx_styles(doc, usage)
+    heading_format = direct_heading_format(doc)  # 본문을 지우기 전에: 스타일 없이 직접 서식으로 쓴 장 제목(§5.4-C2)
     removed = _Removed()
 
     # 본문: 패턴 블록(북마크로 감쌈)과 마지막 w:sectPr만 남긴다.
@@ -726,10 +728,13 @@ def _make_docx(content: bytes) -> tuple[bytes, dict]:
     _clean_app_properties(document_part.package)
     buffer = io.BytesIO()
     doc.save(buffer)
-    return buffer.getvalue(), {"styles": styles, "removed_texts": removed.items, "kept_pictures": pictures,
-                               "removed_pictures": stats.removed_pictures, "kept_small_pictures": stats.kept_small,
-                               "kept_cover_pictures": stats.kept_cover,
-                               "docx_pattern_version": DOCX_PATTERN_VERSION, "patterns": patterns}
+    info = {"styles": styles, "removed_texts": removed.items, "kept_pictures": pictures,
+            "removed_pictures": stats.removed_pictures, "kept_small_pictures": stats.kept_small,
+            "kept_cover_pictures": stats.kept_cover,
+            "docx_pattern_version": DOCX_PATTERN_VERSION, "patterns": patterns}
+    if heading_format is not None:
+        info["heading_format"] = heading_format
+    return buffer.getvalue(), info
 
 
 @dataclass

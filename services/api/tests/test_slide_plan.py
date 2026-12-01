@@ -246,7 +246,8 @@ def test_load_template_keeps_patterns_and_counts_of_saved_template() -> None:
 def test_load_template_none_and_failures() -> None:
     raw = save(Presentation())
     assert load_template(CONTEXT, {"origin": "none", "format": "pptx"}, store=Store(raw), reader=None) is None
-    assert load_template(CONTEXT, {"origin": "org", "format": "docx", "template_id": "x"}, store=Store(raw), reader=None) is None
+    assert load_template(CONTEXT, {"origin": "org", "format": "docx", "template_id": "x"}, store=Store(raw), reader=None) is None  # 형식이 다른 파일
+    assert load_template(CONTEXT, {"origin": "org", "format": "xlsx", "template_id": "x"}, store=Store(raw), reader=None) is None
     assert load_template(CONTEXT, None, store=Store(raw), reader=None) is None
     assert load_template(CONTEXT, {"origin": "org", "format": "pptx", "template_id": "x"}, store=Store(raw, fail=True),
                          reader=None) is None
@@ -892,3 +893,42 @@ def test_business_name_rejects_demonstrative() -> None:
     slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="본 사업 제안서를 PPTX로 만들어 주세요",
                              sources=["본 사업은 노후한 시스템을 전환한다."])
     assert slides[0]["headline"] == "사업 이해"
+
+
+def _docx_with(text: str) -> bytes:
+    from docx import Document
+    from docx.shared import Pt
+    doc = Document()
+    doc.add_paragraph(text)
+    for index in range(3):
+        heading = doc.add_paragraph()
+        heading.add_run(f"{index + 1}. 한빛 제목").bold = True
+        heading.runs[0].font.size = Pt(18)
+        doc.add_paragraph("본문 문장입니다. " * 8)
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+def test_load_template_docx_recleans() -> None:
+    from docx import Document
+
+    from daon2_user_api.authoring.pptx_template_source import points_to_template
+    raw = _docx_with("한빛공사 제안서")
+    store = Store(raw)
+    choice = {"origin": "org", "format": "docx", "template_id": "dt-docx"}
+    assert points_to_template(choice) and points_to_template({**choice, "format": "pptx"})
+    assert not points_to_template({**choice, "format": "xlsx"}) and not points_to_template({"origin": "none", "format": "docx"})
+    result = load_template(CONTEXT, choice, store=store, reader=None)
+    assert isinstance(result, TemplateResult) and result.format == "docx" and store.reads == [("t1", "w1", "dt-docx")]
+    assert "한빛" not in " ".join(p.text for p in Document(io.BytesIO(result.content)).paragraphs)
+    assert result.info["heading_format"]["size_pt"] == 18.0 and result.info["docx_pattern_version"] == 1
+    # 저장 템플릿(이미 정리됨)을 다시 읽어도 지운 문구·제목 서식은 저장 정보에서 이어받는다
+    stored = {**result.info, "removed_texts": ["한빛 옛 문구"], "removed_pictures": 2}
+    again = load_template(CONTEXT, {**choice, "origin": "saved"}, store=Store(result.content, stored), reader=None)
+    assert again.info["heading_format"] == result.info["heading_format"]
+    assert again.info["removed_texts"] == ["한빛 옛 문구"] and again.info["removed_pictures"] == 2
+    # 노트북 원본은 docx로 읽는다
+    reader = Reader(raw)
+    assert load_template(CONTEXT, {"origin": "notebook", "format": "docx", "source_version_id": "sv-d"}, store=None,
+                         reader=reader) is not None and reader.reads == [("sv-d", "docx")]
