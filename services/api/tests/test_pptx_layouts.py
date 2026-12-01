@@ -132,7 +132,8 @@ def test_each_builtin_type_draws_visual(visual: str) -> None:
         assert [shape.text_frame.text for shape in circles] == [str(n) for n in range(1, len(circles) + 1)]
     if visual in ("steps", "timeline"):
         arrows = [shape for shape in shapes if _local(shape._element) == "cxnSp"]
-        assert len(arrows) == len(SPECS[visual]["items"]) - 1
+        # 한 줄이면 n−1개, 두 줄·두 열로 나누면 줄·열 안에서만 잇는다(n−2개)
+        assert len(SPECS[visual]["items"]) - 2 <= len(arrows) <= len(SPECS[visual]["items"]) - 1
         for arrow in arrows:
             assert arrow._element.find(f".//{{{_A}}}tailEnd").get("type") == "triangle"
 
@@ -187,10 +188,13 @@ def test_builtin_layouts_scale_to_4_3_and_16_9(visual: str, size: tuple[int, int
 
 
 def test_narrow_slide_rearranges_instead_of_shrinking() -> None:
-    """4:3에서 카드 4장은 한 줄에 넣지 않고 2×2로 바꾼다(글자 크기는 그대로)."""
-    wide = [s for s in drawn("cards", WIDE).shapes if _prst(s._element) == "roundRect"]
+    """4:3에서 카드 4장은 한 줄에 넣지 않고 2×2로 바꾼다(글자 크기는 그대로). 16:9 카드 3장은 한 줄."""
+    prs, slide = blank_slide(WIDE)
+    three = {**spec("cards"), "items": SPECS["cards"]["items"][:3]}
+    draw(slide, three, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    wide = [s for s in slide.shapes if _prst(s._element) == "roundRect"]
     narrow = [s for s in drawn("cards", NARROW).shapes if _prst(s._element) == "roundRect"]
-    assert len({box.top for box in wide}) == 1
+    assert len(wide) == 3 and len({box.top for box in wide}) == 1
     assert len({box.top for box in narrow}) == 2
     body = {run.font.size.pt for run in _runs(drawn("cards", NARROW))}
     assert min(body) >= 18
@@ -270,3 +274,121 @@ def test_builtin_without_blank_layout_removes_unused_placeholders() -> None:
     draw(slide, spec("cards"), theme=dict(DEFAULT_THEME), dark=False, size=NARROW)
     assert len(slide.placeholders) == 0
     assert _visuals(slide)
+
+
+# ---------------------------------------------------------------- 검토 반영: 화면 균형·세로 흐름·좁은 칸·표 열 폭·차트 설명
+
+BLOCK_TYPES = [v for v in VISUALS if v not in ("cover", "section")]
+
+
+def _title_shape(slide, headline: str):  # type: ignore[no-untyped-def]
+    return next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == headline and s.top == MARGIN)
+
+
+def _sizes(element) -> list[float]:  # type: ignore[no-untyped-def]
+    return [int(node.get("sz")) / 100 for node in element.iter(f"{{{_A}}}rPr") if node.get("sz")]
+
+
+@pytest.mark.parametrize("size", [NARROW, WIDE], ids=["4:3", "16:9"])
+@pytest.mark.parametrize("visual", BLOCK_TYPES)
+def test_body_block_is_balanced_and_body_18_to_24(visual: str, size: tuple[int, int]) -> None:
+    slide = drawn(visual, size)
+    title = _title_shape(slide, SPECS[visual]["headline"])
+    area_top, area_bottom = title.top + title.height + GAP, size[1] - MARGIN
+    block = [s for s in slide.shapes if s.shape_id != title.shape_id]
+    top = min(s.top for s in block)
+    bottom = max(s.top + s.height for s in block)
+    assert bottom <= area_bottom
+    above, below = top - area_top, area_bottom - bottom
+    assert abs(above - below) <= 0.15 * (area_bottom - area_top), (visual, above, below)
+    # 본문(라벨 14~16pt·숫자 강조 60pt 이상 제외)은 18~24pt, 제목은 본문의 2배 이상
+    sizes = [pt for shape in block for pt in _sizes(shape._element)]
+    body = [pt for pt in sizes if 18 <= pt < 60 or pt < 14]
+    title_pt = _sizes(title._element)[0]
+    assert 36 <= title_pt <= 44
+    if visual == "kpi":  # 숫자 강조 60~72pt + 라벨 14~16pt뿐
+        assert all(60 <= pt <= 72 or 14 <= pt <= 16 for pt in sizes), sizes
+        return
+    assert body and all(18 <= pt <= 24 for pt in body), (visual, body)
+    assert title_pt >= 2 * min(body)
+
+
+def _rect(shape) -> tuple[int, int, int, int]:  # type: ignore[no-untyped-def]
+    return shape.left, shape.top, shape.left + shape.width, shape.top + shape.height
+
+
+def _overlaps(a, b) -> bool:  # type: ignore[no-untyped-def]
+    ax1, ay1, ax2, ay2 = _rect(a)
+    bx1, by1, bx2, by2 = _rect(b)
+    return min(ax2, bx2) > max(ax1, bx1) and min(ay2, by2) > max(ay1, by1)
+
+
+def _assert_no_overlap(slide) -> None:  # type: ignore[no-untyped-def]
+    parts = [s for s in slide.shapes if _is_textbox(s._element) or _prst(s._element) == "ellipse"]
+    for index, a in enumerate(parts):
+        for b in parts[index + 1:]:
+            assert not _overlaps(a, b), (a.name, _rect(a), b.name, _rect(b))
+
+
+TWO_LINE = "기존 시스템을 멈추지 않고 여섯 단계로 차례대로 전환합니다"
+THREE_LINE = "기존 시스템을 멈추지 않고 여섯 단계로 차례대로 새 시스템으로 안전하게 옮겨 전환합니다"
+
+
+@pytest.mark.parametrize("size", [NARROW, WIDE], ids=["4:3", "16:9"])
+@pytest.mark.parametrize("visual", ["steps", "timeline", "icon_rows", "agenda", "cards", "kpi", "grid", "compare"])
+def test_long_headline_stays_inside_without_overlap(visual: str, size: tuple[int, int]) -> None:
+    prs, slide = blank_slide(size)
+    draw(slide, {**spec(visual), "headline": TWO_LINE}, theme=dict(DEFAULT_THEME), dark=False, size=size)
+    for shape in slide.shapes:
+        assert shape.left >= MARGIN and shape.top >= MARGIN, (visual, shape.name)
+        assert shape.left + shape.width <= size[0] - MARGIN, (visual, shape.name)
+        assert shape.top + shape.height <= size[1] - MARGIN, (visual, shape.name, shape.top + shape.height)
+    _assert_no_overlap(slide)
+
+
+def test_three_line_headline_steps_do_not_overlap() -> None:
+    prs, slide = blank_slide(NARROW)
+    draw(slide, {**spec("steps"), "headline": THREE_LINE}, theme=dict(DEFAULT_THEME), dark=False, size=NARROW)
+    title = _title_shape(slide, THREE_LINE)
+    assert title.height <= round(36 * 1.32 * 3 * 12700) + 91440  # 제목 높이 상한(세 줄)
+    _assert_no_overlap(slide)
+    assert len([s for s in slide.shapes if _prst(s._element) == "ellipse"]) == 6
+
+
+@pytest.mark.parametrize("visual,size", [("steps", WIDE), ("steps", NARROW), ("timeline", NARROW),
+                                         ("timeline", WIDE)])
+def test_flow_text_boxes_hold_at_least_8_chars_per_line(visual: str, size: tuple[int, int]) -> None:
+    from daon2_user_api.authoring.pptx_layouts import FLOW_MIN_CHARS
+
+    assert FLOW_MIN_CHARS >= 8
+    slide = drawn(visual, size)
+    title = _title_shape(slide, SPECS[visual]["headline"])
+    boxes = [s for s in slide.shapes if _is_textbox(s._element) and s.text_frame.text and s.shape_id != title.shape_id]
+    body_pt = min(_sizes(box._element)[0] for box in boxes)
+    for box in boxes:  # 원 아래·옆 글 상자는 본문 8자 이상이 한 줄에 든다
+        assert box.width - 2 * 91440 >= FLOW_MIN_CHARS * body_pt * 12700, (visual, box.text_frame.text)
+
+
+def test_table_columns_follow_text_length() -> None:
+    from daon2_user_api.authoring.pptx_layouts import TABLE_MIN_RATIO, column_widths
+
+    data = {**spec("table"), "table": {"columns": ["번호", "내용", "기간"],
+                                       "rows": [["1", "요구사항 정의서와 화면 설계서를 함께 냅니다", "1개월"],
+                                                ["2", "소스 코드와 시험 결과 보고서", "2개월"]]}}
+    prs, slide = blank_slide(WIDE)
+    draw(slide, data, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    table = next(s for s in slide.shapes if s.has_table)
+    widths = [column.width for column in table.table.columns]
+    assert widths[1] > widths[2] and widths[1] > widths[0]
+    assert sum(widths) == table.width
+    assert min(widths) >= TABLE_MIN_RATIO * table.width - 1
+    # 열이 너무 많아 최소 폭 합이 넘치면 똑같이
+    assert len(set(column_widths(["a"] * 9, [["x"] * 9], 1000000))) <= 2
+
+
+def test_chart_note_fits_content_and_centers_on_chart() -> None:
+    slide = drawn("chart")
+    chart = next(s for s in slide.shapes if s.has_chart)
+    note = next(s for s in slide.shapes if _prst(s._element) == "roundRect")
+    assert note.height < chart.height / 2
+    assert abs((note.top + note.height / 2) - (chart.top + chart.height / 2)) <= 1
