@@ -220,3 +220,38 @@ def test_fill_table_pattern() -> None:
     assert frame.height == sum(row.height for row in table.rows)
     assert slide.shapes.title.text_frame.text == "개선 효과"
     assert not any(TOKEN in text for text in _texts(slide))
+
+
+def test_fill_title_only_groups_keep_description_as_second_paragraph() -> None:
+    """실서버 1차 D3: 2×2 패턴은 칸마다 글 상자 하나(item_text)뿐이다. 제목 문단(슬롯 서식)과 설명 문단(같은 글꼴·크기)
+    두 문단으로 넣고 설명을 버리지 않는다."""
+    from test_pptx_patterns import add_grid
+
+    prs = Presentation()
+    add_grid(prs)
+    prs, slide = _pattern(save(prs))
+    assert pattern_type_of(slide) == "grid"
+    items = [{"title": f"강점 {i}", "text": f"설명 문장 {i}입니다"} for i in range(4)]
+    assert fill_pattern(slide, {"headline": "네 가지 강점", "items": items})
+    boxes = [shape for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text.startswith("강점")]
+    assert len(boxes) == 4
+    for box in boxes:
+        paragraphs = box.text_frame.paragraphs
+        assert len(paragraphs) == 2
+        index = int(paragraphs[0].text.split()[-1])
+        assert paragraphs[0].text == f"강점 {index}" and paragraphs[1].text == f"설명 문장 {index}입니다"
+        title_run, text_run = paragraphs[0].runs[0]._r, paragraphs[1].runs[0]._r
+        title_rpr, text_rpr = title_run.find(f"{{{_A}}}rPr"), text_run.find(f"{{{_A}}}rPr")
+        assert (title_rpr is None) == (text_rpr is None)
+        if title_rpr is not None:  # 같은 글꼴·크기(설명은 굵게 아님)
+            assert title_rpr.get("sz") == text_rpr.get("sz")
+            assert text_rpr.get("b") in (None, "0")
+    assert not any(TOKEN in text for text in _texts(slide))
+    # 제목만 있거나 설명만 있으면 문단 하나
+    prs2 = Presentation()
+    add_grid(prs2)
+    prs2, slide2 = _pattern(save(prs2))
+    only = [{"title": "", "text": f"설명만 {i}"} for i in range(4)]
+    assert fill_pattern(slide2, {"headline": "h", "items": only})
+    texts = [shape.text_frame.text for shape in slide2.shapes if shape.has_text_frame and "설명만" in shape.text_frame.text]
+    assert sorted(texts) == [f"설명만 {i}" for i in range(4)]

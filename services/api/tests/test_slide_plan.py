@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 from types import SimpleNamespace
 
 from pptx import Presentation
@@ -37,7 +38,7 @@ def test_slide_plan_prompt_shape() -> None:
     prompt = slide_plan_prompt(DOC, style_profile={"stats": {"bullets_per_slide": 3.5, "bullet_chars": 22.0},
                                                    "guide_lines": ["~다로 끝낸다"]},
                                pattern_types=["cards", "kpi"], pattern_counts={"cards": 5, "kpi": 2})
-    assert prompt.prompt_version == "authoring-slide-plan-v1" and prompt.schema_name == "authoring_slide_plan"
+    assert prompt.prompt_version == "authoring-slide-plan-v2" and prompt.schema_name == "authoring_slide_plan"
     assert prompt.max_output_tokens == 6000
     assert "3장 넘게" in prompt.system and "새 사실" in prompt.system and "헤드라인" in prompt.system
     assert "[S1] 민원 처리 시간을 30% 줄였다." in prompt.user and "<document>" in prompt.user and "cards 5장" in prompt.user and "3.5" in prompt.user
@@ -368,3 +369,282 @@ def test_fit_plan_checks_cancel_every_round() -> None:
     fit_and_check([slide], None, shorten=None, banned_texts=[], title="t", closing_note="",
                   cancel_check=lambda: seen.append(1))
     assert len(seen) > len(calls)  # fit_plan 안에서도 확인
+
+
+# ---------------------------------------------------------------- 실서버 1차 결함(D1: 표가 한 행씩 나뉨)
+
+TABLE_COLUMNS = ["역할", "주요 업무", "담당 범위", "협업 방식", "연계 결과"]
+TABLE_ROWS = [["수행팀", "중단 없는 단계적 전환 관리", "병행 설계 확인, 전환 대상 기능 식별, 전환 순서 계획",
+               "전환 준비 상태 확인 결과를 검증팀과 공유", "전환 준비 상태 기록"],
+              ["검증팀", "단계별 정합성 검증 관리", "단계별 결과 확인, 사용성 점검 항목 관리, 착수 진단",
+               "정합성 결과를 수행팀에 전달", "정합성 검증 결과"],
+              ["운영 지원팀", "전환 이후 안정 관리", "자동 장애 감지 체계 점검, 실패 지점 우회 전환 확인",
+               "운영 안정 상태를 수행팀과 공유", "운영 안정 상태 기록"],
+              ["공동", "품질과 안정성 관리", "월 1회 성능·보안 점검 보고, 이용자 만족도 4.5점 이상 유지",
+               "점검 주기를 확인하고 불만 유형별 분류", "점검 결과 및 품질 관리 기록"],
+              ["수행팀", "착수 인력 투입", "착수 후 2주 안에 수행 인력 투입, 전환 전문 인력 우선 배치",
+               "검토팀과 역할 확정", "인력 투입 계획서"],
+              ["검증팀", "처리 시간 지표 관리", "클라우드 전환으로 처리 시간 30% 단축 추이 확인",
+               "운영 지원팀과 지표 공유", "처리 시간 추이 지표"]]
+
+
+def _table_slide() -> dict:
+    return {"visual": "table", "headline": "세 팀이 역할을 나눠 전환 품질을 지킵니다", "items": [], "chart": None,
+            "notes": "", "refs": [], "continued": False,
+            "table": {"columns": TABLE_COLUMNS, "rows": [list(row) for row in TABLE_ROWS]}}
+
+
+def test_fit_plan_keeps_five_column_table_on_few_slides_with_four_by_three_template() -> None:
+    """학습 표 패턴은 3열(4:3 틀), 문서 표는 5열·6행: 패턴 표를 쓰지 않고 내장 표로 1~2장, 장마다 머리 행 밖 3행 이상."""
+    from test_pptx_patterns import add_table
+
+    prs = Presentation()  # 4:3
+    add_cards(prs)
+    add_table(prs)  # 4행 3열 패턴
+    template = make_template(save(prs), "pptx").content
+    asked: list = []
+
+    def shorten(prompt):  # 넘친 표 칸을 한 번 줄인다(모델 대신 max_chars 앞부분)
+        rows = json.loads(prompt.user)
+        asked.append([row["id"] for row in rows])
+        return {"items": [{"id": row["id"], "text": row["text"][:row["max_chars"]]} for row in rows]}
+
+    for deck in (template, None):
+        slides, remaining = fit_plan([_table_slide()], deck, shorten=shorten)
+        assert remaining == []
+        assert 1 <= len(slides) <= 2, [len(s["table"]["rows"]) for s in slides]
+        assert all(len(s["table"]["rows"]) >= 3 for s in slides)
+        kept = [row for s in slides for row in s["table"]["rows"]]
+        assert [row[0] for row in kept] == [row[0] for row in TABLE_ROWS]  # 행을 자르거나 버리지 않는다
+    assert len(asked) == 2 and all(any(":table." in i for i in ids) for ids in asked)  # 덱마다 줄이기 요청은 한 번
+
+
+def test_split_table_keeps_at_least_three_rows_per_slide() -> None:
+    from daon2_user_api.authoring.slide_plan import _split
+
+    slide = _table_slide()
+    assert _split({**slide, "table": {**slide["table"], "rows": TABLE_ROWS[:3]}}) is None  # 3행 이하는 나누지 않는다
+    parts = _split({**slide, "table": {**slide["table"], "rows": TABLE_ROWS[:4]}})
+    assert [len(p["table"]["rows"]) for p in parts] == [3, 1]  # 남은 행이 3보다 적을 때만 예외
+    parts = _split(slide)
+    assert [len(p["table"]["rows"]) for p in parts] == [3, 3]
+
+
+def test_load_template_merges_stored_cleanup_info() -> None:
+    """실서버 1차 D4: 저장 템플릿은 이미 정리된 파일이라 다시 정리하면 지운 문구가 0이다. 저장 정보의 지운 문구·뺀 그림·남긴
+    작은 그림과 다시 정리한 정보를 합친다(문구 중복 제거)."""
+    from daon2_user_api.authoring.slide_plan import cleanup_check
+
+    made = make_template(pattern_deck(), "pptx")
+    assert made.info["removed_texts"] and made.info["removed_pictures"] >= 1
+    again = make_template(made.content, "pptx")
+    assert again.info["removed_texts"] == []  # 원인: 다시 정리한 정보만 쓰면 0
+    stored = {**made.info, "removed_texts": [*made.info["removed_texts"], made.info["removed_texts"][0]]}
+    for origin in ("saved", "org"):
+        result = load_template(CONTEXT, {"origin": origin, "format": "pptx", "template_id": "dt-1"},
+                               store=Store(made.content, stored), reader=None)
+        assert result.info["removed_texts"] == made.info["removed_texts"]
+        assert result.info["removed_pictures"] == made.info["removed_pictures"]
+        assert result.info["kept_small_pictures"] == made.info["kept_small_pictures"]
+        check = cleanup_check(result.info)
+        assert check["summary"]["removed_texts"] == len(made.info["removed_texts"]) > 0
+    # 옛 글자가 남은 조직 템플릿: 저장 정보와 이번에 지운 문구를 합친다
+    raw_prs = Presentation()
+    add_cards(raw_prs)
+    raw = save(raw_prs)
+    result = load_template(CONTEXT, {"origin": "org", "format": "pptx", "template_id": "dt-2"},
+                           store=Store(raw, {"removed_texts": ["예전에 지운 문구"], "removed_pictures": 2}), reader=None)
+    assert result.info["removed_texts"][0] == "예전에 지운 문구"
+    assert any(TOKEN in text for text in result.info["removed_texts"][1:])
+    assert result.info["removed_pictures"] == 2
+
+
+def test_validate_plan_moves_pending_only_content_to_notes() -> None:
+    """실서버 1차 D5: 미결 표시만 있는 내용("사업비와 세부 산정 조건: [작성 필요]")은 슬라이드로 만들지 않고 노트에 남긴다.
+    내용 있는 슬라이드의 미결 항목도 빼서 그 슬라이드 노트로."""
+    pending = {"visual": "text", "headline": "사업비와 세부 산정 조건", "refs": [], "notes": "",
+               "items": [{"title": "", "text": "사업비와 세부 산정 조건: [작성 필요]", "value": None}]}
+    mixed = {**cards("세 단계로 전환해 공백을 없앱니다", 3), "notes": "대본"}
+    mixed["items"].append({"title": "투입 인력", "text": "[확인 필요]", "value": None})
+    slides, _ = validate_plan({"slides": [COVER, mixed, pending]}, DOC, EVIDENCE)
+    visible = [s["headline"] for s in slides] + [v for s in slides for i in s["items"] for v in (i["title"], i["text"])]
+    assert not any("필요]" in text for text in visible)
+    assert [s["visual"] for s in slides] == ["cover", "cards"]
+    assert len(slides[1]["items"]) == 3
+    assert "투입 인력: [확인 필요]" in slides[1]["notes"] and slides[1]["notes"].startswith("대본")
+    assert "사업비와 세부 산정 조건: [작성 필요]" in slides[-1]["notes"]
+
+
+def test_fallback_slides_drop_pending_only_content() -> None:
+    from daon2_user_api.authoring.slide_plan import fallback_slides
+
+    doc = {"title": "제안서", "sections": [
+        {"key": "a", "title": "1. 사업 이해", "paragraphs": [{"text": "민원 처리 시간을 30% 줄였다.", "refs": []},
+                                                            {"text": "세 단계로 전환한다.", "refs": []}]},
+        {"key": "b", "title": "2. 사업비", "paragraphs": [{"text": "[작성 필요]", "refs": []}]}],
+           "coverage": [], "requirements": []}
+    slides = fallback_slides(doc)
+    visible = [s["headline"] for s in slides] + [v for s in slides for i in s["items"] for v in (i["title"], i["text"])]
+    assert not any("작성 필요" in text for text in visible)
+    assert "[작성 필요]" in slides[-1]["notes"]
+
+
+# ---------------------------------------------------------------- 실서버 1차 결함(D2: 지시문투 헤드라인)
+
+def test_slide_plan_prompt_asks_conclusion_headlines_in_learning_style() -> None:
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[])
+    assert "묶는다" in prompt.system and "중단 없는 3단계 전환으로 업무 공백을 없앱니다" in prompt.system
+    assert "문장 끝" in prompt.system
+
+
+def test_validate_plan_flags_meta_headlines() -> None:
+    meta = ["차별점과 강점을 묶는다", "핵심 지표를 세운다", "수행 팀과 과제를 연계한다", "전환 절차를 단계별로 구분한다",
+            "사업 범위를 정리합니다", "추진 일정을 살펴본다"]
+    for headline in meta:
+        _, violations = validate_plan({"slides": [COVER, cards(headline)]}, DOC, EVIDENCE)
+        assert any("헤드라인" in v and "결론" in v for v in violations), headline
+    for headline in ("세 단계로 전환해 업무 공백을 없앱니다", "민원 처리 시간을 30% 줄였다"):
+        _, violations = validate_plan({"slides": [COVER, cards(headline)]}, DOC, EVIDENCE)
+        assert violations == [], (headline, violations)
+
+
+# ---------------------------------------------------------------- 실서버 1차 결함(D6: 목표 장수·학습 패턴 우선)
+
+def test_slide_target_from_request_text_or_target_pages() -> None:
+    from daon2_user_api.authoring.slide_plan import slide_target
+
+    assert slide_target({"request_text": "제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요.", "target_pages": 20}) == (5, 6)
+    assert slide_target({"request_text": "8장으로 만들어 주세요"}) == (8, 8)
+    assert slide_target({"request_text": "제3장 내용을 반영해 주세요", "target_pages": 10}) == (10, 10)
+    assert slide_target({"request_text": "짧게", "target_pages": None}) is None
+
+
+def test_slide_plan_prompt_gives_target_and_preferred_patterns() -> None:
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=["cards", "steps", "kpi", "timeline"],
+                               pattern_counts={"cards": 2, "steps": 1, "kpi": 1, "timeline": 1}, target=(5, 6))
+    assert "5~6장" in prompt.user and "최대 9장" in prompt.user
+    assert "우선 쓸 구성 유형" in prompt.user and "steps 1장" in prompt.user and "timeline 1장" in prompt.user
+    assert "우선" in prompt.system
+
+
+def test_validate_plan_flags_too_many_content_slides_for_target() -> None:
+    plan = [COVER] + [cards(f"{i}번째 결론으로 업무 공백을 줄입니다") if i % 2 else
+                      {**cards(f"{i}번째 결론으로 처리 시간을 줄입니다"), "visual": "icon_rows"} for i in range(10)]
+    _, violations = validate_plan({"slides": plan}, DOC, EVIDENCE, target=(5, 6))
+    assert any("목표" in v and "9장" in v for v in violations)
+    _, violations = validate_plan({"slides": plan[:10]}, DOC, EVIDENCE, target=(5, 6))  # 내용 9장(1.5배)까지는 괜찮다
+    assert not any("목표" in v for v in violations)
+    _, violations = validate_plan({"slides": plan}, DOC, EVIDENCE)
+    assert not any("목표" in v for v in violations)
+
+
+def test_fit_plan_keeps_steps_with_builtin_when_pattern_slot_too_small() -> None:
+    """D3 시각 확인에서 찾음: 갈매기형 단계 패턴 칸에 제목·설명 두 문단이 넘치면, 나눌 수 없는 단계(4개 → 2+2는 범위 밖)를
+    cards로 바꾸지 않고 같은 유형 내장 틀(번호 원 + 화살표)로 그린다."""
+    from test_pptx_patterns import add_steps
+
+    prs = Presentation()
+    add_steps(prs)
+    template = make_template(save(prs), "pptx").content
+    steps = {"visual": "steps", "headline": "네 단계로 옮깁니다", "table": None, "chart": None, "notes": "", "refs": [],
+             "continued": False, "items": [{"title": t, "text": x, "value": None} for t, x in (
+                 ("병행 설계", "신규 환경을 병행 운영으로 설계"), ("기능 식별", "이관 대상을 묶음 단위로 식별"),
+                 ("정합성 검증", "단계마다 검증 후 전환"), ("안정 운영", "전환 직후 장애 감시"))]}
+    slides, remaining = fit_plan([steps], template)
+    assert remaining == []
+    assert [s["visual"] for s in slides] == ["steps"] and slides[0].get("render") == "builtin"
+    assert [i["text"] for i in slides[0]["items"]] == [i["text"] for i in steps["items"]]
+
+
+def test_measure_two_paragraph_box_keeps_title_paragraph() -> None:
+    """검토 지적(D3): 제목 문단 + 설명 문단 칸의 설명 용량은 제목 문단을 그대로 두고 둘째 문단에 넣어 잰다(긴 제목이면 용량이
+    줄어야 한다). 예전에는 첫 런(제목)에 설명을 넣어 제목 줄을 빼지 않았다."""
+    from daon2_user_api.authoring.slide_plan import measure
+    from test_pptx_patterns import add_grid
+
+    prs = Presentation()
+    add_grid(prs)
+    template = make_template(save(prs), "pptx").content
+    text = ("기존 환경 병행 설계로 전환 중에도 업무를 멈추지 않고 단계마다 결과를 확인합니다 " * 3).strip()
+
+    def capacity(title: str) -> int:
+        slide = {"visual": "grid", "headline": "네 가지 강점", "table": None, "chart": None, "notes": "", "refs": [],
+                 "continued": False, "items": [{"title": title, "text": text, "value": None} for _ in range(4)]}
+        return measure([slide], template)[0]["items.0.text"]
+
+    long_title = "세 줄 넘게 이어지는 아주 긴 강점 제목입니다 " * 3
+    assert capacity(long_title.strip()) < capacity("짧은 제목")
+
+
+def test_load_template_org_original_does_not_double_picture_counts() -> None:
+    """검토 지적(D4): 조직 템플릿은 원본 파일을 저장하고 정보만 정리값이라, 다시 정리하면 같은 그림을 또 센다. 두 배가 되면 안 된다."""
+    raw_prs = Presentation()
+    add_kpi(raw_prs, pictures=True)  # 큰 사진 1·작은 아이콘 1
+    raw = save(raw_prs)
+    stored = make_template(raw, "pptx").info
+    assert stored["removed_pictures"] >= 1
+    result = load_template(CONTEXT, {"origin": "org", "format": "pptx", "template_id": "dt-3"},
+                           store=Store(raw, stored), reader=None)
+    assert result.info["removed_pictures"] == stored["removed_pictures"]
+    assert result.info["kept_small_pictures"] == stored["kept_small_pictures"]
+    assert result.info["removed_texts"] == stored["removed_texts"]
+
+
+# ---------------------------------------------------------------- 검토 지적 반례
+
+def test_meta_headline_needs_slide_structure_object() -> None:
+    """검토 지적(D2): 끝말만 보면 실제 주장도 위반이 된다. 목적어가 슬라이드 구성 낱말일 때만 위반."""
+    for headline in ("부서 간 행정 데이터를 실시간으로 연계합니다", "통합 관제 체계를 새로 세웁니다",
+                     "노후 장비 120대를 정리합니다", "업무를 세 단계로 구분합니다"):
+        _, violations = validate_plan({"slides": [COVER, cards(headline)]}, DOC, EVIDENCE)
+        assert not any("헤드라인" in v for v in violations), (headline, violations)
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[])
+    assert "무엇을 하는지 설명하는 문장" in prompt.system
+
+
+def test_slide_target_ignores_non_count_mentions() -> None:
+    """검토 지적(D6): 장 번호·사진 장수·"N장 넘게"는 목표가 아니다(세션 target_pages를 쓴다)."""
+    from daon2_user_api.authoring.slide_plan import slide_target
+
+    for text in ("제 3장 내용을 반영해 주세요", "현장 사진 3장을 넣어 주세요", "같은 구성을 3장 넘게 쓰지 말고 만들어 주세요"):
+        assert slide_target({"request_text": text, "target_pages": 20}) == (20, 20), text
+    assert slide_target({"request_text": "7장 정도로 만들어 주세요"}) == (7, 7)
+    assert slide_target({"request_text": "슬라이드 6장"}) == (6, 6)
+    assert slide_target({"request_text": "제 2~3장을 반영", "target_pages": 9}) == (9, 9)
+
+
+def test_pending_marker_mixed_with_content_keeps_content() -> None:
+    """메인 결정(D5): 내용과 미결 표시가 섞인 항목·헤드라인·표 칸은 표시만 떼어 내용은 두고 표시는 노트로."""
+    mixed = cards("세 단계로 전환해 공백을 없앱니다 [확인 필요]", 3)
+    mixed["items"][0]["text"] = "착수 후 2주 안에 인력 투입 [확인 필요]"
+    table = {"visual": "table", "headline": "역할을 나눠 맡습니다", "items": [], "chart": None, "notes": "", "refs": [],
+             "table": {"columns": ["역할", "기간"], "rows": [["수행팀", "12개월 [작성 필요]"], ["검증팀", "6개월"]]}}
+    slides, _ = validate_plan({"slides": [COVER, mixed, table]}, DOC, EVIDENCE)
+    assert slides[1]["headline"] == "세 단계로 전환해 공백을 없앱니다"
+    assert slides[1]["items"][0]["text"] == "착수 후 2주 안에 인력 투입"
+    assert "착수 후 2주 안에 인력 투입: [확인 필요]" in slides[1]["notes"]
+    assert "세 단계로 전환해 공백을 없앱니다: [확인 필요]" in slides[1]["notes"]
+    assert slides[2]["table"]["rows"][0] == ["수행팀", "12개월"]
+    assert "수행팀 기간: [작성 필요]" in slides[2]["notes"]
+
+
+def test_requirements_cells_are_not_shortened() -> None:
+    """메인 결정(D1): 요구사항 대응표 칸은 RFP 문구라 줄이기 요청에 넣지 않는다(table 유형만)."""
+    from daon2_user_api.authoring.slide_plan import _shorten_requests
+
+    rows = [["요구사항 번호와 원문 문장이 길게 이어지는 칸", "대응 방안 문장이 길게 이어지는 칸"]] * 4
+    base = {"headline": "요구사항에 모두 대응합니다", "items": [], "chart": None, "notes": "", "refs": [], "continued": False,
+            "table": {"columns": ["요구사항", "대응"], "rows": rows}}
+    assert _shorten_requests([{**base, "visual": "requirements"}], {0: {"body": None}}) == []
+    assert any(":table." in r["id"] for r in _shorten_requests([{**base, "visual": "table"}], {0: {"body": None}}))
+
+
+def test_preferred_patterns_are_soft_and_over_target_helper() -> None:
+    from daon2_user_api.authoring.slide_plan import over_target
+
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=["steps"], pattern_counts={"steps": 1})
+    assert "내용이 맞을 때 우선" in prompt.user and "한 번 이상" not in prompt.user + prompt.system
+    plan = [COVER] + [cards(f"{i}번째 결론으로 업무 공백을 줄입니다") if i % 2 else
+                      {**cards(f"{i}번째 결론으로 처리 시간을 줄입니다"), "visual": "icon_rows"} for i in range(10)]
+    slides, _ = validate_plan({"slides": plan}, DOC, EVIDENCE)
+    assert over_target(slides, (5, 6)) and not over_target(slides[:10], (5, 6)) and not over_target(slides, None)

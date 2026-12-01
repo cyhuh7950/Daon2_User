@@ -243,3 +243,25 @@ def test_slide_compose_cancel_is_not_swallowed(slide_env, monkeypatch):
     env = slide_env()
     generate(env)
     assert env.repo.status == "cancelled"  # 대체 그리기로 삼키지 않고 취소로 끝난다
+
+
+def test_pipeline_gives_slide_target_from_request_text(slide_env):
+    """실서버 1차 D6: 요청 글의 "N~M장"을 슬라이드 수 목표로 프롬프트에 준다(학습 패턴은 우선 쓸 유형으로)."""
+    env = slide_env()
+    env.repo.content["request_text"] = "제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요."
+    generate(env)
+    plan = [prompt for prompt in env.model.prompts if prompt.schema_name == "authoring_slide_plan"][0]
+    assert "5~6장" in plan.user and "최대 9장" in plan.user
+    assert "우선 쓸 구성 유형" in plan.user and "cards" in plan.user
+
+
+def test_pipeline_warns_when_slide_count_stays_over_target(slide_env):
+    """메인 결정(D6): 다시 물은 뒤에도 내용 슬라이드가 목표의 1.5배를 넘으면 세션 경고 SLIDE_COUNT_OVER_TARGET."""
+    env = slide_env()
+    env.repo.content["request_text"] = "1장 분량으로 만들어 주세요."  # PLAN 내용 3장 > 1×1.5
+    content = generate(env)
+    assert names(env).count("authoring_slide_plan") == 2  # 위반으로 한 번 다시 물음
+    assert "SLIDE_COUNT_OVER_TARGET" in content["analysis_warnings"]
+    env2 = slide_env()
+    env2.repo.content["request_text"] = "5~6장 분량으로 만들어 주세요."
+    assert "SLIDE_COUNT_OVER_TARGET" not in (generate(env2).get("analysis_warnings") or [])

@@ -52,6 +52,8 @@ TEXT_WIDTH = 0.8  # text 줄바꿈 폭(본문 영역 폭 비율)
 COVER_PT, SECTION_PT = 44, 40
 TABLE_MIN_CHARS = 3  # 표 열 최소 폭(본문 한글 글자 수)
 TABLE_MIN_RATIO = 0.12  # 표 열 최소 폭(표 폭 비율)
+_BALANCE_STEP = 200  # 열 폭 재배분 폭 단위(표 폭의 1/200)
+_BALANCE_LINES = 12  # 열 폭 재배분이 찾는 칸 줄 수 상한
 # 고정 Daon2 테마(studio_v2_ooxml._THEME과 같은 값). 템플릿 테마에 없는 색도 이 값으로 채운다.
 DEFAULT_THEME = {"dk1": "000000", "lt1": "FFFFFF", "dk2": "1F2A44", "lt2": "EEF1F6", "accent1": "3B6FD8",
                  "accent2": "D9534F", "accent3": "3FA37A", "accent4": "8E5BD1", "accent5": "E0A100",
@@ -638,11 +640,58 @@ def column_widths(columns: list[str], rows: list[list[str]], width: int, body_pt
     return out + [width - sum(out)]
 
 
+def _balance_widths(ctx: _Ctx, columns: list[str], rows: list[list[str]], widths: list[int], width: int) -> list[int]:
+    """열 폭 재배분(글자 크기는 그대로). 모든 칸이 L줄 안에 드는 가장 작은 L을 찾는다: 열마다 그 열의 모든 칸이 L줄
+    안에 드는 가장 좁은 폭(열 최소 폭은 `column_widths`와 같다)을 구하고, 그 합이 표 폭 안이면 남는 폭을 그 폭 비율로
+    나눠 준다. 그렇게 얻은 표 높이(행마다 가장 높은 칸의 합)가 글자 길이 비율 폭(widths)보다 낮을 때만 쓴다."""
+    count = len(columns)
+    floor = round(max(width * TABLE_MIN_RATIO, _min_inner(TABLE_MIN_CHARS, ctx.body) + 2 * _INSET_LR))
+    if count < 2 or floor * count >= width:
+        return widths
+    values = [columns] + rows
+    step = max(width // _BALANCE_STEP, 1)
+    cache: dict[tuple[int, int], int] = {}
+
+    def column_h(c: int, w: int) -> int:
+        if (c, w) not in cache:
+            cache[(c, w)] = max(ctx.measure(row[c], ctx.body, w, major=r == 0) for r, row in enumerate(values))
+        return cache[(c, w)]
+
+    def total(ws: list[int]) -> int:
+        return sum(max(ctx.measure(row[c], ctx.body, ws[c], major=r == 0) for c in range(count))
+                   for r, row in enumerate(values))
+
+    def narrowest(c: int, limit: int) -> int | None:
+        """이 열의 모든 칸이 limit 높이 안에 드는 가장 좁은 폭(step 단위, floor 이상). 표 폭으로도 안 되면 None."""
+        if column_h(c, width) > limit:
+            return None
+        low, high = 0, (width - floor) // step  # floor + k*step
+        while low < high:
+            middle = (low + high) // 2
+            if column_h(c, floor + middle * step) <= limit:
+                high = middle
+            else:
+                low = middle + 1
+        return floor + low * step
+
+    line = ctx.body * 1.32 * _EMU_PT
+    for lines in range(1, _BALANCE_LINES + 1):
+        limit = round(lines * line) + 2 * _INSET_TB
+        need = [narrowest(c, limit) for c in range(count)]
+        if any(w is None for w in need) or sum(need) > width:  # type: ignore[arg-type]
+            continue
+        spare = width - sum(need)  # type: ignore[arg-type]
+        out = [w + spare * w // sum(need) for w in need]  # type: ignore[operator, arg-type]
+        out[-1] += width - sum(out)
+        return out if total(out) < total(widths) else widths
+    return widths
+
+
 def _draw_table(ctx: _Ctx, data: tuple[list[str], list[list[str]]], x: int, y: int, w: int, h: int) -> int:
-    """머리 행 강조색 채움 + 줄마다 lt1·lt2 번갈아. 열 폭은 글자 길이 비율. 행 높이는 그 행의 가장 긴 칸 + 위아래
+    """머리 행 강조색 채움 + 줄마다 lt1·lt2 번갈아. 열 폭은 글자 길이 비율에서 표 높이가 가장 낮게 재배분(`_balance_widths`). 행 높이는 그 행의 가장 긴 칸 + 위아래
     여백(PAD)이고, 영역이 남으면 행마다 그 칸 높이의 2배까지 늘린다(영역을 넘지 않게)."""
     columns, rows = data
-    widths = column_widths(columns, rows, w, ctx.body)
+    widths = _balance_widths(ctx, columns, rows, column_widths(columns, rows, w, ctx.body), w)
     needs = [max(ctx.measure(value, ctx.body, widths[c], major=r == 0) for c, value in enumerate(values)) + PAD
              for r, values in enumerate([columns] + rows)]
     spare = max(h - sum(needs), 0)

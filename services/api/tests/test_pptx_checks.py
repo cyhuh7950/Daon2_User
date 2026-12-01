@@ -332,3 +332,25 @@ def test_low_contrast_uses_wcag_ratio_like_renderer() -> None:
     assert codes(_card_text("FFFFFF", "888888", 18)) == []
     assert codes(_card_text("FFFFFF", "888888", 12)) == [(1, "low_contrast")]
     assert codes(_card_text("FFFFFF", "888888", 14, bold=True)) == []
+
+
+def test_detects_pending_markers_as_placeholder_token() -> None:
+    """실서버 1차 D5: 미결 표시 "[작성 필요]"·"[확인 필요]"도 자리표시자 문구다."""
+    prs, (slide,) = new_deck()
+    textbox(slide, 2, 2, 12, 2, "사업비와 세부 산정 조건: [작성 필요]")
+    textbox(slide, 2, 5, 12, 2, "투입 인력 [확인 필요]")
+    assert codes(save(prs)) == [(1, "placeholder_token")] * 2
+
+
+def test_chevron_text_area_excludes_arrow_points() -> None:
+    """D3 시각 확인에서 찾음: 갈매기형(chevron)·오각 화살표(homePlate)의 글 영역은 뾰족한 부분을 뺀 가운데다(OOXML 모양 정의
+    il=x1, ir=x2). 직사각형이면 들어가는 글도 같은 크기 갈매기형에서는 넘친다."""
+    text = "병행 설계 신규 환경을 병행 운영으로 설계"
+    for kind, overflow in ((MSO_SHAPE.RECTANGLE, False), (MSO_SHAPE.CHEVRON, True), (MSO_SHAPE.PENTAGON, False)):
+        prs, (slide,) = new_deck()
+        shape = slide.shapes.add_shape(kind, Cm(2), Cm(5), Cm(5.3), Cm(3.0))
+        shape._element.remove(shape._element.find(f"{{{_P}}}style"))
+        shape.text_frame.word_wrap = True
+        shape.text_frame.text = text
+        shape.text_frame.paragraphs[0].runs[0].font.size = Pt(14)
+        assert (codes(save(prs)) == [(1, "overflow")]) is overflow, kind
