@@ -3,7 +3,8 @@
 복제한 패턴 슬라이드(`pptx_clone.clone_slide`)의 슬롯(`pptx_patterns.pattern_layout`)에 헤드라인과 항목을 넣는다.
 
 - 글자: 슬롯마다 첫 문단 첫 런에 넣고 그 슬롯의 나머지 런·문단은 지운다(런 서식 유지). 헤드라인은 title, 항목의
-  value는 value, title은 item_title, text는 item_text. 묶음에 item_title 슬롯이 없으면 item_text에 title(없으면 text).
+  value는 value, title은 item_title, text는 item_text. 묶음에 item_title 슬롯이 없으면 item_text에 제목 문단(슬롯 서식)과
+  설명 문단(같은 런 서식, 굵게 아님) 두 문단으로 넣는다(둘 중 하나만 있으면 한 문단). 설명을 버리지 않는다.
   label 슬롯은 항목에 value가 있을 때(kpi) 그 항목의 title. 같은 묶음에 같은 역할 슬롯이 여럿이면 읽는 순서 첫 슬롯만 쓴다.
 - 항목이 묶음보다 적으면 뒤쪽 묶음(항목 상자·그 안 글 상자·장식, 그 묶음 앞 연결선)을 지우고, 남은 묶음을 원래 간격과
   크기 그대로 원래 범위(첫 묶음 왼쪽(위)~마지막 묶음 오른쪽(아래))의 가운데로 함께 옮긴다(가운데 큰 구멍이 생기지 않게).
@@ -75,7 +76,7 @@ def fill_pattern(slide: Any, slide_spec: dict) -> bool:
             continue  # 지울 묶음
         body = shape._element.find(f"{{{_P}}}txBody")
         if body is not None:
-            _put_text(body, text)
+            _put_paragraphs(body, text)
             filled.add(body)
     if table is not None:
         _fill_table(table, slide_spec["table"], filled)
@@ -132,28 +133,31 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _slot_texts(layout: PatternLayout, headline: str, items: list[dict]) -> list[str]:
+def _slot_texts(layout: PatternLayout, headline: str, items: list[dict]) -> list[list[str]]:
+    """슬롯마다 넣을 문단 목록."""
     with_title = {slot.group for slot in layout.slots if slot.role == "item_title"}
     used: set[tuple[int | None, str]] = set()
-    out: list[str] = []
+    out: list[list[str]] = []
     for slot in layout.slots:
         key = (slot.group, slot.role)
-        text = ""
+        texts = [""]
         if key not in used and slot.role == "title":
-            text = headline
+            texts = [headline]
         elif key not in used and slot.group is not None and slot.group < len(items):
             item = items[slot.group]
             if slot.role == "value":
-                text = _text(item.get("value"))
+                texts = [_text(item.get("value"))]
             elif slot.role == "item_title":
-                text = _text(item.get("title"))
-            elif slot.role == "item_text":
-                text = _text(item.get("text") if slot.group in with_title else item.get("title") or item.get("text"))
+                texts = [_text(item.get("title"))]
+            elif slot.role == "item_text" and slot.group in with_title:
+                texts = [_text(item.get("text"))]
+            elif slot.role == "item_text":  # 제목 슬롯이 없는 묶음: 제목 문단 + 설명 문단
+                texts = [part for part in (_text(item.get("title")), _text(item.get("text"))) if part] or [""]
             elif slot.role == "label" and item.get("value") not in (None, ""):
-                text = _text(item.get("title"))
+                texts = [_text(item.get("title"))]
         if slot.role == "title" or slot.group is not None:
             used.add(key)
-        out.append(text)
+        out.append(texts)
     return out
 
 
@@ -185,6 +189,11 @@ def _put_text(body: Any, text: str) -> None:
         run.append(OxmlElement("a:t"))
     for child in runs:
         first.remove(child)
+    _put_lines(first, run, text)
+
+
+def _put_lines(paragraph: Any, run: Any, text: str) -> None:
+    """run(서식 본보기)을 복제해 text 줄마다 런을 만들고 줄 사이에 a:br을 넣는다(문단 끝 서식 앞)."""
     nodes: list[Any] = []
     for index, line in enumerate(_LINE_BREAK.split(text)):
         current = run if index == 0 else copy.deepcopy(run)
@@ -196,12 +205,29 @@ def _put_text(body: Any, text: str) -> None:
             nodes.append(br)
         current.find(f"{{{_A}}}t").text = line
         nodes.append(current)
-    end = first.find(f"{{{_A}}}endParaRPr")
+    end = paragraph.find(f"{{{_A}}}endParaRPr")
     for node in nodes:
         if end is not None:
             end.addprevious(node)
         else:
-            first.append(node)
+            paragraph.append(node)
+
+
+def _put_paragraphs(body: Any, texts: list[str]) -> None:
+    """첫 문단은 `_put_text`로, 둘째부터는 첫 문단을 복제해 같은 런 서식(굵게 아님)으로 넣는다."""
+    _put_text(body, texts[0] if texts else "")
+    first = body.find(f"{{{_A}}}p")
+    template = first.find(f"{{{_A}}}r")
+    for text in texts[1:]:
+        extra = copy.deepcopy(first)
+        for child in [child for child in extra if _local(child.tag) in ("r", "fld", "br")]:
+            extra.remove(child)
+        run = copy.deepcopy(template)
+        props = run.find(f"{{{_A}}}rPr")
+        if props is not None:
+            props.set("b", "0")
+        body.append(extra)
+        _put_lines(extra, run, text)
 
 
 def _ph_type(element: Any) -> str | None:
