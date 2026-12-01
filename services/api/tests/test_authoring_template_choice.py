@@ -81,6 +81,14 @@ class FakeTemplateStore:
 class FakeOriginalReader:
     def __init__(self) -> None:
         self.reads: list[tuple[str, str]] = []
+        self.checks: list[tuple[str, str]] = []
+        self.unreadable: set[str] = set()
+
+    def check_named(self, context, source_version_id, fmt, *, action):
+        self.checks.append((source_version_id, fmt))
+        if source_version_id in self.unreadable:
+            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409)
+        return "회사 양식.potx"
 
     def read_named(self, context, source_version_id, fmt, *, action):
         self.reads.append((source_version_id, fmt))
@@ -138,18 +146,19 @@ def build(monkeypatch):
             repository.status, repository.error_code = state, error_code
 
         notes = []
+        cancel = SimpleNamespace(after_make=None)
 
         def heartbeat(*args, **kwargs):
             if "note" in kwargs:
                 notes.append(kwargs["note"])
-            return False
+            return bool(cancel.after_make and cancel.after_make())
 
         queue = SimpleNamespace(start=lambda job, worker_id: job, heartbeat=heartbeat, finish=finish)
         worker = StudioV2Worker(queue, repository, generators, SimpleNamespace(_transaction=lambda _: nullcontext()), worker_id="test-worker")
         client = TestClient(app, headers={"Idempotency-Key": "test-template-choice-key"})
         client.__enter__()
         clients.append(client)
-        return SimpleNamespace(client=client, repo=repository, worker=worker, notes=notes)
+        return SimpleNamespace(client=client, repo=repository, worker=worker, notes=notes, cancel=cancel)
 
     yield make
     for client in clients:
@@ -211,7 +220,9 @@ def test_notebook_template_of_other_format_skipped():
     assert TC.choose(NOTEBOOK_SESSION, fmt="docx", org_default=None, saved=None, learning_name="보고서.docx")["origin"] == "generate"
     # 다른 형식의 조직 기본·저장 템플릿도 건너뛴다
     assert TC.choose({}, fmt="docx", org_default=template("dt-p", default=True), saved=None, learning_name=None)["origin"] == "none"
-    assert TC.options(NOTEBOOK_SESSION, "docx", [template("dt-p"), org_docx]) == [{"template_id": "dt-docx", "name": "조직 덱", "origin": "org"}]
+    assert TC.options(NOTEBOOK_SESSION, "docx", [template("dt-p"), org_docx]) == [{"template_id": "dt-docx", "name": "조직 덱", "origin": "org"},
+                                                                               {"template_id": "none", "name": "고정 서식", "origin": "none"}]
+    assert TC.options(NOTEBOOK_SESSION, "docx", [], learning_name="보고서.docx")[-2]["template_id"] == "generate:sv-l"
 
 
 # -- 확인 단계 ---------------------------------------------------------------
@@ -231,7 +242,9 @@ def test_review_shows_choice_and_options(build):
     assert data["template_choice"] == {"origin": "org", "format": "pptx", "template_id": "dt-org", "source_version_id": None, "name": "조직 덱"}
     assert data["template_options"] == [{"template_id": "dt-org", "name": "조직 덱", "origin": "org"},
                                         {"template_id": "dt-org2", "name": "두 번째 덱", "origin": "org"},
-                                        {"template_id": "dt-mine", "name": "예전 기반 템플릿", "origin": "saved"}]
+                                        {"template_id": "dt-mine", "name": "예전 기반 템플릿", "origin": "saved"},
+                                        {"template_id": "generate:slides-v1", "name": "기존 발표 기반 템플릿", "origin": "generate"},
+                                        {"template_id": "none", "name": "고정 서식", "origin": "none"}]
     assert "template_choice" not in env.repo.content  # 보기는 아무것도 저장하지 않는다
     store.delete("dt-org")
     store.delete("dt-org2")
@@ -306,6 +319,8 @@ def test_second_generation_reuses_saved_template(build, made):
     data = second.client.get(output).json()["data"]
     assert data["template_choice"] == {"origin": "saved", "format": "pptx", "template_id": "dt-gen1", "source_version_id": "slides-v1",
                                        "name": "기존 발표 기반 템플릿"}
+    # 같은 학습 문서로 저장한 템플릿이 있으면 "새로 만들기" 선택지는 없다(작업공간 항목으로 나온다)
+    assert [o["template_id"] for o in data["template_options"]] == ["dt-gen1", "none"]
     assert confirm(second, output).status_code == 202
     content = generate(second)
     assert content["template_choice"]["template_id"] == "dt-gen1"
@@ -424,6 +439,9 @@ def test_read_named_returns_original_and_file_name():
     content = potx_bytes()
     reader, _, _, _ = make_reader(content, file_name="회사양식.potx", content_type=POTX_MIME)
     assert reader.read_named(AGG_CTX, SVID, "pptx", action=Action.GENERATE) == (content, "회사양식.potx")
+    reader, _, storage, _ = make_reader(content, file_name="회사양식.potx", content_type=POTX_MIME)
+    assert reader.check_named(AGG_CTX, SVID, "pptx", action=Action.GENERATE) == "회사양식.potx"
+    assert storage.gets == []  # 범위·형식만 확인하고 파일은 받지 않는다
     docx = docx_bytes()
     reader, _, _, _ = make_reader(docx, file_name="보고서.docx",
                                   content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -435,3 +453,126 @@ def test_read_named_returns_original_and_file_name():
     assert raised.value.code == "STUDIO_INPUT_INVALID"
     with pytest.raises(StudioError):
         reader.read_named(AGG_CTX, SVID, "xlsx", action=Action.GENERATE)
+
+
+# -- 수정 1차: 학습 문서로 만들기·고정 서식 선택지, 실패 처리 --------------------------
+
+def test_options_offer_generate_even_with_org_default(build, made):
+    store = FakeTemplateStore()
+    store.add("tenant-test", "org-templates", template("dt-org", default=True))
+    env = build(store, FakeOriginalReader())
+    output = to_review(env)
+    data = env.client.get(output).json()["data"]
+    assert data["template_choice"]["origin"] == "org"
+    assert data["template_options"][-2:] == [{"template_id": "generate:slides-v1", "name": "기존 발표 기반 템플릿", "origin": "generate"},
+                                             {"template_id": "none", "name": "고정 서식", "origin": "none"}]
+    assert confirm(env, output, template_id="generate:slides-v1").status_code == 202
+    assert env.repo.content["template_choice"] == {"origin": "generate", "format": "pptx", "template_id": None,
+                                                   "source_version_id": "slides-v1", "name": "기존 발표 기반 템플릿"}
+    content = generate(env)  # 확인 때 본 선택을 따른다(조직 기본으로 바꾸지 않음)
+    assert content["template_choice"]["origin"] == "saved" and content["template_choice"]["template_id"] == "dt-gen1"
+    assert store.saved == 1 and len(made) == 1
+
+
+def test_choosing_fixed_format_makes_no_template(build, made):
+    store, reader = FakeTemplateStore(), FakeOriginalReader()
+    store.add("tenant-test", "org-templates", template("dt-org", default=True))
+    env = build(store, reader)
+    assert confirm(env, to_review(env), template_id="none").status_code == 202
+    assert env.repo.content["template_choice"] == {"origin": "none", "format": "pptx", "template_id": None, "source_version_id": None,
+                                                   "name": "고정 서식"}
+    content = generate(env)
+    assert content["template_choice"]["origin"] == "none"
+    assert made == [] and reader.reads == [] and store.saved == 0
+    assert "TEMPLATE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
+
+
+def test_store_error_at_confirm_is_503_not_input_invalid(build, made):
+    class Down(FakeTemplateStore):
+        down = False
+
+        def list_for_workspace(self, tenant_id, workspace_id):
+            if self.down:
+                raise AuthoringError("TEMPLATE_UNAVAILABLE", 503)
+            return super().list_for_workspace(tenant_id, workspace_id)
+
+    store = Down()
+    store.add("tenant-test", "org-templates", template("dt-org", default=True))
+    env = build(store, FakeOriginalReader())
+    output = to_review(env)
+    store.down = True
+    view = env.client.get(output)
+    assert view.status_code == 200  # 보기는 계속 열린다
+    for extra in ({"template_id": "dt-org"}, {}):
+        response = confirm(env, output, **extra)
+        assert response.status_code == 503, extra
+        assert response.json()["error"]["code"] == "TEMPLATE_UNAVAILABLE"
+    assert env.repo.content["state"] == "review" and "template_choice" not in env.repo.content
+    store.down = False
+    assert confirm(env, output, template_id="dt-org").status_code == 202
+
+
+def _notebook_choice(env, version="tpl-v1"):
+    env.repo.content["template_choice"] = {"origin": "notebook", "format": "pptx", "template_id": None, "source_version_id": version,
+                                           "name": "회사 양식.potx"}
+
+
+def test_unreadable_notebook_template_falls_back_with_warning(build, made):
+    store, reader = FakeTemplateStore(), FakeOriginalReader()
+    env = build(store, reader)
+    assert confirm(env, to_review(env)).status_code == 202
+    _notebook_choice(env)
+    reader.unreadable.add("tpl-v1")  # 확인 뒤 노트북에서 템플릿 소스를 뗐다
+    content = generate(env)
+    assert reader.checks == [("tpl-v1", "pptx")]
+    assert content["template_choice"]["origin"] == "saved"  # 다음 순서: 조직 기본 없음 → 학습 문서로 만듦
+    assert "TEMPLATE_UNAVAILABLE" in content["analysis_warnings"]
+    assert content["state"] == "completed"
+    # 조직 기본이 있으면 그것으로
+    store.add("tenant-test", "org-templates", template("dt-org", default=True))
+    again = build(store, reader)
+    assert confirm(again, to_review(again), template_id="none").status_code == 202
+    _notebook_choice(again)
+    content = generate(again)
+    assert content["template_choice"]["template_id"] == "dt-org"
+    assert "TEMPLATE_UNAVAILABLE" in content["analysis_warnings"]
+
+
+def test_readable_notebook_template_kept_without_download(build, made):
+    store, reader = FakeTemplateStore(), FakeOriginalReader()
+    env = build(store, reader)
+    assert confirm(env, to_review(env)).status_code == 202
+    _notebook_choice(env)
+    content = generate(env)
+    assert content["template_choice"]["origin"] == "notebook"
+    assert reader.checks == [("tpl-v1", "pptx")] and reader.reads == []
+    assert "TEMPLATE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
+
+
+def test_worker_without_storage_warns_for_existing_org_template(build, made):
+    store = FakeTemplateStore()
+    store.add("tenant-test", "org-templates", template("dt-org", default=True))
+    env = build(store, None)  # 원본 저장소가 없어 리더가 없다
+    assert confirm(env, to_review(env)).status_code == 202
+    assert env.repo.content["template_choice"]["origin"] == "org"
+    content = generate(env)
+    assert content["template_choice"]["origin"] == "none"
+    assert "TEMPLATE_UNAVAILABLE" in content["analysis_warnings"]
+
+
+def test_template_step_checks_cancel_and_keeps_resume_progress(build, made):
+    store, reader = FakeTemplateStore(), FakeOriginalReader()
+    env = build(store, reader)
+    assert confirm(env, to_review(env)).status_code == 202
+    env.cancel.after_make = lambda: bool(made)  # 만들기가 끝난 뒤 취소 요청
+    env.worker._process(env.repo.jobs.pop())
+    assert env.repo.status == "cancelled"
+    assert store.saved == 0 and len(made) == 1
+    # 재개: 이미 쓴 소목차가 있으면 진행률을 "템플릿 준비"(5)로 되돌리지 않는다
+    second = build(store, reader)
+    assert confirm(second, to_review(second)).status_code == 202
+    second.repo.content["units"][0]["status"] = "done"
+    second.repo.content["units"].append(dict(second.repo.content["units"][0], key="b", status="pending"))
+    content = generate(second)
+    assert content["template_choice"]["origin"] == "saved"
+    assert "템플릿 준비" not in second.notes

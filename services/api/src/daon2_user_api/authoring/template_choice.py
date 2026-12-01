@@ -17,6 +17,7 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 
+from ..studio_v2_generation import StudioCancelled
 from .template_maker import make_template
 
 if TYPE_CHECKING:  # 순환 가져오기를 피한다(저장소가 template_maker·templates를 가져옴)
@@ -30,6 +31,9 @@ ORIGIN_LABELS = {"notebook": "노트북 템플릿", "org": "조직 템플릿", "
 WARNING = "TEMPLATE_UNAVAILABLE"
 # 확인 단계 선택 목록에서 노트북 문서 템플릿(저장소 id가 없음)을 가리키는 id. 저장소 id는 "dt-"로 시작한다.
 NOTEBOOK_OPTION_PREFIX = "notebook:"
+# 학습 문서로 새로 만들기("generate:<학습 문서 판>")와 고정 서식("none") 선택지.
+GENERATE_OPTION_PREFIX = "generate:"
+NONE_OPTION_ID = "none"
 
 
 def _stem(filename: str) -> str:
@@ -84,73 +88,117 @@ def option_origin(template: "DocumentTemplate") -> str:
     return "org" if template.scope == "org" else "saved"
 
 
-def options(session: Mapping[str, Any], fmt: str, templates: Iterable["DocumentTemplate"], notebook_name: str | None = None) -> list[dict[str, Any]]:
-    """같은 형식의 고를 수 있는 템플릿 목록: 노트북 템플릿 → 조직 템플릿 → 이 작업공간 템플릿."""
+def options(session: Mapping[str, Any], fmt: str, templates: Iterable["DocumentTemplate"], notebook_name: str | None = None, *,
+            learning_name: str | None = None, saved: "DocumentTemplate | None" = None) -> list[dict[str, Any]]:
+    """같은 형식의 고를 수 있는 목록: 노트북 템플릿 → 조직 템플릿 → 이 작업공간 템플릿 → 학습 문서로 새로 만들기 → 고정 서식.
+
+    학습 문서로 새로 만들기는 같은 학습 문서로 저장한 템플릿(`saved`)이 없을 때만 둔다(있으면 작업공간 항목으로 나온다)."""
     found: list[dict[str, Any]] = []
     notebook = notebook_source(session, fmt)
     if notebook is not None:
         found.append({"template_id": NOTEBOOK_OPTION_PREFIX + notebook, "name": notebook_name or ORIGIN_LABELS["notebook"], "origin": "notebook"})
     ordered = sorted((t for t in templates if t.format == fmt), key=lambda t: 0 if t.scope == "org" else 1)
     found.extend({"template_id": t.id, "name": t.name, "origin": option_origin(t)} for t in ordered)
+    learning = session.get("style_source_version_id")
+    if isinstance(learning, str) and learning and learning_name and (saved is None or saved.format != fmt):
+        found.append({"template_id": GENERATE_OPTION_PREFIX + learning, "name": generated_name(learning_name), "origin": "generate"})
+    found.append({"template_id": NONE_OPTION_ID, "name": ORIGIN_LABELS["none"], "origin": "none"})
     return found
 
 
 def selected(option: Mapping[str, Any], fmt: str, session: Mapping[str, Any]) -> dict[str, Any]:
     """확인 단계에서 고른 목록 항목을 `template_choice`로. 출처는 그 템플릿의 출처."""
-    if option["origin"] == "notebook":
+    origin = option["origin"]
+    if origin == "notebook":
         return _choice("notebook", fmt, None, str(option["template_id"])[len(NOTEBOOK_OPTION_PREFIX):], option["name"])
-    learning = session.get("style_source_version_id") if option["origin"] == "saved" else None
-    return _choice(option["origin"], fmt, option["template_id"], learning if isinstance(learning, str) and learning else None, option["name"])
+    if origin == "generate":
+        return _choice("generate", fmt, None, str(option["template_id"])[len(GENERATE_OPTION_PREFIX):], option["name"])
+    if origin == "none":
+        return none_choice(fmt)
+    learning = session.get("style_source_version_id") if origin == "saved" else None
+    return _choice(origin, fmt, option["template_id"], learning if isinstance(learning, str) and learning else None, option["name"])
 
 
 # ---------------------------------------------------------------------- 생성 때(작성 작업자)
-def _from_learning(context: Any, choice: Mapping[str, Any], session: Mapping[str, Any], *, store: Any, reader: Any) -> dict[str, Any]:
+def _from_learning(context: Any, choice: Mapping[str, Any], session: Mapping[str, Any], *, store: Any, reader: Any,
+                   progress: Callable[[int, str], None] | None, cancel_check: Callable[[], None] | None) -> dict[str, Any]:
     """학습 문서 원본으로 템플릿을 찾거나 만들어 저장한다. 결과는 "saved"."""
     from ..authorization import Action
 
     fmt = choice["format"]
     learning = session.get("style_source_version_id")
-    if store is None or reader is None or not isinstance(learning, str) or not learning:
-        raise LookupError("template sources unavailable")
+    if not isinstance(learning, str) or not learning:
+        raise LookupError("learning document unavailable")
+    if progress is not None:  # 실제로 템플릿을 준비할 때만 진행 문구를 보인다
+        progress(5, "템플릿 준비")
+    if cancel_check is not None:
+        cancel_check()
     content, file_name = reader.read_named(context, learning, fmt, action=Action.GENERATE)
     digest = hashlib.sha256(content).hexdigest()  # 리더가 객체 기록의 digest와 같음을 확인했다
     template = store.find_generated(context, fmt, digest)
     if template is None:
         name = choice["name"] if choice.get("origin") == "generate" and choice.get("name") else generated_name(file_name)
-        template = store.save_generated(context, fmt=fmt, name=name, source_version_id=learning, source_sha256=digest,
-                                        result=make_template(content, fmt))
+        result = make_template(content, fmt)
+        if cancel_check is not None:
+            cancel_check()
+        template = store.save_generated(context, fmt=fmt, name=name, source_version_id=learning, source_sha256=digest, result=result)
     return _choice("saved", fmt, template.id, learning, template.name)
 
 
 def _exists(context: Any, store: Any, template_id: Any) -> bool:
-    return store is not None and isinstance(template_id, str) and store.get(context.tenant_id, context.workspace_id, template_id) is not None
+    return isinstance(template_id, str) and store.get(context.tenant_id, context.workspace_id, template_id) is not None
+
+
+def _notebook_readable(context: Any, reader: Any, choice: Mapping[str, Any]) -> bool:
+    """노트북 템플릿이 아직 이 노트북 범위에서 읽을 수 있는지(파일은 받지 않음)."""
+    from ..authorization import Action
+    from ..studio_workspace import StudioError
+
+    version = choice.get("source_version_id")
+    if not isinstance(version, str) or not version:
+        return False
+    try:
+        reader.check_named(context, version, choice["format"], action=Action.GENERATE)
+    except StudioError:
+        return False
+    return True
 
 
 def prepare(context: Any, session: Mapping[str, Any], *, store: Any, reader: Any,
-            progress: Callable[[int, str], None] | None = None) -> tuple[dict[str, Any] | None, bool]:
+            progress: Callable[[int, str], None] | None = None,
+            cancel_check: Callable[[], None] | None = None) -> tuple[dict[str, Any] | None, bool]:
     """생성 시작 때 쓸 템플릿을 확정한다. (새 template_choice 또는 바꿀 것 없음 None, 경고 여부).
 
-    `template_choice`가 없는 예전 세션은 아무것도 하지 않는다."""
+    사용자가 확인 단계에서 본 선택을 따르고, 고른 템플릿이 없어졌을 때만 다음 순서로 다시 정한다. 노트북 템플릿을
+    읽을 수 없으면 다음 순서로 정하고 경고를 남긴다. 파일이 필요한 선택인데 작업자에 원본 저장소가 없으면 고정 서식 +
+    경고. `template_choice`가 없는 예전 세션·고정 서식은 아무것도 하지 않는다. 취소(StudioCancelled)는 그대로 올린다."""
     choice = session.get("template_choice")
-    if not isinstance(choice, Mapping) or choice.get("origin") not in ("org", "saved", "generate"):
+    if not isinstance(choice, Mapping) or choice.get("origin") not in ("notebook", "org", "saved", "generate"):
         return None, False
     fmt = choice.get("format")
     if fmt not in FORMATS:
         return None, False
-    if progress is not None:
-        progress(5, "템플릿 준비")
+    if store is None or reader is None:
+        _LOGGER.warning("AUTHORING_TEMPLATE_STORAGE_UNCONFIGURED")
+        return none_choice(fmt), True
     try:
         origin = choice["origin"]
-        if origin in ("org", "saved") and _exists(context, store, choice.get("template_id")):
+        warn = False
+        if origin == "notebook":
+            if _notebook_readable(context, reader, choice):
+                return None, False
+            warn = True  # 다음 순서: 조직 기본 → 학습 문서로 만든 템플릿 → 고정 서식
+        elif origin in ("org", "saved") and _exists(context, store, choice.get("template_id")):
             return None, False
-        if origin == "org":
-            # 고른 조직 템플릿이 지워졌다: 다음 순서(지금의 조직 기본 → 학습 문서로 만든 템플릿 → 고정 서식).
-            default = store.org_default(context.tenant_id, fmt) if store is not None else None
+        if origin in ("notebook", "org"):
+            default = store.org_default(context.tenant_id, fmt)
             if default is not None:
-                return _choice("org", fmt, default.id, None, default.name), False
+                return _choice("org", fmt, default.id, None, default.name), warn
         if session.get("style_source_version_id"):
-            return _from_learning(context, choice, session, store=store, reader=reader), False
-        return none_choice(fmt), False
+            return _from_learning(context, choice, session, store=store, reader=reader, progress=progress, cancel_check=cancel_check), warn
+        return none_choice(fmt), warn
+    except StudioCancelled:
+        raise
     except Exception:  # noqa: BLE001 — 만들기·저장 실패는 어떤 것이든 작성을 멈추지 않는다
         _LOGGER.warning("AUTHORING_TEMPLATE_UNAVAILABLE")
         return none_choice(fmt), True

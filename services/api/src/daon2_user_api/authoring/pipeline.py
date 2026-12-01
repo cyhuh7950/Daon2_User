@@ -739,8 +739,10 @@ class AuthoringPipeline:
 
     def _prepare_template(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
         """템플릿 준비(③-0): 쓸 템플릿을 확정해 세션에 저장한다. 실패해도 작성은 계속한다(고정 서식 + 경고)."""
+        # 재개 때 이미 소목차를 쓴 세션은 진행률을 5로 되돌리지 않는다.
+        fresh = all(unit.get("status") == "pending" for unit in session.get("units") or [])
         choice, failed = template_choice_module.prepare(ctx.context, session, store=self._templates, reader=self._original_reader,
-                                                        progress=ctx.progress)
+                                                        progress=ctx.progress if fresh else None, cancel_check=ctx.cancel_check)
         if choice is None:
             return session
 

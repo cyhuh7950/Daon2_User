@@ -71,8 +71,34 @@ class StudioOriginalReader:
         content, file_name, _, _ = self._read(context, source_version_id, formats, 32 * 1024 * 1024, "STUDIO_SOURCE_TOO_LARGE", action, connection)
         return content, file_name
 
+    def check_named(self, context: StudioContext, source_version_id: str, fmt: str, *, action: Action, connection=None) -> str:  # type: ignore[no-untyped-def]
+        """`read_named`와 같은 범위·형식·크기 검사만 하고 파일은 받지 않는다. 파일 이름을 돌려준다(노트북 템플릿 확인)."""
+        formats = {"pptx": _PPTX, "docx": _DOCX}.get(fmt)
+        if formats is None:
+            raise StudioError("STUDIO_INPUT_INVALID", 400)
+        return self._locate(context, source_version_id, formats, 32 * 1024 * 1024, "STUDIO_SOURCE_TOO_LARGE", action, connection)[0]
+
     def _read(self, context: StudioContext, source_version_id: str, formats: dict[str, tuple[str, str]], byte_limit: int,
               size_error: str, action: Action, connection=None) -> tuple[bytes, str, str, str]:  # type: ignore[no-untyped-def]
+        file_name, object_key, digest, byte_size, fmt = self._locate(context, source_version_id, formats, byte_limit, size_error, action, connection)
+        try:
+            ObjectKeyPolicy().validate_final(CloudAccessContext(context.tenant_id, context.workspace_id, context.actor_id, "object.read"),
+                                             "source", object_key)
+            content = self._storage.get(object_key)
+        except ObjectStorageError as error:
+            if error.retryable:
+                raise StudioError("OBJECT_STORAGE_UNAVAILABLE", 503) from None
+            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409) from None
+        except ObjectQueueError:
+            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409) from None
+        actual = hashlib.sha256(content).hexdigest()
+        if len(content) != byte_size or actual != digest.removeprefix("sha256:"):
+            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409)
+        return content, file_name, fmt[0], actual
+
+    def _locate(self, context: StudioContext, source_version_id: str, formats: dict[str, tuple[str, str]], byte_limit: int,
+                size_error: str, action: Action, connection=None) -> tuple[str, str, str, int, tuple[str, str]]:  # type: ignore[no-untyped-def]
+        """범위·형식·크기 검사(파일은 받지 않음). (file_name, object_key, digest, byte_size, (source_format, content_type))."""
         if context.notebook_id is None:
             raise StudioError("NOTEBOOK_SCOPE_REQUIRED", 400)
         if not isinstance(source_version_id, str) or not _SAFE_ID.fullmatch(source_version_id):
@@ -93,17 +119,4 @@ class StudioOriginalReader:
             raise StudioError("STUDIO_INPUT_INVALID", 400)
         if byte_size > byte_limit:
             raise StudioError(size_error, 422)  # 받기 전에 거부해 메모리를 아낀다
-        try:
-            ObjectKeyPolicy().validate_final(CloudAccessContext(context.tenant_id, context.workspace_id, context.actor_id, "object.read"),
-                                             "source", object_key)
-            content = self._storage.get(object_key)
-        except ObjectStorageError as error:
-            if error.retryable:
-                raise StudioError("OBJECT_STORAGE_UNAVAILABLE", 503) from None
-            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409) from None
-        except ObjectQueueError:
-            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409) from None
-        actual = hashlib.sha256(content).hexdigest()
-        if len(content) != byte_size or actual != digest.removeprefix("sha256:"):
-            raise StudioError("STUDIO_SOURCE_UNAVAILABLE", 409)
-        return content, file_name, fmt[0], actual
+        return file_name, object_key, digest, byte_size, fmt

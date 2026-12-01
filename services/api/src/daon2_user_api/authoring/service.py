@@ -38,10 +38,12 @@ class AuthoringService:
         self._registry = registry
         self._templates = templates  # 문서 템플릿 저장소(③-0). 없으면 쓸 템플릿을 정하지 않는다(예전 동작)
 
-    def _template_view(self, context: StudioContext, content: Mapping[str, Any]) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    def _template_view(self, context: StudioContext, content: Mapping[str, Any], *,
+                       strict: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """확인 단계의 쓸 템플릿과 같은 형식의 고를 수 있는 목록. 아무것도 만들지 않는다.
 
-        저장소를 읽지 못하면 조직·저장 템플릿 없이 정한다(화면은 계속 열리고, 생성 때 다시 확인한다)."""
+        보기(GET)는 저장소를 읽지 못하면 조직·저장 템플릿 없이 정한다(화면은 계속 열림). 확인 요청(strict)은 저장소 오류를
+        그대로 올린다(`TEMPLATE_UNAVAILABLE` 503) — 순서가 바뀐 채 확정하거나 사용자 잘못(422)처럼 보이지 않게."""
         formats = content.get("output_formats") or []
         fmt = formats[0] if len(formats) == 1 else None
         if self._templates is None or fmt not in TC.FORMATS:
@@ -59,11 +61,14 @@ class AuthoringService:
                 if digest:
                     saved = self._templates.find_generated(context, fmt, digest)
         except (AuthoringError, StudioError):
+            if strict:
+                raise
             org_default, saved, templates = None, None, []
         notebook_name = filenames.get(notebook) if notebook else None
         choice = TC.choose(content, fmt=fmt, org_default=org_default, saved=saved,
                            learning_name=filenames.get(learning) if learning else None, notebook_name=notebook_name)
-        return choice, TC.options(content, fmt, templates, notebook_name)
+        return choice, TC.options(content, fmt, templates, notebook_name,
+                                  learning_name=filenames.get(learning) if learning else None, saved=saved)
 
     def templates(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         return self._registry.list(tenant_id)
@@ -176,7 +181,7 @@ class AuthoringService:
         if confirm and O.question({**current, **format_fields}) is not None:
             raise AuthoringError("AUTHORING_FORMAT_REQUIRED", 422)
         # 쓸 템플릿(③-0): 보낸 template_id는 같은 형식의 고를 수 있는 목록에 있어야 한다. 확정 때 세션에 저장한다.
-        choice, options = self._template_view(context, {**current, **format_fields})
+        choice, options = self._template_view(context, {**current, **format_fields}, strict=True)
         if template_id is not None:
             option = next((item for item in options if item["template_id"] == template_id), None)
             if option is None:
