@@ -74,6 +74,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.group.contract": "기준 계약서",
   "authoring.source_failed": "소스 처리에 실패했습니다. Source 목록에서 사유를 확인하고 재처리해 주세요.",
   "authoring.source_processing": "소스를 처리하는 중입니다. 처리가 끝나면 여기에서 선택할 수 있습니다.",
+  "authoring.source_templates_only": "노트북에 템플릿 파일(.potx·.dotx)만 있습니다. 템플릿 파일은 문서 템플릿으로만 쓰므로 작성에 쓸 문서를 소스로 추가해 주세요.",
   "authoring.review.base_only": "기준 문서를 참고해 초안을 만듭니다. 작성 계획을 확인한 뒤 확정하세요.",
   "authoring.review.source.rfp_document": "제안요청서",
   "authoring.review.source.reference_proposals": "기존 제안서",

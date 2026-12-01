@@ -45,6 +45,7 @@ class FakeDb:
     def __init__(self):
         self.notebooks = {"notebook-1", "notebook-2"}
         self.ready = {"notebook-1": ["sv-2", "sv-1"], "notebook-2": []}
+        self.names: dict[str, str] = {}  # 판 → 파일 이름(없으면 '<판>.pdf')
         self.rows: dict[tuple, dict] = {}
         self.audit: list[tuple] = []
         self.executed: list[tuple[str, tuple, str]] = []
@@ -89,6 +90,8 @@ class FakeConnection:
             return _Result([(1,)] if params[2] in db.notebooks else [])
         if sql == READY_SOURCE_VERSIONS_SQL:
             return _Result([(v,) for v in sorted(db.ready.get(params[2], []))])
+        if sql == getattr(nov, "OVERVIEW_READY_SOURCES_SQL", None):
+            return _Result([(v, db.names.get(v, f"{v}.pdf")) for v in sorted(db.ready.get(params[2], []))])
         if sql == nov._ROW_SQL:
             row = db.rows.get(tuple(params[:3]))
             if row is None or not self._visible(tuple(params[:3])):
@@ -270,6 +273,21 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(data["state"], "ready")  # 자동 재생성 없음(D-06)
         self.assertEqual(self.db.rows, before)
         self.assertFalse(any(sql in {nov._INSERT_SQL, nov._REQUEUE_SQL} for sql, *_ in self.db.executed))
+
+    def test_template_sources_do_not_count_as_ready_or_change_staleness(self):
+        """검토 I2: 템플릿 파일(.potx·.dotx)은 개요의 준비된 소스가 아니다."""
+        self.db.ready["notebook-2"] = ["sv-tpl"]
+        self.db.names["sv-tpl"] = "회사양식.POTX"
+        self.assertEqual(self.service.get(CTX, "notebook-2")["state"], "none")  # 템플릿만이면 개요를 만들지 않는다
+        self.assertEqual(self.db.rows, {})
+        self.db.ready["notebook-2"].append("sv-pdf")  # 실제 문서가 오면 그때 자동으로 만든다
+        self.assertEqual(self.service.get(CTX, "notebook-2")["state"], "queued")
+        self._ready_row(sha(["sv-1", "sv-2"]))
+        self.db.ready["notebook-1"].append("sv-dot")
+        self.db.names["sv-dot"] = "양식.dotx"
+        self.assertFalse(self.service.get(CTX, "notebook-1")["stale"])  # 템플릿을 더해도 최신
+        self.db.ready["notebook-1"].remove("sv-dot")
+        self.assertFalse(self.service.get(CTX, "notebook-1")["stale"])
 
     def test_regenerate_requeues_finished_row_and_clears_previous_content(self):
         self._ready_row(sha(["sv-1"]))
@@ -497,6 +515,16 @@ class WorkerTests(unittest.TestCase):
         worker = self.worker(GOOD)
         worker.run_once()
         self.assertTrue(any(sql == nov._HEARTBEAT_SQL for sql, *_ in self.db.executed))
+
+    def test_worker_skips_template_sources(self):
+        self.db.ready["notebook-1"].append("sv-tpl")
+        self.db.names["sv-tpl"] = "회사양식.potx"
+        worker = self.worker(GOOD)
+        worker.run_once()
+        row = self.db.rows[self.KEY]
+        self.assertEqual(row["state"], "ready")
+        self.assertEqual(self.reader.calls[0][1], ("sv-1", "sv-2"))
+        self.assertEqual(row["source_fingerprint"], sha(["sv-1", "sv-2"]))
 
     def test_no_ready_source_at_generation_time_is_failed(self):
         self.db.ready["notebook-1"] = []

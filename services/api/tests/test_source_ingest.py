@@ -270,6 +270,20 @@ class SourceIngestTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceRejected, "^UNSUPPORTED_FORMAT$"):
             self.ingestor.register_file("양식.dotx", DOTX_MIME, odd)
 
+    def test_renamed_office_document_is_not_a_template(self) -> None:
+        """검토 I1: .potx·.dotx는 본 파트가 템플릿 형식이어야 한다. 이름만 바꾼 일반 문서는 MIME_MISMATCH."""
+        from docx import Document
+        from pptx import Presentation
+        from test_template_maker import save_docx, save_pptx
+        for name, mime, content in (("deck.potx", POTX_MIME, save_pptx(Presentation())),
+                                    ("report.dotx", DOTX_MIME, save_docx(Document()))):
+            with self.subTest(name=name), self.assertRaisesRegex(SourceRejected, "^MIME_MISMATCH$"):
+                self.ingestor.register_file(name, mime, content)
+        # 반대 방향(.pptx·.docx인데 본 파트가 템플릿 형식)은 지금처럼 라이브러리가 열지 못해 CORRUPTED_SOURCE로 거부한다.
+        for name, content in (("deck.pptx", potx_bytes()), ("report.docx", dotx_bytes())):
+            with self.subTest(name=name), self.assertRaisesRegex(SourceRejected, "^CORRUPTED_SOURCE$"):
+                self.ingestor.register_file(name, SourceIngestor._MIME_BY_EXTENSION["." + name.rsplit(".", 1)[1]], content)
+
     def test_template_upload_rejects_macro_and_external(self) -> None:
         from test_office_package import IMAGE, rels
         from test_template_maker import add_override

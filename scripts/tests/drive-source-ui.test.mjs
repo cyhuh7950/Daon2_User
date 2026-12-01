@@ -181,6 +181,14 @@ test('Drive supported formats and exact 25MiB boundary retain browser MIME',asyn
     }
   }finally{await w.cleanup();}
 });
+test('WO-N11 ③-0: Drive 템플릿 파일과 빈 형식 오피스 파일도 고를 수 있다(빈 형식은 올릴 때 확장자로 채운다)',async()=>{
+  const w=await mount();try {
+    for(const [name,mime] of [['양식.POTX','application/vnd.openxmlformats-officedocument.presentationml.template'],['양식.dotx','application/vnd.openxmlformats-officedocument.wordprocessingml.template'],['양식.potx',''],['보고.docx','']]){
+      await select(w,file(name,mime));assert.equal(buttonByText(w.container,'Drive 파일 가져오기').disabled,false,name);
+    }
+    await select(w,file('memo.txt',''));assert.equal(buttonByText(w.container,'Drive 파일 가져오기').disabled,true);
+  }finally{await w.cleanup();}
+});
 test('upload failure shows only the upload error and reloads the Source list',async()=>{
   let lists=0;const w=await mount({listSources:async()=>{lists++;return [];},uploadSource:async()=>{throw Error('SOURCE_UPLOAD_FAILED');}});
   try {await select(w,file());const before=lists;await click(w,'Drive 파일 가져오기');await w.act(async()=>{await new Promise(r=>setTimeout(r,20));});

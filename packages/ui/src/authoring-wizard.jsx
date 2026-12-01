@@ -37,7 +37,9 @@ const FAILED_SOURCE_STATES = new Set(["failed", "waiting_model", "needs_review",
 
 function noReadySourceMessage(sources) {
   if (sources.length === 0) return "authoring.no_ready_source";
-  return sources.some((s) => FAILED_SOURCE_STATES.has(s.sourceState)) ? "authoring.source_failed" : "authoring.source_processing";
+  if (sources.some((s) => FAILED_SOURCE_STATES.has(s.sourceState))) return "authoring.source_failed";
+  // 처리 중인 소스가 없는데도 고를 것이 없으면 준비된 소스가 템플릿 파일(.potx·.dotx)뿐이다.
+  return sources.every((s) => s.ready) ? "authoring.source_templates_only" : "authoring.source_processing";
 }
 
 function scanWarning(warning) {
@@ -111,7 +113,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
           return { ...v, [q.key]: list.includes(s.sourceVersionId) ? list.filter((id) => id !== s.sourceVersionId) : [...list, s.sourceVersionId].slice(0, MAX_SOURCE_FILES) };
         })} /> {s.filename ?? s.sourceId}</label>)}
         {q.key === TEMPLATE_KEY ? !sources.some((s) => s.ready && isTemplateFile(s)) && <p>{msg("authoring.template.none")}</p>
-          : sources.every((s) => !s.ready) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
+          : !sources.some((s) => s.ready && !isTemplateOnlyFile(s)) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
       {q.kind === "knowledge_ref" && <div>
         {connectors === null ? <p role="status">…</p> : connectors.length === 0 ? <p>{msg("authoring.no_connectors")}</p> : <>
           <label>{msg("authoring.connector")} <select value={connectorId} onChange={(event) => { setConnectorId(event.target.value); setScopeIndex(0); setPicked([]); }}>

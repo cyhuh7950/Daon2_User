@@ -729,3 +729,14 @@ test("템플릿 파일(.potx·.dotx)은 학습 문서 질문에 나오지 않는
     assert.deepEqual(labels, ["공고.pdf", "메모.txt", "회사양식.PPTX", "양식.docx"]);
   } finally { await view.close(); }
 });
+
+test("준비된 소스가 템플릿 파일뿐이면 다른 소스 질문에 빈 목록 안내가 보인다", async () => {
+  const STYLE_Q = { key: "style_references", kind: "source_ref", question: "학습 문서를 고르세요.", required: false, choices: [] };
+  const only = [{ sourceVersionId: "sv-potx", filename: "회사양식.potx", ready: true }, { sourceVersionId: "sv-dotx", filename: "양식.DOTX", ready: true }];
+  const view = await mount(fakeStudio([{ ...base, state: "collecting", pending_questions: [STYLE_Q], requests: [] }]), { outputId: OID, sources: only });
+  try {
+    await view.flush();
+    assert.equal(findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).name === "style_references").length, 0);
+    assert.ok(text(view).includes("노트북에 템플릿 파일(.potx·.dotx)만 있습니다."));
+  } finally { await view.close(); }
+});

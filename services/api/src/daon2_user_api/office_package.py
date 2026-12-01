@@ -143,21 +143,20 @@ def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
 
 
 
-# WO-N11 ③-0: 템플릿 파일(.potx·.dotx)로 받는 본 파트 콘텐츠 형식. 이름만 바꾼 일반 문서(.pptx·.docx 본 파트)도 받는다.
+# WO-N11 ③-0: 템플릿 파일(.potx·.dotx)의 본 파트 콘텐츠 형식(계획 Global Constraints 고정 규칙).
 TEMPLATE_MAIN_CONTENT_TYPES = {
-    "pptx": frozenset((
-        "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
-    )),
-    "docx": frozenset((
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-    )),
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+}
+# 이름만 .potx·.dotx로 바꾼 일반 문서의 본 파트 형식. 확장자와 내용이 맞지 않으므로 MIME_MISMATCH로 거부한다.
+_DOCUMENT_MAIN_CONTENT_TYPES = {
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
 }
 
 
 def check_template_package(content: bytes, kind: str) -> None:
-    """템플릿 파일 올리기 검사: 안전 검사(check_office_package)를 지나고 본 파트가 템플릿·문서 형식이어야 한다."""
+    """템플릿 파일 올리기 검사: 안전 검사(check_office_package)를 지나고 본 파트가 템플릿 형식이어야 한다."""
     archive = check_office_package(content, kind)
     try:
         try:
@@ -168,7 +167,9 @@ def check_template_package(content: bytes, kind: str) -> None:
             content_type = _library_content_types(raw, kind)(_MAIN_PARTS[kind])
         except (ValueError, KeyError, TypeError, AttributeError, etree.XMLSyntaxError):
             raise SourceRejected("CORRUPTED_SOURCE") from None
-        if content_type not in TEMPLATE_MAIN_CONTENT_TYPES[kind]:
+        if content_type == _DOCUMENT_MAIN_CONTENT_TYPES[kind]:
+            raise SourceRejected("MIME_MISMATCH")
+        if content_type != TEMPLATE_MAIN_CONTENT_TYPES[kind]:
             raise SourceRejected("UNSUPPORTED_FORMAT")
     except SourceRejected:
         raise

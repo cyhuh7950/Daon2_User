@@ -29,6 +29,7 @@ from .cloud_storage import CloudAccessContext, CloudDatabaseError
 from .studio_context_builder import ContextPack, build_pack
 from .studio_text_generation import StudioPrompt
 from .studio_v2_postgres import READY_SOURCE_VERSIONS_SQL
+from .template_source import is_template_filename
 from .studio_workspace import StudioContext, StudioError
 from . import studio_validation as V
 
@@ -122,6 +123,18 @@ def _view(row: Sequence[Any], current: str) -> dict[str, Any]:
     }
 
 
+# 개요의 준비된 소스: Studio와 같은 판정에 파일 이름을 더해 템플릿 파일(.potx·.dotx, WO-N11 ③-0)을 뺀다.
+# 템플릿은 개요 근거가 아니므로 첫 자동 생성·지문(stale) 판단에도 넣지 않는다.
+OVERVIEW_READY_SOURCES_SQL = READY_SOURCE_VERSIONS_SQL.replace(
+    "SELECT nb.version_id FROM ",
+    "SELECT nb.version_id,COALESCE(sv.canonical_json->>'filename',(SELECT s.canonical_json->>'filename' FROM sources s "
+    "WHERE s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id),'') FROM ", 1)
+
+
+def _ready_versions(connection: Any, key: Sequence[str]) -> list[str]:
+    return [str(row[0]) for row in connection.execute(OVERVIEW_READY_SOURCES_SQL, tuple(key)).fetchall()
+            if not is_template_filename(row[1])]
+
 class NotebookOverviewService:
     def __init__(self, store: Any) -> None:
         self._store = store
@@ -134,8 +147,7 @@ class NotebookOverviewService:
     def _prepare(connection: Any, context: NotebookOverviewContext, notebook_id: str) -> list[str]:
         if connection.execute(_NOTEBOOK_SQL, (context.tenant_id, context.workspace_id, notebook_id)).fetchone() is None:
             raise NotebookOverviewError("NOTEBOOK_NOT_FOUND", 404)
-        return [str(row[0]) for row in connection.execute(
-            READY_SOURCE_VERSIONS_SQL, (context.tenant_id, context.workspace_id, notebook_id)).fetchall()]
+        return _ready_versions(connection, (context.tenant_id, context.workspace_id, notebook_id))
 
     @staticmethod
     def _row(connection: Any, context: NotebookOverviewContext, notebook_id: str) -> Any:
@@ -347,7 +359,7 @@ class NotebookOverviewWorker:
         versions: list[str] = []
         try:
             with self._store._transaction(self._scope(job, "notebook_overview.read")) as connection:  # noqa: SLF001
-                versions = [str(row[0]) for row in connection.execute(READY_SOURCE_VERSIONS_SQL, self._key(job)).fetchall()]
+                versions = _ready_versions(connection, self._key(job))
             if not versions:
                 raise OverviewFailure("OVERVIEW_NO_READY_SOURCE", final=True)
             context = StudioContext(job.tenant_id, job.workspace_id, job.requested_by, "notebook-overview-worker",

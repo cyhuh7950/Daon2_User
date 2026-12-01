@@ -390,3 +390,23 @@ test("Knowledge Snapshot 목록은 미승인·만료·unknown field를 fail-clos
     );
   }
 });
+
+test("WO-N11 ③-0: 브라우저가 오피스·템플릿 파일 형식을 비워 주면 확장자로 채워 올린다", async () => {
+  const types = {
+    "회사양식.POTX": "application/vnd.openxmlformats-officedocument.presentationml.template",
+    "양식.dotx": "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    "deck.pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "report.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  };
+  const data = { source_id: "source-1", source_version_id: "version-1", object_id: "a".repeat(32), digest_sha256: "b".repeat(64),
+    byte_size: 4, status: "accepted", replayed: false, processing_run_id: "run-1", processing_state: "accepted", job_state: "pending" };
+  for (const [name, mime] of Object.entries(types)) {
+    let sent;
+    await sourceApi.uploadSource("workspace-1", { name, type: "", size: 4 }, { notebookId: "notebook-1", idempotencyKey: "k-1",
+      fetchImpl: async (url, init) => { sent = init.headers["Content-Type"]; return Response.json({ data }, { status: 202 }); } });
+    assert.equal(sent, mime, name);
+  }
+  // 그 밖의 형식은 지금처럼 빈 형식이면 보내지 않는다.
+  await assert.rejects(sourceApi.uploadSource("workspace-1", { name: "memo.txt", type: "", size: 4 }, { notebookId: "notebook-1",
+    fetchImpl: async () => { throw Error("MUST_NOT_SEND"); } }), /SOURCE_UPLOAD_INPUT_INVALID/u);
+});

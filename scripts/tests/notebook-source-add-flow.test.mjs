@@ -19,7 +19,9 @@ test("Source 업로드 클라이언트는 same-origin generic Source 계약을 �
   const api = await read("apps/web/lib/source-upload-api.js");
   const workspace = await read("apps/web/components/actual-workspace.jsx");
   assert.match(api, /export async function uploadSource/);
-  assert.match(api, /Content-Type\": file\.type/);
+  // 브라우저 형식을 그대로 쓰고, 비어 있는 오피스·템플릿 파일만 확장자로 채운다(WO-N11 ③-0).
+  assert.match(api, /Content-Type\": contentType/);
+  assert.match(api, /if \(typeof file\?\.type === "string" && file\.type\) return file\.type;/);
   assert.match(api, /\/bff\/api\/workspaces/);
   assert.doesNotMatch(api, /https?:\/\/|localhost|127\.0\.0\.1|NEXT_PUBLIC_API_BASE_URL/u);
   assert.match(workspace, /uploadSource:/);

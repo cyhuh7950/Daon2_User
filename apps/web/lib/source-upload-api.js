@@ -38,8 +38,24 @@ function validUploadData(data) {
     && (data.job_state === null || typeof data.job_state === "string");
 }
 
+// Office가 없는 PC 등에서 브라우저가 오피스·템플릿 파일의 형식을 비워 줄 수 있다. 이때만 확장자로 채운다(서버가 실제 내용을 다시 확인).
+const OFFICE_TYPES_BY_EXTENSION = Object.freeze({
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
+  dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+});
+
+function uploadContentType(file) {
+  if (typeof file?.type === "string" && file.type) return file.type;
+  const name = typeof file?.name === "string" ? file.name.trim().toLowerCase() : "";
+  const extension = name.includes(".") ? name.split(".").pop() : "";
+  return Object.hasOwn(OFFICE_TYPES_BY_EXTENSION, extension) ? OFFICE_TYPES_BY_EXTENSION[extension] : "";
+}
+
 export async function uploadSource(workspaceId, file, { notebookId, idempotencyKey, signal, fetchImpl = fetch } = {}) {
-  if (!workspaceId || !notebookId || !file || typeof file.type !== "string" || !file.type
+  const contentType = uploadContentType(file);
+  if (!workspaceId || !notebookId || !file || typeof file.type !== "string" || !contentType
       || typeof file.name !== "string" || !file.name || file.name.length > 255
       || /[/\\\u0000-\u001f]/u.test(file.name) || !Number.isSafeInteger(file.size)
       || file.size < 1 || file.size > MAX_SOURCE_BYTES) {
@@ -53,7 +69,7 @@ export async function uploadSource(workspaceId, file, { notebookId, idempotencyK
       credentials: "same-origin",
       cache: "no-store",
       headers: {
-        "Content-Type": file.type,
+        "Content-Type": contentType,
         "Idempotency-Key": key,
         "X-Source-Filename": filenameHeader(file.name),
         "X-Notebook-Id": notebookId,

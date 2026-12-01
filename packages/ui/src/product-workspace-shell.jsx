@@ -396,6 +396,9 @@ const PROCESSING_STATUS_KEYS = Object.freeze([
   "source_state", "job_state", "safe_error_code"
 ]);
 const PENDING_SOURCE_STATES = new Set(["registered", "security_check", "processing", "indexing", "ready"]);
+// WO-N11 ③-0: 템플릿 파일(.potx·.dotx)은 문서 템플릿으로만 쓴다. 목록에는 보이지만 질문 범위·Studio 소스 선택에는 넣지 않는다.
+const isTemplateOnlySource = (source) => /\.(potx|dotx)$/iu.test(String(source?.filename ?? "").trim());
+const isUsableSource = (source) => Boolean(source?.ready) && !isTemplateOnlySource(source);
 const PENDING_PROCESSING_STATES = new Set([
   "accepted", "queued", "processing", "vision_llm_understanding", "audio_llm_understanding",
   "speech_to_text", "llm_semantic_understanding", "parser_ocr_validation",
@@ -1410,7 +1413,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
     const extension = typeof name === "string" ? name.split(".").pop().toLowerCase() : "";
     if (!name || name.length > 255 || /[/\\\u0000-\u001f]/u.test(name)
         || !Object.hasOwn(types, extension)) return "지원하지 않는 파일입니다. Google 바로가기는 지원 형식으로 내보낸 뒤 선택하세요.";
-    if (file.type !== types[extension]) return "지원하지 않는 MIME 형식입니다. 파일의 실제 형식을 확인하세요.";
+    // 오피스·템플릿 파일은 브라우저가 형식을 비워 줄 수 있다. 올릴 때 확장자로 채우고 서버가 내용을 다시 확인한다.
+    const emptyOfficeType = file.type === "" && ["pptx", "docx", "potx", "dotx"].includes(extension);
+    if (file.type !== types[extension] && !emptyOfficeType) return "지원하지 않는 MIME 형식입니다. 파일의 실제 형식을 확인하세요.";
     if (!Number.isSafeInteger(file.size) || file.size < 1) return "빈 파일은 가져올 수 없습니다.";
     if (file.size > 25 * 1024 * 1024) return "25MiB 이하 파일만 가져올 수 있습니다.";
     return null;
@@ -1753,9 +1758,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
       const nodeScope = temporaryScopeRef.current;
       temporaryScopeRef.current = null;  // 임시 범위는 한 번만 쓴다
       const checkedSources = adapter?.studioV2
-        ? viewState.sources.filter((source) => source.ready && (nodeScope ? nodeScope.includes(source.sourceVersionId) : !uncheckedSourceVersionIds.has(source.sourceVersionId)))
+        ? viewState.sources.filter((source) => isUsableSource(source) && (nodeScope ? nodeScope.includes(source.sourceVersionId) : !uncheckedSourceVersionIds.has(source.sourceVersionId)))
         : null;
-      const questionSources = checkedSources ?? (viewState.selectedSource ? [viewState.selectedSource] : []);
+      const questionSources = checkedSources ?? (isUsableSource(viewState.selectedSource) ? [viewState.selectedSource] : []);
       if (checkedSources && checkedSources.length > MAX_QUESTION_SOURCES) setQuestionScopeNotice(`질문에는 최대 ${MAX_QUESTION_SOURCES}개 소스를 쓸 수 있습니다. 앞의 ${MAX_QUESTION_SOURCES}개를 사용합니다.`);
       else setQuestionScopeNotice(null);
       const usedSources = questionSources.slice(0, MAX_QUESTION_SOURCES);
@@ -2344,13 +2349,13 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
           {/* 소스 묶음(NB3-U2): 묶음별로 나눠 그리고 줄은 아래 그대로 그린다. 묶음 체크는 소스 하나씩 체크한 것과 같다(질문 범위 불변). */}
           <SourceGroupsList studio={adapter?.studioV2} notebookId={adapter?.notebookContext?.notebook_id ?? null}
             sources={viewState.sources.filter(source=>!lawSourcesOnly || source.lawSnapshot)} refreshKey={viewState.sources.map(source=>source.sourceId).join("|")}
-            isChecked={source=>source.ready && !uncheckedSourceVersionIds.has(source.sourceVersionId)}
-            onSetChecked={(items,checked)=>setUncheckedSourceVersionIds(current=>{const next=new Set(current);for(const item of items){if(!item.ready)continue;if(checked)next.delete(item.sourceVersionId);else next.add(item.sourceVersionId);}return next;})}
+            isUsable={isUsableSource} isChecked={source=>isUsableSource(source) && !uncheckedSourceVersionIds.has(source.sourceVersionId)}
+            onSetChecked={(items,checked)=>setUncheckedSourceVersionIds(current=>{const next=new Set(current);for(const item of items){if(!isUsableSource(item))continue;if(checked)next.delete(item.sourceVersionId);else next.add(item.sourceVersionId);}return next;})}
             renderRow={(source, groupControl) => (
               <li className="source-list-row" key={`${source.sourceId}:${source.sourceVersionId}`} data-source-id={source.sourceId}
                 ref={source.sourceId === memoSourceFocusId ? memoSourceRowRef : undefined}>
                 {adapter?.studioV2 ? <input type="checkbox" className="source-use-check" role="checkbox" aria-label={`${source.filename ?? source.sourceId} 사용`}
-                  checked={source.ready && !uncheckedSourceVersionIds.has(source.sourceVersionId)} disabled={!source.ready}
+                  checked={isUsableSource(source) && !uncheckedSourceVersionIds.has(source.sourceVersionId)} disabled={!isUsableSource(source)}
                   onChange={()=>setUncheckedSourceVersionIds(current=>{const next=new Set(current);if(next.has(source.sourceVersionId))next.delete(source.sourceVersionId);else next.add(source.sourceVersionId);return next;})} /> : null}
                 <button type="button" aria-pressed={viewState.selectedSource?.sourceVersionId === source.sourceVersionId} onClick={() => selectSource(source)} disabled={!source.ready}>
                   <span className="source-file-icon" aria-hidden="true">{source.lawSnapshot?'LAW':source.websiteSnapshot?'WEB':'FILE'}</span><span className="source-row-copy"><strong>{source.lawSnapshot?.title ?? source.websiteSnapshot?.title ?? source.filename ?? source.sourceId}</strong><small>Version {source.sourceVersionId} · {source.lawCandidate?(source.lawSnapshot?'법령 수집·저장 완료':'법령 사용 불가'):source.websiteSnapshot?`웹 수집·저장 완료 · ${source.websiteSnapshot.fetched_at}`:SOURCE_STATE_LABELS[source.sourceState] ?? "상태 확인 필요"}</small></span><span className={`source-ready-dot ${source.ready ? "is-ready" : ""}`} aria-hidden="true" />
@@ -2697,10 +2702,10 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             onKnowledgeRegistered={() => setLoadRevision((current) => current + 1)}
             state={createProductStudioState({
               workspaceId,
-              sources: viewState.sources,
-              selectedSourceVersionIds: viewState.selectedSource?.sourceVersionId
+              sources: viewState.sources.filter((source) => !isTemplateOnlySource(source)),
+              selectedSourceVersionIds: isUsableSource(viewState.selectedSource)
                 ? [viewState.selectedSource.sourceVersionId]
-                : viewState.sources.filter((source) => source.ready).map((source) => source.sourceVersionId),
+                : viewState.sources.filter(isUsableSource).map((source) => source.sourceVersionId),
               grounded: canCreateGroundedReport(viewState) ? {
                 sourceId: viewState.selectedSource?.sourceId ?? viewState.answer.citations[0].source_id,
                 sourceVersionId: viewState.selectedSource?.sourceVersionId ?? viewState.answer.citations[0].source_version_id,
@@ -2712,7 +2717,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
               outputs: viewState.studioOutputs,
               status: viewState.studioStatus === "unavailable"
                 ? "unavailable"
-                : reportReady || viewState.sources.some((source) => source.ready) ? "ready" : "unavailable",
+                : reportReady || viewState.sources.some(isUsableSource) ? "ready" : "unavailable",
               safeError: viewState.studioSafeError ?? null,
             })}
           />

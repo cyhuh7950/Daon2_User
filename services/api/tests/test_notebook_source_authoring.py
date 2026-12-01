@@ -1162,3 +1162,38 @@ def test_read_pptx_original_scoped():
         reader.read_pptx(AGG_CTX, SVID, action=Action.GENERATE)
     assert raised.value.code == "STUDIO_INPUT_INVALID"
     assert storage.gets == []
+
+
+def test_mixed_question_selection_uses_only_non_template_source():
+    """검토 M1: 템플릿과 PDF를 함께 골라 질문하면 PDF만 근거로 찾는다."""
+    from daon2_user_api.document_index_postgres import IndexedEvidenceChunk
+    from daon2_user_api.question_answering_postgres import QuestionContext, QuestionRepositoryError, ReadyQuestionSource
+    from daon2_user_api.question_answering_service import QuestionAnsweringService, QuestionInputSource
+    from daon2_user_api.template_source import is_template_filename
+    from test_question_answering_service import (
+        FakeCredential, FakeEgress, FakeIndex as QuestionIndex, FakeProviderSettings, FakeRepository, FakeTransport,
+    )
+    names = {"tpl-v1": "회사양식.potx", "dot-v1": "양식.dotx", "pdf-v1": "공고.pdf"}
+    searched = []
+
+    class Repository(FakeRepository):
+        def load_ready_source(self, context, source_id, source_version_id):
+            # 실제 저장소(load_ready_source)와 같은 규칙: 템플릿 이름이면 질문에 쓸 수 없는 소스다.
+            if is_template_filename(names[source_version_id]):
+                raise QuestionRepositoryError("QUESTION_SOURCE_UNAVAILABLE", status=404)
+            return ReadyQuestionSource(source_id, source_version_id, names[source_version_id])
+
+    class Index(QuestionIndex):
+        def search(self, context, **kwargs):
+            searched.append(kwargs["source_version_id"])
+            return super().search(context, **kwargs)
+
+    chunk = IndexedEvidenceChunk("chunk-1", "pdf-1", "pdf-v1", 1, "공고 근거", "span-1", 0.9)
+    service = QuestionAnsweringService(FakeProviderSettings(), Repository(), Index({"pdf-v1": (chunk,)}),
+                                       FakeCredential(), FakeTransport(), FakeEgress())
+    context = QuestionContext("tenant-cp3", "workspace-cp3", "actor-cp3", "trace-cp3", "policy-v1")
+    mixed = (QuestionInputSource("raw_source", "tpl-1", "tpl-1", "tpl-v1"), QuestionInputSource("raw_source", "pdf-1", "pdf-1", "pdf-v1"),
+             QuestionInputSource("raw_source", "dot-1", "dot-1", "dot-v1"))
+    service.prepare_authorization(context, source_id="tpl-1", source_version_id="tpl-v1", question="공고 마감일은?",
+                                  context_sources=mixed)
+    assert searched == ["pdf-v1"]
