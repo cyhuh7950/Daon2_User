@@ -25,7 +25,7 @@ from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
-from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, build_profile, guide_prompt  # 정규식은 style_profile.py로 옮겼다
+from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_OUTLINE_SENTENCE, STYLE_SYSTEM_SENTENCE, build_profile, guide_prompt, learning_outline, render_style_block  # 정규식은 style_profile.py로 옮겼다
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -287,11 +287,14 @@ class AuthoringPipeline:
             if template.style == "proposal":
                 sample = replace(sample, passages=tuple(_reference_proposal_passage(p) for p in sample.passages))
             reference_outline = f"\n[참고 문서 또는 기준 약관]\n{sample.render()}\n"
+        learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
+        heading_block = ("\n" + STYLE_OUTLINE_SENTENCE + "\n" + "\n".join(f"- {line}" for line in learning_headings) + "\n"
+                         if learning_headings and template.style != "terms" else "")
         prompt = StudioPrompt(system=OUTLINE_SYSTEM, user=(
             f"[요청] {session.get('request_text') or ''}\n[입력] {goal or '없음'}\n[목표 분량] {str(pages) + '페이지' if pages else '지정 없음'}\n"
             f"[템플릿 절. 이 절은 없앨 수 없고 key를 그대로 씁니다]\n{sections}\n"
             "[요구사항]\n" + ("\n".join(f"- {r['id']}: {r['text'][:120]}" for r in requirements[:60]) or "- 없음") +
-            reference_outline + ("\n각 장을 독립적인 작성 단위 하나로 정하세요. 장에 실제로 있는 조항과 사용자가 요청한 변경을 반영하는 데 필요한 분량만 정하세요."
+            reference_outline + heading_block + ("\n각 장을 독립적인 작성 단위 하나로 정하세요. 장에 실제로 있는 조항과 사용자가 요청한 변경을 반영하는 데 필요한 분량만 정하세요."
                                  if notebook_terms else "\n각 절의 소목차(subsections)를 정하고 소목차별 목표 글자 수(target_chars)를 정하세요. 소목차 하나는 1500자 이내로 하고, 목표 분량을 채우도록 필요한 만큼 나누세요.")),
             json_schema=OUTLINE_SCHEMA, max_output_tokens=2000, prompt_version="authoring-outline-v1", schema_name="authoring_outline")
         try:
@@ -307,7 +310,8 @@ class AuthoringPipeline:
         if reference_sources:
             ctx.cancel_check()
             ctx.progress(70, "문체 분석")
-            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample))
+            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample),
+                                    outline_lines=learning_headings)
             if profile is not None:
                 updated["style_profile"] = profile
         return transition(updated, "review")
@@ -409,10 +413,15 @@ class AuthoringPipeline:
                 "문제가 된 중복이나 충돌만 제거하고, 정상 조항의 번호는 보존하세요. 수정 과정 설명은 반환하지 마세요.\n"
                 + json.dumps({"issue": repair_issue, "paragraphs": unit["paragraphs"]}, ensure_ascii=False)
             )
+        profile = session.get("style_profile")
+        style_block = ""
+        if profile:
+            system += "\n" + STYLE_SYSTEM_SENTENCE
+            style_block = render_style_block(profile) + "\n\n"
         prompt = StudioPrompt(system=system, user=(
             f"[작성할 소목차] {unit['title']}\n[절] {unit['section_title']}\n[목적] {unit['purpose']}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
-            f"{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
+            f"{style_block}{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
             json_schema=UNIT_SCHEMA, max_output_tokens=min(1800, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
