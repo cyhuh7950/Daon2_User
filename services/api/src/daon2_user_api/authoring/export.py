@@ -123,6 +123,13 @@ def authored_elements(output: Mapping[str, Any]) -> list[tuple]:
             els.append(("p", text, paragraph.get("refs", [])))
         if section.get("delete_suggested"):
             els += [("h2", f"{section['title']} — 삭제 제안(기준 약관에만 있는 문장)"), ("bullets", list(section["delete_suggested"]), [])]
+    return els + authored_appendix(doc, output.get("evidence") or [])
+
+
+def authored_appendix(doc: Mapping[str, Any], evidence: list[Mapping[str, Any]]) -> list[tuple]:
+    """본문 뒤 부록 요소: 요구사항 대응표(부록 A)·점검 결과·근거 목록(부록 B)·가정과 미결 항목(부록 C).
+    doc은 `result_document`를 거친 문서. DOCX 렌더러(작업 4)도 같은 요소를 쓴다."""
+    els: list[tuple] = []
     titles = {s["key"]: s["title"] for s in doc["sections"]}
     if doc.get("style", "proposal") == "proposal" and doc.get("analysis") != "base_document":
         # 부록 A: 요구사항 대응표
@@ -164,8 +171,8 @@ def authored_elements(output: Mapping[str, Any]) -> list[tuple]:
         elif check.get("status") == "skipped":
             els.append(("p", f"{check['title']}: 점검하지 못했습니다({check.get('reason')}).", []))
     # 부록 B: 근거 목록
-    if output.get("evidence"):
-        els += [("pagebreak",), ("h1", "부록 B. 근거 목록"), ("table", [["번호", "출처", "위치"], *[[f"[{e['ref_id']}]", str(e.get("source_name") or e.get("origin") or ""), _where(e)] for e in output["evidence"]]])]
+    if evidence:
+        els += [("pagebreak",), ("h1", "부록 B. 근거 목록"), ("table", [["번호", "출처", "위치"], *[[f"[{e['ref_id']}]", str(e.get("source_name") or e.get("origin") or ""), _where(e)] for e in evidence]])]
     # 부록 C: 가정·미결 항목
     els += [("pagebreak",), ("h1", "부록 C. 가정과 미결 항목")]
     assumptions = [f"{a['key']}: {a['reason']} → {a['default']}" for a in doc.get("assumptions") or [] if a["default"] != "[작성 필요]"]

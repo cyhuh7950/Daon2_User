@@ -1,0 +1,277 @@
+"""내장 블록과 DOCX 문서 렌더러(WO-N11 ④ 작업 4, 설계 §5.4-C·E·F).
+
+학습 틀은 작업 1 합성 학습 DOCX(`learning_docx`)를 `make_template`으로 정리한 것, 패턴 없는 틀은 제목·문단만 있는 학습 DOCX.
+"""
+from __future__ import annotations
+
+import io
+import zipfile
+from functools import lru_cache
+
+from docx import Document
+from docx.oxml.ns import qn
+from test_docx_patterns import learning_docx, save, text_para
+
+from daon2_user_api.authoring.docx_layouts import add_builtin_callout, docx_theme
+from daon2_user_api.authoring.docx_render import DocxRenderResult, render_document
+from daon2_user_api.authoring.pptx_template_source import TEMPLATE_MISSING_NOTE
+from daon2_user_api.authoring.template_maker import make_template
+from daon2_user_api.studio_v2_ooxml import build_docx
+
+NOTICE = "AI 작성 초안, 전문가 검토 필요"
+TITLE = "누리 통합 플랫폼 구축 제안서"
+CHAPTERS = {"c1": "1. 사업 이해", "c2": "2. 추진 전략"}
+COVER = {"subtitle": "누리 통합 플랫폼 구축 사업", "author": "주식회사 다온", "date": "2026년 12월 2일"}
+EVIDENCE = [{"ref_id": "1", "source_name": "제안요청서.pdf", "locator_kind": "page", "locator_value": 3},
+            {"ref_id": "2", "source_name": "현황 자료.docx", "locator_kind": "part", "locator_value": "2"}]
+
+
+def document(style: str = "proposal") -> dict:
+    return {
+        "title": TITLE, "style": style, "analysis": "rfp_requirements", "notice": NOTICE,
+        "sections": [
+            {"key": "c1__u1", "title": "1.1 사업 배경", "paragraphs": [
+                {"text": "누리청은 2019년부터 민원 시스템을 운영했습니다.", "refs": ["1"]},
+                {"text": "노후 장비 교체가 필요합니다.", "refs": ["2"]}]},
+            {"key": "c1__u2", "title": "1.2 사업 목표", "paragraphs": [
+                {"text": "운영 비용을 30% 줄입니다.", "refs": ["1"]}]},
+            {"key": "c2__u1", "title": "2.1 단계 전환", "paragraphs": [
+                {"text": "단계별로 전환해 위험을 줄입니다.", "refs": []}]},
+        ],
+        "coverage": [{"requirement_id": "REQ-1", "text": "민원 통합", "section_key": "c1__u1", "status": "covered"}],
+        "checks": [], "assumptions": [], "open_items": [],
+    }
+
+
+PLAN = {"chapters": [
+    {"chapter_key": "c1", "summary": ["누리청은 2019년부터 민원 시스템을 운영했습니다.", "운영 비용을 30% 줄입니다."], "refs": ["1"],
+     "blocks": [
+         {"after_unit": "c1__u1", "type": "table", "text": None, "items": None,
+          "table": {"columns": ["구분", "현재", "개선"], "rows": [["장비", "노후", "교체"], ["비용", "100", "70"]]}, "refs": ["1"]},
+         {"after_unit": "c1__u2", "type": "kpi_row", "text": None, "table": None, "refs": ["1"],
+          "items": [{"value": "30%", "label": "비용 절감"}, {"value": "2019년", "label": "운영 시작"}]}]},
+    {"chapter_key": "c2", "summary": ["단계별로 전환해 위험을 줄입니다."], "refs": [],
+     "blocks": [{"after_unit": "c2__u1", "type": "callout", "text": "단계 전환으로 위험을 줄입니다.", "items": None, "table": None,
+                 "refs": []}]},
+]}
+
+
+@lru_cache(maxsize=None)
+def learning_template():  # type: ignore[no-untyped-def]
+    return make_template(learning_docx(), "docx")
+
+
+@lru_cache(maxsize=None)
+def plain_template():  # type: ignore[no-untyped-def]
+    """표·상자·쪽 나누기가 없는 학습 DOCX(패턴 0)."""
+    doc = Document()
+    for chapter in range(2):
+        doc.add_paragraph(f"{chapter + 1}. 다른 회사 장 제목", style="Heading 1")
+        for index in range(3):
+            text_para(doc, f"다른 회사 본문 문단 {index}입니다. 설명을 길게 이어 씁니다.")
+    return make_template(save(doc), "docx")
+
+
+def render(template_result=None, *, style: str = "proposal", plan=PLAN, **kwargs) -> DocxRenderResult:  # type: ignore[no-untyped-def]
+    content = template_result.content if template_result is not None else None
+    info = template_result.info if template_result is not None else None
+    return render_document(content, document(style), plan, style=style, notice=NOTICE, info=info, chapters=CHAPTERS,
+                           cover=COVER, evidence=EVIDENCE, **kwargs)
+
+
+def body(result: DocxRenderResult):  # type: ignore[no-untyped-def]
+    return Document(io.BytesIO(result.content)).element.body
+
+
+def text_of(element) -> str:  # type: ignore[no-untyped-def]
+    return "".join(node.text or "" for node in element.iter(qn("w:t")))
+
+
+def find(children, needle: str, start: int = 0) -> int:  # type: ignore[no-untyped-def]
+    for index in range(start, len(children)):
+        if needle in text_of(children[index]):
+            return index
+    raise AssertionError(f"없음: {needle}")
+
+
+def toc_index(children) -> int:  # type: ignore[no-untyped-def]
+    for index, child in enumerate(children):
+        if any("TOC" in (node.text or "") for node in child.iter(qn("w:instrText"))):
+            return index
+    raise AssertionError("목차 필드 없음")
+
+
+def toc_end(children) -> int:  # type: ignore[no-untyped-def]
+    return next(index for index in range(toc_index(children), len(children))
+                if any(node.get(qn("w:fldCharType")) == "end" for node in children[index].iter(qn("w:fldChar"))))
+
+
+def one_cell_tables(children) -> list:  # type: ignore[no-untyped-def]
+    return [child for child in children if child.tag == qn("w:tbl") and len(child.findall(qn("w:tr"))) == 1
+            and len(child.find(qn("w:tr")).findall(qn("w:tc"))) == 1]
+
+
+def test_render_proposal_order_with_patterns():
+    result = render(learning_template())
+    children = list(body(result))
+    cover = find(children, TITLE)
+    toc = toc_index(children)
+    chapter = find(children, "사업 이해", toc + 1)
+    while "운영 비용" in text_of(children[chapter]):  # 목차 미리 채운 결과 다음의 실제 장 제목
+        chapter = find(children, "사업 이해", chapter + 1)
+    summary = find(children, "운영했습니다. 운영 비용", chapter)
+    sub = find(children, "1.1 사업 배경", summary)
+    paragraph = find(children, "노후 장비 교체", sub)
+    table = find(children, "교체", paragraph + 1)
+    kpi = find(children, "비용 절감", find(children, "운영 비용을 30%", table))
+    chapter2 = find(children, "추진 전략", kpi)
+    callout = find(children, "단계 전환으로 위험", chapter2)
+    appendix = find(children, "부록 A", callout)
+    assert cover < toc < chapter < summary < sub < paragraph < table < kpi < chapter2 < callout < appendix
+    for kind in ("pattern:cover", "pattern:callout", "pattern:table", "pattern:kpi_row", "pattern:divider"):
+        assert kind in result.used
+    assert len(result.located) == len(result.used)
+    locations = [location for location, _ in result.located]
+    assert locations[0] == "표지" and "목차" in locations and "1장" in locations and "2장" in locations
+    assert locations[-1] == "부록"
+    assert all(0 <= index < len(children) for _, index in result.located)
+    assert dict(zip(result.used, locations))["pattern:kpi_row"] == "1장"
+    # 근거 번호 윗첨자(지금처럼)
+    superscripts = [text_of(run) for run in children[paragraph].iter(qn("w:r"))
+                    if run.find(f"{qn('w:rPr')}/{qn('w:vertAlign')}") is not None]
+    assert superscripts == [" [2]"]
+
+
+def test_render_without_patterns_uses_builtin_blocks():
+    result = render(plain_template())
+    assert not [kind for kind in result.used if kind.startswith("pattern:")]
+    for kind in ("builtin:cover", "builtin:callout", "builtin:table", "builtin:kpi_row"):
+        assert kind in result.used
+    children = list(body(result))
+    assert len(one_cell_tables(children)) == 3  # 장 요약 2 + 강조 상자 1
+    kpi = children[find(children, "비용 절감")]
+    assert kpi.tag == qn("w:tbl") and len(kpi.find(qn("w:tr")).findall(qn("w:tc"))) == 2
+    value_runs = [run for run in kpi.iter(qn("w:r")) if text_of(run) == "30%"]
+    assert value_runs and value_runs[0].find(f"{qn('w:rPr')}/{qn('w:b')}") is not None
+    assert "다른 회사" not in "".join(text_of(child) for child in children)
+
+
+def test_render_without_template_uses_fixed_style_with_builtin():
+    result = render(None)
+    doc = Document(io.BytesIO(result.content))
+    assert "맑은 고딕" in zipfile.ZipFile(io.BytesIO(result.content)).read("word/styles.xml").decode("utf-8")
+    children = list(doc.element.body)
+    toc = toc_index(children)
+    heading = children[find(children, "1. 사업 이해", toc + 1)]
+    while heading.find(f"{qn('w:pPr')}/{qn('w:pStyle')}") is None or \
+            heading.find(f"{qn('w:pPr')}/{qn('w:pStyle')}").get(qn("w:val")) != "Heading1":
+        heading = children[find(children, "1. 사업 이해", children.index(heading) + 1)]
+    assert "builtin:cover" in result.used and "builtin:callout" in result.used and "builtin:table" in result.used
+    assert not [kind for kind in result.used if kind.startswith("pattern:")]
+
+
+def test_render_terms_style_faithful_no_blocks():
+    result = render(learning_template(), style="terms", plan=None)
+    blocked = [kind for kind in result.used
+               if kind.split(":")[1] in ("callout", "kpi_row", "table", "divider", "title_band")]
+    assert blocked == []
+    children = list(body(result))
+    assert one_cell_tables(children) == []
+    styles = {}
+    for child in children[toc_end(children) + 1:]:
+        style = child.find(f"{qn('w:pPr')}/{qn('w:pStyle')}") if child.tag == qn("w:p") else None
+        if style is not None:
+            styles.setdefault(text_of(child), style.get(qn("w:val")))
+    assert styles.get("1. 사업 이해") == "Heading1" and styles.get("1.1 사업 배경") == "Heading2"
+
+
+def test_rendered_cover_keeps_title_page_section():
+    result = render(learning_template())
+    children = list(body(result))
+    toc = toc_index(children)
+    section_paragraphs = [index for index, child in enumerate(children)
+                          if child.find(f"{qn('w:pPr')}/{qn('w:sectPr')}") is not None]
+    assert section_paragraphs and section_paragraphs[0] < toc
+    cover_section = children[section_paragraphs[0]].find(f"{qn('w:pPr')}/{qn('w:sectPr')}")
+    assert cover_section.find(qn("w:titlePg")) is not None
+    final = children[-1]
+    assert final.tag == qn("w:sectPr")
+    assert final.find(qn("w:pgNumType")).get(qn("w:start")) == "1"
+
+
+def test_toc_field_prefilled_without_update_fields():
+    result = render(learning_template())
+    children = list(body(result))
+    toc = toc_index(children)
+    instr = "".join(node.text or "" for node in children[toc].iter(qn("w:instrText")))
+    assert 'TOC \\o "1-2" \\h \\z \\u' in instr
+    end = toc_end(children)
+    prefilled = [text_of(children[index]) for index in range(toc, end + 1)]
+    for expected in ("1. 사업 이해", "1.1 사업 배경", "1.2 사업 목표", "2. 추진 전략", "부록 A. 요구사항 대응표"):
+        assert expected in prefilled
+    assert any(node.get(qn("w:fldCharType")) == "separate" for node in children[toc].iter(qn("w:fldChar")))
+    archive = zipfile.ZipFile(io.BytesIO(result.content))
+    settings = archive.read("word/settings.xml").decode("utf-8") if "word/settings.xml" in archive.namelist() else ""
+    assert "updateFields" not in settings
+
+
+def test_pattern_originals_removed():
+    result = render(learning_template())
+    root = body(result)
+    names = [node.get(qn("w:name")) or "" for node in root.iter(qn("w:bookmarkStart"))]
+    assert not [name for name in names if name.startswith(("daon_pattern_", "daon_fill_"))]
+    document_xml = zipfile.ZipFile(io.BytesIO(result.content)).read("word/document.xml").decode("utf-8")
+    assert "한빛" not in document_xml
+    assert document_xml.count(TITLE) == 1  # 표지 한 번(원본 표지 패턴은 지움)
+    children = list(root)
+    assert len([child for child in children if child.find(f"{qn('w:pPr')}/{qn('w:sectPr')}") is not None]) == 1
+
+
+def test_render_is_deterministic():
+    first, second = render(learning_template()), render(learning_template())
+    assert first.content == second.content and first.used == second.used and first.located == second.located
+    assert render(None).content == render(None).content
+    core = zipfile.ZipFile(io.BytesIO(first.content)).read("docProps/core.xml").decode("utf-8")
+    assert TITLE in core and "2000-01-01T00:00:00Z" in core
+
+
+def test_missing_template_notice():
+    children = list(body(render(None, missing_template=True)))
+    paragraphs = [child for child in children if child.tag == qn("w:p")]
+    assert text_of(paragraphs[-1]) == TEMPLATE_MISSING_NOTE
+    plain = render(None)
+    assert TEMPLATE_MISSING_NOTE not in "".join(text_of(child) for child in body(plain))
+
+
+def _assert_no_left_stripe(tbl, theme) -> None:  # type: ignore[no-untyped-def]
+    for borders in list(tbl.iter(qn("w:tblBorders"))) + list(tbl.iter(qn("w:tcBorders"))):
+        left = borders.find(qn("w:left"))
+        assert left is None or left.get(qn("w:val")) in ("nil", "none")
+    top = tbl.find(f"{qn('w:tblPr')}/{qn('w:tblBorders')}/{qn('w:top')}")
+    assert top is not None and top.get(qn("w:val")) == "single"
+    assert int(top.get(qn("w:sz"))) <= 96 and top.get(qn("w:color")) == theme["accent1"]
+    fill = tbl.find(f".//{qn('w:tcPr')}/{qn('w:shd')}").get(qn("w:fill"))
+    assert fill == theme["lt2"]
+
+
+def test_no_left_stripe_in_builtin_callout():
+    doc = Document(io.BytesIO(build_docx([], "x")))
+    theme = docx_theme(doc)
+    anchor = doc.element.body.find(qn("w:sectPr"))
+    add_builtin_callout(doc, anchor, "요약 문장입니다.", theme=theme)
+    _assert_no_left_stripe(anchor.getprevious() if anchor.getprevious().tag == qn("w:tbl")
+                           else anchor.getprevious().getprevious(), theme)
+    result = render(plain_template())
+    rendered = Document(io.BytesIO(result.content))
+    for tbl in one_cell_tables(list(rendered.element.body)):
+        _assert_no_left_stripe(tbl, docx_theme(rendered))
+
+
+def test_long_cover_title_shrinks_within_minimum():
+    long_title = "누리청 차세대 민원 통합 플랫폼과 지능형 상담 서비스 구축 및 운영 고도화 사업 제안서 " * 2
+    doc = {**document(), "title": long_title.strip()}
+    result = render_document(None, doc, PLAN, style="proposal", notice=NOTICE, chapters=CHAPTERS, cover=COVER)
+    children = list(body(result))
+    title = children[find(children, long_title.strip()[:20])]
+    sizes = [int(node.get(qn("w:val"))) for node in title.iter(qn("w:sz"))]
+    assert sizes and 40 <= max(sizes) < 60  # 30pt에서 줄이되 20pt 아래로는 줄이지 않는다
