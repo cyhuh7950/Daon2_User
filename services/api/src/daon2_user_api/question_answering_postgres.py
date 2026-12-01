@@ -1103,6 +1103,48 @@ class PostgresQuestionAnsweringRepository:
                 raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=409) from None
             except (CloudDatabaseError, ObjectQueueError, ObjectStorageError):
                 raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=503) from None
+        if (evidence.get('kind') in {'pptx_slide_text', 'docx_part_text'}
+                or isinstance(stored_locator, dict) and stored_locator.get('kind') in {'pptx_slide', 'docx_part'}):
+            # WO-N11 ⓪ 오피스 글자층 근거: 원본을 다시 읽어 그 슬라이드·부분의 블록 전부를 돌려준다(256KiB 상한).
+            from .source_ingest import SourceRejected
+            from .office_text_understanding import decode_office_locator, office_page_blocks, office_page_text, office_page_view
+            locator = evidence.get('locator')
+            office_kind = 'pptx_slide' if evidence.get('kind') == 'pptx_slide_text' else 'docx_part' if evidence.get('kind') == 'docx_part_text' else None
+            pptx = office_kind == 'pptx_slide'
+            try:
+                number = decode_office_locator(str(office_kind), locator.get('value') if isinstance(locator, dict) else None)
+            except ValueError:
+                raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=404) from None
+            if (context.notebook_id is None or evidence.get('source_id') != source_id or evidence.get('source_version_id') != source_version_id
+                or not isinstance(locator, dict) or set(locator) != {'kind', 'value'} or locator.get('kind') != office_kind
+                or locator != stored_locator or page != number or evidence.get('page') != number or not isinstance(evidence.get('text'), str)):
+                raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=404)
+            original = self._row(context, source_id, source_version_id, 'citation.read', require_notebook_binding=True)
+            if (str(original[3]) != filename or not filename.lower().endswith('.pptx' if pptx else '.docx')
+                or str(original[8]) != ('application/vnd.openxmlformats-officedocument.presentationml.presentation' if pptx
+                                        else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+                or str(original[9]) != 'completed'):
+                raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=404)
+            try:
+                ObjectKeyPolicy().validate_final(self._cloud_context(context, 'object.read'), 'source', str(original[5]))
+                content = self._object_storage.get(str(original[5]))
+                if len(content) != int(original[7]) or hashlib.sha256(content).hexdigest() != str(original[6]).removeprefix('sha256:'):
+                    raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=409)
+                if pptx:
+                    from .pptx_source import read_pptx
+                    document = read_pptx(content)
+                else:
+                    from .docx_source import read_docx
+                    document = read_docx(content)
+                # 근거 조각이 지금 원본의 그 장·부분 글자 안에 그대로 있는지 확인한다(원본·해석기가 바뀌었으면 열지 않는다).
+                if not evidence['text'].strip() or evidence['text'] not in office_page_text(office_page_blocks(office_kind, document, number)):
+                    raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=409)
+                view = office_page_view(office_kind, document, number, source_version_id)
+            except (SourceRejected, ValueError):
+                raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=409) from None
+            except (ObjectQueueError, ObjectStorageError):
+                raise QuestionRepositoryError('CITATION_CONTENT_UNAVAILABLE', status=503) from None
+            return CitationContent(source_id, source_version_id, filename, canonical_json_bytes(view), 'application/json'), locator
         if evidence.get('kind') == 'docx_block_fact' or isinstance(stored_locator, dict) and stored_locator.get('kind') == 'docx_block':
             from .source_ingest import SourceRejected
             from .docx_source import read_docx, read_docx_block_view
@@ -1635,11 +1677,11 @@ class PostgresQuestionAnsweringRepository:
                     evidence_by_id[chunk_id].source_version_id,
                 )].context_item_id),
                 {
-                    "kind": evidence_by_id[chunk_id].locator_kind if evidence_by_id[chunk_id].locator_kind in {'image_region', 'sheet_cell', 'docx_block', 'pptx_block', 'audio_segment'} else "section" if evidence_by_id[chunk_id].locator_kind == "section" or str(source_context[(
+                    "kind": evidence_by_id[chunk_id].locator_kind if evidence_by_id[chunk_id].locator_kind in {'image_region', 'sheet_cell', 'docx_block', 'pptx_block', 'audio_segment', 'pptx_slide', 'docx_part'} else "section" if evidence_by_id[chunk_id].locator_kind == "section" or str(source_context[(
                         evidence_by_id[chunk_id].source_id,
                         evidence_by_id[chunk_id].source_version_id,
                     )].origin) == "daon_knowledge" else "page",
-                    "value": evidence_by_id[chunk_id].locator_value if evidence_by_id[chunk_id].locator_kind in {'image_region', 'sheet_cell', 'docx_block', 'pptx_block', 'audio_segment'} else evidence_by_id[chunk_id].evidence_span_id
+                    "value": evidence_by_id[chunk_id].locator_value if evidence_by_id[chunk_id].locator_kind in {'image_region', 'sheet_cell', 'docx_block', 'pptx_block', 'audio_segment', 'pptx_slide', 'docx_part'} else evidence_by_id[chunk_id].evidence_span_id
                     if evidence_by_id[chunk_id].locator_kind == "section" or str(source_context[(
                         evidence_by_id[chunk_id].source_id,
                         evidence_by_id[chunk_id].source_version_id,

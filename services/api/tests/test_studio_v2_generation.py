@@ -79,6 +79,19 @@ class ContextBuilderTests(unittest.TestCase):
         self.assertFalse(pack.truncated)
         self.assertIn('<source id="S1"', pack.render())
 
+    def test_office_locators_render_as_human_text_with_valid_attribute(self):
+        from xml.etree import ElementTree
+        office = SourceText("src-p", "sv-p", "제안.pptx", (
+            SourceSection("sv-p", None, "pptx_slide", '{"slide":3}', None, "셋째 장"),
+            SourceSection("sv-p", None, "docx_part", '{"part":3}', None, "셋째 부분")), False)
+        rendered = build_pack((office,), budget_chars=10_000).render()
+        self.assertIn('locator="슬라이드 3"', rendered)
+        self.assertIn('locator="부분 3"', rendered)
+        self.assertNotIn('{"', rendered)
+        # 각 source 요소의 속성 따옴표가 깨지지 않아야 한다.
+        for block in rendered.split("</source>")[:-1]:
+            ElementTree.fromstring(block.strip() + "</source>")
+
     def test_large_input_prefers_focus_and_keeps_order(self):
         texts = [f"일반 문단 {i} " + "가" * 400 for i in range(40)] + ["면책 기간 90일 특약 " + "나" * 100]
         pack = build_pack((source(texts=texts),), budget_chars=3000, focus="면책 기간")

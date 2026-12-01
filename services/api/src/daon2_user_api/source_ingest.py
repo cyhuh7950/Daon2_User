@@ -9,6 +9,9 @@ import zlib
 from typing import ClassVar
 from uuid import uuid4
 
+# OLE 복합 파일 시작 바이트. 암호를 건 오피스 문서가 이 형식이다.
+_OLE_COMPOUND_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
 
 class SourceRejected(ValueError):
     """Raised when a Source fails the registration security gate."""
@@ -104,25 +107,16 @@ class SourceIngestor:
 
     @staticmethod
     def _validate_ooxml(content: bytes) -> None:
+        from .office_package import preflight_zip_members, scan_zip_members
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                members = archive.infolist()
-                # Preflight every member before decompressing any content.
-                for member in members:
-                    local_flags = int.from_bytes(
-                        content[member.header_offset + 6:member.header_offset + 8], "little",
-                    )
-                    if (member.flag_bits | local_flags) & 0x41:
-                        raise SourceRejected("ENCRYPTED_SOURCE")
-                for member in members:
-                    if member.file_size > 100 * member.compress_size:
-                        raise SourceRejected("COMPRESSION_BOMB")
-                for member in members:
-                    # Reading to EOF checks the member's CRC without retaining
-                    # decompressed files or extracting anything to disk.
-                    with archive.open(member) as stream:
-                        while stream.read(64 * 1024):
-                            pass
+                # 하나도 풀기 전에 모든 항목의 암호화 표시와 압축률을 먼저 본다.
+                preflight_zip_members(
+                    content, archive.infolist(),
+                    encrypted_code="ENCRYPTED_SOURCE", ratio_code="COMPRESSION_BOMB",
+                )
+                # 끝까지 읽어 CRC만 확인한다(내용을 보관하거나 디스크에 풀지 않는다).
+                scan_zip_members(archive)
         except SourceRejected:
             raise
         except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError,
@@ -150,6 +144,9 @@ class SourceIngestor:
             raise SourceRejected("MIME_MISMATCH")
         if corrupted:
             raise SourceRejected("CORRUPTED_SOURCE")
+        if extension in {".pptx", ".docx"} and content.startswith(_OLE_COMPOUND_MAGIC):
+            # 암호를 건 오피스 문서는 zip이 아니라 OLE 복합 파일로 저장된다. 손상이 아니라 암호 파일로 알린다.
+            raise SourceRejected("SOURCE_ENCRYPTED")
         if not self._signature_matches(extension, content):
             raise SourceRejected("CORRUPTED_SOURCE")
         if encrypted:
@@ -167,7 +164,8 @@ class SourceIngestor:
         if extension == ".pptx":
             from .pptx_source import read_pptx
             read_pptx(content)
-        if extension in {".docx", ".pptx", ".xlsx"}:
+        if extension == ".xlsx":
+            # DOCX·PPTX는 위 read_*가 check_office_package로 안전 검사를 이미 마쳤다.
             self._validate_ooxml(content)
         if extension in {".png", ".jpg", ".jpeg"}:
             from .image_document_understanding import normalize_image

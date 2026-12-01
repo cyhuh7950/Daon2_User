@@ -101,14 +101,15 @@ class DocumentProcessingWorkerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     DocumentWorkerSettings.from_env()
 
-    def test_pptx_worker_preserves_bound_run_and_indexes_only_verified_blocks(self):
+    def test_office_worker_completes_text_layer_and_indexes_once(self):
         from contextlib import contextmanager
         from daon2_user_api.workspace_model_defaults import ResolvedModel
         from daon2_user_api.document_processing import DocumentProcessingService
         from daon2_user_api.document_processing_postgres import PostgresDocumentProcessingRepository
-        from daon2_user_api.pptx_document_understanding import OllamaPptxDocumentAdapter
+        from daon2_user_api.office_text_understanding import OfficeTextDocumentAdapter
+        from legacy_office_results import DOCX_MIME, PPTX_MIME
         from test_document_processing_postgres import FakeCloudStore, FakeObjectStorage
-        from test_pptx_document_understanding import Transport, original, MIME, native_value
+        from test_office_text_understanding import Transport, reply, sample_deck, sample_docx
 
         class Resolver:
             @contextmanager
@@ -116,69 +117,30 @@ class DocumentProcessingWorkerTests(unittest.TestCase):
                 self.capability = capability
                 yield ResolvedModel('local', 'OLLAMA', 'fixture-model', capability, 'https://models.example.com', 0, 1, 1, 'server_internal', 'provider', True, None)
 
-        for failure in ('none', 'mismatch', 'guard'):
-            with self.subTest(failure=failure):
-                store, storage, transport, queue, resolver = FakeCloudStore(), FakeObjectStorage(), Transport(), FakeQueue(job()), Resolver()
-                transport.value = native_value()
-                store.connection.filename = 'qa.pptx'; store.connection.content_type = MIME
-                store.connection.content = storage.content = original()
-                store.connection.states = {'ProcessingRun': 'vision_llm_understanding', 'Source': 'processing'}
-                store.connection.versions = {'ProcessingRun': 2, 'Source': 3}
-                if failure == 'mismatch': transport.value['key_facts'][0]['text'] = 'wrong'
-                service = DocumentProcessingService(PostgresDocumentProcessingRepository(store, storage), resolver,
-                    AdapterFactory(Adapter()), pptx_adapter=OllamaPptxDocumentAdapter(transport))
-                if failure == 'guard':
-                    class RejectGuard:
-                        def authorize(self, *args): raise DocumentUnderstandingError('EGRESS_POLICY_DENIED', status=403)
-                    service._egress_guard = RejectGuard()
-                worker = DocumentProcessingWorker('worker-cp3', queue, service, FakeIndex(queue.events), clock=lambda: NOW)
-                self.assertTrue(worker.run_once())
-                self.assertEqual(resolver.capability, 'text_generation')
-                self.assertEqual(sum(e[0] == 'index' for e in queue.events), 1 if failure == 'none' else 0)
-                if failure == 'guard':
-                    self.assertEqual(transport.events, [])
-                    self.assertEqual(queue.events[-1], ('dead_letter', 'EGRESS_POLICY_DENIED'))
-                    self.assertEqual(store.connection.states['ProcessingRun'], 'failed')
-                else: self.assertEqual(queue.events[-1], ('complete', 'run-cp3'))
-
-    def test_docx_worker_preserves_bound_run_and_indexes_only_verified_blocks(self):
-        from contextlib import contextmanager
-        from daon2_user_api.workspace_model_defaults import ResolvedModel
-        from daon2_user_api.document_processing import DocumentProcessingService
-        from daon2_user_api.document_processing_postgres import PostgresDocumentProcessingRepository
-        from daon2_user_api.docx_document_understanding import OllamaDocxDocumentAdapter
-        from test_document_processing_postgres import FakeCloudStore, FakeObjectStorage
-        from test_docx_document_understanding import Transport, original, MIME
-
-        class Resolver:
-            @contextmanager
-            def resolve(self, context, capability):
-                self.capability = capability
-                yield ResolvedModel('local', 'OLLAMA', 'fixture-model', capability, 'https://models.example.com', 0, 1, 1, 'server_internal', 'provider', True, None)
-
-        for failure in ('none', 'mismatch', 'guard'):
-            with self.subTest(failure=failure):
-                store, storage, transport, queue, resolver = FakeCloudStore(), FakeObjectStorage(), Transport(), FakeQueue(job()), Resolver()
-                store.connection.filename = 'qa.docx'; store.connection.content_type = MIME
-                store.connection.content = storage.content = original()
-                store.connection.states = {'ProcessingRun': 'vision_llm_understanding', 'Source': 'processing'}
-                store.connection.versions = {'ProcessingRun': 2, 'Source': 3}
-                if failure == 'mismatch': transport.value['key_facts'][0]['text'] = 'wrong'
-                service = DocumentProcessingService(PostgresDocumentProcessingRepository(store, storage), resolver,
-                    AdapterFactory(Adapter()), docx_adapter=OllamaDocxDocumentAdapter(transport))
-                if failure == 'guard':
-                    class RejectGuard:
-                        def authorize(self, *args): raise DocumentUnderstandingError('EGRESS_POLICY_DENIED', status=403)
-                    service._egress_guard = RejectGuard()
-                worker = DocumentProcessingWorker('worker-cp3', queue, service, FakeIndex(queue.events), clock=lambda: NOW)
-                self.assertTrue(worker.run_once())
-                self.assertEqual(resolver.capability, 'text_generation')
-                self.assertEqual(sum(e[0] == 'index' for e in queue.events), 1 if failure == 'none' else 0)
-                if failure == 'guard':
-                    self.assertEqual(transport.events, [])
-                    self.assertEqual(queue.events[-1], ('dead_letter', 'EGRESS_POLICY_DENIED'))
-                    self.assertEqual(store.connection.states['ProcessingRun'], 'failed')
-                else: self.assertEqual(queue.events[-1], ('complete', 'run-cp3'))
+        for kind, content, mime in (('pptx', sample_deck(), PPTX_MIME), ('docx', sample_docx(), DOCX_MIME)):
+            for failure in ('none', 'broken-reply', 'guard'):
+                with self.subTest(kind=kind, failure=failure):
+                    store, storage, queue, resolver = FakeCloudStore(), FakeObjectStorage(), FakeQueue(job()), Resolver()
+                    transport = Transport('broken', 'broken') if failure == 'broken-reply' else Transport(reply())
+                    store.connection.filename = f'qa.{kind}'; store.connection.content_type = mime
+                    store.connection.content = storage.content = content
+                    store.connection.states = {'ProcessingRun': 'vision_llm_understanding', 'Source': 'processing'}
+                    store.connection.versions = {'ProcessingRun': 2, 'Source': 3}
+                    service = DocumentProcessingService(PostgresDocumentProcessingRepository(store, storage), resolver,
+                        AdapterFactory(Adapter()), office_text_adapter=OfficeTextDocumentAdapter(transport))
+                    if failure == 'guard':
+                        class RejectGuard:
+                            def authorize(self, *args): raise DocumentUnderstandingError('EGRESS_POLICY_DENIED', status=403)
+                        service._egress_guard = RejectGuard()
+                    worker = DocumentProcessingWorker('worker-cp3', queue, service, FakeIndex(queue.events), clock=lambda: NOW)
+                    self.assertTrue(worker.run_once())
+                    self.assertEqual(resolver.capability, 'text_generation')
+                    self.assertEqual(sum(e[0] == 'index' for e in queue.events), 0 if failure == 'guard' else 1)
+                    if failure == 'guard':
+                        self.assertEqual(transport.calls, [])
+                        self.assertEqual(queue.events[-1], ('dead_letter', 'EGRESS_POLICY_DENIED'))
+                        self.assertEqual(store.connection.states['ProcessingRun'], 'failed')
+                    else: self.assertEqual(queue.events[-1], ('complete', 'run-cp3'))
 
     def test_xlsx_worker_indexes_only_cell_verified_native_completion(self):
         from contextlib import contextmanager

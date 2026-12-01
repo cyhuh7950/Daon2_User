@@ -66,6 +66,23 @@ test('PPTX saved answer reentry restores same Notebook URL and rejects wrong Ver
  assert.throws(()=>projectNotebookSelectedContext({...context,sources:[]}),/NOTEBOOK_CONTEXT_INVALID/);
 });
 
+test('오피스 글자층 근거(pptx_slide·docx_part)도 Notebook context에서 같은 원문 URL을 복원한다',async()=>{
+ const {citationContentUrl}=await import('../../apps/web/lib/question-answering-api.js');
+ for(const locator of [{kind:'pptx_slide',value:'{"slide":3}'},{kind:'docx_part',value:'{"part":2}'}]){
+  const page=locator.kind==='pptx_slide'?3:2;
+  const citation={citation_id:'citation-office',source_id:'source-bound',source_version_id:'source-version-bound',evidence_span_id:'span-office',page,origin:'raw_source',context_item_id:'source-bound',locator};
+  const context={...EXISTING_CONTEXT,conversation:{...EXISTING_CONTEXT.conversation,answer:{...EXISTING_CONTEXT.conversation.answer,citations:[citation]}}};
+  const answer=await createNotebookContextWorkspaceAdapter({citationUrl:(value,options)=>citationContentUrl('workspace-1',value,options)},context).loadNotebookConversation();
+  assert.deepEqual(answer.citations[0].locator,locator);
+  assert.equal(answer.citations[0].content_url,'/bff/api/workspaces/workspace-1/citations/citation-office/content?notebook_id=notebook-existing');
+  assert.throws(()=>projectNotebookSelectedContext({...context,sources:[]}),/NOTEBOOK_CONTEXT_INVALID/);
+  for(const value of [locator.value.replace(String(page),String(page+1)),locator.value.replace(':',': ')]){
+   const bad={...context,conversation:{...context.conversation,answer:{...context.conversation.answer,citations:[{...citation,locator:{...locator,value}}]}}};
+   assert.throws(()=>createNotebookContextWorkspaceAdapter({},bad),/NOTEBOOK_CONTEXT_INVALID/u,value);
+  }
+ }
+});
+
 test("저장된 Image Region은 Notebook context에서 같은 출처 원문 URL을 복원한다", async () => {
   const citation = { citation_id: "citation-image", source_id: "source-bound", source_version_id: "source-version-bound", evidence_span_id: "span-image", page: 1, origin: "raw_source", context_item_id: "source-bound", locator: { kind: "image_region", value: "5,7,80,20,120,60" } };
   const context = { ...EXISTING_CONTEXT, conversation: { ...EXISTING_CONTEXT.conversation, answer: { ...EXISTING_CONTEXT.conversation.answer, citations: [citation] } } };

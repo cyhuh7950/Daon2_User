@@ -932,7 +932,7 @@ class BoundConnection(FakeConnection):
 
 class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
     def test_pptx_bound_original_accepts_exact_mime_and_preserves_hash_checks(self):
-        from test_pptx_document_understanding import original
+        from legacy_office_results import pptx_original as original
         raw = original()
         connection = self._bound_fixture()
         connection.db.execute('UPDATE source_versions SET canonical_json=?', (json.dumps({'filename': 'qa.pptx'}),))
@@ -950,7 +950,7 @@ class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
         self.assertFalse(any('transition_canon_state' in sql for sql, _ in connection.statements))
 
     def test_pptx_completion_binds_canonical_extraction_without_fake_pages(self):
-        from test_pptx_document_understanding import ready_pptx_result
+        from legacy_office_results import ready_pptx_result
         result = ready_pptx_result()
         self.cloud.connection.states['ProcessingRun'] = 'vision_llm_understanding'
         self.cloud.connection.versions['ProcessingRun'] = 2
@@ -969,7 +969,7 @@ class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
 
     def test_pptx_completion_wrong_bound_version_and_invalid_evidence_have_zero_writes(self):
         from dataclasses import replace
-        from test_pptx_document_understanding import ready_pptx_result
+        from legacy_office_results import ready_pptx_result
         for invalid in ('version', 'locator', 'page'):
             with self.subTest(invalid=invalid):
                 self.setUp(); result = ready_pptx_result()
@@ -982,8 +982,49 @@ class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
                 self.assertEqual(self.cloud.connection.inserts, [])
                 self.assertEqual(self.cloud.connection.states['ProcessingRun'], 'vision_llm_understanding')
 
+    def test_complete_accepts_office_text_layer_and_still_accepts_old_block_results(self):
+        from dataclasses import replace
+        from legacy_office_results import ready_docx_result, ready_pptx_result
+        from test_office_text_understanding import Transport, reply, sample_deck, sample_docx, stored, understand
+        for kind, content in (('pptx', sample_deck()), ('docx', sample_docx())):
+            with self.subTest(kind=kind):
+                self.setUp(); result = understand(Transport(reply()), stored(content, kind))
+                self.cloud.connection.states.update({'ProcessingRun': 'vision_llm_understanding', 'Source': 'processing'})
+                self.cloud.connection.versions['ProcessingRun'] = 2
+                self.repository.complete(self.context, 'run-cp3', result)
+                statements = self.cloud.connection.statements
+                payload = next(params[4].obj for sql, params in statements if sql.startswith('INSERT INTO understanding_results'))
+                extraction = [params[4].obj for sql, params in statements if sql.startswith('INSERT INTO extraction_evidence')]
+                self.assertEqual(payload['parser_validation']['page_texts'], [{'page': p, 'text': t} for p, t in result.parser.page_texts])
+                self.assertEqual(payload['parser_validation']['role'], 'office_text_layer')
+                self.assertEqual(payload['lineage']['source_format'], f'{kind}_text')
+                self.assertEqual([item['page'] for item in extraction], list(result.parser.pages))
+                self.assertEqual(self.cloud.connection.states['ProcessingRun'], 'completed')
+        for invalid in ('role', 'pages', 'empty', 'slide-evidence', 'block-evidence', 'zero-page'):
+            with self.subTest(invalid=invalid):
+                self.setUp(); result = understand(Transport(reply()), stored(sample_deck()))
+                self.cloud.connection.states['ProcessingRun'] = 'vision_llm_understanding'
+                self.cloud.connection.versions['ProcessingRun'] = 2
+                parser = result.parser
+                if invalid == 'role': parser = replace(parser, role='validation_only')
+                elif invalid == 'pages': parser = replace(parser, pages=(1,))
+                elif invalid == 'empty': parser = replace(parser, pages=(), page_texts=())
+                elif invalid == 'slide-evidence': parser = replace(parser, slide_evidence=({'text': 'x', 'block_id': 's:1:sp:2:p:1', 'locator_value': '{}'},))
+                elif invalid == 'block-evidence': parser = replace(parser, block_evidence=({'text': 'x', 'block_id': 'p:1', 'locator_value': '{}'},))
+                else: parser = replace(parser, pages=(0, 3), page_texts=((0, 'x'), parser.page_texts[1]))
+                with self.assertRaises(DocumentUnderstandingError): self.repository.complete(self.context, 'run-cp3', replace(result, parser=parser))
+                self.assertEqual(self.cloud.connection.inserts, [])
+                self.assertEqual(self.cloud.connection.states['ProcessingRun'], 'vision_llm_understanding')
+        for legacy in (ready_pptx_result, ready_docx_result):
+            with self.subTest(legacy=legacy.__name__):
+                self.setUp(); result = legacy()
+                self.cloud.connection.states.update({'ProcessingRun': 'vision_llm_understanding', 'Source': 'processing'})
+                self.cloud.connection.versions['ProcessingRun'] = 2
+                self.repository.complete(self.context, 'run-cp3', result)
+                self.assertEqual(self.cloud.connection.states['ProcessingRun'], 'completed')
+
     def test_docx_completion_binds_canonical_extraction_without_fake_pages(self):
-        from test_docx_document_understanding import ready_docx_result
+        from legacy_office_results import ready_docx_result
         result = ready_docx_result()
         self.cloud.connection.states['ProcessingRun'] = 'vision_llm_understanding'
         self.cloud.connection.versions['ProcessingRun'] = 2
@@ -1002,7 +1043,7 @@ class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
 
     def test_docx_completion_wrong_bound_version_and_invalid_evidence_have_zero_writes(self):
         from dataclasses import replace
-        from test_docx_document_understanding import ready_docx_result
+        from legacy_office_results import ready_docx_result
         for invalid in ('version', 'locator', 'page'):
             with self.subTest(invalid=invalid):
                 self.setUp(); result = ready_docx_result()
@@ -1032,6 +1073,25 @@ class PostgresDocumentProcessingRepositoryTests(unittest.TestCase):
             with self.subTest(source=source, run=run), self.assertRaisesRegex(DocumentUnderstandingError, 'SOURCE_NOT_FOUND'):
                 self.repository.load_source_document(self.context, source, processing_run_id=run)
         self.assertFalse(any('transition_canon_state' in sql for sql, _ in connection.statements))
+
+    def test_real_like_pptx_and_docx_load_without_not_ready(self):
+        from test_docx_source import real_like_docx
+        from test_pptx_source import real_like_deck
+        deck, _ids = real_like_deck()
+        base = 'application/vnd.openxmlformats-officedocument.'
+        for name, raw, mime in (
+            ('qa.pptx', deck, base + 'presentationml.presentation'),
+            ('qa.docx', real_like_docx(), base + 'wordprocessingml.document'),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+                connection = self._bound_fixture()
+                connection.db.execute('UPDATE source_versions SET canonical_json=?', (json.dumps({'filename': name}),))
+                connection.db.execute('UPDATE object_records SET digest_sha256=?,byte_size=?,content_type=?',
+                    (hashlib.sha256(raw).hexdigest(), len(raw), mime))
+                self.repository._object_storage.content = raw
+                document = self.repository.load_source_document(self.context, 'source-cp3', processing_run_id='run-cp3')
+                self.assertEqual(document.content, raw)
 
     def test_xlsx_original_and_completion_preserve_exact_cells_without_fake_pages(self):
         from test_xlsx_source import parts, zipped

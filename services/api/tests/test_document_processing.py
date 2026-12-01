@@ -221,12 +221,12 @@ class FailureEvidenceServiceTests(unittest.TestCase):
                         try: yield model
                         finally: model.release()
                 class FailingAdapter:
-                    def understand(inner, *args): raise transport_error
+                    def understand(inner, *args, **kwargs): raise transport_error
                 repository = Repository()
                 adapter = FailingAdapter()
                 service = DocumentProcessingService(repository, Resolver(), AdapterFactory(Adapter()),
                     egress_guard=FixtureOutboundGuard(), text_adapter=adapter, external_text_adapter=adapter, image_adapter=adapter,
-                    xlsx_adapter=adapter, docx_adapter=adapter, pptx_adapter=adapter)
+                    xlsx_adapter=adapter, office_text_adapter=adapter)
                 context = DocumentProcessingContext("tenant-cp3", "workspace-cp3", "actor-cp3", "trace-cp3", "policy-v1")
                 with self.assertRaises(DocumentUnderstandingError) as caught:
                     service.process_existing(context, source_id="source-a", processing_run_id="run-a")

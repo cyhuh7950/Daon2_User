@@ -66,6 +66,26 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result.media_type, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         self.assertTrue(result.ascii_filename.endswith(".docx"))
 
+    def test_office_locators_are_human_text_in_evidence_list(self):
+        evidence = [
+            {"ref_id": "S1", "source_version_id": "sv-1", "locator_kind": "pptx_slide", "locator_value": '{"slide":3}',
+             "origin": "notebook_source", "source_name": "제안.pptx", "has_snapshot": False},
+            {"ref_id": "S2", "source_version_id": "sv-2", "locator_kind": "docx_part", "locator_value": '{"part":3}',
+             "origin": "notebook_source", "source_name": "제안서.docx", "has_snapshot": False},
+            {"ref_id": "S3", "source_version_id": "sv-3", "locator_kind": "section", "locator_value": "s3",
+             "origin": "notebook_source", "source_name": "메모.txt", "has_snapshot": False},
+        ]
+        report = dict(REPORT, evidence=evidence)
+        document = parse_all_xml(export_v2("docx", report).content)["word/document.xml"].decode()
+        markdown = render_markdown(report)
+        for text in (document, markdown):
+            self.assertIn("슬라이드 3", text)
+            self.assertIn("부분 3", text)
+            self.assertIn("section s3", text)
+            self.assertNotIn("pptx_slide", text)
+            self.assertNotIn("docx_part", text)
+            self.assertNotIn('"slide"', text.replace("&quot;", '"'))
+
     def test_pdf_has_text_and_korean(self):
         from pypdf import PdfReader
         result = export_v2("pdf", REPORT)

@@ -4,6 +4,7 @@ import { parseImageRegion } from "@daon2-user/ui/product-workspace-model";
 import { parseSheetCell } from "./sheet-cell-locator.js";
 import { parseDocxBlock } from "./docx-block-locator.js";
 import { parsePptxBlock } from "./pptx-block-locator.js";
+import { parseOfficePage } from "./office-page-locator.js";
 import { parseAudioSegment } from "./audio-segment-locator.js";
 import { safeAnswerProcess, withAnswerProcess } from "./answer-process.js";
 
@@ -48,6 +49,7 @@ function isCitationLocator(value) {
     && (value.kind !== "sheet_cell" || parseSheetCell(value.value) !== null)
     && (value.kind !== "docx_block" || parseDocxBlock(value.value) !== null)
     && (value.kind !== "pptx_block" || parsePptxBlock(value.value) !== null)
+    && (!["pptx_slide", "docx_part"].includes(value.kind) || parseOfficePage(value.kind, value.value) !== null)
     && (value.kind !== "audio_segment" || parseAudioSegment(value.value) !== null);
 }
 

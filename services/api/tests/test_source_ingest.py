@@ -117,6 +117,40 @@ class SourceIngestTests(unittest.TestCase):
                 result = self.ingestor.register_file(f"source.{extension}", mime, content)
                 self.assertEqual(result.status, "accepted")
 
+    def test_real_like_pptx_and_docx_upload_accepted(self) -> None:
+        from test_docx_source import real_like_docx
+        from test_pptx_source import real_like_deck
+        deck, _ids = real_like_deck()
+        for extension, content in (("pptx", deck), ("docx", real_like_docx())):
+            with self.subTest(extension=extension):
+                result = self.ingestor.register_file(
+                    f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], content)
+                self.assertEqual(result.status, "accepted")
+
+    def test_macro_external_doctype_upload_rejected_with_code(self) -> None:
+        from test_office_package import CONTENT_TYPES, HYPERLINK, IMAGE, make_zip, rels
+        cases = (
+            ("pptx", make_zip("pptx", {"ppt/slides/slide1.xml": "<!DOCTYPE x><x/>"}), "UNSUPPORTED_FORMAT"),
+            ("docx", make_zip("docx", {"word/_rels/document.xml.rels": rels("External", IMAGE)}),
+             "EXTERNAL_LINK_NOT_ALLOWED"),
+            ("docx", make_zip("docx", {"word/vbaProject.bin": b"x"}), "MACRO_NOT_ALLOWED"),
+            ("pptx", make_zip("pptx", {"ppt/vbaProject.bin": b"x"}), "MACRO_NOT_ALLOWED"),
+        )
+        for extension, content, code in cases:
+            with self.subTest(extension=extension, code=code):
+                with self.assertRaisesRegex(SourceRejected, f"^{code}$"):
+                    self.ingestor.register_file(
+                        f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], content)
+
+    def test_pptx_docx_registration_does_not_run_legacy_ooxml_scan(self) -> None:
+        from test_docx_source import docx_bytes
+        from test_pptx_source import pptx_bytes
+        with patch.object(SourceIngestor, "_validate_ooxml", side_effect=AssertionError("legacy scan must not run")):
+            for extension, content in (("pptx", pptx_bytes()), ("docx", docx_bytes())):
+                with self.subTest(extension=extension):
+                    self.ingestor.register_file(
+                        f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], content)
+
     def test_ooxml_rejects_truncated_zip_without_caller_corruption_flag(self) -> None:
         with self.assertRaisesRegex(SourceRejected, "^CORRUPTED_SOURCE$"):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], ooxml_zip()[:-22])
@@ -129,8 +163,20 @@ class SourceIngestTests(unittest.TestCase):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], bytes(content))
 
     def test_ooxml_rejects_encryption_without_caller_flag(self) -> None:
-        with self.assertRaisesRegex(SourceRejected, "^ENCRYPTED_SOURCE$"):
+        # DOCX는 작업 3부터 read_docx(check_office_package)가 먼저 거부한다(코드 통일은 작업 4).
+        with self.assertRaisesRegex(SourceRejected, "^SOURCE_ENCRYPTED$"):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], encrypted_zip())
+
+    def test_password_protected_office_file_is_reported_encrypted_not_corrupted(self) -> None:
+        # 암호를 건 PPTX·DOCX는 zip이 아니라 OLE 복합 파일로 저장된다. 서명 검사보다 먼저 암호 파일로 알린다.
+        ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 1024
+        for extension in ("pptx", "docx"):
+            with self.subTest(extension=extension):
+                with self.assertRaisesRegex(SourceRejected, "^SOURCE_ENCRYPTED$"):
+                    self.ingestor.register_file(f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], ole)
+        # 다른 형식의 OLE 바이트는 지금처럼 서명 불일치로 본다.
+        with self.assertRaisesRegex(SourceRejected, "^CORRUPTED_SOURCE$"):
+            self.ingestor.register_file("source.pdf", "application/pdf", ole)
 
     def test_ooxml_actual_compression_bomb_rejected_before_any_member_read(self) -> None:
         content = ooxml_zip(b"A" * 200000, compression=zipfile.ZIP_DEFLATED)
@@ -138,7 +184,7 @@ class SourceIngestTests(unittest.TestCase):
             member = archive.infolist()[0]
             self.assertGreater(member.file_size / member.compress_size, 100)
         with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("bomb must not be decompressed")):
-            with self.assertRaisesRegex(SourceRejected, "^COMPRESSION_BOMB$"):
+            with self.assertRaisesRegex(SourceRejected, "^LIMIT_EXCEEDED$"):
                 self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], content)
 
     def test_ooxml_crc_validation_reads_bounded_chunks_to_eof(self) -> None:
@@ -167,7 +213,7 @@ class SourceIngestTests(unittest.TestCase):
             archive.writestr("word/document.xml", b"<document>valid</document>")
             archive.writestr("word/media/image.bin", b"A" * 200000)
         with patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("preflight must inspect all members")):
-            with self.assertRaisesRegex(SourceRejected, "^COMPRESSION_BOMB$"):
+            with self.assertRaisesRegex(SourceRejected, "^LIMIT_EXCEEDED$"):
                 self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], buffer.getvalue())
 
     def test_suspicious_content_returns_flags_without_echoing_source(self) -> None:

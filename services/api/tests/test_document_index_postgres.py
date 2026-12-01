@@ -155,7 +155,7 @@ class PostgresDocumentIndexTests(unittest.TestCase):
 
     def pptx_fixture(self):
         from copy import deepcopy
-        from test_pptx_document_understanding import ready_pptx_result
+        from legacy_office_results import ready_pptx_result
         result = ready_pptx_result()
         self.cloud.connection.understanding_payload = deepcopy({
             'source_id': result.source_id, 'source_version_id': result.source_version_id, 'status': 'ready',
@@ -224,9 +224,124 @@ class PostgresDocumentIndexTests(unittest.TestCase):
         self.assertEqual(connection.inserts, [])
         self.assertEqual(connection.source_state, 'processing')
 
+    def office_fixture(self, kind='pptx'):
+        from test_office_text_understanding import Transport, reply, sample_deck, sample_docx, stored, understand
+        result = understand(Transport(reply()), stored(sample_deck() if kind == 'pptx' else sample_docx(), kind))
+        self.cloud.connection.understanding_payload = {
+            'source_id': result.source_id, 'source_version_id': result.source_version_id, 'status': 'ready',
+            'semantic': {'key_facts': list(result.semantic.key_facts)},
+            'parser_validation': {'role': 'office_text_layer', 'pages': list(result.parser.pages),
+                                  'page_texts': [{'page': p, 'text': t} for p, t in result.parser.page_texts]},
+            'lineage': dict(result.lineage)}
+        return result
+
+    def test_index_office_pages_as_slide_or_part_chunks(self):
+        for kind, locator_kind, key in (('pptx', 'pptx_slide', 'slide'), ('docx', 'docx_part', 'part')):
+            with self.subTest(kind=kind):
+                self.setUp(); result = self.office_fixture(kind)
+                self.index.index_result(self.context, result)
+                payload = self.cloud.connection.index_payload
+                self.assertEqual(payload['strategy'], 'office_text_layer_pages')
+                texts = dict(result.parser.page_texts)
+                self.assertEqual(sorted({c['page'] for c in payload['chunks']}), sorted(texts))
+                self.assertEqual([c['page'] for c in payload['chunks']], sorted(c['page'] for c in payload['chunks']))
+                self.assertTrue(all(c['evidence_kind'] == f'{locator_kind}_text' for c in payload['chunks']))
+                self.assertTrue(all(json.loads(c['locator_value']) == {key: c['page']} for c in payload['chunks']))
+                self.assertTrue(all(len(c['text']) <= 1200 and c['text'] in texts[c['page']] for c in payload['chunks']))
+                self.assertEqual(len({c['chunk_id'] for c in payload['chunks']}), len(payload['chunks']))
+                self.assertEqual(self.cloud.connection.inserts.count('evidence_spans'), len(payload['chunks']))
+                self.assertEqual(self.cloud.connection.source_state, 'ready')
+
+    def test_office_part_is_split_into_bounded_chunks_with_the_same_locator(self):
+        from test_docx_source import docx_bytes, paragraph
+        from test_office_text_understanding import Transport, reply, stored, understand
+        from daon2_user_api.office_text_understanding import office_chunks
+        # 한 부분(약 6,000자): 짧은 문단 여럿 + 공백 없는 2,500자 문단 + 공백 있는 긴 문단
+        body = paragraph('Scope', properties='<w:pPr><w:outlineLvl w:val="0"/></w:pPr>')
+        body += ''.join(paragraph(f'Clause {n}. ' + 'The supplier shall deliver the goods on time. ' * 6) for n in range(1, 9))
+        body += paragraph('가' * 2500) + paragraph('word ' * 230)
+        content = docx_bytes(body)
+        result = understand(Transport(reply()), stored(content, 'docx'))
+        self.assertEqual(len(result.parser.page_texts), 1)
+        (part, text), = result.parser.page_texts
+        self.assertGreater(len(text), 5500)
+        self.cloud.connection.understanding_payload = {
+            'source_id': result.source_id, 'source_version_id': result.source_version_id, 'status': 'ready',
+            'semantic': {'key_facts': list(result.semantic.key_facts)},
+            'parser_validation': {'role': 'office_text_layer', 'pages': list(result.parser.pages),
+                                  'page_texts': [{'page': p, 'text': t} for p, t in result.parser.page_texts]},
+            'lineage': dict(result.lineage)}
+        self.index.index_result(self.context, result)
+        chunks = self.cloud.connection.index_payload['chunks']
+        self.assertGreaterEqual(len(chunks), 5)
+        self.assertTrue(all(len(c['text']) <= 1200 for c in chunks))
+        self.assertTrue(all(c['locator_value'] == '{"part":1}' and c['page'] == 1 for c in chunks))
+        offsets, cursor = [], 0
+        for chunk in chunks:  # 원래 글자의 연속 구간이고 순서대로다
+            found = text.find(chunk['text'], cursor)
+            self.assertGreaterEqual(found, 0)
+            offsets.append(found); cursor = found + len(chunk['text'])
+        self.assertEqual(''.join(text.split()), ''.join(''.join(c['text'] for c in chunks).split()))
+        # 문단 경계에서 나눈다: 1,200자 이하 문단은 한 조각 안에 통째로 있다.
+        for line in text.split('\n'):
+            if len(line) <= 1200: self.assertTrue(any(line in c['text'] for c in chunks), line[:30])
+        self.assertEqual(office_chunks('a' * 2500), ['a' * 1200, 'a' * 1200, 'a' * 100])
+        self.assertEqual(office_chunks('ab cd', limit=3), ['ab', ' cd'])
+        self.assertEqual(office_chunks('x\n \ny', limit=3), ['x\n ', 'y'])
+        chunks_found = self.index.search(self.context, source_id=result.source_id, source_version_id=result.source_version_id,
+                                         query='supplier goods', limit=10)
+        self.assertTrue(chunks_found)
+        self.assertTrue(all(c.locator_kind == 'docx_part' and c.locator_value == '{"part":1}' and len(c.text) <= 1200 for c in chunks_found))
+
+    def test_index_office_rejects_tampered_canonical_text_before_writes(self):
+        from dataclasses import replace
+        for scope in ('canonical-text', 'canonical-role', 'pages', 'role', 'block-evidence'):
+            with self.subTest(scope=scope):
+                self.setUp(); result = self.office_fixture()
+                parser = self.cloud.connection.understanding_payload['parser_validation']
+                if scope == 'canonical-text': parser['page_texts'][0]['text'] = 'forged'
+                elif scope == 'canonical-role': parser['role'] = 'pdf_text_layer'
+                elif scope == 'pages': result = replace(result, parser=replace(result.parser, pages=(1,)))
+                elif scope == 'role': result = replace(result, parser=replace(result.parser, role='validation_only'))
+                else: result = replace(result, parser=replace(result.parser, block_evidence=({'text': 'x', 'block_id': 'p:1', 'locator_value': '{}'},)))
+                with self.assertRaises(DocumentUnderstandingError): self.index.index_result(self.context, result)
+                self.assertEqual(self.cloud.connection.inserts, [])
+                self.assertEqual(self.cloud.connection.source_state, 'processing')
+
+    def test_search_returns_office_chunks(self):
+        from test_office_text_understanding import SECOND
+        for kind, locator_kind, key in (('pptx', 'pptx_slide', 'slide'), ('docx', 'docx_part', 'part')):
+            with self.subTest(kind=kind):
+                self.setUp(); result = self.office_fixture(kind)
+                self.index.index_result(self.context, result)
+                chunks = self.index.search(self.context, source_id=result.source_id, source_version_id=result.source_version_id,
+                                           query='deadline writing', limit=10)
+                self.assertTrue(chunks)
+                self.assertIn(SECOND, chunks[0].text)
+                self.assertEqual(chunks[0].locator_kind, locator_kind)
+                self.assertEqual(json.loads(chunks[0].locator_value), {key: chunks[0].page})
+                self.assertEqual(self.index.search(self.context, source_id=result.source_id, source_version_id=result.source_version_id,
+                                                   query='unrelated weather'), ())
+        # 슬라이드가 많아도 예전 블록 근거처럼 5개로 줄이지 않는다.
+        self.setUp(); result = self.office_fixture()
+        self.index.index_result(self.context, result)
+        payload = self.cloud.connection.index_payload
+        payload['chunks'] = [dict(payload['chunks'][0], chunk_id=f'chunk-{n}', page=n, locator_value=f'{{"slide":{n}}}') for n in range(1, 9)]
+        self.assertEqual(len(self.index.search(self.context, source_id=result.source_id, source_version_id=result.source_version_id,
+                                               query='budget', limit=8)), 8)
+
+    def test_search_rejects_tampered_office_locator(self):
+        for field, value in (('locator_value', '{"slide":2}'), ('locator_value', '{"part":1}'), ('locator_value', '{"slide": 1}'),
+                             ('evidence_kind', 'docx_part_text'), ('source_id', 'other-source')):
+            with self.subTest(field=field, value=value):
+                self.setUp(); result = self.office_fixture(); self.index.index_result(self.context, result)
+                self.cloud.connection.index_payload['chunks'][0][field] = value
+                with self.assertRaises(DocumentUnderstandingError):
+                    self.index.search(self.context, source_id=result.source_id, source_version_id=result.source_version_id, query='budget')
+
     def docx_fixture(self):
         from copy import deepcopy
-        from test_docx_document_understanding import ready_docx_result
+        from legacy_office_results import ready_docx_result
         result = ready_docx_result()
         self.cloud.connection.understanding_payload = deepcopy({
             'source_id': result.source_id, 'source_version_id': result.source_version_id, 'status': 'ready',

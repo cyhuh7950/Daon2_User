@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -16,14 +17,31 @@ from .cloud_storage import CloudAccessContext
 from .studio_workspace import StudioContext, StudioError
 
 MAX_SECTION_CHARS = 3000
+_OFFICE_SUFFIX = {"pptx_slide": ".pptx", "docx_part": ".docx"}
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
+
+
+_OFFICE_LABELS = {"pptx_slide": ("slide", "슬라이드"), "docx_part": ("part", "부분")}
+
+
+def locator_label(kind: object, value: object) -> str:
+    """사람이 읽는 위치 글. 오피스 로케이터는 '슬라이드 3'·'부분 3', 그 밖은 '종류 값' 그대로."""
+    label = _OFFICE_LABELS.get(kind) if isinstance(kind, str) else None
+    if label is not None and isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and list(parsed) == [label[0]] and type(parsed[label[0]]) is int:
+            return f"{label[1]} {parsed[label[0]]}"
+    return f"{kind or ''} {value or ''}".strip()
 
 
 @dataclass(frozen=True, slots=True)
 class SourceSection:
     source_version_id: str
     evidence_span_id: str | None
-    locator_kind: str      # 'page' | 'section' | 'docx_block'
+    locator_kind: str      # 'page' | 'section' | 'docx_block' | 'pptx_slide' | 'docx_part'
     locator_value: str
     heading: str | None
     text: str
@@ -57,7 +75,7 @@ def _chunks(text: str, limit: int = MAX_SECTION_CHARS) -> list[str]:
 
 
 def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_chars: int,
-                   spans_by_page: Mapping[int, str] | None = None) -> tuple[list[SourceSection], bool]:
+                   spans_by_page: Mapping[int, str] | None = None, office_kind: str | None = None) -> tuple[list[SourceSection], bool]:
     """parser_validation → 섹션 목록. PDF 등 쪽 단위 본문은 page 로케이터, 그 밖은 section 순번."""
     sections: list[SourceSection] = []
     total = 0
@@ -74,6 +92,30 @@ def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_
         return True
 
     pages = parser.get("page_texts")
+    if office_kind and parser.get("role") == "office_text_layer" and isinstance(pages, (list, tuple)):
+        # 오피스 글자층: 슬라이드·부분 하나가 한 섹션(전체 글자). 조각으로 나누지 않아 근거 보기와 같은 단위로 다시 연다.
+        from .office_text_understanding import encode_office_locator
+        for item in pages:
+            number, text = (item.get("page"), item.get("text")) if isinstance(item, Mapping) else (None, None)
+            if type(number) is not int or not isinstance(text, str) or not text.strip():
+                continue
+            try:
+                locator = encode_office_locator(office_kind, number)
+            except ValueError:
+                raise StudioError("AUTHORING_REFERENCE_UNAVAILABLE", 409) from None
+            body = text.strip()
+            if not sections and len(body) > max_chars:
+                # 첫 섹션이 예산을 넘어도 비워 두지 않는다: 같은 위치로 예산까지 잘라 하나만 낸다.
+                cut = body[:max_chars]
+                boundary = max(cut.rfind(mark) for mark in (" ", "\n", "\t"))
+                if boundary >= max_chars - 200 and boundary > 0:
+                    cut = cut[:boundary]
+                add(office_kind, locator, None, cut.rstrip())
+                truncated = True
+                break
+            if not add(office_kind, locator, None, body):
+                break
+        return sections, truncated
     if isinstance(pages, (list, tuple)) and any(isinstance(p, str) and p.strip() for p in pages):
         for number, page in enumerate(pages, 1):
             if not isinstance(page, str):
@@ -109,6 +151,19 @@ class StudioSourceReader:
         self._store = cloud_store
         self._storage = object_storage
 
+    @staticmethod
+    def _source_row(connection, context: StudioContext, version_id: str):  # type: ignore[no-untyped-def]
+        """(source_id, 파일명, parser_validation) 한 줄. 삭제된 Source는 None."""
+        return connection.execute(
+            "SELECT sv.source_id,COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename',sv.record_id),"
+            "(SELECT ur.canonical_json->'parser_validation' FROM understanding_results ur WHERE ur.tenant_id=sv.tenant_id "
+            " AND ur.workspace_id=sv.workspace_id AND ur.source_version_id=sv.record_id ORDER BY ur.version DESC LIMIT 1) "
+            "FROM source_versions sv JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id "
+            "WHERE sv.tenant_id=%s AND sv.workspace_id=%s AND sv.record_id=%s "
+            "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
+            "AND d.source_id=sv.source_id AND d.source_active=false)",
+            (context.tenant_id, context.workspace_id, version_id)).fetchone()
+
     def read(self, context: StudioContext, source_version_ids: Sequence[str], *, max_chars_per_source: int = 120_000,
              require_body: bool = False, action: Action = Action.GENERATE, connection=None) -> tuple[SourceText, ...]:  # type: ignore[no-untyped-def]
         result: list[SourceText] = []
@@ -116,15 +171,7 @@ class StudioSourceReader:
         transaction = self._store._transaction(scope) if connection is None else nullcontext(connection)
         with transaction as connection:
             for version_id in source_version_ids:
-                row = connection.execute(
-                    "SELECT sv.source_id,COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename',sv.record_id),"
-                    "(SELECT ur.canonical_json->'parser_validation' FROM understanding_results ur WHERE ur.tenant_id=sv.tenant_id "
-                    " AND ur.workspace_id=sv.workspace_id AND ur.source_version_id=sv.record_id ORDER BY ur.version DESC LIMIT 1) "
-                    "FROM source_versions sv JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id "
-                    "WHERE sv.tenant_id=%s AND sv.workspace_id=%s AND sv.record_id=%s "
-                    "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
-                    "AND d.source_id=sv.source_id AND d.source_active=false)",
-                    (context.tenant_id, context.workspace_id, version_id)).fetchone()
+                row = self._source_row(connection, context, version_id)
                 if row is None:
                     if require_body:
                         raise StudioError("AUTHORING_REFERENCE_UNAVAILABLE", 409)
@@ -137,7 +184,10 @@ class StudioSourceReader:
                     if isinstance(page, int) and page not in spans:
                         spans[page] = str(span_id)
                 parser = row[2] if isinstance(row[2], dict) else {}
-                sections, truncated = split_sections(version_id, parser, max_chars=max_chars_per_source, spans_by_page=spans)
+                name = str(row[1]).lower()
+                office_kind = "pptx_slide" if name.endswith(".pptx") else "docx_part" if name.endswith(".docx") else None
+                sections, truncated = split_sections(version_id, parser, max_chars=max_chars_per_source, spans_by_page=spans,
+                                                     office_kind=office_kind)
                 if require_body and not sections and str(row[1]).lower().endswith(".docx"):
                     sections, truncated = self._docx_sections(context, version_id, max_chars_per_source, action, connection)
                 if require_body and not sections:
@@ -184,8 +234,34 @@ class StudioSourceReader:
 
     def read_section(self, context: StudioContext, source_version_id: str, locator_kind: str, locator_value: str) -> tuple[str, str] | None:
         """(파일명, 본문) — 근거 보기에서 span이 없는 로케이터를 다시 찾는다."""
+        if locator_kind in _OFFICE_SUFFIX:
+            return self._office_section(context, source_version_id, locator_kind, locator_value)
         for source in self.read(context, [source_version_id], require_body=locator_kind == "docx_block", action=Action.VIEW):
             matches = [s.text for s in source.sections if s.locator_kind == locator_kind and s.locator_value == locator_value]
             if matches:
                 return source.filename, "\n\n".join(matches)
+        return None
+
+    def _office_section(self, context: StudioContext, source_version_id: str, locator_kind: str,
+                        locator_value: str) -> tuple[str, str] | None:
+        """슬라이드·부분 번호로 그 장의 전체 글을 바로 찾는다. 읽기 예산과 무관하게 작성 때와 같은 글이 열린다."""
+        from .office_text_understanding import decode_office_locator
+        try:
+            number = decode_office_locator(locator_kind, locator_value)
+        except ValueError:
+            return None
+        scope = CloudAccessContext(context.tenant_id, context.workspace_id, context.actor_id, "studio.v2.read")
+        with self._store._transaction(scope) as connection:
+            row = self._source_row(connection, context, source_version_id)
+        if row is None or not str(row[1]).lower().endswith(_OFFICE_SUFFIX[locator_kind]):
+            return None
+        parser = row[2] if isinstance(row[2], dict) else {}
+        pages = parser.get("page_texts")
+        if parser.get("role") != "office_text_layer" or not isinstance(pages, (list, tuple)):
+            return None
+        for item in pages:
+            if isinstance(item, Mapping) and item.get("page") == number and type(item.get("page")) is int:
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    return str(row[1]), text.strip()
         return None

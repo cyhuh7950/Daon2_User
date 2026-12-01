@@ -15,8 +15,23 @@ test('DOCX content exact structure, table position, adjacent blocks and Unicode 
   assert.equal(Array.from(docxContent().blocks[1].text).slice(1,2).join(''),'😀');
   assert.equal(isDocxBlockContent(docxContent(),locator,'wrong'),false);
   assert.equal(isDocxBlockContent(docxContent(),'{"block":"p:2","start":1,"end":2}','sv-1'),false);
-  for (const mutate of [v=>v.extra=1,v=>v.source_sha256='sha256:'+v.source_sha256,v=>v.selected_start=true,v=>v.selected_end=2000,v=>v.blocks.splice(1,1),v=>v.blocks.push(v.blocks[0]),v=>v.blocks[0].extra=1,v=>v.blocks[0].ordinal=1,v=>v.blocks[1].table.column=1,v=>v.blocks[1].outline_level=10,v=>v.blocks[1].text='a'.repeat(2001),v=>v.blocks[1].block_id='p:3']) {
+  for (const mutate of [v=>v.extra=1,v=>v.source_sha256='sha256:'+v.source_sha256,v=>v.selected_start=true,v=>v.selected_end=20000,v=>v.blocks.splice(1,1),v=>v.blocks.push(v.blocks[0]),v=>v.blocks[0].extra=1,v=>v.blocks[0].ordinal=1,v=>v.blocks[1].table.column=1,v=>v.blocks[1].outline_level=10,v=>v.blocks[1].text='a'.repeat(20001),v=>v.blocks[1].block_id='p:3']) {
     const value=docxContent();mutate(value);assert.equal(isDocxBlockContent(value),false,String(mutate));
+  }
+});
+// 예전 근거를 지금 서버가 다시 열면 새 해석기 모양(docx-structure-v2, kind 포함)으로 온다.
+export function docxContentV2() {
+  return {source_version_id:'sv-1',source_sha256:'a'.repeat(64),serialization_version:'docx-structure-v2',selected_block_id:'hd:1:p:1',selected_start:0,selected_end:3,blocks:[
+    {block_id:'hd:1:p:1',ordinal:9,block_type:'header_paragraph',text:'머리말 글자',style_id:'Header',outline_level:null,table:null,kind:'header'},
+    {block_id:'hd:1:p:2',ordinal:10,block_type:'header_paragraph',text:'둘째 줄',style_id:null,outline_level:null,table:null,kind:'header'},
+  ]};
+}
+test('DOCX v2 view of an old locator keeps opening, including a first block in its own area', () => {
+  assert.equal(isDocxBlockContent(docxContentV2(),'{"block":"hd:1:p:1","start":0,"end":3}','sv-1'),true);
+  const body=docxContent();body.serialization_version='docx-structure-v2';body.blocks.forEach(b=>{b.kind=b.table?'table':'body';});
+  assert.equal(isDocxBlockContent(body,'{"block":"t:3:r:1:c:2:p:1","start":1,"end":2}','sv-1'),true);
+  for (const mutate of [v=>delete v.blocks[0].kind,v=>v.blocks[0].kind='footer',v=>v.blocks[0].block_type='paragraph',v=>v.blocks[1].table={body_index:1,row:1,column:1,paragraph:1},v=>v.blocks[1].ordinal=12,v=>v.serialization_version='docx-structure-v3']) {
+    const value=docxContentV2();mutate(value);assert.equal(isDocxBlockContent(value),false,String(mutate));
   }
 });
 test('DOCX content enforces final UTF8 32KiB bound without truncating strings', () => {

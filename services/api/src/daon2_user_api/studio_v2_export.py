@@ -60,7 +60,8 @@ def _where(item: Mapping[str, Any]) -> str:
     kind, value = item.get("locator_kind"), item.get("locator_value")
     if kind == "page":
         return f"{value}쪽"
-    return f"{kind or ''} {value or ''}".strip()
+    from .studio_source_reader import locator_label
+    return locator_label(kind, value)
 
 
 def _appendix(output: Mapping[str, Any]) -> list[tuple]:

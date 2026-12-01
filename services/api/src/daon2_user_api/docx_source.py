@@ -1,38 +1,59 @@
-"""Bounded Transitional DOCX structure and code-point views, never semantics."""
+"""DOCX 글자 뽑기(python-docx 기반). 그리기·모델 해석은 하지 않는다.
+
+zip 수준 안전 검사(`check_office_package`)를 먼저 하고 python-docx로 연다.
+기존 엄격 해석기(docx-structure-v1)가 받던 파일은 같은 블록 번호·글자·순서를 낸다.
+새로 받는 구조: 머리말 `hd:S:p:N`, 꼬리말 `ft:S:p:N`(S = 절 번호), 각주 `fn:N:p:K`(N = 본문 참조 순서),
+본문(표 칸 포함) 글상자 `tx:N:p:K`(N = 본문 순서의 글상자 번호, 고정한 문단 블록 바로 뒤).
+숨김 글자(w:vanish)·지운 글자·필드 코드·그림·포함 개체(OLE)는 뽑지 않는다. 머리말·꼬리말·각주 안 글상자는 읽지 않는다. 자동 번호의 번호 글자는 붙이지 않는다.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
 import io
 import json
-import posixpath
 import re
-import zipfile
-import zlib
-from xml.etree import ElementTree as ET
 
+from docx import Document
+from lxml import etree
+
+from .office_package import check_office_package
 from .source_ingest import SourceRejected
 
 _W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
-_CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
-_MAIN = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
-_VERSION = 'docx-structure-v1'
-_MAX_BYTES = 32 * 1024 * 1024
-_MAX_JSON = 32 * 1024
-_ID = re.compile(r'(?:p:[1-9][0-9]?|t:[1-9][0-9]?:r:[1-9][0-9]?:c:[1-9][0-9]?:p:[1-9][0-9]{0,2})\Z')
-_FORMAT = frozenset(('pPr rPr pStyle rStyle outlineLvl spacing jc ind tabs tab keepNext keepLines '
-    'pageBreakBefore widowControl contextualSpacing mirrorIndents suppressLineNumbers '
-    'suppressAutoHyphens textAlignment textDirection bidi adjustRightInd snapToGrid '
-    'b bCs i iCs caps smallCaps strike dstrike color highlight u sz szCs rFonts lang '
-    'position kern vertAlign rtl cs complexScript effect emboss imprint shadow outline '
-    'noProof fitText shd bdr pBdr top left bottom right between bar '
-    'tblPr tblStyle tblW tblInd tblBorders insideH insideV tblCellMar tblLayout tblLook '
-    'tblGrid gridCol trPr trHeight cantSplit tblHeader jcBefore jcAfter '
-    'tcPr tcW vAlign noWrap tcMar tcBorders sectPr pgSz pgMar cols col docGrid '
-    'headerReference footerReference titlePg type textWrapping').split())
-_STYLE_META = frozenset(('name aliases basedOn next link autoRedefine hidden semiHidden '
-    'unhideWhenUsed qFormat uiPriority locked personal personalCompose personalReply rsid').split())
+_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+_M = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+_MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+_RT_STYLES = _R + '/styles'
+_RT_FOOTNOTES = _R + '/footnotes'
+_VERSION = 'docx-structure-v2'
+_MAX_VIEW_JSON = 32 * 1024
+_MAX_BLOCKS = 20000
+_MAX_INDEX = 20000
+_MAX_PARAGRAPH_CHARS = 20000
+_MAX_TOTAL_CHARS = 2_000_000
+_PART_CHARS = 3000
+_PART_MAX_CHARS = 6000
+_N = '[1-9][0-9]*'
+_ID = re.compile(rf'(?:p:{_N}|t:{_N}:r:{_N}:c:{_N}:p:{_N}|(?:hd|ft|fn|tx):{_N}:p:{_N})\Z')
+_BLOCK_TYPES = {'body': 'paragraph', 'table': 'table_cell_paragraph', 'header': 'header_paragraph',
+                'footer': 'footer_paragraph', 'footnote': 'footnote_paragraph', 'textbox': 'textbox_paragraph'}
+_BODY_KINDS = frozenset(('body', 'table'))
+# 본문 순서에 들어가는 종류(글상자는 고정한 문단 바로 뒤).
+_MAIN_KINDS = frozenset(('body', 'table', 'textbox'))
+_OFF = frozenset(('0', 'false', 'off'))
+_OUTLINE_VALUES = frozenset(str(i) for i in range(10))
+_REFERENCE_ORDER = {'default': 0, 'first': 1, 'even': 2}
+_SAFE_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+
+
+def _w(tag):
+    return f'{{{_W}}}{tag}'
+
+
+# 문단 안에서 안쪽 글자를 그대로 읽는 감싸개(하이퍼링크·고친 글자 넣기·필드 결과 등).
+_INLINE_CONTAINERS = frozenset(_w(t) for t in ('hyperlink', 'ins', 'smartTag', 'fldSimple', 'customXml', 'moveTo', 'dir', 'bdo'))
+_MATH = frozenset((f'{{{_M}}}oMath', f'{{{_M}}}oMathPara'))
 
 
 class _FrozenDict(dict):
@@ -65,305 +86,412 @@ def _dump(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
-def _word(element):
-    if not isinstance(element.tag, str) or not element.tag.startswith('{' + _W + '}'):
-        _reject('UNSUPPORTED_FORMAT')
-    kind = element.tag[len(_W) + 2:]
-    if (kind != 't' and element.text and element.text.strip()) or (element.tail and element.tail.strip()):
-        _reject()
-    return kind
-
-
 def _val(element):
-    return element.get('{' + _W + '}val')
+    return None if element is None else element.get(_w('val'))
 
 
-def _format(element):
-    for node in element.iter():
-        if _word(node) not in _FORMAT: _reject('UNSUPPORTED_FORMAT')
+def _under_change(element, top):
+    """고치기 전 서식(pPrChange 등) 안의 값은 지금 서식이 아니다."""
+    for ancestor in element.iterancestors():
+        if ancestor is top: return False
+        if isinstance(ancestor.tag, str) and ancestor.tag.endswith('Change'): return True
+    return False
 
 
-def _package(content):
-    """Preflight every declaration, then bounded CRC/XML streaming; no extraction."""
-    if not isinstance(content, bytes) or not 0 < len(content) <= 25 * 1024 * 1024: _reject()
+def _outline(node):
+    """v1과 같은 규칙: 노드 아래 마지막 outlineLvl 값."""
+    if node is None: return None
+    value = None
+    for element in node.iter(_w('outlineLvl')):
+        if _under_change(element, node): continue
+        raw = _val(element)
+        if raw in _OUTLINE_VALUES: value = int(raw)
+    return value
+
+
+def _vanish(rpr):
+    if rpr is None: return None
+    element = rpr.find(_w('vanish'))
+    if element is None: return None
+    return _val(element) not in _OFF
+
+
+def _number(element, default):
+    raw = _val(element)
+    return int(raw) if raw is not None and raw.isdigit() else default
+
+
+def _part_root(part):
+    element = getattr(part, '_element', None)
+    return element if element is not None else etree.fromstring(part.blob, _SAFE_PARSER)
+
+
+def _containers(node):
+    """블록 수준 내용(w:p·w:tbl)을 문서 순서로. 내용 컨트롤·사용자 XML은 안으로 들어간다."""
+    for child in node:
+        tag = child.tag
+        if tag == _w('p') or tag == _w('tbl'):
+            yield child
+        elif tag == _w('sdt'):
+            content = child.find(_w('sdtContent'))
+            if content is not None: yield from _containers(content)
+        elif tag == _w('customXml'):
+            yield from _containers(child)
+
+
+def _children(node, tag):
+    """표의 행·칸. 내용 컨트롤·사용자 XML로 감싼 행·칸도 같은 순서로 낸다."""
+    for child in node:
+        if child.tag == tag:
+            yield child
+        elif child.tag == _w('sdt'):
+            content = child.find(_w('sdtContent'))
+            if content is not None: yield from _children(content, tag)
+        elif child.tag == _w('customXml'):
+            yield from _children(child, tag)
+
+
+def _limit(number):
+    if number > _MAX_INDEX: _reject('LIMIT_EXCEEDED')
+    return number
+
+
+def _table_cells(table):
+    """(행 번호, 시작 격자 칸 번호, 칸). 병합으로 이어진 칸(세로 병합 계속)은 내지 않는다."""
+    for row_no, row in enumerate(_children(table, _w('tr')), 1):
+        _limit(row_no)
+        properties = row.find(_w('trPr'))
+        column = _number(properties.find(_w('gridBefore')) if properties is not None else None, 0) + 1
+        for cell in _children(row, _w('tc')):
+            properties = cell.find(_w('tcPr'))
+            span = max(1, _number(properties.find(_w('gridSpan')) if properties is not None else None, 1))
+            merge = properties.find(_w('vMerge')) if properties is not None else None
+            if merge is None or merge.get(_w('val')) == 'restart':
+                yield row_no, _limit(column), cell
+            column += span
+
+
+def _story_paragraphs(node):
+    """칸·머리말·각주 안의 문단을 문서 순서로. 안쪽 표는 행·칸 순서로 펼친다."""
+    for item in _containers(node):
+        if item.tag == _w('p'):
+            yield item
+        else:
+            for _row, _column, cell in _table_cells(item):
+                yield from _story_paragraphs(cell)
+
+
+class _Styles:
+    def __init__(self, root):
+        self.styles, self.default_ids = {}, {}
+        self.default_outline = self.default_vanish = None
+        self._outline, self._vanish = {}, {}
+        if root is None or root.tag != _w('styles'): return
+        for child in root:
+            if child.tag == _w('docDefaults'):
+                self.default_outline = _outline(child)
+                self.default_vanish = _vanish(child.find(f'{_w("rPrDefault")}/{_w("rPr")}'))
+            elif child.tag == _w('style'):
+                key = child.get(_w('styleId'))
+                if not key or key in self.styles: continue
+                self.styles[key] = child
+                if child.get(_w('default')) in {'1', 'true', 'on'}:
+                    self.default_ids.setdefault(child.get(_w('type')), key)
+
+    def chain(self, style_id):
+        """파생 스타일부터 바탕 스타일 순서. 없는 바탕·순환은 거기서 멈춘다."""
+        seen, chain = set(), []
+        while style_id and style_id in self.styles and style_id not in seen:
+            seen.add(style_id)
+            node = self.styles[style_id]
+            chain.append(node)
+            style_id = _val(node.find(_w('basedOn')))
+        return chain
+
+    def outline(self, style_id):
+        if style_id not in self._outline:
+            outline = self.default_outline
+            for node in reversed(self.chain(style_id)):
+                value = _outline(node)
+                if value is not None: outline = value
+            self._outline[style_id] = outline
+        return self._outline[style_id]
+
+    def vanish(self, style_id):
+        if style_id not in self._vanish:
+            found = None
+            for node in self.chain(style_id):
+                found = _vanish(node.find(_w('rPr')))
+                if found is not None: break
+            self._vanish[style_id] = found
+        return self._vanish[style_id]
+
+
+def _top_textboxes(node):
+    """노드 아래 가장 바깥 글상자 내용(w:txbxContent). 안쪽 글상자는 그 문단을 읽을 때 따로 찾는다."""
+    found = []
+    stack = list(node)[::-1]
+    while stack:
+        element = stack.pop()
+        if element.tag == _w('txbxContent'):
+            found.append(element)
+        elif element.tag == f'{{{_MC}}}AlternateContent':
+            found.extend(_alternate_textboxes(element))
+        elif isinstance(element.tag, str):
+            stack.extend(list(element)[::-1])
+    return found
+
+
+def _alternate_textboxes(element):
+    """호환 묶음은 한 갈래만 읽어 글자가 두 번 나오지 않게 한다.
+
+    글상자가 있는 mc:Choice(wps:txbx)를 먼저, 없으면 mc:Fallback(VML v:textbox).
+    """
+    for choice in element.iterchildren(f'{{{_MC}}}Choice'):
+        boxes = _top_textboxes(choice)
+        if boxes: return boxes
+    fallback = element.find(f'{{{_MC}}}Fallback')
+    return _top_textboxes(fallback) if fallback is not None else []
+
+
+class _Reader:
+    def __init__(self, styles):
+        self.styles = styles
+        self.blocks = []
+        self.total = 0
+        self.footnote_refs = None  # 본문을 읽는 동안만 각주 참조를 모은다
+        self.textboxes = None  # 본문을 읽는 동안만 글상자 번호를 센다
+
+    def hidden(self, run, paragraph_style):
+        properties = run.find(_w('rPr'))
+        value = _vanish(properties)
+        if value is not None: return value
+        reference = properties.find(_w('rStyle')) if properties is not None else None
+        character_style = _val(reference) if reference is not None else self.styles.default_ids.get('character')
+        for value in (self.styles.vanish(character_style), self.styles.vanish(paragraph_style)):
+            if value is not None: return value
+        return bool(self.styles.default_vanish)
+
+    def run(self, run, paragraph_style, pieces, boxes):
+        if self.hidden(run, paragraph_style): return
+        for item in run:
+            tag = item.tag
+            if tag == _w('t'): pieces.append(item.text or '')
+            elif tag == _w('tab') or tag == _w('ptab'): pieces.append('\t')
+            elif tag == _w('br') or tag == _w('cr'): pieces.append('\n')
+            elif tag == _w('noBreakHyphen'): pieces.append('-')
+            elif tag == _w('footnoteReference') and self.footnote_refs is not None:
+                ident = item.get(_w('id'))
+                if ident is not None and ident not in self.footnote_refs: self.footnote_refs.append(ident)
+            elif tag == f'{{{_MC}}}AlternateContent':
+                if self.textboxes is not None: boxes.extend(_alternate_textboxes(item))
+            elif tag == _w('drawing') or tag == _w('pict'):
+                if self.textboxes is not None: boxes.extend(_top_textboxes(item))
+            # 지운 글자·필드 코드·그림·포함 개체·기호 글꼴은 뽑지 않는다.
+
+    def inline(self, node, paragraph_style, pieces, boxes):
+        for child in node:
+            tag = child.tag
+            if tag == _w('r'): self.run(child, paragraph_style, pieces, boxes)
+            elif tag == _w('sdt'):
+                content = child.find(_w('sdtContent'))
+                if content is not None: self.inline(content, paragraph_style, pieces, boxes)
+            elif tag in _INLINE_CONTAINERS: self.inline(child, paragraph_style, pieces, boxes)
+            elif tag in _MATH: pieces.extend(t.text or '' for t in child.iter(f'{{{_M}}}t'))
+            # 문단 속성·지운 글자(w:del·w:moveFrom)·책갈피·주석 범위는 글자가 아니다.
+
+    def paragraph(self, kind, block_id, node, table=None):
+        properties = node.find(_w('pPr'))
+        style_id = _val(properties.find(_w('pStyle'))) if properties is not None else None
+        paragraph_style = style_id or self.styles.default_ids.get('paragraph')
+        outline = self.styles.outline(paragraph_style)
+        direct = _outline(properties)
+        if direct is not None: outline = direct
+        pieces, boxes = [], []
+        self.inline(node, paragraph_style, pieces, boxes)
+        text = ''.join(pieces)
+        if len(text) > _MAX_PARAGRAPH_CHARS: _reject('LIMIT_EXCEEDED')
+        self.total += len(text)
+        if self.total > _MAX_TOTAL_CHARS or len(self.blocks) >= _MAX_BLOCKS: _reject('LIMIT_EXCEEDED')
+        self.blocks.append({'block_id': block_id, 'ordinal': len(self.blocks) + 1, 'block_type': _BLOCK_TYPES[kind],
+                            'text': text, 'style_id': style_id, 'outline_level': outline, 'table': table, 'kind': kind})
+        # 이 문단에 고정된 글상자는 문단 블록 바로 뒤에 `tx:N:p:K`로 낸다(N = 본문 순서의 글상자 번호).
+        for box in boxes:
+            self.textboxes = _limit(self.textboxes + 1)
+            self.story('textbox', f'tx:{self.textboxes}', box)
+
+    def body(self, body):
+        self.footnote_refs, self.textboxes = [], 0
+        for body_index, item in enumerate(_containers(body), 1):
+            _limit(body_index)
+            if item.tag == _w('p'):
+                self.paragraph('body', f'p:{body_index}', item)
+                continue
+            for row, column, cell in _table_cells(item):
+                for para_index, node in enumerate(_story_paragraphs(cell), 1):
+                    _limit(para_index)
+                    self.paragraph('table', f't:{body_index}:r:{row}:c:{column}:p:{para_index}', node,
+                                   {'body_index': body_index, 'row': row, 'column': column, 'paragraph': para_index})
+        refs, self.footnote_refs, self.textboxes = self.footnote_refs, None, None
+        return refs
+
+    def story(self, kind, prefix, root):
+        for n, node in enumerate(_story_paragraphs(root), 1):
+            _limit(n)
+            self.paragraph(kind, f'{prefix}:p:{n}', node)
+
+
+def _styles_root(document, archive):
+    for rel in document.part.rels.values():
+        if not rel.is_external and rel.reltype == _RT_STYLES:
+            return _part_root(rel.target_part)
+    # 관계 없이 들어 있는 스타일 파트도 v1처럼 읽는다(v1 호환).
     try:
-        roots = {}
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            members = archive.infolist()
-            if len(members) > 128: _reject()
-            names = set()
-            for member in members:
-                name = member.filename
-                if name in names or '\\' in name or ':' in name or '\x00' in name or name.startswith('/') or any(p in {'', '.', '..'} for p in name.rstrip('/').split('/')):
-                    _reject()
-                names.add(name)
-                offset = member.header_offset
-                if offset < 0 or offset + 30 > len(content) or content[offset:offset + 4] != b'PK\x03\x04': _reject()
-                flags = int.from_bytes(content[offset + 6:offset + 8], 'little')
-                if (flags | member.flag_bits) & 0x41: _reject('ENCRYPTED_SOURCE')
-            if any(m.file_size > 100 * m.compress_size for m in members): _reject('COMPRESSION_BOMB')
-            if sum(m.file_size for m in members) > _MAX_BYTES: _reject()
-            total = 0
-            for member in members:
-                xml = member.filename.endswith(('.xml', '.rels'))
-                parser = ET.XMLPullParser(events=('start', 'end')) if xml else None
-                root, depth, scan = None, 0, b''
-                with archive.open(member) as stream:
-                    while chunk := stream.read(64 * 1024):
-                        total += len(chunk)
-                        if total > _MAX_BYTES: _reject()
-                        if parser is None: continue
-                        # NUL removal is only a security scan, covering UTF-16/32
-                        # BOM/endianness; the XML parser receives original bytes.
-                        check = scan + chunk.replace(b'\0', b'').upper()
-                        if b'<!DOCTYPE' in check or b'<!ENTITY' in check: _reject()
-                        scan = check[-32:]
-                        parser.feed(chunk)
-                        for event, node in parser.read_events():
-                            if event == 'start':
-                                depth += 1
-                                if depth > 64: _reject()
-                                if root is None: root = node
-                            else: depth -= 1
-                    if parser is not None:
-                        parser.close()
-                        # Expat may defer events for a large token until close.
-                        for event, node in parser.read_events():
-                            if event == 'start':
-                                depth += 1
-                                if depth > 64: _reject()
-                                if root is None: root = node
-                            else: depth -= 1
-                        if root is None or depth != 0: _reject()
-                        roots[member.filename] = root
-            for name in names:
-                if name.startswith(('word/media/', 'word/embeddings/', 'word/charts/')) or name in {'word/comments.xml', 'word/footnotes.xml', 'word/endnotes.xml'} or name.lower().endswith('.bin'):
-                    _reject('UNSUPPORTED_FORMAT')
-            for name, root in roots.items():
-                if not name.endswith('.rels'): continue
-                if root.tag != '{' + _REL + '}Relationships': _reject()
-                ids = set()
-                for rel in root:
-                    if rel.tag != '{' + _REL + '}Relationship' or rel.get('Id') in ids or not rel.get('Id'): _reject()
-                    ids.add(rel.get('Id'))
-                    target = rel.get('Target', '')
-                    if rel.get('TargetMode', 'Internal') != 'Internal' or not target or '\\' in target or ':' in target or target.startswith('/') or '?' in target or '#' in target:
-                        _reject('UNSUPPORTED_FORMAT')
-                    base = '' if name == '_rels/.rels' else posixpath.dirname(posixpath.dirname(name))
-                    resolved = posixpath.normpath(posixpath.join(base, target))
-                    if resolved.startswith('../') or resolved not in names: _reject()
-            types = roots.get('[Content_Types].xml')
-            if types is None or types.tag != '{' + _CT + '}Types': _reject()
-            main_types = []
-            for node in types:
-                if node.tag not in {'{' + _CT + '}Default', '{' + _CT + '}Override'}: _reject()
-                if 'macroEnabled' in node.get('ContentType', ''): _reject('UNSUPPORTED_FORMAT')
-                if node.get('PartName') == '/word/document.xml': main_types.append(node.get('ContentType'))
-            if main_types != [_MAIN]: _reject()
-            document = roots.get('word/document.xml')
-            if document is None or document.tag != '{' + _W + '}document': _reject()
-            relationships = roots.get('_rels/.rels')
-            if relationships is None: _reject()
-            main_targets = [node.get('Target') for node in relationships
-                if node.get('Type') == 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument']
-            if main_targets != ['word/document.xml']: _reject()
-            return roots
-    except SourceRejected: raise
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, ET.ParseError, EOFError, OSError,
-            ValueError, RuntimeError, NotImplementedError, zlib.error):
-        _reject()
+        data = archive.read('word/styles.xml')
+    except KeyError:
+        return None
+    return etree.fromstring(data, _SAFE_PARSER)
 
 
-def _styles(root):
-    styles, defaults, default_ids = {}, [], {}
-    if root is None: return styles, defaults, default_ids
-    if _word(root) != 'styles': _reject()
-    for child in root:
-        kind = _word(child)
-        if kind == 'docDefaults':
-            seen = set()
-            for wrapper in child:
-                wrapper_kind = _word(wrapper)
-                property_kind = {'rPrDefault': 'rPr', 'pPrDefault': 'pPr'}.get(wrapper_kind)
-                if property_kind is None or wrapper_kind in seen or len(wrapper) > 1:
-                    _reject('UNSUPPORTED_FORMAT')
-                seen.add(wrapper_kind)
-                for property_node in wrapper:
-                    if _word(property_node) != property_kind: _reject('UNSUPPORTED_FORMAT')
-                    _properties(property_node.iter())
-                    _format(property_node)
-            defaults.extend(child.iter())
-        elif kind == 'style':
-            key = child.get('{' + _W + '}styleId')
-            if not key or key in styles: _reject()
-            styles[key] = child
-            if child.get('{' + _W + '}default') in {'1', 'true', 'on'}:
-                style_type = child.get('{' + _W + '}type')
-                # A numbering default is not an implicit paragraph/run style.
-                # Any actual numbering connection (numPr) is still rejected.
-                if style_type == 'numbering': continue
-                if style_type not in {'paragraph', 'character', 'table'} or style_type in default_ids: _reject()
-                default_ids[style_type] = key
-        elif kind != 'latentStyles': _reject('UNSUPPORTED_FORMAT')
-    return styles, defaults, default_ids
+def _headers_and_footers(reader, document):
+    sections = document.sections
+    for section_no, section in enumerate(sections, 1):
+        _limit(section_no)
+        properties = section._sectPr
+        for kind, prefix, tag, root_tag in (('header', 'hd', 'headerReference', 'hdr'), ('footer', 'ft', 'footerReference', 'ftr')):
+            references = sorted(properties.iterchildren(_w(tag)),
+                                key=lambda ref: _REFERENCE_ORDER.get(ref.get(_w('type'), 'default'), 3))
+            roots, seen = [], set()
+            for reference in references:
+                part = document.part.related_parts[reference.get(f'{{{_R}}}id')]
+                if id(part) in seen: continue
+                seen.add(id(part))
+                root = _part_root(part)
+                if root.tag != _w(root_tag): _reject()
+                roots.append(root)
+            # 한 절의 머리말(기본·첫 쪽·짝수 쪽)은 이어서 번호를 매긴다.
+            n = 0
+            for root in roots:
+                for node in _story_paragraphs(root):
+                    n += 1
+                    _limit(n)
+                    reader.paragraph(kind, f'{prefix}:{section_no}:p:{n}', node)
 
 
-def _properties(nodes):
-    outline = None
-    for node in nodes:
-        kind = _word(node)
-        if kind == 'numPr': _reject('UNSUPPORTED_FORMAT')
-        if kind in {'vanish', 'webHidden', 'specVanish'} and _val(node) not in {'0', 'false', 'off'}:
-            _reject('UNSUPPORTED_FORMAT')
-        if kind == 'outlineLvl':
-            value = _val(node)
-            if value not in {str(i) for i in range(10)}: _reject()
-            outline = int(value)
-    return outline
+def _footnotes(reader, document, refs):
+    if not refs: return
+    root = None
+    for rel in document.part.rels.values():
+        if not rel.is_external and rel.reltype == _RT_FOOTNOTES:
+            root = _part_root(rel.target_part)
+            break
+    if root is None: return
+    if root.tag != _w('footnotes'): _reject()
+    notes = {}
+    for note in root.iterchildren(_w('footnote')):
+        if note.get(_w('type'), 'normal') != 'normal': continue  # 구분선
+        notes.setdefault(note.get(_w('id')), note)
+    # 각주 번호는 본문 참조 순서(Word 표시 번호와 같다).
+    for number, ident in enumerate(refs, 1):
+        _limit(number)
+        note = notes.get(ident)
+        if note is not None: reader.story('footnote', f'fn:{number}', note)
+
+
+def _extract(content):
+    archive = check_office_package(content, 'docx')
+    try:
+        document = Document(io.BytesIO(content))
+        root = document.element
+        if root.tag != _w('document'): _reject()
+        body = root.find(_w('body'))
+        if body is None: _reject()
+        reader = _Reader(_Styles(_styles_root(document, archive)))
+        refs = reader.body(body)
+        _headers_and_footers(reader, document)
+        _footnotes(reader, document, refs)
+        return reader.blocks
+    finally:
+        archive.close()
 
 
 def read_docx(content: bytes) -> DocxDocument:
-    roots = _package(content)
-    document = roots['word/document.xml']
-    if len(document) != 1 or _word(document[0]) != 'body': _reject('UNSUPPORTED_FORMAT')
-    styles, defaults, default_ids = _styles(roots.get('word/styles.xml'))
-    _properties(defaults)
-
-    def style_properties(style_id, style_type='paragraph'):
-        seen, chain = set(), []
-        while style_id is not None:
-            if style_id in seen or style_id not in styles: _reject()
-            seen.add(style_id)
-            node = styles[style_id]
-            if node.get('{' + _W + '}type') != style_type: _reject()
-            for child in node:
-                kind = _word(child)
-                if kind in {'pPr', 'rPr', 'tblPr', 'trPr', 'tcPr'}:
-                    _properties(child.iter())
-                    _format(child)
-                elif kind == 'tblStylePr' and style_type == 'table':
-                    for property_node in child:
-                        _properties(property_node.iter())
-                        _format(property_node)
-                elif kind not in _STYLE_META: _reject('UNSUPPORTED_FORMAT')
-            chain.append(node)
-            refs = [child for child in node if _word(child) == 'basedOn']
-            if len(refs) > 1: _reject()
-            style_id = _val(refs[0]) if refs else None
-        outline = _properties(defaults)
-        for node in reversed(chain):
-            value = _properties(node.iter())
-            if value is not None: outline = value
-        return outline
-
-    # Character defaults are connected even without an explicit run rStyle.
-    style_properties(default_ids.get('character'), 'character')
-    blocks, cells = [], 0
-
-    def paragraph(node, block_id, table=None):
-        if _word(node) != 'p': _reject('UNSUPPORTED_FORMAT')
-        properties = [child for child in node if _word(child) == 'pPr']
-        if len(properties) > 1: _reject()
-        style_id, direct_outline = None, None
-        if properties:
-            _properties(properties[0].iter())
-            _format(properties[0])
-            refs = properties[0].findall('{' + _W + '}pStyle')
-            if len(refs) > 1: _reject()
-            style_id = _val(refs[0]) if refs else None
-            direct_outline = _properties(properties[0].iter())
-        outline = style_properties(style_id or default_ids.get('paragraph'))
-        if direct_outline is not None: outline = direct_outline
-        texts = []
-        for child in node:
-            kind = _word(child)
-            if kind == 'pPr': continue
-            if kind != 'r': _reject('UNSUPPORTED_FORMAT')
-            for item in child:
-                kind = _word(item)
-                if kind == 'rPr':
-                    _properties(item.iter())
-                    _format(item)
-                    refs = item.findall('{' + _W + '}rStyle')
-                    if len(refs) > 1: _reject()
-                    if refs: style_properties(_val(refs[0]), 'character')
-                elif kind in {'t', 'tab', 'br', 'cr'}:
-                    if len(item): _reject('UNSUPPORTED_FORMAT')
-                    texts.append(item.text or '' if kind == 't' else '\t' if kind == 'tab' else '\n')
-                else: _reject('UNSUPPORTED_FORMAT')
-        text = ''.join(texts)
-        if len(text) > 2000: _reject()
-        blocks.append({'block_id': block_id, 'ordinal': len(blocks) + 1,
-            'block_type': 'paragraph' if table is None else 'table_cell_paragraph', 'text': text,
-            'style_id': style_id, 'outline_level': outline, 'table': table})
-        if len(blocks) > 128 or sum(bool(b['text']) for b in blocks) > 32: _reject()
-
-    body_index = 0
-    for child in document[0]:
-        kind = _word(child)
-        if kind == 'sectPr':
-            _format(child)
-            continue
-        body_index += 1
-        if body_index > 64: _reject()
-        if kind == 'p': paragraph(child, f'p:{body_index}')
-        elif kind == 'tbl':
-            style_properties(default_ids.get('table'), 'table')
-            rows = []
-            for item in child:
-                kind = _word(item)
-                if kind in {'tblPr', 'tblGrid'}:
-                    _format(item)
-                    if kind == 'tblPr':
-                        refs = item.findall('{' + _W + '}tblStyle')
-                        if len(refs) > 1: _reject()
-                        if refs: style_properties(_val(refs[0]), 'table')
-                elif kind == 'tr': rows.append(item)
-                else: _reject('UNSUPPORTED_FORMAT')
-            if not rows: _reject()
-            columns = None
-            for row_index, row in enumerate(rows, 1):
-                row_cells = []
-                for item in row:
-                    kind = _word(item)
-                    if kind == 'trPr': _format(item)
-                    elif kind == 'tc': row_cells.append(item)
-                    else: _reject('UNSUPPORTED_FORMAT')
-                if not row_cells or (columns is not None and columns != len(row_cells)): _reject('UNSUPPORTED_FORMAT')
-                columns = len(row_cells)
-                cells += columns
-                if cells > 64: _reject()
-                for column, cell in enumerate(row_cells, 1):
-                    paras = []
-                    for item in cell:
-                        kind = _word(item)
-                        if kind == 'tcPr': _format(item)
-                        elif kind == 'p': paras.append(item)
-                        else: _reject('UNSUPPORTED_FORMAT')
-                    if not paras: _reject()
-                    for para_index, item in enumerate(paras, 1):
-                        paragraph(item, f't:{body_index}:r:{row_index}:c:{column}:p:{para_index}',
-                            {'body_index': body_index, 'row': row_index, 'column': column, 'paragraph': para_index})
-        else: _reject('UNSUPPORTED_FORMAT')
-    for name, root in roots.items():
-        if name.startswith(('word/header', 'word/footer')):
-            if _word(root) not in {'hdr', 'ftr'}: _reject()
-            for node in root.iter():
-                kind = _word(node)
-                if kind not in _FORMAT | {'hdr', 'ftr', 'p', 'r', 't'} or (kind == 't' and node.text):
-                    _reject('UNSUPPORTED_FORMAT')
+    if not isinstance(content, bytes) or not content: _reject()
+    try:
+        blocks = _extract(content)
+    except SourceRejected:
+        raise
+    except Exception:
+        # python-docx·lxml의 어떤 예외도 밖으로 내보내지 않는다.
+        raise SourceRejected('CORRUPTED_SOURCE') from None
     digest = hashlib.sha256(content).hexdigest()
     native = _dump({'serialization_version': _VERSION, 'source_sha256': digest, 'blocks': blocks})
-    if len(native.encode()) > _MAX_JSON: _reject()
     return DocxDocument(digest, tuple(blocks), native)
 
 
+def _capped(units):
+    """6,000자를 넘는 부분을 단위(문단·표) 경계에서 더 나눈다.
+
+    6,000자 넘는 단위는 그 안의 문단 경계에서 나누고, 6,000자 넘는 문단 하나는 혼자 둔다.
+    """
+    pieces, current, size = [], [], 0
+    for unit in units:
+        length = sum(len(b['text']) for b in unit)
+        for sub in ([unit] if length <= _PART_MAX_CHARS else [[b] for b in unit]):
+            sub_length = sum(len(b['text']) for b in sub)
+            if current and size + sub_length > _PART_MAX_CHARS:
+                pieces.append(current)
+                current, size = [], 0
+            current.extend(sub)
+            size += sub_length
+    if current: pieces.append(current)
+    return pieces
+
+
+def docx_parts(document: DocxDocument) -> list[tuple[int, list[dict[str, object]]]]:
+    """본문을 제목 1(outline_level 0) 문단에서 끊는다. 제목 1이 없으면 3,000자 근처 문단 경계에서 끊는다.
+
+    표와, 문단에 고정된 글상자는 그 문단과 함께 둔다. 그 뒤 6,000자를 넘는 부분은 문단 경계에서 더 나눈다.
+    머리말·꼬리말·각주는 마지막 부분 뒤 별도 부분(같은 6,000자 상한). 부분 번호는 1부터.
+    """
+    units = []  # 본문 수준 단위: 문단 하나 또는 표 전체(고정된 글상자 포함)
+    for block in document.blocks:
+        if block['kind'] not in _MAIN_KINDS: continue
+        if block['kind'] == 'textbox' and units:
+            units[-1][1].append(block)
+            continue
+        key = block['table']['body_index'] if block['kind'] == 'table' else block['block_id']
+        if units and units[-1][0] == key: units[-1][1].append(block)
+        else: units.append((key, [block]))
+    headed = any(blocks[0]['kind'] == 'body' and blocks[0]['outline_level'] == 0 for _, blocks in units)
+    groups, current, size = [], [], 0
+    for _key, blocks in units:
+        length = sum(len(b['text']) for b in blocks)
+        if headed: split = blocks[0]['kind'] == 'body' and blocks[0]['outline_level'] == 0
+        else: split = size > 0 and size + length > _PART_CHARS
+        if split and current:
+            groups.append(current)
+            current, size = [], 0
+        current.append(blocks)
+        size += length
+    if current: groups.append(current)
+    extra = [[b] for b in document.blocks if b['kind'] not in _MAIN_KINDS]
+    if extra: groups.append(extra)
+    parts = [piece for group in groups for piece in _capped(group)]
+    return [(number, blocks) for number, blocks in enumerate(parts, 1)]
+
+
+def _locator(block_id, start, end):
+    if not isinstance(block_id, str) or len(block_id) > 100 or not _ID.fullmatch(block_id): _reject()
+    if any(int(n) > _MAX_INDEX for n in re.findall('[0-9]+', block_id)): _reject()
+    if type(start) is not int or type(end) is not int or not 0 <= start < end <= _MAX_PARAGRAPH_CHARS: _reject()
+
+
 def encode_docx_block(block_id: str, start: int, end: int) -> str:
-    if not isinstance(block_id, str) or not _ID.fullmatch(block_id): _reject()
-    numbers = list(map(int, re.findall(r'[0-9]+', block_id)))
-    if numbers[0] > 64 or (len(numbers) == 4 and (max(numbers[1:3]) > 64 or numbers[3] > 128)): _reject()
-    if type(start) is not int or type(end) is not int or not 0 <= start < end <= 2000: _reject()
-    return _dump({'block': block_id, 'start': start, 'end': end})
+    _locator(block_id, start, end)
+    value = _dump({'block': block_id, 'start': start, 'end': end})
+    if len(value.encode('utf-8')) > 256: _reject()
+    return value
 
 
 def decode_docx_block(value: str) -> tuple[str, int, int]:
@@ -383,14 +511,22 @@ def decode_docx_block(value: str) -> tuple[str, int, int]:
     except (ValueError, TypeError, UnicodeError): _reject()
 
 
+def _area(block):
+    """본문·표는 한 영역(v1과 같은 앞뒤 블록), 머리말·꼬리말·각주는 그 절·각주 안에서만."""
+    return 'body' if block['kind'] in _BODY_KINDS else block['block_id'].rsplit(':p:', 1)[0]
+
+
 def read_docx_block_view(document: DocxDocument, locator_value: str) -> dict[str, object]:
     block_id, start, end = decode_docx_block(locator_value)
     matches = [i for i, b in enumerate(document.blocks) if b['block_id'] == block_id]
     if len(matches) != 1: _reject()
     index = matches[0]
-    if end > len(document.blocks[index]['text']): _reject()
-    view = {'source_sha256': document.source_sha256, 'serialization_version': _VERSION,
-        'selected_block_id': block_id, 'selected_start': start, 'selected_end': end,
-        'blocks': list(document.blocks[max(0, index - 1):index + 2])}
-    if len(_dump(view).encode()) > _MAX_JSON: _reject()
-    return view
+    selected = document.blocks[index]
+    if end > len(selected['text']): _reject()
+    nearby = [b for b in document.blocks[max(0, index - 1):index + 2] if _area(b) == _area(selected)]
+    for blocks in (nearby, [selected]):
+        # 앞뒤 블록까지 담으면 너무 크면 고른 블록만 담는다.
+        view = {'source_sha256': document.source_sha256, 'serialization_version': _VERSION,
+                'selected_block_id': block_id, 'selected_start': start, 'selected_end': end, 'blocks': list(blocks)}
+        if len(_dump(view).encode()) <= _MAX_VIEW_JSON: return view
+    _reject()

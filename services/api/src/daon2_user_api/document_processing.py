@@ -214,7 +214,7 @@ class OriginalDocumentEgressGuard:
 
     내부 Provider는 항상 허용한다. 외부(external_api)는 호출자가 전송 바이트(size_bytes)를 알려 주고, 실효 Egress 정책이
     allow_approved_external(필수 승인자 none)이며 Provider 종류·목적지 호스트가 허용 목록에 있고 전송 바이트가 max_bytes 이하일 때만 허용한다
-    (설정된 정책이 곧 승인이다). 바이트를 모르는 경로(이미지·OOXML·오디오 등)는 외부 전송을 계속 거부한다.
+    (설정된 정책이 곧 승인이다). 바이트를 모르는 경로(이미지·XLSX·오디오 등)는 외부 전송을 계속 거부한다.
     """
 
     def __init__(self, policy_service: EgressPolicyService | None = None) -> None:
@@ -269,8 +269,7 @@ class DocumentProcessingService:
         external_text_adapter: TextDocumentUnderstandingPort | None = None,
         image_adapter=None,
         xlsx_adapter=None,
-        docx_adapter=None,
-        pptx_adapter=None,
+        office_text_adapter=None,
         audio_adapter=None,
         pdf_text_adapter=None,
     ) -> None:
@@ -294,14 +293,10 @@ class DocumentProcessingService:
             from .xlsx_document_understanding import OllamaXlsxDocumentAdapter
             xlsx_adapter = OllamaXlsxDocumentAdapter(UrlLibDocumentUnderstandingTransport())
         self._xlsx_adapter = xlsx_adapter
-        if docx_adapter is None:
-            from .docx_document_understanding import OllamaDocxDocumentAdapter
-            docx_adapter = OllamaDocxDocumentAdapter(UrlLibDocumentUnderstandingTransport())
-        self._docx_adapter = docx_adapter
-        if pptx_adapter is None:
-            from .pptx_document_understanding import OllamaPptxDocumentAdapter
-            pptx_adapter = OllamaPptxDocumentAdapter(UrlLibDocumentUnderstandingTransport())
-        self._pptx_adapter = pptx_adapter
+        if office_text_adapter is None:
+            from .office_text_understanding import OfficeTextDocumentAdapter
+            office_text_adapter = OfficeTextDocumentAdapter(UrlLibDocumentUnderstandingTransport())
+        self._office_text_adapter = office_text_adapter
         if pdf_text_adapter is None:
             from .pdf_text_understanding import PdfTextDocumentAdapter
             pdf_text_adapter = PdfTextDocumentAdapter(UrlLibDocumentUnderstandingTransport())
@@ -368,18 +363,12 @@ class DocumentProcessingService:
                     result = self._audio_adapter.understand(document, asr_model, text_model, context, authorize_source=authorize_source)
                 self._repository.complete(context, processing_run_id, result)
                 return result
-            if pptx_source_format(document.filename, document.content_type):
-                with resolve('text_generation') as model:
-                    self._egress_guard.authorize(context, (model,))
-                    result = _failure_call("text_generation", model.connection_id,
-                        lambda: self._pptx_adapter.understand(document, model, context))
-                self._repository.complete(context, processing_run_id, result)
-                return result
-            if docx_source_format(document.filename, document.content_type):
-                with resolve("text_generation") as model:
-                    self._egress_guard.authorize(context, (model,))
-                    result = _failure_call("text_generation", model.connection_id,
-                        lambda: self._docx_adapter.understand(document, model, context))
+            if pptx_source_format(document.filename, document.content_type) or docx_source_format(document.filename, document.content_type):
+                # PDF 글자층과 같다: 서버가 글자를 모두 뽑아 저장하고, 실제로 보내는 앞부분의 바이트로 외부 전송을 판정한다.
+                with resolve("text_generation") as text_model:
+                    result = _failure_call("text_generation", text_model.connection_id,
+                        lambda: self._office_text_adapter.understand(document, text_model, context,
+                            authorize_egress=lambda size: self._egress_guard.authorize(context, (text_model,), size)))
                 self._repository.complete(context, processing_run_id, result)
                 return result
             if xlsx_source_format(document.filename, document.content_type):

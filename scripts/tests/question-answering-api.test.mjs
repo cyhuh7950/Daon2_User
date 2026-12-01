@@ -120,7 +120,18 @@ test('PPTX question locator preserves scoped URL and rejects noncanonical ranges
  const answer=await request(envelope({...answerData,citations:[item]}));
  assert.deepEqual(answer.citations[0].locator,locator);
  assert.doesNotMatch(citationContentUrl('workspace-1',item,{notebookId:'notebook-1'}),/#page/u);
- await assert.rejects(()=>request(envelope({...answerData,citations:[{...item,locator:{...locator,value:locator.value.replace('s:2','s:17')}}]})),/QUESTION_RESPONSE_INVALID/);
+ await assert.rejects(()=>request(envelope({...answerData,citations:[{...item,locator:{...locator,value:locator.value.replace('s:2','s:301')}}]})),/QUESTION_RESPONSE_INVALID/);
+});
+
+test('오피스 글자층 질문 근거(pptx_slide·docx_part)는 정해진 번호 모양만 받는다',async()=>{
+ for(const [kind,value,page] of [['pptx_slide','{"slide":4}',4],['docx_part','{"part":7}',7]]){
+  const item={...citation,page,locator:{kind,value}};
+  const answer=await request(envelope({...answerData,citations:[item]}));
+  assert.deepEqual(answer.citations[0].locator,{kind,value});
+  assert.doesNotMatch(citationContentUrl('workspace-1',item,{notebookId:'notebook-1'}),/#page/u);
+  for(const bad of [value.replace(String(page),'0'),value.replace(':',': '),kind==='pptx_slide'?'{"slide":301}':'{"part":20001}'])
+   await assert.rejects(()=>request(envelope({...answerData,citations:[{...item,locator:{kind,value:bad}}]})),/QUESTION_RESPONSE_INVALID/,bad);
+ }
 });
 
 test("sheet_cell question citation validates canonical bounds and preserves scoped URL", async () => {
@@ -183,7 +194,7 @@ test("DOCX Question client validates exact compact codepoint locator without inv
   const docx={...citation,page:1,locator:{kind:"docx_block",value:'{"block":"p:2","start":0,"end":1}'}};
   assert.deepEqual((await request(envelope({...answerData,citations:[docx]}))).citations[0],docx);
   assert.doesNotMatch(citationContentUrl("workspace-1",docx,{notebookId:"notebook-1"}),/#page/);
-  for(const value of ['{"block":"p:2","start":true,"end":1}','{"block":"p:65","start":0,"end":1}','{"block":"p:2","start":0,"end":1,"extra":1}'])
+  for(const value of ['{"block":"p:2","start":true,"end":1}','{"block":"p:20001","start":0,"end":1}','{"block":"p:2","start":0,"end":1,"extra":1}'])
     await assert.rejects(request(envelope({...answerData,citations:[{...docx,locator:{kind:"docx_block",value}}]})),/QUESTION_RESPONSE_INVALID/);
 });
 

@@ -5,6 +5,7 @@ import { parseImageRegion } from "@daon2-user/ui/product-workspace-model";
 import { parseSheetCell } from "./sheet-cell-locator.js";
 import { parseDocxBlock } from "./docx-block-locator.js";
 import { parsePptxBlock } from "./pptx-block-locator.js";
+import { parseOfficePage } from "./office-page-locator.js";
 import { parseAudioSegment } from "./audio-segment-locator.js";
 import { validWebsiteSnapshot, readWebsiteJson } from "./website-source-api.js";
 import { citationContentUrl } from './question-answering-api.js';
@@ -898,12 +899,13 @@ function validStudioCitation(value) {
     && safeId(value.citation_id) && safeId(value.source_version_id) && safeId(value.evidence_span_id)
     && new Set(["raw_source", "daon_knowledge"]).has(value.origin)
     && record(value.locator) && exact(value.locator, ["kind", "value"])
-    && new Set(["page", "section", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment"]).has(value.locator.kind)
+    && new Set(["page", "section", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment", "pptx_slide", "docx_part"]).has(value.locator.kind)
     && safeText(value.locator.value, 1, 500)
     && (value.locator.kind !== "image_region" || parseImageRegion(value.locator.value) !== null)
     && (value.locator.kind !== "sheet_cell" || parseSheetCell(value.locator.value) !== null)
     && (value.locator.kind !== "docx_block" || parseDocxBlock(value.locator.value) !== null)
     && (value.locator.kind !== "pptx_block" || parsePptxBlock(value.locator.value) !== null)
+    && (!["pptx_slide", "docx_part"].includes(value.locator.kind) || parseOfficePage(value.locator.kind, value.locator.value) !== null)
     && (value.locator.kind !== "audio_segment" || parseAudioSegment(value.locator.value) !== null);
 }
 

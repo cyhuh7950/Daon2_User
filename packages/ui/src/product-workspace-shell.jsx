@@ -1,5 +1,6 @@
 "use client";
 import { parsePptxBlock, isPptxBlockContent, pptxBlockLabel } from "./shared-pptx-block.js";
+import { isOfficePageKind, parseOfficePage, isOfficePageContent, officePageLabel, officeBlockLabel, OFFICE_PAGE_MAX_BYTES } from "./shared-office-page.js";
 
 import { useEffect, useRef, useState } from "react";
 import "@daon2-user/design-tokens/tokens.css";
@@ -224,6 +225,15 @@ function PptxOriginalBlocks({ content }) {
   })}</div>;
 }
 
+// 오피스 글자층 근거: 그 슬라이드·부분의 블록 전부(빈 문단은 그리지 않는다). 256KiB를 넘으면 서버가 앞쪽 블록만 보낸다.
+function OfficePageBlocks({ kind, content }) {
+  const pptx = kind === "pptx_slide";
+  return <div className="citation-docx-scroll"><p>{pptx ? `슬라이드 ${content.slide}의 읽기 전용 텍스트·표·노트 원문입니다. PowerPoint 배치는 재현하지 않습니다.` : `문서 부분 ${content.part}의 읽기 전용 문단·표·머리말·각주 원문입니다. Word 페이지 배치는 재현하지 않습니다.`}</p>
+    {content.blocks.filter(block => block.text.trim()).map(block => <article key={block.block_id}><small>{officeBlockLabel(kind, block)}</small><p>{block.text}</p></article>)}
+    {content.truncated ? <p role="note">원문이 길어 앞부분만 보여 줍니다.</p> : null}
+  </div>;
+}
+
 function DocxOriginalBlocks({ content }) {
   return <div className="citation-docx-scroll"><p>읽기 전용 문단·표 원문입니다. Word 페이지 배치는 재현하지 않습니다.</p>
     {content.blocks.map(block => {
@@ -369,6 +379,12 @@ const SOURCE_ERROR_HINTS = Object.freeze({
   PDF_TEXT_ENCRYPTED: "암호가 걸린 PDF는 처리할 수 없습니다. 암호를 해제한 파일을 올려 주세요.",
   PDF_TEXT_UNREADABLE: "PDF를 읽을 수 없습니다. 파일이 손상되지 않았는지 확인해 주세요.",
   PDF_TEXT_TOO_LARGE: "PDF의 분량이 처리할 수 있는 크기를 넘습니다. 파일을 나누어 올려 주세요.",
+  OFFICE_TEXT_NOT_FOUND: "PPTX·DOCX에서 글자를 찾지 못했습니다. 그림만 있는 문서는 처리할 수 없으니 글자가 들어 있는 문서를 올려 주세요.",
+  SOURCE_ENCRYPTED: "암호가 걸린 문서는 처리할 수 없습니다. 암호를 해제한 파일을 다시 올려 주세요.",
+  MACRO_NOT_ALLOWED: "매크로가 든 문서는 받지 않습니다. 매크로 없는 .pptx·.docx로 저장해 다시 올려 주세요.",
+  EXTERNAL_LINK_NOT_ALLOWED: "외부 파일에 연결된 그림·개체가 있는 문서는 받지 않습니다. 외부 그림·개체 연결을 끊거나 문서에 포함해 저장한 뒤 다시 올려 주세요.",
+  LIMIT_EXCEEDED: "파일 크기·장 수·내용 양이 처리할 수 있는 한도를 넘었습니다. 파일을 나누거나 줄여서 올려 주세요.",
+  UNSUPPORTED_FORMAT: "지원하지 않는 파일 형식입니다. 지원하는 형식으로 저장해 다시 올려 주세요.",
 });
 const FAILED_SOURCE_STATES = new Set(["failed", "waiting_model"]);
 const sourceFailureText = (code) => (typeof code === "string" && SOURCE_ERROR_HINTS[code]) || "처리하지 못했습니다. 재처리를 눌러 다시 시도해 주세요.";
@@ -591,6 +607,7 @@ export function projectSafeQuestionAnswer(answer, workspaceId, citationUrl, sele
       && (citation.locator.kind !== "sheet_cell" || parseSheetCell(citation.locator.value) !== null)
       && (citation.locator.kind !== "docx_block" || parseDocxBlock(citation.locator.value) !== null)
       && (citation.locator.kind !== "pptx_block" || parsePptxBlock(citation.locator.value) !== null)
+      && (!isOfficePageKind(citation.locator.kind) || parseOfficePage(citation.locator.kind, citation.locator.value) === citation.page)
       && (citation.locator.kind !== "audio_segment" || parseAudioSegment(citation.locator.value) !== null);
     const validCitation = hasExactKeys(citation, citationKeys(citation))
       && validCitationDocumentName(citation)
@@ -2268,7 +2285,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             <nav className="source-add-tabs" aria-label="Source 유형">
               {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 연결']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
             </nav>
-            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), DOCX(제한형 문단·병합 없는 단순 표, 내부 모델·구간 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX(제한형 텍스트·병합 없는 단순 표, 내부 모델·원문 검증 필요). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
+            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
             {sourceAddMode === "text" ? <><textarea value={sourceAddText} onChange={(event) => setSourceAddText(event.target.value)} placeholder="복사한 텍스트를 붙여 넣으세요" disabled={sourceAddPending} /><button type="button" className="primary-button" onClick={() => void submitPastedText()} disabled={sourceAddPending || !sourceAddText.trim()}>{sourceAddPending ? "등록 중" : "텍스트 등록"}</button></> : null}
             {sourceAddMode === "mcp" ? (connectors.some(item=>item.connector_id==='mcp-open-law-go-kr')
               ? <OpenLawSourceForm adapter={adapter} connector={connectors.find(item=>item.connector_id==='mcp-open-law-go-kr')} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} />
@@ -2459,7 +2476,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
                 }catch(error){if(current())setLawCitation({citation,epoch,content:null,error:safeErrorCode(error,'CITATION_CONTENT_UNAVAILABLE')});}})();
                 return;
               }
-              if (["docx_block", "pptx_block", "audio_segment"].includes(citation.locator.kind)) {
+              if (["docx_block", "pptx_block", "audio_segment"].includes(citation.locator.kind) || isOfficePageKind(citation.locator.kind)) {
                 event.preventDefault();
                 sheetRequestRef.current=null;setSheetCitation(null);setImageCitation(null);
                 const requestId=Symbol("docx-citation"), requestEpoch=questionEpochRef.current;docxRequestRef.current=requestId;
@@ -2467,7 +2484,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
                 void(async()=>{
                   try {
                     const expected=`/bff/api/workspaces/${encodeURIComponent(workspaceId)}/citations/${encodeURIComponent(citation.citation_id)}/content?notebook_id=`;
-                    const parse= citation.locator.kind === "audio_segment" ? parseAudioSegment : citation.locator.kind === "pptx_block" ? parsePptxBlock : parseDocxBlock;
+                    const office = isOfficePageKind(citation.locator.kind);
+                    const parse= office ? value => parseOfficePage(citation.locator.kind, value) : citation.locator.kind === "audio_segment" ? parseAudioSegment : citation.locator.kind === "pptx_block" ? parsePptxBlock : parseDocxBlock;
                     if (!parse(citation.locator.value) || typeof citation.content_url !== "string"
                         || !citation.content_url.startsWith(expected) || !isSafeDtoId(citation.content_url.slice(expected.length))
                         || citation.content_url !== adapter.citationUrl(citation)) throw new Error("CITATION_CONTENT_UNAVAILABLE");
@@ -2477,8 +2495,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
                       : await globalThis.fetch(citation.content_url, { ...options, credentials: "same-origin", cache: "no-store" });
                     if (!response.ok || response.headers.get("content-type")?.split(";",1)[0].trim() !== "application/json") throw new Error("CITATION_CONTENT_UNAVAILABLE");
                     const text=await response.text();
-                    if(new TextEncoder().encode(text).length>32768)throw new Error("CITATION_CONTENT_UNAVAILABLE");
-                    const validate=citation.locator.kind === "audio_segment" ? isAudioSegmentContent : citation.locator.kind === "pptx_block" ? isPptxBlockContent : isDocxBlockContent;
+                    if(new TextEncoder().encode(text).length>(office?OFFICE_PAGE_MAX_BYTES:32768))throw new Error("CITATION_CONTENT_UNAVAILABLE");
+                    const validate=office ? (value,locator,version)=>isOfficePageContent(citation.locator.kind,value,locator,version) : citation.locator.kind === "audio_segment" ? isAudioSegmentContent : citation.locator.kind === "pptx_block" ? isPptxBlockContent : isDocxBlockContent;
                     if(!validate(text,citation.locator.value,citation.source_version_id))throw new Error("CITATION_CONTENT_UNAVAILABLE");
                     const content=JSON.parse(text);
                     if(docxRequestRef.current===requestId&&questionEpochRef.current===requestEpoch&&workspaceMountedRef.current)setDocxCitation(current=>current?.requestId===requestId?{...current,content}:current);
@@ -2594,7 +2612,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
                 onOpenEvidence={(event, item) => openEvidence(event, answerValue, item)} />
             </div>;
             // 칩 이름(후속 A-4): 이름이 같은 칩에만 순번을 붙인다.
-            const citationChipLabel = (citation) => citation.origin === "mcp_daon_rag" ? `${citationOriginLabel(citation)} · ${approvedKnowledgeCitationDetail(citation)}` : `${citationOriginLabel(citation, citationSourceName(viewState.sources, citation))} · ${citation.locator.kind === "audio_segment" ? `음성 ${audioTime(parseAudioSegment(citation.locator.value).start_ms)}–${audioTime(parseAudioSegment(citation.locator.value).end_ms)}` : citation.locator.kind === "pptx_block" ? pptxBlockLabel(citation.locator.value) : citation.locator.kind === "docx_block" ? `${parseDocxBlock(citation.locator.value)?.block} · ${parseDocxBlock(citation.locator.value)?.start}–${parseDocxBlock(citation.locator.value)?.end}` : citation.locator.kind === "sheet_cell" ? `${parseSheetCell(citation.locator.value)?.sheet} · ${parseSheetCell(citation.locator.value)?.range}` : citation.locator.kind === "page" ? `${citation.page}쪽` : citation.locator.kind === "image_region" ? "이미지 영역" : "지식 구간"}`;
+            const citationChipLabel = (citation) => citation.origin === "mcp_daon_rag" ? `${citationOriginLabel(citation)} · ${approvedKnowledgeCitationDetail(citation)}` : `${citationOriginLabel(citation, citationSourceName(viewState.sources, citation))} · ${citation.locator.kind === "audio_segment" ? `음성 ${audioTime(parseAudioSegment(citation.locator.value).start_ms)}–${audioTime(parseAudioSegment(citation.locator.value).end_ms)}` : citation.locator.kind === "pptx_block" ? pptxBlockLabel(citation.locator.value) : isOfficePageKind(citation.locator.kind) ? officePageLabel(citation.locator.kind, citation.locator.value) : citation.locator.kind === "docx_block" ? `${parseDocxBlock(citation.locator.value)?.block} · ${parseDocxBlock(citation.locator.value)?.start}–${parseDocxBlock(citation.locator.value)?.end}` : citation.locator.kind === "sheet_cell" ? `${parseSheetCell(citation.locator.value)?.sheet} · ${parseSheetCell(citation.locator.value)?.range}` : citation.locator.kind === "page" ? `${citation.page}쪽` : citation.locator.kind === "image_region" ? "이미지 영역" : "지식 구간"}`;
             const renderCitations = (answerValue) => {
               const labels = numberDuplicateLabels((answerValue?.citations ?? []).map(citationChipLabel));
               return <div className="citation-row">{answerValue?.citations?.map((citation, citationIndex) => (
@@ -2630,9 +2648,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             <button type="button" onClick={()=>{lawCitationRequest.current?.abort();lawCitationRequest.current=null;setLawCitation(null);}}>법령 인용 원문 닫기</button>
             {lawCitation.error?<p role="alert">법령 인용 원문 사용 불가 ({lawCitation.error})</p>:lawCitation.content?<pre>{Array.from(lawCitation.content.text).slice(0,lawCitation.content.start).join('')}<mark>{Array.from(lawCitation.content.text).slice(lawCitation.content.start,lawCitation.content.end).join('')}</mark>{Array.from(lawCitation.content.text).slice(lawCitation.content.end).join('')}</pre>:<p role="status">현재 인용 권한과 법령 원문을 확인 중입니다.</p>}
           </section>:null}
-          {docxCitation && docxCitation.requestEpoch===questionEpochRef.current && transcriptCitations(viewState).some(current=>current.citation_id===docxCitation.citation.citation_id&&current.source_id===docxCitation.citation.source_id&&current.source_version_id===docxCitation.citation.source_version_id&&["docx_block","pptx_block","audio_segment"].includes(current.locator.kind)&&current.locator.value===docxCitation.citation.locator.value)?<section className="citation-docx-view" aria-label={docxCitation.citation.locator.kind==="audio_segment"?"음성 전사 원문":docxCitation.citation.locator.kind==="pptx_block"?"PPTX 원문":"DOCX 원문"}>
+          {docxCitation && docxCitation.requestEpoch===questionEpochRef.current && transcriptCitations(viewState).some(current=>current.citation_id===docxCitation.citation.citation_id&&current.source_id===docxCitation.citation.source_id&&current.source_version_id===docxCitation.citation.source_version_id&&(["docx_block","pptx_block","audio_segment"].includes(current.locator.kind)||isOfficePageKind(current.locator.kind))&&current.locator.kind===docxCitation.citation.locator.kind&&current.locator.value===docxCitation.citation.locator.value)?<section className="citation-docx-view" aria-label={docxCitation.citation.locator.kind==="audio_segment"?"음성 전사 원문":["pptx_block","pptx_slide"].includes(docxCitation.citation.locator.kind)?"PPTX 원문":"DOCX 원문"}>
             <button type="button" onClick={()=>{docxRequestRef.current=null;setDocxCitation(null);}}>원문 닫기</button>
-            {docxCitation.error?<p role="alert">{docxCitation.citation.locator.kind==="audio_segment"?"음성":docxCitation.citation.locator.kind==="pptx_block"?"PPTX":"DOCX"} 원문을 확인할 수 없습니다. ({docxCitation.error})</p>:docxCitation.content?(docxCitation.citation.locator.kind==="audio_segment"?<AudioOriginalSegments key={`${docxCitation.citation.citation_id}:${docxCitation.requestEpoch}`} content={docxCitation.content} citation={docxCitation.citation}/>:docxCitation.citation.locator.kind==="pptx_block"?<PptxOriginalBlocks content={docxCitation.content}/>:<DocxOriginalBlocks content={docxCitation.content}/>):<p role="status">{docxCitation.citation.locator.kind==="audio_segment"?"음성":docxCitation.citation.locator.kind==="pptx_block"?"PPTX":"DOCX"} 원문을 불러오는 중입니다.</p>}
+            {docxCitation.error?<p role="alert">{docxCitation.citation.locator.kind==="audio_segment"?"음성":["pptx_block","pptx_slide"].includes(docxCitation.citation.locator.kind)?"PPTX":"DOCX"} 원문을 확인할 수 없습니다. ({docxCitation.error})</p>:docxCitation.content?(docxCitation.citation.locator.kind==="audio_segment"?<AudioOriginalSegments key={`${docxCitation.citation.citation_id}:${docxCitation.requestEpoch}`} content={docxCitation.content} citation={docxCitation.citation}/>:isOfficePageKind(docxCitation.citation.locator.kind)?<OfficePageBlocks kind={docxCitation.citation.locator.kind} content={docxCitation.content}/>:docxCitation.citation.locator.kind==="pptx_block"?<PptxOriginalBlocks content={docxCitation.content}/>:<DocxOriginalBlocks content={docxCitation.content}/>):<p role="status">{docxCitation.citation.locator.kind==="audio_segment"?"음성":["pptx_block","pptx_slide"].includes(docxCitation.citation.locator.kind)?"PPTX":"DOCX"} 원문을 불러오는 중입니다.</p>}
           </section>:null}
           {pdfCitation && transcriptCitations(viewState).some(current => current.citation_id === pdfCitation.citation.citation_id && current.source_version_id === pdfCitation.citation.source_version_id) ? <section className="citation-sheet-view" aria-label="PDF 원문">
             <button type="button" onClick={() => { pdfCitationRequest.current = null; setPdfCitation(null); }}>원문 닫기</button>
@@ -2708,7 +2726,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
                 <span>{output.status}</span>
                 <ul aria-label={`${output.title} Citation 계보`}>
                   {(Array.isArray(output.citations) ? output.citations : []).map((citation) => (
-                    <li key={citation.citation_id}>{citation.locator?.kind === "audio_segment" ? `Citation 음성 ${audioTime(parseAudioSegment(citation.locator.value)?.start_ms??0)}–${audioTime(parseAudioSegment(citation.locator.value)?.end_ms??0)}` : citation.locator?.kind === "pptx_block" ? `Citation ${pptxBlockLabel(citation.locator.value)}` : citation.locator?.kind === "docx_block" ? `Citation 문단·표 구간 ${citation.locator.value}` : citation.locator?.kind === "sheet_cell" ? `Citation ${parseSheetCell(citation.locator.value)?.sheet} · ${parseSheetCell(citation.locator.value)?.range}` : citation.locator?.kind === "image_region" ? `Citation 이미지 영역 ${citation.locator.value}` : `Citation page ${citation.page}`}</li>
+                    <li key={citation.citation_id}>{citation.locator?.kind === "audio_segment" ? `Citation 음성 ${audioTime(parseAudioSegment(citation.locator.value)?.start_ms??0)}–${audioTime(parseAudioSegment(citation.locator.value)?.end_ms??0)}` : citation.locator?.kind === "pptx_block" ? `Citation ${pptxBlockLabel(citation.locator.value)}` : isOfficePageKind(citation.locator?.kind) ? `Citation ${officePageLabel(citation.locator.kind, citation.locator.value)}` : citation.locator?.kind === "docx_block" ? `Citation 문단·표 구간 ${citation.locator.value}` : citation.locator?.kind === "sheet_cell" ? `Citation ${parseSheetCell(citation.locator.value)?.sheet} · ${parseSheetCell(citation.locator.value)?.range}` : citation.locator?.kind === "image_region" ? `Citation 이미지 영역 ${citation.locator.value}` : `Citation page ${citation.page}`}</li>
                   ))}
                 </ul>
               </li>

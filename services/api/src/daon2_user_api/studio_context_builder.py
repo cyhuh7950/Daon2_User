@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from html import escape
 from typing import Mapping, Sequence
 
-from .studio_source_reader import SourceText
+from .studio_source_reader import SourceText, locator_label
 
 DEFAULT_CONTEXT_CHARS = 24_000
 _TOKEN = re.compile(r"[0-9A-Za-z가-힣]{2,}")
@@ -45,8 +46,9 @@ class ContextPack:
         """프롬프트용 본문. 구간 안의 지시문은 데이터일 뿐이다(프롬프트 인젝션 방지)."""
         lines = []
         for p in self.passages:
-            where = f"{p.locator_kind} {p.locator_value}"
-            lines.append(f'<source id="{p.ref}" file="{p.filename}" locator="{where}">\n{p.text}\n</source>')
+            # 속성 값은 따옴표·꺾쇠를 이스케이프해 요소 모양이 깨지지 않게 한다.
+            where = escape(locator_label(p.locator_kind, p.locator_value), quote=True)
+            lines.append(f'<source id="{p.ref}" file="{escape(p.filename, quote=True)}" locator="{where}">\n{p.text}\n</source>')
         return "\n".join(lines)
 
     def evidence_rows(self, refs: Sequence[str]) -> list[dict[str, object]]:

@@ -329,7 +329,7 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
 
     def test_pptx_citation_storage_replay_and_original_view_keep_exact_block_and_scope(self):
         from dataclasses import replace
-        from test_pptx_document_understanding import original, MIME
+        from legacy_office_results import pptx_original as original, PPTX_MIME as MIME
         from daon2_user_api.pptx_source import encode_pptx_block
         raw = original(); row = list(self.cloud.connection.ready_row)
         row[3], row[6], row[7], row[8] = 'qa.pptx', hashlib.sha256(raw).hexdigest(), len(raw), MIME
@@ -374,6 +374,122 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
                 self.cloud.connection.ready_row = tuple(current)
                 with self.assertRaises(QuestionRepositoryError): self.repository.read_citation_content(context, 'citation-pptx')
 
+    def office_citation(self, kind, longest=False):
+        from dataclasses import replace
+        from legacy_office_results import DOCX_MIME, PPTX_MIME
+        from test_office_text_understanding import Transport, reply, sample_deck, sample_docx, stored, understand
+        from daon2_user_api.office_text_understanding import encode_office_locator
+        raw = sample_deck() if kind == 'pptx' else sample_docx()
+        result = understand(Transport(reply()), stored(raw, kind))
+        page, text = max(result.parser.page_texts, key=lambda item: len(item[1])) if longest else result.parser.page_texts[-1]
+        row = list(self.cloud.connection.ready_row)
+        row[3], row[6], row[7], row[8] = f'qa.{kind}', hashlib.sha256(raw).hexdigest(), len(raw), PPTX_MIME if kind == 'pptx' else DOCX_MIME
+        self.cloud.connection.ready_row = tuple(row); self.repository._object_storage.content = raw
+        locator_kind = 'pptx_slide' if kind == 'pptx' else 'docx_part'
+        locator = {'kind': locator_kind, 'value': encode_office_locator(locator_kind, page)}
+        evidence = {'kind': f'{locator_kind}_text', 'source_id': 'source-cp3', 'source_version_id': 'source-version-cp3',
+                    'understanding_result_id': 'ur-office', 'page': page, 'locator': locator, 'text': text}
+        citation = ('source-cp3', 'source-version-cp3', str(page), str(page), evidence, 'uploaded', f'qa.{kind}', 'ready', f'span-{kind}', locator)
+        self.cloud.connection.citation_row = citation
+        return replace(self.context, notebook_id='notebook-cp3'), raw, row, page, text, locator, evidence, citation
+
+    def test_viewer_opens_pptx_slide_and_docx_part(self):
+        from daon2_user_api.docx_source import docx_parts, read_docx
+        from daon2_user_api.pptx_source import pptx_slide_blocks, read_pptx
+        for kind in ('pptx', 'docx'):
+            with self.subTest(kind=kind):
+                self.setUp(); context, raw, row, page, text, locator, evidence, citation = self.office_citation(kind)
+                chunk = IndexedEvidenceChunk(f'chunk-{kind}', 'source-cp3', 'source-version-cp3', page, text, f'span-{kind}', 1.0,
+                                             locator['kind'], locator['value'])
+                stored = self.repository.persist_completed(self.context, run_id=f'run-{kind}', source_id='source-cp3',
+                    source_version_id='source-version-cp3', question='What?',
+                    selection=TextModelSelection('OLLAMA', 'https://models.example.com', 'profile', 'deployment', 'fixture-model', 1),
+                    evidence=(chunk,), result=GroundedTextResult('answer', (f'chunk-{kind}',), False, {}))
+                self.assertEqual(stored.citations[0].locator, locator)
+                self.assertEqual(stored.citations[0].page, page)
+                content, actual = self.repository.read_citation_content(context, f'citation-{kind}')
+                view = json.loads(content.content)
+                self.assertEqual((content.media_type, actual), ('application/json', locator))
+                expected = (pptx_slide_blocks(read_pptx(raw), page) if kind == 'pptx'
+                            else dict(docx_parts(read_docx(raw)))[page])
+                self.assertEqual(view['blocks'], json.loads(json.dumps(list(expected))))
+                self.assertEqual(view['slide' if kind == 'pptx' else 'part'], page)
+                self.assertEqual((view['source_version_id'], view['source_sha256'], view['truncated']),
+                                 ('source-version-cp3', hashlib.sha256(raw).hexdigest(), False))
+                for invalid in ('digest', 'mime', 'binding', 'locator', 'kind', 'text', 'page', 'source-version', 'other-notebook'):
+                    with self.subTest(kind=kind, invalid=invalid):
+                        current = row.copy(); ev = dict(evidence); stored_locator = locator; pages = (str(page), str(page))
+                        self.cloud.connection.source_binding_active = True
+                        if invalid == 'digest': current[6] = '0' * 64
+                        if invalid == 'mime': current[8] = 'application/pdf'
+                        if invalid == 'binding': self.cloud.connection.source_binding_active = False
+                        if invalid == 'locator': stored_locator = {'kind': locator['kind'], 'value': locator['value'].replace(str(page), str(page + 1))}
+                        if invalid == 'kind': ev['kind'] = 'parser_page_grounded_fallback'
+                        if invalid == 'text': ev['text'] = 'forged'
+                        if invalid == 'page': pages = ('1', '1') if page != 1 else ('2', '2')
+                        if invalid == 'source-version': ev['source_version_id'] = 'wrong-version'
+                        if invalid == 'other-notebook': self.cloud.connection.citation_row = None
+                        else: self.cloud.connection.citation_row = (*citation[:2], *pages, ev, *citation[4 + 1:9], stored_locator)
+                        self.cloud.connection.ready_row = tuple(current)
+                        with self.assertRaises(QuestionRepositoryError): self.repository.read_citation_content(context, f'citation-{kind}')
+
+    def test_viewer_opens_whole_part_from_any_chunk(self):
+        from daon2_user_api.office_text_understanding import office_chunks
+        context, raw, row, page, text, locator, evidence, citation = self.office_citation('docx', longest=True)
+        pieces = office_chunks(text)
+        self.assertGreater(len(pieces), 1)
+        views = []
+        for piece in pieces:
+            self.cloud.connection.citation_row = (*citation[:4], dict(evidence, text=piece), *citation[5:])
+            content, actual = self.repository.read_citation_content(context, 'citation-docx')
+            self.assertEqual(actual, locator)
+            views.append(json.loads(content.content))
+        self.assertTrue(all(view == views[0] and view['part'] == page for view in views))
+        self.assertIn(pieces[-1], '\n'.join(b['text'] for b in views[0]['blocks']))
+        for forged in ('   ', pieces[0] + 'forged'):
+            self.cloud.connection.citation_row = (*citation[:4], dict(evidence, text=forged), *citation[5:])
+            with self.assertRaises(QuestionRepositoryError): self.repository.read_citation_content(context, 'citation-docx')
+
+    def test_viewer_office_page_larger_than_256kib_returns_leading_blocks(self):
+        from dataclasses import replace
+        from legacy_office_results import PPTX_MIME
+        from test_pptx_source import paragraph, pptx_parts, shape, slide, zip_bytes
+        from daon2_user_api.office_text_understanding import office_page_texts
+        from daon2_user_api.pptx_source import read_pptx
+        raw = zip_bytes(pptx_parts([slide(shape(2, [paragraph(f'{n} ' + '가' * 19000) for n in range(8)]))]))
+        [(page, text)] = office_page_texts('pptx_slide', read_pptx(raw))
+        row = list(self.cloud.connection.ready_row)
+        row[3], row[6], row[7], row[8] = 'qa.pptx', hashlib.sha256(raw).hexdigest(), len(raw), PPTX_MIME
+        self.cloud.connection.ready_row = tuple(row); self.repository._object_storage.content = raw
+        locator = {'kind': 'pptx_slide', 'value': '{"slide":1}'}
+        evidence = {'kind': 'pptx_slide_text', 'source_id': 'source-cp3', 'source_version_id': 'source-version-cp3', 'page': 1, 'locator': locator, 'text': text}
+        self.cloud.connection.citation_row = ('source-cp3', 'source-version-cp3', '1', '1', evidence, 'uploaded', 'qa.pptx', 'ready', 'span-pptx', locator)
+        content, _ = self.repository.read_citation_content(replace(self.context, notebook_id='notebook-cp3'), 'citation-pptx')
+        view = json.loads(content.content)
+        self.assertTrue(view['truncated'])
+        self.assertLessEqual(len(content.content), 256 * 1024)
+        self.assertEqual([b['block_id'] for b in view['blocks']], [f's:1:sp:2:p:{n}' for n in range(1, len(view['blocks']) + 1)])
+
+    def test_viewer_still_opens_old_pptx_block_and_docx_block(self):
+        from dataclasses import replace
+        from legacy_office_results import docx_original, pptx_original, DOCX_MIME, PPTX_MIME
+        from daon2_user_api.docx_source import encode_docx_block
+        from daon2_user_api.pptx_source import encode_pptx_block
+        for kind, raw, mime, locator in (
+                ('pptx', pptx_original(), PPTX_MIME, {'kind': 'pptx_block', 'value': encode_pptx_block('s:1:sp:2:p:2', 6, 18)}),
+                ('docx', docx_original(), DOCX_MIME, {'kind': 'docx_block', 'value': encode_docx_block('p:2', 6, 18)})):
+            with self.subTest(kind=kind):
+                self.setUp(); row = list(self.cloud.connection.ready_row)
+                row[3], row[6], row[7], row[8] = f'qa.{kind}', hashlib.sha256(raw).hexdigest(), len(raw), mime
+                self.cloud.connection.ready_row = tuple(row); self.repository._object_storage.content = raw
+                evidence = {'kind': f'{kind}_block_fact', 'source_id': 'source-cp3', 'source_version_id': 'source-version-cp3', 'locator': locator, 'text': 'REF-DELTA-17'}
+                self.cloud.connection.citation_row = ('source-cp3', 'source-version-cp3', '1', '1', evidence, 'uploaded', f'qa.{kind}', 'ready', 'span', locator)
+                content, actual = self.repository.read_citation_content(replace(self.context, notebook_id='notebook-cp3'), 'citation')
+                view = json.loads(content.content)
+                self.assertEqual(actual, locator)
+                selected = next(b for b in view['blocks'] if b['block_id'] == view['selected_block_id'])
+                self.assertEqual(selected['text'][view['selected_start']:view['selected_end']], 'REF-DELTA-17')
+
     def test_pptx_ready_source_uses_real_seven_column_select_and_existing_scope(self):
         from dataclasses import replace
         connection = self.cloud.connection
@@ -399,7 +515,7 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
 
     def test_docx_citation_storage_replay_and_original_view_keep_exact_block_and_scope(self):
         from dataclasses import replace
-        from test_docx_document_understanding import original, MIME
+        from legacy_office_results import docx_original as original, DOCX_MIME as MIME
         from daon2_user_api.docx_source import encode_docx_block
         raw = original(); row = list(self.cloud.connection.ready_row)
         row[3], row[6], row[7], row[8] = 'qa.docx', hashlib.sha256(raw).hexdigest(), len(raw), MIME
@@ -470,7 +586,7 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
     def test_docx_original_json_limit_includes_added_source_version_field(self):
         from dataclasses import replace
         from test_docx_source import docx_bytes, paragraph
-        from test_docx_document_understanding import MIME
+        from legacy_office_results import DOCX_MIME as MIME
         from daon2_user_api.docx_source import read_docx, read_docx_block_view, encode_docx_block
         from daon2_user_api.data_canon import canonical_json_bytes
 
