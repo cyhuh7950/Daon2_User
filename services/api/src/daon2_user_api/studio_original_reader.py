@@ -63,6 +63,14 @@ class StudioOriginalReader:
         """그 노트북의 활성 .pptx·.potx 소스 원본(크기·sha256 확인)."""
         return self._read(context, source_version_id, _PPTX, 32 * 1024 * 1024, "STUDIO_SOURCE_TOO_LARGE", action, connection)[0]
 
+    def read_named(self, context: StudioContext, source_version_id: str, fmt: str, *, action: Action, connection=None) -> tuple[bytes, str]:  # type: ignore[no-untyped-def]
+        """(원본, 파일 이름). `fmt` "pptx"는 .pptx·.potx, "docx"는 .docx·.dotx(학습 문서로 템플릿 만들기, ③-0 작업 4)."""
+        formats = {"pptx": _PPTX, "docx": _DOCX}.get(fmt)
+        if formats is None:
+            raise StudioError("STUDIO_INPUT_INVALID", 400)
+        content, file_name, _, _ = self._read(context, source_version_id, formats, 32 * 1024 * 1024, "STUDIO_SOURCE_TOO_LARGE", action, connection)
+        return content, file_name
+
     def _read(self, context: StudioContext, source_version_id: str, formats: dict[str, tuple[str, str]], byte_limit: int,
               size_error: str, action: Action, connection=None) -> tuple[bytes, str, str, str]:  # type: ignore[no-untyped-def]
         if context.notebook_id is None:

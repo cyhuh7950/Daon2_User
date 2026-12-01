@@ -302,8 +302,14 @@ def _registry(cloud_store) -> GeneratorRegistry:  # type: ignore[no-untyped-def]
     registry.attach_research(ResearchGenerator(llm, DiscoverySearcher(connectors, shared_tenant), KnowledgeScopeService(cloud_store, connectors, shared_tenant)))
     from .notebook_overview import NotebookOverviewGenerator
     registry.attach_overview(NotebookOverviewGenerator(reader, llm, context_chars=context_chars))
+    # 문서 템플릿(③-0): 원본 저장소가 있어야 학습 문서로 템플릿을 만들고 저장한다. 없으면 생성 때 고정 서식으로 둔다.
+    document_templates = None
+    if storage is not None:
+        from .document_template_store import PostgresDocumentTemplateStore
+        document_templates = PostgresDocumentTemplateStore(cloud_store, storage)
     registry.register(AuthoringGenerator(AuthoringPipeline(TemplateRegistry(org_provider=OrgTemplateProvider(OrgTemplateStore(cloud_store))), reader, llm, connectors, repository.latest_content,
-                                                           context_chars=context_chars, evidence=knowledge_evidence, checkpoint=repository.authoring_merge)))
+                                                           context_chars=context_chars, evidence=knowledge_evidence, checkpoint=repository.authoring_merge,
+                                                           templates=document_templates, original_reader=original_reader)))
     return registry
 
 

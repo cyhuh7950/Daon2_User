@@ -385,6 +385,28 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.read_bytes("tenant-a", "ws-a", uploaded.id), content)
         self.assertTrue(all(key.startswith("_staging/") for key in self.objects.deleted))
 
+    def test_upload_deleted_between_transactions_is_not_success(self):
+        original = self.db._transaction
+
+        @contextmanager
+        def racing(context):
+            with original(context) as connection:
+                execute = connection.execute
+
+                def guarded(sql, params=()):
+                    if sql.startswith("UPDATE document_templates SET is_org_default=true") and "NOT EXISTS" in sql:
+                        # 두 거래 사이에 다른 관리자가 방금 올린 템플릿을 지웠다
+                        execute("UPDATE document_templates SET deleted_at=now() WHERE tenant_id=%s AND template_id=%s", (params[0], params[1]))
+                    return execute(sql, params)
+                connection.execute = guarded
+                yield connection
+        self.db._transaction = racing  # type: ignore[method-assign]
+        with self.assertRaises(AuthoringError) as raised:
+            self.store.upload_org("tenant-a", "admin", fmt="pptx", name="지워짐", content=_pptx())
+        self.assertEqual(raised.exception.code, "TEMPLATE_UNAVAILABLE")
+        self.db._transaction = original  # type: ignore[method-assign]
+        self.assertIsNone(self.store.org_default("tenant-a", "pptx"))
+
     def test_failed_promote_removes_final_object(self):
         def broken(staged, final_key, **kwargs):
             self.objects.objects[final_key] = self.objects.objects[staged.key]  # 복사 뒤 확인 실패

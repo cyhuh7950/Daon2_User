@@ -5293,7 +5293,12 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 from .authoring_template_routes import register_authoring_template_routes
                 org_template_store = OrgTemplateStore(dependencies.cloud_store)
                 org_provider = OrgTemplateProvider(org_template_store)
-            authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider))
+            document_template_store = None
+            if dependencies.cloud_store is not None:
+                # 확인 단계의 쓸 템플릿은 표만 읽는다. 원본 저장소가 없으면 내려받기·만들기만 안 된다(생성 때 고정 서식).
+                from .document_template_store import PostgresDocumentTemplateStore
+                document_template_store = PostgresDocumentTemplateStore(dependencies.cloud_store, dependencies.object_storage)
+            authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider), document_template_store)
             if org_template_store is not None:
                 register_authoring_template_routes(app, dependencies, org_template_store)
         from .export_policy_routes import register_export_policy_routes

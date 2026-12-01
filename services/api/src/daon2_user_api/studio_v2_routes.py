@@ -514,6 +514,8 @@ class ReviewBody(_Strict):
     plan_sections: list[dict[str, Any]] | None = Field(default=None, max_length=30)
     output_formats: list[str] | None = Field(default=None, max_length=4)
     style_source_version_id: str | None = Field(default=None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+    # 확인 단계에서 고른 문서 템플릿(③-0). 저장소 id "dt-…" 또는 노트북 템플릿 "notebook:<소스 판>".
+    template_id: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$")
     confirm: bool = False
 
 
@@ -615,5 +617,5 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         data = await asyncio.to_thread(authoring.review, ctx, _out(output_id), body.expected_revision, requirements=body.requirements,
                                        plan_sections=body.plan_sections, output_formats=body.output_formats, confirm=body.confirm,
-                                       style_source_version_id=body.style_source_version_id)
+                                       style_source_version_id=body.style_source_version_id, template_id=body.template_id)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)

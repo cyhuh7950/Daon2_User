@@ -28,6 +28,7 @@ from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extr
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
+from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
 
 MAX_KNOWLEDGE_PASSAGES = 40
@@ -211,8 +212,10 @@ def rule_document_label(template: AuthoringTemplate) -> str:
 
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
-                 get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None) -> None:
+                 get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None,
+                 templates: Any = None, original_reader: Any = None) -> None:
         self._registry, self._reader, self._llm, self._connectors = registry, reader, llm, connectors
+        self._templates, self._original_reader = templates, original_reader  # 문서 템플릿 저장소·원본 리더(③-0)
         self._get_session = get_session
         self._evidence, self._checkpoint = evidence, checkpoint
         self._context_chars = context_chars
@@ -672,6 +675,7 @@ class AuthoringPipeline:
     def generate_units(self, ctx: GenerationContext, session: dict[str, Any]) -> GenerationResult:
         """소목차마다 묻고, 찾고, 쓰고, 검증하고, 저장한다. 멈췄다가도 저장소의 다음 미완료 소목차부터 이어진다(K-7)."""
         template = self._registry.get(session["template_id"], ctx.context.tenant_id, session.get("template_version"))
+        session = self._prepare_template(ctx, session)
         reference_sources = self._reference_sources(ctx, template, session)
         pack = (self._rfp_pack(ctx, session, budget_chars=self._context_chars // 2 if reference_sources else None)
                 if template.source_input else ContextPack((), False, 0))
@@ -732,6 +736,24 @@ class AuthoringPipeline:
             references = build_pack(reference_sources, budget_chars=sum(len(section.text) for source in reference_sources for section in source.sections),
                                     stable_ref_offset=ref_offset)
         return self._finish_units(ctx, current, template, pack, provider, references)
+
+    def _prepare_template(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
+        """템플릿 준비(③-0): 쓸 템플릿을 확정해 세션에 저장한다. 실패해도 작성은 계속한다(고정 서식 + 경고)."""
+        choice, failed = template_choice_module.prepare(ctx.context, session, store=self._templates, reader=self._original_reader,
+                                                        progress=ctx.progress)
+        if choice is None:
+            return session
+
+        def merge(content: dict[str, Any]) -> dict[str, Any]:
+            content["template_choice"] = dict(choice)
+            if failed:
+                warnings = list(content.get("analysis_warnings") or [])
+                if template_choice_module.WARNING not in warnings:
+                    warnings.append(template_choice_module.WARNING)
+                content["analysis_warnings"] = warnings
+            return content
+
+        return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))
 
     def _repair_terms_units(self, ctx, current, template, pack, reference_sources, ref_offset, issues):
         issues_by_key = {issue["unit_key"]: issue for issue in issues}

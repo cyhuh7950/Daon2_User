@@ -200,15 +200,16 @@ class PostgresDocumentTemplateStore:
         try:
             with self._store._transaction(scope) as connection:
                 connection.execute(
-                    "UPDATE document_templates SET is_org_default=true WHERE tenant_id=%s AND template_id=%s AND NOT EXISTS("
+                    "UPDATE document_templates SET is_org_default=true WHERE tenant_id=%s AND template_id=%s AND deleted_at IS NULL AND NOT EXISTS("
                     "SELECT 1 FROM document_templates d WHERE d.tenant_id=%s AND d.format=%s AND d.scope='org' "
                     "AND d.is_org_default AND d.deleted_at IS NULL)", (tenant_id, template_id, tenant_id, fmt))
         except CloudDatabaseError as error:
             if error.code != "DATABASE_CONSTRAINT_VIOLATION":
                 raise _unavailable() from None
+        # 두 거래 사이에 다른 관리자가 지웠으면 성공으로 돌려주지 않는다.
         try:
             with self._store._transaction(self._org(tenant_id, actor_id, _READ)) as connection:
-                row = self._select(connection, "tenant_id=%s AND template_id=%s", (tenant_id, template_id))
+                row = self._select(connection, "tenant_id=%s AND template_id=%s AND deleted_at IS NULL", (tenant_id, template_id))
         except CloudDatabaseError:
             raise _unavailable() from None
         if row is None:
