@@ -428,3 +428,32 @@ def test_split_table_keeps_at_least_three_rows_per_slide() -> None:
     assert [len(p["table"]["rows"]) for p in parts] == [3, 1]  # 남은 행이 3보다 적을 때만 예외
     parts = _split(slide)
     assert [len(p["table"]["rows"]) for p in parts] == [3, 3]
+
+
+def test_load_template_merges_stored_cleanup_info() -> None:
+    """실서버 1차 D4: 저장 템플릿은 이미 정리된 파일이라 다시 정리하면 지운 문구가 0이다. 저장 정보의 지운 문구·뺀 그림·남긴
+    작은 그림과 다시 정리한 정보를 합친다(문구 중복 제거)."""
+    from daon2_user_api.authoring.slide_plan import cleanup_check
+
+    made = make_template(pattern_deck(), "pptx")
+    assert made.info["removed_texts"] and made.info["removed_pictures"] >= 1
+    again = make_template(made.content, "pptx")
+    assert again.info["removed_texts"] == []  # 원인: 다시 정리한 정보만 쓰면 0
+    stored = {**made.info, "removed_texts": [*made.info["removed_texts"], made.info["removed_texts"][0]]}
+    for origin in ("saved", "org"):
+        result = load_template(CONTEXT, {"origin": origin, "format": "pptx", "template_id": "dt-1"},
+                               store=Store(made.content, stored), reader=None)
+        assert result.info["removed_texts"] == made.info["removed_texts"]
+        assert result.info["removed_pictures"] == made.info["removed_pictures"]
+        assert result.info["kept_small_pictures"] == made.info["kept_small_pictures"]
+        check = cleanup_check(result.info)
+        assert check["summary"]["removed_texts"] == len(made.info["removed_texts"]) > 0
+    # 옛 글자가 남은 조직 템플릿: 저장 정보와 이번에 지운 문구를 합친다
+    raw_prs = Presentation()
+    add_cards(raw_prs)
+    raw = save(raw_prs)
+    result = load_template(CONTEXT, {"origin": "org", "format": "pptx", "template_id": "dt-2"},
+                           store=Store(raw, {"removed_texts": ["예전에 지운 문구"], "removed_pictures": 2}), reader=None)
+    assert result.info["removed_texts"][0] == "예전에 지운 문구"
+    assert any(TOKEN in text for text in result.info["removed_texts"][1:])
+    assert result.info["removed_pictures"] == 2

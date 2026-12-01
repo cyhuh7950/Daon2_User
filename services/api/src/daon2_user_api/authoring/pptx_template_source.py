@@ -6,6 +6,8 @@
 
 - `org`·`saved`: 템플릿 저장소 `read_bytes(tenant, workspace, template_id)`. 다시 정리하면 패턴 빈도(`count`)가 템플릿 자신의
   패턴 슬라이드 수가 되므로, 저장된 정보(`store.get(...).info["patterns"]`)에 같은 유형이 있으면 그 빈도를 쓴다.
+  저장 템플릿은 이미 정리된 파일이라 다시 정리하면 지운 문구가 0이므로, 저장된 정보의 `removed_texts`(앞, 중복 제거)·
+  `removed_pictures`·`kept_small_pictures`를 다시 정리한 정보에 합친다(점검 탭 "틀에서 지운 문구"·옛 글자 점검).
 - `notebook`: 원본 리더 `read_named(context, source_version_id, "pptx", action=GENERATE)`.
 - `none`·형식이 다름·저장소 없음·어떤 실패든 None(고정 Daon2 테마로 그린다, §5.3-G). 취소는 그대로 올린다.
 """
@@ -20,16 +22,33 @@ from .template_maker import TemplateResult, make_template
 _LOGGER = logging.getLogger(__name__)
 
 
-def _stored_counts(context: Any, store: Any, template_id: str) -> dict[str, int]:
+def _stored_info(context: Any, store: Any, template_id: str) -> Mapping[str, Any]:
     try:
         stored = store.get(context.tenant_id, context.workspace_id, template_id)
-    except Exception:  # noqa: BLE001 — 빈도는 참고값이라 못 읽어도 템플릿은 쓴다
+    except Exception:  # noqa: BLE001 — 저장 정보는 참고값이라 못 읽어도 템플릿은 쓴다
         return {}
+    info = getattr(stored, "info", None)
+    return info if isinstance(info, Mapping) else {}
+
+
+def _stored_counts(info: Mapping[str, Any]) -> dict[str, int]:
     counts: dict[str, int] = {}
-    for pattern in ((getattr(stored, "info", None) or {}).get("patterns") or []):
+    for pattern in info.get("patterns") or []:
         if isinstance(pattern, Mapping) and isinstance(pattern.get("type"), str) and isinstance(pattern.get("count"), int):
             counts[pattern["type"]] = max(counts.get(pattern["type"], 0), pattern["count"])
     return counts
+
+
+def _merge_cleanup(info: dict[str, Any], stored: Mapping[str, Any]) -> None:
+    """저장 정보의 정리 결과를 다시 정리한 정보에 합친다. 문구는 저장된 것 먼저(중복 제거). 뺀 그림은 이미 없으므로 더하고,
+    남긴 작은 그림은 다시 정리해도 같은 그림을 다시 세므로 큰 값을 쓴다."""
+    def count(value: Any) -> int:
+        return value if isinstance(value, int) and value > 0 else 0
+    texts = [text for text in [*(stored.get("removed_texts") or []), *(info.get("removed_texts") or [])]
+             if isinstance(text, str)]
+    info["removed_texts"] = list(dict.fromkeys(texts))
+    info["removed_pictures"] = count(info.get("removed_pictures")) + count(stored.get("removed_pictures"))
+    info["kept_small_pictures"] = max(count(info.get("kept_small_pictures")), count(stored.get("kept_small_pictures")))
 
 
 TEMPLATE_MISSING_NOTE = "선택한 문서 템플릿을 찾지 못해 기본 서식으로 만들었습니다."
@@ -45,14 +64,14 @@ def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any,
     if not isinstance(choice, Mapping) or choice.get("format") != "pptx":
         return None
     origin = choice.get("origin")
-    counts: dict[str, int] = {}
+    stored: Mapping[str, Any] = {}
     try:
         if origin in ("org", "saved"):
             template_id = choice.get("template_id")
             if store is None or not isinstance(template_id, str) or not template_id:
                 return None
             content = store.read_bytes(context.tenant_id, context.workspace_id, template_id)
-            counts = _stored_counts(context, store, template_id)
+            stored = _stored_info(context, store, template_id)
         elif origin == "notebook":
             version = choice.get("source_version_id")
             if reader is None or not isinstance(version, str) or not version:
@@ -68,8 +87,10 @@ def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any,
     except Exception:  # noqa: BLE001 — 읽기·정리 실패는 어떤 것이든 작성을 멈추지 않는다(고정 테마)
         _LOGGER.warning("AUTHORING_PPTX_TEMPLATE_UNAVAILABLE")
         return None
-    if counts:
-        for pattern in result.info.get("patterns") or []:
-            if pattern.get("type") in counts:
-                pattern["count"] = counts[pattern["type"]]
+    counts = _stored_counts(stored)
+    for pattern in result.info.get("patterns") or []:
+        if pattern.get("type") in counts:
+            pattern["count"] = counts[pattern["type"]]
+    if stored:
+        _merge_cleanup(result.info, stored)
     return result
