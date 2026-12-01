@@ -8,6 +8,7 @@ import json
 import logging
 import re
 from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 
 from ..knowledge_connector_service import ConnectorContext, ConnectorError, KnowledgeConnectorService
@@ -26,8 +27,11 @@ from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RU
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
-from .pptx_template_source import load_template
-from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
+from .docx_checks import check_docx, docx_check
+from .docx_plan import chapter_titles, chapters_of, complete_plan, docx_plan_prompt, fallback_docx_plan, plan_author, validate_docx_plan
+from .docx_render import FAITHFUL_STYLES, render_document
+from .pptx_template_source import load_template, points_to_template
+from .slide_plan import _business_name, cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -112,6 +116,15 @@ SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 �
 SLIDE_COUNT_WARNING = "SLIDE_COUNT_OVER_TARGET"  # 다시 물은 뒤에도 내용 슬라이드가 목표 장 수의 1.5배를 넘는다
 SLIDE_FALLBACK_WARNING = "SLIDE_PLAN_FALLBACK"  # 모델 구성을 쓸 수 없어 서버 구성(fallback_slides)으로 만들었다
 SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 묻기 1회 + 호출 실패 다시 부르기 1회)
+DOCX_COMPOSE_WARNING = "DOCX_COMPOSE_UNAVAILABLE"  # 문서를 그리지 못해 docx_render 없이 저장(예전 내보내기 경로)
+DOCX_FALLBACK_WARNING = "DOCX_PLAN_FALLBACK"  # 모델 문서 구성을 쓸 수 없어 서버 요약(fallback_docx_plan)으로 만들었다
+DOCX_PLAN_CALLS = SLIDE_PLAN_CALLS  # 문서 구성 모델 호출 상한(③과 같음)
+_KST = timezone(timedelta(hours=9))
+
+
+def _today() -> date:
+    """작성 완료일(한국 시각). 시험이 바꿔 끼운다."""
+    return datetime.now(_KST).date()
 
 
 class KnowledgeCollector:
@@ -864,15 +877,21 @@ class AuthoringPipeline:
             if slides is not None:
                 document["slides"] = slides
             checks.extend(slide_checks)
+        used = [ref for unit in session["units"] for p in unit["paragraphs"] for ref in p["refs"]]
+        if references is not None and template.style == "terms":
+            used.extend(ref for unit in session["units"] for ref in unit.get("reference_refs", []))
+        if session.get("output_formats") == ["docx"]:
+            stored, docx_checks, docx_warnings = self._compose_docx(ctx, session, template, document, pack, knowledge,
+                                                                    reference_sources, evidence_for(used, pack, knowledge))
+            document.update(stored)
+            checks.extend(docx_checks)
+            slide_warnings.extend(docx_warnings)
         final = transition(session, "completed")
         if session.get("output_formats") == ["pptx"] and "slides" not in document:  # 예전 내보내기 경로로 저장했다
             final["analysis_warnings"] = list(dict.fromkeys([*(final.get("analysis_warnings") or []), SLIDE_COMPOSE_WARNING]))
         if slide_warnings:
             final["analysis_warnings"] = list(dict.fromkeys([*(final.get("analysis_warnings") or []), *slide_warnings]))
         final["document"] = document
-        used = [ref for unit in session["units"] for p in unit["paragraphs"] for ref in p["refs"]]
-        if references is not None and template.style == "terms":
-            used.extend(ref for unit in session["units"] for ref in unit.get("reference_refs", []))
         sources = [{"source_version_id": version} for version in generation_versions(template, session)]
         return GenerationResult(content={**final, "language": "ko", "warnings": warnings}, warnings=warnings, sources=sources, evidence=evidence_for(used, pack, knowledge),
                                 generated_with={"provider": provider[0], "model": provider[1], "connection": provider[2], "prompt_version": "authoring-unit-v1"})
@@ -1009,6 +1028,131 @@ class AuthoringPipeline:
             if candidate and usable_plan(candidate, target):
                 return candidate, None
         return None, "call_failed" if again is None else "unusable"
+
+    def _compose_docx(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
+                      document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
+                      reference_sources: Sequence[SourceText],
+                      evidence_rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+        """문서 구성(§5.4-A·D·E): 모델 구성 → 서버 검사 → `render_document` → `check_docx`. (문서에 더할 값, 점검 항목, 세션 경고).
+        더할 값: `docx_plan`(약관·계약서는 없음), `docx_cover`(표지 부제·작성 주체·날짜, 내보내기가 같은 값으로 다시 그린다),
+        `docx_render` = 1. 틀로 그리지 못하면 고정 서식으로, 그것도 못하면 ({}, [], [DOCX_COMPOSE_UNAVAILABLE])(예전 경로).
+        취소는 그대로 올린다."""
+        choice = session.get("template_choice")
+        loaded = load_template(ctx.context, choice, store=self._templates, reader=self._original_reader) \
+            if isinstance(choice, Mapping) and choice.get("format") == "docx" else None
+        info = loaded.info if loaded is not None else {}
+        chapters = chapters_of(session, document)
+        evidence = {p.ref: p.text for p in pack.passages}
+        evidence.update({str(k["ref"]): str(k.get("text") or "") for k in knowledge})
+        warnings: list[str] = []
+        plan: dict[str, Any] | None = None
+        author = ""
+        if template.style not in FAITHFUL_STYLES:
+            ctx.progress(95, "문서 구성")
+            proposer = (session.get("inputs") or {}).get("proposer_profile")
+            proposer = proposer if isinstance(proposer, str) else ""
+            plan, data, reason = self._plan_docx(ctx, document, chapters, session.get("style_profile"), evidence, proposer)
+            if plan is None:
+                _LOG.warning("AUTHORING_DOCX_PLAN_FALLBACK reason=%s", reason or "unusable")
+                warnings.append(DOCX_FALLBACK_WARNING)
+                plan = fallback_docx_plan(document, chapters)
+            else:
+                plan = complete_plan(plan, chapters)
+                author = plan_author(data, proposer)
+        today = _today()
+        cover = {"subtitle": _business_name(str(session.get("request_text") or ""),
+                                            [str(document.get("title") or ""), *evidence.values()]),
+                 "author": author, "date": f"{today.year}년 {today.month}월 {today.day}일"}
+        # 내보내기의 근거 목록(부록 B)과 같게: 출처 이름(소스 파일 이름·외부 근거 이름)을 붙이고 번호 순으로.
+        names = {p.ref: p.filename for p in pack.passages}
+        rendered_evidence = sorted(({**row, "source_name": names.get(str(row.get("ref_id"))) or (row.get("external_ref") or {}).get("name")}
+                                    for row in evidence_rows), key=lambda row: str(row.get("ref_id")))
+
+        removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        body = [str(document.get("title") or ""), cover["subtitle"], cover["author"]]
+        for section in document.get("sections") or []:
+            body += [str(section.get("title") or "")] + [str(p.get("text") or "") for p in section.get("paragraphs") or []]
+        for item in (plan or {}).get("chapters") or []:  # 문서 구성의 요약·블록 글도 이번 작성의 글자다
+            body += list(item["summary"])
+            for block in item["blocks"]:
+                body += [block["text"] or ""] + [text for kpi in block["items"] or [] for text in (kpi["value"], kpi["label"])]
+                if block["table"]:
+                    body += [cell for row in [block["table"]["columns"], *block["table"]["rows"]] for cell in row]
+        banned = old_text_banned(removed, body, list(evidence.values()))
+
+        options = {"style": template.style, "notice": NOTICES[template.style], "chapters": chapter_titles(chapters),
+                   "cover": cover, "evidence": rendered_evidence}
+        for attempt in (["template"] if loaded is not None else []) + ["fixed"]:
+            try:
+                if attempt == "template":
+                    result = render_document(loaded.content, document, plan, missing_template=False, info=info, **options)
+                else:
+                    result = render_document(None, document, plan, missing_template=points_to_template(choice), info=None,
+                                             **options)
+                issues = check_docx(result.content, banned_texts=banned, located=result.located, overflow=result.overflow)
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001 — 다음 방법으로 그린다(작성 전체를 실패시키지 않는다)
+                _LOG.warning("AUTHORING_DOCX_RENDER_FAILED attempt=%s", attempt)
+                continue
+            checks = [docx_check(issues, len(result.used))]
+            if attempt == "template":
+                checks.append(cleanup_check(info))
+            stored: dict[str, Any] = {"docx_cover": cover, "docx_render": 1}
+            if plan is not None:
+                stored["docx_plan"] = plan
+            return stored, checks, warnings
+        return {}, [], [DOCX_COMPOSE_WARNING]
+
+    def _plan_docx(self, ctx: GenerationContext, document: Mapping[str, Any], chapters: list[dict[str, Any]],
+                   profile: Mapping[str, Any] | None, evidence: Mapping[str, str],
+                   proposer: str) -> tuple[dict[str, Any] | None, Mapping[str, Any] | None, str | None]:
+        """모델 문서 구성을 검사해 고친다(③ `_plan_slides`와 같은 재시도 규칙). (구성, 쓴 모델 응답, None) 또는 서버 요약을
+        써야 하면 (None, None, 원인 코드 call_failed|unusable). 위반이 있으면 위반 목록과 함께 한 번 다시 묻고, 호출 실패는 한 번만
+        다시 부른다(모두 `DOCX_PLAN_CALLS`회까지). 다시 물은 결과 → 처음 결과 중 쓸 수 있는 장이 있는 것을 쓴다."""
+        calls: list[str] = []
+
+        def ask(violations: Sequence[str] = ()) -> Mapping[str, Any] | None:
+            while len(calls) < DOCX_PLAN_CALLS:
+                ctx.cancel_check()
+                prompt = docx_plan_prompt(document, chapters=chapters, style_profile=profile, proposer=proposer,
+                                          violations=violations)
+                try:
+                    data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+                except (ValueError, KeyError, TypeError):
+                    calls.append("ok")
+                    return {}  # 쓸 수 없는 응답
+                except StudioError:
+                    retried = "failed" in calls
+                    calls.append("failed")
+                    if retried:
+                        return None
+                    continue
+                calls.append("ok")
+                return data if isinstance(data, Mapping) else {}
+            return None
+
+        def check(data: Mapping[str, Any] | None) -> tuple[dict[str, Any], list[str]] | None:
+            if data is None:
+                return None
+            try:
+                return validate_docx_plan(data, document, chapters, evidence)
+            except (ValueError, KeyError, TypeError):
+                return {"chapters": []}, ["문서 구성 응답을 읽을 수 없습니다"]
+
+        first_data = ask()
+        first = check(first_data)
+        if first is None:
+            return None, None, "call_failed"
+        if not first[1] and first[0]["chapters"]:
+            return first[0], first_data, None
+        again_data = ask(first[1])
+        again = check(again_data)
+        if again is not None and again[0]["chapters"]:
+            return again[0], again_data, None
+        if first[0]["chapters"]:
+            return first[0], first_data, None
+        return None, None, "call_failed" if again is None else "unusable"
 
     @staticmethod
     def _compare_terms(session: Mapping[str, Any], sections: list[dict[str, Any]], references: ContextPack) -> dict[str, Any]:
