@@ -188,6 +188,25 @@ class ResolveFontTests(unittest.TestCase):
         self.assertEqual(geo.resolve_font_pt(body, 0), 24.0)
 
 
+class LargestRunTests(unittest.TestCase):
+    def test_resolve_font_pt_uses_largest_run(self):
+        prs, slide, body = _body_slide()
+        _strip_sizes(prs, slide)
+        _lvl_defrpr(_lst_style(body._element), 2000)
+        p = body.text_frame.paragraphs[0]
+        r1 = p.add_run()
+        r1.text = '가'
+        r1.font.size = Emu(12 * 12700)
+        r2 = p.add_run()
+        r2.text = '나'
+        r2.font.size = Emu(30 * 12700)
+        r3 = p.add_run()
+        r3.text = '다'  # 크기 없음 -> 물려받은 20pt
+        self.assertEqual(geo.resolve_font_pt(body), 30.0)
+        r2.font.size = Emu(10 * 12700)
+        self.assertEqual(geo.resolve_font_pt(body), 20.0)  # 크기 없는 런의 물려받은 20pt가 가장 큼
+
+
 class ThemeTests(unittest.TestCase):
     def test_font_name_theme_refs_and_ea_preference(self):
         prs, slide, title = _title_slide()

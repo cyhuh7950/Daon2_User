@@ -58,12 +58,26 @@ class FallbackMetricTests(unittest.TestCase):
         self.assertFalse(tf.fits(text, frame(109.0), font_name='X', size_pt=10))
         self.assertFalse(tf.fits(text, frame(105), font_name='X', size_pt=10))
 
-    def test_fits_subtracts_insets(self):
+    def test_fits_subtracts_insets_with_five_percent_tolerance(self):
         line_h = round(10 * 1.2 * PT)
-        self.assertTrue(tf.fits('a', Frame(0, 0, 100 * PT, line_h, 0, 0, 0, 0), font_name='X', size_pt=10))
-        self.assertFalse(tf.fits('a', Frame(0, 0, 100 * PT, line_h, 0, 1, 0, 0), font_name='X', size_pt=10))
+        ok = Frame(0, 0, 100 * PT, line_h, 0, 0, 0, 0)
+        self.assertTrue(tf.fits('a', ok, font_name='X', size_pt=10))
+        # 위 여백 1 EMU 정도는 5% 여유 안
+        self.assertTrue(tf.fits('a', Frame(0, 0, 100 * PT, line_h, 0, 1, 0, 0), font_name='X', size_pt=10))
+        # 사용 높이가 줄 높이의 1/1.05보다 작으면 넘침
+        tight = int(line_h / 1.06)
+        self.assertFalse(tf.fits('a', Frame(0, 0, 100 * PT, tight, 0, 0, 0, 0), font_name='X', size_pt=10))
+        near = int(line_h / 1.04)
+        self.assertTrue(tf.fits('a', Frame(0, 0, 100 * PT, near, 0, 0, 0, 0), font_name='X', size_pt=10))
+        # 여백을 빼면 글자 폭이 0
         self.assertFalse(tf.fits('a', Frame(0, 0, 10 * PT, line_h * 5, 5 * PT, 0, 5 * PT, 0),
                                  font_name='X', size_pt=10))
+
+    def test_vertical_tab_and_cr_break_lines(self):
+        one = tf.measure_height('a', font_name='X', size_pt=10, width_emu=10 * CM)
+        for sep in (chr(11), chr(13), chr(13) + chr(10), chr(12)):
+            self.assertEqual(tf.measure_height('a' + sep + 'a', font_name='X', size_pt=10, width_emu=10 * CM),
+                             2 * one, repr(sep))
 
     def test_empty_text_fits(self):
         self.assertTrue(tf.fits('', Frame(0, 0, 1, 1, 0, 0, 0, 0), font_name='X', size_pt=10))
@@ -103,6 +117,39 @@ class FontFileTests(unittest.TestCase):
         self.assertTrue(tf.font_file('맑은 고딕').endswith('NanumGothic.ttf'))
         self.assertTrue(tf.font_file('Malgun Gothic').endswith('NanumGothic.ttf'))
         self.assertIsNone(tf.font_file('Arial'))
+
+
+class _Fake:
+    def __init__(self, per_char):
+        self.per_char = per_char
+
+    def getlength(self, s):
+        return self.per_char * len(s)
+
+
+class SplitFontTests(unittest.TestCase):
+    """한글·한자는 한글 글꼴, 나머지는 본문 글꼴로 나눠 잰다."""
+
+    def _patch(self, fonts):
+        p = patch.object(tf, '_pil_font', side_effect=lambda name: fonts.get(name))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_hangul_measured_with_korean_font_not_latin_notdef(self):
+        # 라틴 글꼴은 글자당 10(한글 글리프 없어 notdef도 10), 한글 글꼴은 글자당 100
+        self._patch({'Carlito': _Fake(10), 'NanumGothic': _Fake(100)})
+        u = tf._UNIT
+        w = tf.text_width_pt('ab가나', font_name='Carlito', size_pt=u)
+        self.assertAlmostEqual(w, 2 * 10 + 2 * 100)
+
+    def test_ea_font_preferred_then_nanum_then_estimate(self):
+        u = tf._UNIT
+        self._patch({'Carlito': _Fake(10), 'EaFont': _Fake(70), 'NanumGothic': _Fake(100)})
+        self.assertAlmostEqual(tf.text_width_pt('가', font_name='Carlito', size_pt=u, ea_font_name='EaFont'), 70)
+        self.assertAlmostEqual(tf.text_width_pt('가', font_name='Carlito', size_pt=u), 100)
+        self._patch({'Carlito': _Fake(10)})  # 한글 글꼴 파일 전혀 없음 -> 1em+10%
+        self.assertAlmostEqual(tf.text_width_pt('가', font_name='Carlito', size_pt=u), u * 1.10)
+        self.assertAlmostEqual(tf.text_width_pt('a', font_name='Carlito', size_pt=u), 10)
 
 
 class RealFontPathTests(unittest.TestCase):

@@ -244,14 +244,15 @@ def _lvl_defrpr(style_el, level):
     return found[0] if found else None
 
 
-def _layers(shape, paragraph_index):
+def _layers(shape, paragraph_index, *, runs=True):
     """글자 속성(rPr·defRPr) 요소를 높은 우선순위부터. 각 요소는 sz·latin·ea를 가질 수 있다."""
     el = shape._element
     para = _paragraph(shape, paragraph_index)
     level = _level(para)
     out = []
     if para is not None:
-        out.extend(_x(para, './a:r/a:rPr'))
+        if runs:
+            out.extend(_x(para, './a:r/a:rPr'))
         d = _x(para, './a:pPr/a:defRPr')
         out.extend(d)
     out.append(_lvl_defrpr((_x(el, './p:txBody/a:lstStyle') or [None])[0], level))
@@ -270,21 +271,37 @@ def _layers(shape, paragraph_index):
     return [e for e in out if e is not None]
 
 
+def _sz_pt(e):
+    sz = e.get('sz') if e is not None else None
+    return int(sz) / 100.0 if sz and sz.isdigit() and int(sz) > 0 else None
+
+
 def resolve_font_pt(shape, paragraph_index: int = 0) -> float:
-    """문단의 실제 글자 크기(pt). 계층에 크기가 없으면 제목 44·부제 32·본문 24(자리표시자 아니면 18)."""
-    for e in _layers(shape, paragraph_index):
-        sz = e.get('sz')
-        if sz and sz.isdigit() and int(sz) > 0:
-            return int(sz) / 100.0
-    ph = _ph_of(shape._element)
-    if ph is None:
-        return _DEFAULT_OTHER_PT
-    t = ph.get('type')
-    if t in _TITLE_FAMILY:
-        return _DEFAULT_TITLE_PT
-    if t == 'subTitle':
-        return _DEFAULT_SUBTITLE_PT
-    return _DEFAULT_BODY_PT
+    """문단의 실제 글자 크기(pt). 런마다 (런 크기 또는 물려받은 크기)를 구해 가장 큰 값을 쓴다(넘침 점검에 안전).
+
+    물려받는 순서: 문단 defRPr → 도형 lstStyle → 레이아웃 → 마스터 → txStyles → defaultTextStyle,
+    계층에 크기가 없으면 제목 44·부제 32·본문 24(자리표시자 아니면 18).
+    """
+    base = None
+    for e in _layers(shape, paragraph_index, runs=False):
+        base = _sz_pt(e)
+        if base is not None:
+            break
+    if base is None:
+        ph = _ph_of(shape._element)
+        if ph is None:
+            base = _DEFAULT_OTHER_PT
+        else:
+            t = ph.get('type')
+            base = (_DEFAULT_TITLE_PT if t in _TITLE_FAMILY
+                    else _DEFAULT_SUBTITLE_PT if t == 'subTitle' else _DEFAULT_BODY_PT)
+    para = _paragraph(shape, paragraph_index)
+    sizes = []
+    if para is not None:
+        for r in _x(para, './a:r'):
+            rpr = r.find('{%s}rPr' % _NS['a'])
+            sizes.append(_sz_pt(rpr) or base)
+    return max(sizes) if sizes else base
 
 
 def theme_fonts(prs) -> ThemeFonts:
