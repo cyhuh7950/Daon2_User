@@ -879,7 +879,12 @@ class AuthoringPipeline:
         profile = slide_style(session.get("style_profile"), reference_sources, session.get("style_source_version_id"))
         slides = self._plan_slides(ctx, document, profile, counts, evidence)
 
+        asked: list[bool] = []
+
         def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
+            if asked:  # 그 칸만 한 번(고정 테마로 다시 그릴 때도 다시 묻지 않는다)
+                return None
+            asked.append(True)
             try:
                 return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
             except (StudioError, ValueError, KeyError, TypeError):
