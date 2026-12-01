@@ -32,6 +32,15 @@ def _stored_counts(context: Any, store: Any, template_id: str) -> dict[str, int]
     return counts
 
 
+TEMPLATE_MISSING_NOTE = "선택한 문서 템플릿을 찾지 못해 기본 서식으로 만들었습니다."
+_TEMPLATE_ORIGINS = ("org", "saved", "notebook")
+
+
+def points_to_template(choice: Mapping[str, Any] | None) -> bool:
+    """template_choice가 PPTX 틀(조직·저장·노트북)을 가리키는가(고정 서식 'none'이 아님)."""
+    return isinstance(choice, Mapping) and choice.get("format") == "pptx" and choice.get("origin") in _TEMPLATE_ORIGINS
+
+
 def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any, reader: Any, action: Any = None) -> TemplateResult | None:
     if not isinstance(choice, Mapping) or choice.get("format") != "pptx":
         return None

@@ -147,3 +147,38 @@ def test_load_template_passes_action_to_notebook_reader() -> None:
     assert seen["action"] == Action.VIEW
     load_template(context, choice, store=None, reader=Reader())
     assert seen["action"] == Action.GENERATE
+
+
+MISSING = "선택한 문서 템플릿을 찾지 못해 기본 서식으로 만들었습니다."
+
+
+def _last_notes(content: bytes) -> str:
+    return Presentation(io.BytesIO(content)).slides[-1].notes_slide.notes_text_frame.text
+
+
+def _chosen(origin: str):  # type: ignore[no-untyped-def]
+    output = _output([spec("cover"), spec("cards")])
+    output["revision"]["content"]["template_choice"] = {"format": "pptx", "origin": origin, "template_id": "t1",
+                                                        "source_version_id": "sv1"}
+    return output
+
+
+def test_missing_chosen_template_notice_in_last_notes(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """§5.3-G: template_choice가 틀을 가리키는데 읽지 못해 고정 테마로 그리면 마지막 슬라이드 노트 끝에 안내."""
+    for origin in ("saved", "org", "notebook"):
+        notes = _last_notes(export_v2("pptx", _chosen(origin), template_bytes=None).content)
+        assert notes.endswith(MISSING), origin
+    assert MISSING not in _last_notes(export_v2("pptx", _chosen("saved"), template_bytes=template_with(add_cards)).content)
+    assert MISSING not in _last_notes(export_v2("pptx", _chosen("none"), template_bytes=None).content)
+    assert MISSING not in _last_notes(export_v2("pptx", _output([spec("cover")]), template_bytes=None).content)
+    # 읽은 틀로 그리다 실패해 고정 테마로 그린 경우도 안내
+    import daon2_user_api.authoring.pptx_render as render_module
+    real = render_module.render_deck
+
+    def flaky(template, slides, **kwargs):  # type: ignore[no-untyped-def]
+        if template is not None:
+            raise ValueError("broken template")
+        return real(template, slides, **kwargs)
+
+    monkeypatch.setattr(render_module, "render_deck", flaky)
+    assert _last_notes(export_v2("pptx", _chosen("saved"), template_bytes=b"bad").content).endswith(MISSING)

@@ -600,8 +600,13 @@ def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[
         title = str(document_of(output).get("title") or output.get("title") or stem)
         from .studio_v2_generation import StudioCancelled
 
+        from .authoring.pptx_template_source import TEMPLATE_MISSING_NOTE, points_to_template
+        wanted = points_to_template((output.get("revision") or {}).get("content", {}).get("template_choice"))
+
         def draw(template):  # type: ignore[no-untyped-def]
-            return render_deck(template, saved, title=title, closing_note=CLOSING_NOTE).content
+            # 정한 틀을 읽지 못해(지워짐·원본 없음·그리기 실패) 고정 테마로 그리면 마지막 노트 끝에 알린다(§5.3-G).
+            note = CLOSING_NOTE + "\n" + TEMPLATE_MISSING_NOTE if template is None and wanted else CLOSING_NOTE
+            return render_deck(template, saved, title=title, closing_note=note).content
         try:
             content = draw(template_bytes)
         except StudioCancelled:
