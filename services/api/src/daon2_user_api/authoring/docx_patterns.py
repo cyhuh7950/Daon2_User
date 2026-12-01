@@ -531,20 +531,90 @@ def block_name(kind: str, number: int) -> str:
     return f"{BOOKMARK_PREFIX}{kind}_{number}"
 
 
+def top_child(body: Any, node: Any) -> Any:
+    """node를 품은 본문 단계 자식(본문에서 떨어졌으면 None)."""
+    while node is not None and node.getparent() is not body:
+        node = node.getparent()
+    return node
+
+
+def pattern_spans(body: Any) -> list[tuple[Any, Any, int | None, int | None]]:
+    """패턴 북마크(`daon_pattern_<유형>_<n>`) 시작마다 (시작, 끝, 첫 자식 번호, 끝 자식 번호) — 시작을 품은 본문 자식부터
+    끝을 품은 본문 자식까지(양 끝 포함). Word로 다시 저장하면 본문 단계 북마크가 문단(표 칸) 안으로 들어가므로 품은 자식으로
+    범위를 정한다(틀 읽기 `pattern_blocks`·원본 지우기 `docx_render.remove_patterns` 공용). 짝 끝이 없거나 끝이 시작보다
+    앞이면 번호는 (None, None).
+
+    가장자리 규칙(Word 모양): 시작이 앞 블록 마지막 문단 맨 끝(모든 run 뒤)이면 다음 자식부터, 끝이 다음 블록 첫 문단 맨 앞
+    (run 앞)이면 그 앞 자식까지 — 반대쪽에 내용이 있을 때. 내용이 없는 문단이라 판단할 수 없으면 앞뒤 패턴 범위가 같은 자식에서
+    겹칠 때만 그 자식을 한쪽(시작이 맨 끝이면 앞 패턴, 아니면 뒤 패턴)에 준다(앞 블록이 다음 블록을 삼키지 않게)."""
+    children = list(body)
+    position = {id(child): index for index, child in enumerate(children)}
+    ends = {node.get(_w("id")): node for node in body.iter(_w("bookmarkEnd"))}
+    raw: list[list[Any]] = []  # [시작, 끝, 첫, 끝 번호, 시작 뒤 내용 없음, 끝 앞 내용 없음]
+    for start in body.iter(_w("bookmarkStart")):
+        if not _BLOCK_NAME.match(start.get(_w("name")) or ""):
+            continue
+        end = ends.get(start.get(_w("id")))
+        first = position.get(id(top_child(body, start)))
+        last = position.get(id(top_child(body, end))) if end is not None else None
+        trailing = leading = False
+        if first is not None and start.getparent() is not body:
+            ahead, behind = _content_around(children[first], start)
+            trailing = not behind
+            if ahead and not behind:
+                first += 1
+        if last is not None and end.getparent() is not body:
+            ahead, behind = _content_around(children[last], end)
+            leading = not ahead
+            if behind and not ahead:
+                last -= 1
+        if first is None or last is None or last < first:
+            raw.append([start, end, None, None, False, False])
+        else:
+            raw.append([start, end, first, last, trailing, leading])
+    placed = sorted((span for span in raw if span[2] is not None), key=lambda span: (span[2], span[3]))
+    for before, after in zip(placed, placed[1:]):
+        if before[3] == after[2] and before[3] > before[2] and after[3] > after[2]:
+            if after[4]:
+                after[2] += 1  # 뒤 패턴 시작이 그 자식 맨 끝 → 그 자식은 앞 패턴 것
+            elif before[5]:
+                before[3] -= 1  # 앞 패턴 끝이 그 자식 맨 앞 → 그 자식은 뒤 패턴 것
+    return [(span[0], span[1], span[2], span[3]) for span in raw]
+
+
+_CONTENT = frozenset(_w(tag) for tag in ("r", "fldSimple", "object", "pict"))
+
+
+def _content_around(top: Any, mark: Any) -> tuple[bool, bool]:
+    """본문 자식 top 안에서 mark 앞·뒤에 내용(run 등)이 있는가."""
+    seen = ahead = behind = False
+    for node in top.iter():
+        if node is mark:
+            seen = True
+        elif node.tag in _CONTENT:
+            if seen:
+                behind = True
+            else:
+                ahead = True
+    return ahead, behind
+
+
 def pattern_blocks(body: Any) -> list[tuple[str, int, list]]:
-    """템플릿 본문에서 북마크로 감싼 패턴 블록을 읽는다(다시 분류하지 않음). (유형, n, 요소 목록) — 앞에서부터 순서."""
+    """템플릿 본문에서 북마크로 감싼 패턴 블록을 읽는다(다시 분류하지 않음). (유형, n, 요소 목록) — 앞에서부터 순서.
+    북마크가 본문 단계면 그 사이 자식, 문단·표 안에 있으면(Word로 다시 저장한 틀) 그것을 품은 자식까지 블록이다."""
     children = list(body)
     result: list[tuple[str, int, list]] = []
-    index = 0
-    while index < len(children):
-        child = children[index]
-        match = _BLOCK_NAME.match(child.get(_w("name")) or "") if child.tag == _w("bookmarkStart") else None
-        if match is not None:
-            mark_id = child.get(_w("id"))
-            for stop in range(index + 1, len(children)):
-                if children[stop].tag == _w("bookmarkEnd") and children[stop].get(_w("id")) == mark_id:
-                    result.append((match.group(1), int(match.group(2)), children[index + 1:stop]))
-                    index = stop
-                    break
-        index += 1
+    done = -1
+    for start, end, first, last in sorted((span for span in pattern_spans(body) if span[2] is not None),
+                                          key=lambda span: span[2]):
+        if first <= done:
+            continue  # 앞 블록 안에 든 북마크
+        done = last
+        elements = children[first:last + 1]
+        if elements and elements[0] is start:
+            elements = elements[1:]
+        if elements and elements[-1] is end:
+            elements = elements[:-1]
+        match = _BLOCK_NAME.match(start.get(_w("name")) or "")
+        result.append((match.group(1), int(match.group(2)), elements))
     return result

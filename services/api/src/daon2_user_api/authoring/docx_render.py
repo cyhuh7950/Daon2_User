@@ -37,7 +37,7 @@ from .docx_fill import FILL_ROLE_PREFIX, clone_block, fill_band, fill_callout, f
     fill_table
 from .docx_layouts import add_builtin_callout, add_builtin_cover, add_builtin_kpi_row, add_builtin_table, body_half_points, \
     body_font, body_width, builtin_cover_title_fits, docx_theme, element, paragraph, run, spacer, text_fits
-from .docx_patterns import _BLOCK_NAME, _Styles, _paragraph_breaks, _paragraph_style, cover_roles, pattern_blocks
+from .docx_patterns import _Styles, _paragraph_breaks, _paragraph_style, cover_roles, pattern_blocks, pattern_spans
 from .docx_styles import strip_heading_number, style_map
 from .export import DIFF_LABEL, authored_appendix, result_document
 from .pptx_render import _normalize_zip
@@ -448,27 +448,17 @@ class _Builder:
         """패턴 원본 블록을 지운다. 북마크 시작·끝이 문단(표 칸) 안에 들어가 있어도(Word로 저장한 틀) 둘을 품은 본문 자식 범위를
         지운다. 짝 끝이 없는 시작은 북마크만 지우고 내용은 남긴다(작업 5 pattern_leftover가 잡는다)."""
         body = self.body
-        starts = [node for node in body.iter(qn("w:bookmarkStart")) if _BLOCK_NAME.match(node.get(qn("w:name")) or "")]
-        ends = {node.get(qn("w:id")): node for node in body.iter(qn("w:bookmarkEnd"))}
-        for start in starts:
-            first = _top(body, start)
+        children = list(body)
+        doomed: dict[int, Any] = {}
+        for start, _, first, last in pattern_spans(body):  # 범위 계산은 틀 읽기(pattern_blocks)와 같은 함수
             if first is None:
-                continue  # 앞 범위와 함께 이미 지워졌다
-            end = ends.get(start.get(qn("w:id")))
-            last = _top(body, end) if end is not None else None
-            children = list(body)
-            if last is None or children.index(last) < children.index(first):
-                start.getparent().remove(start)
+                if start.getparent() is not None:
+                    start.getparent().remove(start)
                 continue
-            for node in children[children.index(first):children.index(last) + 1]:
+            doomed.update((id(node), node) for node in children[first:last + 1])
+        for node in doomed.values():
+            if node.getparent() is body:
                 body.remove(node)
-
-
-def _top(body: Any, node: Any) -> Any:
-    """node를 품은 본문 단계 자식(본문에서 떨어졌으면 None)."""
-    while node is not None and node.getparent() is not body:
-        node = node.getparent()
-    return node
 
 
 def _strings(values: Any) -> list[str]:
@@ -520,7 +510,7 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
 
     template: 정리된 학습 DOCX 틀(없으면 고정 서식). plan: `document.docx_plan`({"chapters": [...]}, 없으면 요약·블록 없음).
     info: 템플릿 정보(스타일 사용 수·`heading_format`), chapters: 장 키 → 장 제목(작성 계획 plan.sections),
-    cover: 표지 {"subtitle", "author", "date"}(값 없는 줄은 뺌), evidence: 근거 목록(부록 B)."""
+    cover: 표지 {"title", "subtitle", "author", "date"}(title 없으면 문서 제목, 값 없는 줄은 뺌), evidence: 근거 목록(부록 B)."""
     doc_data = result_document(document)
     title = str(doc_data.get("title") or "")
     fixed = not template
@@ -528,7 +518,8 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
     faithful = style in FAITHFUL_STYLES
     builder = _Builder(doc, info=info, fixed=fixed, faithful=faithful)
     cover = cover or {}
-    builder.cover(title, _text(cover.get("subtitle")), _text(cover.get("author")), _text(cover.get("date")))
+    # 표지 제목: 저장한 표지 값(`docx_cover.title`, ④ 품질 1), 예전에 저장된 값(title 없음)은 문서 제목.
+    builder.cover(_text(cover.get("title")) or title, _text(cover.get("subtitle")), _text(cover.get("author")), _text(cover.get("date")))
 
     grouped = _chapters(list(doc_data.get("sections") or []), chapters or {})
     appendix = authored_appendix(doc_data, list(evidence or []))

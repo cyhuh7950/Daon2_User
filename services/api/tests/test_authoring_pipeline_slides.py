@@ -452,7 +452,7 @@ def test_pipeline_docx_stores_plan_render_and_checks(docx_env):
     assert document["docx_plan"] == {"chapters": [{"chapter_key": "a", "summary": ["시범 운영에서는 단계별 인수 목록을 사용한다."],
                                                    "refs": ["S1"], "blocks": [DOCX_TABLE]}]}
     assert document["docx_render"] == 1
-    assert document["docx_cover"] == {"subtitle": "", "author": "주식회사 다온", "date": "2026년 12월 2일"}
+    assert document["docx_cover"] == {"title": document["title"], "subtitle": "", "author": "주식회사 다온", "date": "2026년 12월 2일"}
     assert "slides" not in document
     checks = {check["id"]: check for check in document["checks"]}
     docx_check = checks["docx_check"]
@@ -631,3 +631,136 @@ def test_docx_fixed_fallback_recorded_and_exported_same(docx_env, monkeypatch):
     # 틀로 점검까지 마치면 표시가 없다
     monkeypatch.setattr(pipeline_module, "check_docx", real_check)
     assert "docx_fixed_format" not in generate(docx_env())["document"]
+
+
+BUSINESS_HEAD = "다온시 민원 통합 시스템 고도화 사업 제안요청서"
+
+
+def _with_heading(monkeypatch):
+    """학습 문서 구간의 제목(heading)에만 사업명 원문이 있다(본문 글에는 없음)."""
+    from dataclasses import replace
+
+    from test_notebook_source_authoring import FixtureSources
+
+    real = FixtureSources.read
+
+    def read(self, context, ids, **options):
+        return tuple(replace(source, sections=tuple(replace(section, heading=BUSINESS_HEAD) for section in source.sections))
+                     for source in real(self, context, ids, **options))
+
+    monkeypatch.setattr(FixtureSources, "read", read)
+
+
+def test_docx_cover_title_is_business_name_from_heading(docx_env, monkeypatch):
+    """④ 품질 1: 근거 조각 제목에 있는 사업명을 찾아 제안서 표지 제목 = "<사업명> 제안서", 부제 줄은 지운다(None).
+    문서 제목·목차는 그대로, 표지 제목도 옛 글자 금지어 계산의 이번 작성 글자다. 내보내기도 같은 표지."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.studio_v2_export import export_v2
+    from docx import Document
+
+    _with_heading(monkeypatch)
+    real_check, real_render = pipeline_module.check_docx, pipeline_module.render_document
+    seen, rendered = [], []
+    monkeypatch.setattr(pipeline_module, "check_docx", lambda content, **o: (seen.append(o["banned_texts"]), real_check(content, **o))[1])
+    monkeypatch.setattr(pipeline_module, "render_document",
+                        lambda t, d, p, **o: (lambda r: (rendered.append((t, o, r.content)), r)[1])(real_render(t, d, p, **o)))
+    monkeypatch.setattr(pipeline_module, "banned_terms", lambda names: ["민원 통합 시스템 고도화 사업 제안서"])
+    env = docx_env()
+    env.repo.content["request_text"] = "다온시 민원 통합 시스템 고도화 사업 제안서를 워드(DOCX)로 만들어 주세요."
+    content = generate(env)
+    document = content["document"]
+    assert document["docx_cover"] == {"title": "다온시 민원 통합 시스템 고도화 사업 제안서", "subtitle": None,
+                                      "author": "주식회사 다온", "date": "2026년 12월 2일"}
+    assert document["title"] != document["docx_cover"]["title"]  # 문서 제목은 그대로
+    assert "민원 통합 시스템 고도화 사업 제안서" not in seen[-1]
+    template, options, checked = rendered[-1]
+    texts = [p.text for p in Document(__import__("io").BytesIO(checked)).paragraphs]
+    assert "다온시 민원 통합 시스템 고도화 사업 제안서" in " ".join(texts)
+    output = {"output_id": "o1", "type_id": "authored_document", "title": "제안서", "evidence": options["evidence"],
+              "revision": {"revision_no": 1, "content": json.loads(json.dumps(content, ensure_ascii=False))}}
+    assert export_v2("docx", output, template_bytes=template, template_info=options["info"]).content == checked
+
+
+def test_docx_cover_without_business_name_keeps_document_title(docx_env):
+    """사업명을 못 찾으면 표지 제목 = 문서 제목, 부제 빈 값(지금처럼)."""
+    env = docx_env()
+    env.repo.content["request_text"] = "다온시 민원 통합 시스템 고도화 사업 제안서를 워드(DOCX)로 만들어 주세요."
+    document = generate(env)["document"]
+    assert document["docx_cover"]["title"] == document["title"] and document["docx_cover"]["subtitle"] == ""
+
+
+def test_old_docx_cover_without_title_uses_document_title():
+    """예전에 저장된 docx_cover(title 없음)는 문서 제목을 표지 제목으로 그린다."""
+    import io
+
+    from daon2_user_api.authoring.docx_render import render_document
+    from docx import Document
+
+    document = {"title": "운영 보고서", "style": "general", "sections": [{"key": "a__u1", "title": "현황", "paragraphs": [
+        {"text": "현황을 정리한다.", "refs": []}]}]}
+    old = render_document(None, document, None, style="general", notice="", cover={"subtitle": "", "author": "", "date": ""})
+    new = render_document(None, document, None, style="general", notice="",
+                          cover={"title": "다른 표지 제목", "subtitle": None, "author": "", "date": ""})
+    first = lambda content: [p.text for p in Document(io.BytesIO(content)).paragraphs if p.text.strip()][0]  # noqa: E731
+    assert first(old.content) == "운영 보고서" and first(new.content) == "다른 표지 제목"
+
+
+def test_name_sources_reads_rfp_head():
+    """근거 묶음에 원문 첫 제목 줄이 없어도 RFP 원문 첫 부분(NAME_SOURCE_CHARS자)을 읽어 사업명 대조에 넣는다. 읽기 실패는 무시."""
+    from types import SimpleNamespace
+
+    from daon2_user_api.authoring.pipeline import NAME_SOURCE_CHARS, AuthoringPipeline
+    from daon2_user_api.authoring.slide_plan import _business_name
+    from daon2_user_api.studio_context_builder import ContextPack
+    from daon2_user_api.studio_source_reader import SourceSection, SourceText
+
+    calls = []
+
+    class Reader:
+        def read(self, context, ids, **options):
+            calls.append((list(ids), options))
+            return (SourceText("s", "rfp-v9", "rfp.docx", (SourceSection("rfp-v9", None, "docx_part", '{"part":1}', None,
+                                                                        BUSINESS_HEAD + "\n1. 개요"),), False),)
+
+    fake = SimpleNamespace(_reader=Reader())
+    ctx = SimpleNamespace(context="ctx")
+    session = {"inputs": {"rfp_document": {"source_version_ids": ["rfp-v9"]}}}
+    template = SimpleNamespace(source_input="rfp_document")
+    sources = AuthoringPipeline._name_sources(fake, ctx, session, template, {"title": "RFP 대응 제안서 초안"},
+                                              ContextPack((), True, 3), [])
+    assert calls == [(["rfp-v9"], {"max_chars_per_source": NAME_SOURCE_CHARS})]
+    assert _business_name("다온시 민원 통합 시스템 고도화 사업 제안서를 워드로", sources) == "다온시 민원 통합 시스템 고도화 사업"
+
+    class Broken:
+        def read(self, context, ids, **options):
+            raise RuntimeError("db")
+
+    fake._reader = Broken()
+    assert AuthoringPipeline._name_sources(fake, ctx, session, template, {"title": "제목"}, ContextPack((), False, 0), []) == ["제목"]
+
+
+def test_docx_plan_dropped_blocks_logged(docx_env, monkeypatch, caplog):
+    """④ 품질 2: 검사에서 뺀 블록은 개수·이유 코드만 로그로 남긴다(본문 글자 없음)."""
+    text = "시범 운영에서는 단계별 인수 목록을 사용한다."
+    box = {"after_unit": "a__u1", "type": "callout", "text": text, "items": None, "table": None, "refs": []}
+    repeated = {"chapters": [{"chapter_key": "a", "summary": [text], "refs": ["S1"], "blocks": [box, dict(box)]}], "author": None}
+    _docx_replies(monkeypatch, repeated, repeated)
+    with caplog.at_level("WARNING"):
+        content = generate(docx_env())
+    assert "AUTHORING_DOCX_PLAN_BLOCKS_DROPPED count=1 reasons=repeat_callout:1" in caplog.text
+    assert text not in caplog.text
+    assert [b["type"] for b in content["document"]["docx_plan"]["chapters"][0]["blocks"]] == ["callout"]
+
+
+def test_pptx_reads_rfp_head_only_for_server_slides(slide_env, monkeypatch):
+    """검토 수정 4: PPTX는 서버 구성(사업명이 필요할 때)에만 사업명 대조 범위(RFP 원문 다시 읽기)를 만든다."""
+    from daon2_user_api.authoring.pipeline import AuthoringPipeline
+
+    calls = []
+    real = AuthoringPipeline._name_sources
+    monkeypatch.setattr(AuthoringPipeline, "_name_sources", lambda self, *a: (calls.append(1), real(self, *a))[1])
+    generate(slide_env())
+    assert calls == []  # 모델 구성 성공 → 읽지 않음
+    monkeypatch.setattr(SlideModel, "fail_plan", True)
+    generate(slide_env())
+    assert len(calls) == 1  # 서버 구성 → 한 번만(다시 그려도 같은 값)

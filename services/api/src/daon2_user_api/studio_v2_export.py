@@ -57,9 +57,12 @@ def _refs(value: object) -> list[str]:
 
 
 def _where(item: Mapping[str, Any]) -> str:
+    """근거 위치 글. 쪽·오피스 위치(page·docx_part·pptx_slide)는 작성 문서 부록 B와 같은 함수(`authoring.export._where`),
+    그 밖은 '종류 값'(`locator_label`)."""
     kind, value = item.get("locator_kind"), item.get("locator_value")
-    if kind == "page":
-        return f"{value}쪽"
+    if kind in ("page", "docx_part", "pptx_slide"):
+        from .authoring.export import _where as where
+        return where(item)
     from .studio_source_reader import locator_label
     return locator_label(kind, value)
 

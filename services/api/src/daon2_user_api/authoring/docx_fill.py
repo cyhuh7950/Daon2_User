@@ -125,7 +125,8 @@ def clone_block(doc: Any, elements: list[Any], anchor: Any) -> list[Any]:
                 if role in COVER_ROLES:
                     node.set(_w("name"), FILL_ROLE_PREFIX + role)
                 else:
-                    _drop_bookmark(node, element)
+                    for root in copies:  # Word로 다시 저장한 틀: 끝이 다른(마지막) 요소 안에 있다
+                        _drop_bookmark(node, root)
                     continue
             old = node.get(_w("id"))
             if old not in mapping:

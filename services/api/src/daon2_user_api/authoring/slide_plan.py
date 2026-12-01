@@ -1115,6 +1115,16 @@ def _picked_refs(group: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(first + list(group["refs"])))[:FALLBACK_REFS]
 
 
+def name_sources(title: Any, passages: Sequence[Any], extra: Sequence[Any] = ()) -> list[str]:
+    """사업명 대조 범위(③ PPTX·④ DOCX 공용): 문서 제목, 근거 조각의 제목(heading)과 글, 더 준 원문(RFP 첫 부분·승인 지식 글).
+    근거 묶음이 예산으로 잘려 원문 첫 제목 줄(사업명 전체)이 빠져도 heading·원문 첫 부분에서 찾게 한다."""
+    out = [_s(title)]
+    out += [_s(getattr(passage, "heading", None)) for passage in passages if getattr(passage, "heading", None)]
+    out += [_s(getattr(passage, "text", "")) for passage in passages]
+    out += [_s(text) for text in extra if text]
+    return [text for text in out if text]
+
+
 def _business_name(request_text: str, sources: Sequence[str]) -> str:
     """요청 글의 사업명. "… 사업 제안서" 앞 낱말을 "사업"에 붙여 늘려 가며, 문서 제목·근거 원문(sources)에 그대로 있는 가장 긴
     묶음(2낱말 이상)을 고른다(요청 글의 군말 "이번 요청은"·"첨부한 RFP를 보고"는 원문에 없어 빠진다). 없으면 빈 글."""
