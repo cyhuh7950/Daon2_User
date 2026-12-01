@@ -156,18 +156,7 @@ class _Doc:
                     used = item.get("used")
                     counts[item["style_id"]] = counts.get(item["style_id"], 0) + (used if isinstance(used, int) and used > 0 else 0)
             return counts
-        counts = {}
-        for paragraph in self.body.iter(_w("p")):
-            style = paragraph.find(f"{_w('pPr')}/{_w('pStyle')}")
-            style_id = style.get(_w("val")) if style is not None else self.default_paragraph
-            if style_id:
-                counts[style_id] = counts.get(style_id, 0) + 1
-        for tag in ("rStyle", "tblStyle"):
-            for element in self.body.iter(_w(tag)):
-                style_id = element.get(_w("val"))
-                if style_id:
-                    counts[style_id] = counts.get(style_id, 0) + 1
-        return counts
+        return style_usage(self.body, self.default_paragraph)
 
     def is_numbered(self, style_id: str) -> bool:
         for style in self.chain(style_id):
@@ -209,6 +198,22 @@ def _numbering_links(doc: Any) -> set[str]:
             if link.get(_w("val")):
                 links.add(link.get(_w("val")))
     return links
+
+
+def style_usage(body: Any, default_paragraph: str | None) -> dict[str, int]:
+    """본문(표·패턴 블록 포함)에서 스타일 id별 쓰인 수: 문단(스타일 없으면 기본 문단 스타일)·글자·표 스타일."""
+    counts: dict[str, int] = {}
+    for paragraph in body.iter(_w("p")):
+        style = paragraph.find(f"{_w('pPr')}/{_w('pStyle')}")
+        style_id = style.get(_w("val")) if style is not None else default_paragraph
+        if style_id:
+            counts[style_id] = counts.get(style_id, 0) + 1
+    for tag in ("rStyle", "tblStyle"):
+        for element in body.iter(_w(tag)):
+            style_id = element.get(_w("val"))
+            if style_id:
+                counts[style_id] = counts.get(style_id, 0) + 1
+    return counts
 
 
 # ---------------------------------------------------------------- 스타일 매핑

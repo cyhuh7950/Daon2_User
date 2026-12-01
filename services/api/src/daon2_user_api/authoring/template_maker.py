@@ -47,7 +47,7 @@ from .docx_patterns import (
     pattern_blocks,
     shape_key,
 )
-from .docx_styles import direct_heading_format
+from .docx_styles import direct_heading_format, style_usage
 from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count, pattern_type_of
 
 _LOG = logging.getLogger(__name__)
@@ -1024,23 +1024,11 @@ def _start_new_page(paragraph: Any) -> None:
 
 
 def _docx_style_usage(body: Any, doc: Any) -> dict[str, int]:
-    usage: dict[str, int] = {}
     default_paragraph = None
-    styles_element = doc.styles.element
-    for style in styles_element.iterchildren(f"{{{_W}}}style"):
+    for style in doc.styles.element.iterchildren(f"{{{_W}}}style"):
         if style.get(f"{{{_W}}}type") == "paragraph" and style.get(f"{{{_W}}}default") in ("1", "true", "on"):
             default_paragraph = style.get(f"{{{_W}}}styleId")
-    for paragraph in body.iter(f"{{{_W}}}p"):
-        style = paragraph.find(f"{{{_W}}}pPr/{{{_W}}}pStyle")
-        style_id = style.get(f"{{{_W}}}val") if style is not None else default_paragraph
-        if style_id:
-            usage[style_id] = usage.get(style_id, 0) + 1
-    for tag in ("rStyle", "tblStyle"):
-        for element in body.iter(f"{{{_W}}}{tag}"):
-            style_id = element.get(f"{{{_W}}}val")
-            if style_id:
-                usage[style_id] = usage.get(style_id, 0) + 1
-    return usage
+    return style_usage(body, default_paragraph)
 
 
 def _docx_styles(doc: Any, usage: dict[str, int]) -> list[dict]:

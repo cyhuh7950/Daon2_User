@@ -20,7 +20,7 @@ import logging
 from typing import Any, Mapping
 
 from ..studio_v2_generation import StudioCancelled
-from .template_maker import TemplateResult, make_template
+from .template_maker import TemplateResult, _fit_info, make_template
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,8 +52,29 @@ def _merge_cleanup(info: dict[str, Any], stored: Mapping[str, Any]) -> None:
     info["removed_texts"] = list(dict.fromkeys(texts))
     info["removed_pictures"] = max(count(info.get("removed_pictures")), count(stored.get("removed_pictures")))
     info["kept_small_pictures"] = max(count(info.get("kept_small_pictures")), count(stored.get("kept_small_pictures")))
+    _merge_style_usage(info, stored)
     if "heading_format" not in info and isinstance(stored.get("heading_format"), Mapping):
         info["heading_format"] = dict(stored["heading_format"])  # DOCX: 본문이 비어 다시 계산할 수 없는 직접 서식 제목
+
+
+def _merge_style_usage(info: dict[str, Any], stored: Mapping[str, Any]) -> None:
+    """DOCX: 저장 정보 `styles`의 사용 수(학습 문서에서 센 값)를 이어받는다. 다시 정리한 템플릿은 본문이 비어 0이 되기 때문."""
+    old = [item for item in stored.get("styles") or [] if isinstance(item, Mapping) and isinstance(item.get("style_id"), str)]
+    if not old:
+        return
+    styles = [dict(item) for item in info.get("styles") or [] if isinstance(item, Mapping)]
+    by_id = {item.get("style_id"): item for item in styles}
+    for item in old:
+        used = item.get("used") if isinstance(item.get("used"), int) else 0
+        current = by_id.get(item["style_id"])
+        if current is None:
+            current = {"style_id": item["style_id"], "name": item.get("name") or item["style_id"], "used": 0}
+            styles.append(current)
+            by_id[item["style_id"]] = current
+        current["used"] = max(current.get("used") if isinstance(current.get("used"), int) else 0, used)
+    styles.sort(key=lambda item: -(item.get("used") or 0))  # 쓰인 것이 앞(크기를 줄일 때 뒤부터 뺀다)
+    info["styles"] = styles
+    _fit_info(info)
 
 
 TEMPLATE_MISSING_NOTE = "선택한 문서 템플릿을 찾지 못해 기본 서식으로 만들었습니다."

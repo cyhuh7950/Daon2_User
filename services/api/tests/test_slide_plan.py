@@ -932,3 +932,26 @@ def test_load_template_docx_recleans() -> None:
     reader = Reader(raw)
     assert load_template(CONTEXT, {"origin": "notebook", "format": "docx", "source_version_id": "sv-d"}, store=None,
                          reader=reader) is not None and reader.reads == [("sv-d", "docx")]
+
+
+def test_load_template_saved_docx_keeps_style_usage_for_style_map() -> None:
+    from docx import Document
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    from daon2_user_api.authoring.docx_styles import style_map
+    doc = Document()
+    chapter = doc.styles.add_style("장 제목", WD_STYLE_TYPE.PARAGRAPH)
+    outline = OxmlElement("w:outlineLvl")
+    outline.set(qn("w:val"), "0")
+    chapter.element.get_or_add_pPr().append(outline)
+    for _ in range(3):
+        doc.add_paragraph("장", style=chapter)
+    doc.add_paragraph("제목", style="Heading 1")
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    made = make_template(buffer.getvalue(), "docx")  # 학습 문서에서 센 사용 수가 info.styles에 있다
+    result = load_template(CONTEXT, {"origin": "saved", "format": "docx", "template_id": "dt-s"},
+                           store=Store(made.content, made.info), reader=None)
+    assert style_map(Document(io.BytesIO(result.content)), info=result.info).h1 == chapter.style_id
