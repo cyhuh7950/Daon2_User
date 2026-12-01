@@ -25,7 +25,7 @@ from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
-from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE  # 정규식은 style_profile.py로 옮겼다
+from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, build_profile, guide_prompt  # 정규식은 style_profile.py로 옮겼다
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -303,7 +303,22 @@ class AuthoringPipeline:
         assign_requirements_to_plan(requirements, plan)
         updated = copy.deepcopy(session)
         updated.update({"requirements": requirements, "plan": {"sections": plan, "assumptions": []}, "units": units, "knowledge": [], "analysis_warnings": scan_warnings})
+        updated.pop("style_profile", None)
+        if reference_sources:
+            ctx.cancel_check()
+            ctx.progress(70, "문체 분석")
+            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample))
+            if profile is not None:
+                updated["style_profile"] = profile
         return transition(updated, "review")
+
+    def _style_guide(self, ctx: GenerationContext, stats: Mapping[str, Any], sample: str) -> list[str]:
+        """문체 지침 5~10줄을 모델에 한 번 묻는다. 실패하면 빈 목록으로 두고 작성은 계속한다."""
+        try:
+            lines = self._llm.generate(ctx.context, guide_prompt(stats, sample)).data["guide_lines"]
+        except (StudioError, ValueError, KeyError, TypeError):
+            return []
+        return list(lines) if isinstance(lines, (list, tuple)) else []
 
     def _plan_unit(self, ctx: GenerationContext, unit: Mapping[str, Any], target: Any) -> tuple[tuple[str, ...], ...]:
         """이 소목차를 쓰려면 어떤 자료가 필요한지 LLM에 묻는다(K-2). 답을 못 받으면 소목차 제목으로 찾는다."""
