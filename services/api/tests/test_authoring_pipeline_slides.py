@@ -191,3 +191,55 @@ def test_old_text_banned_excludes_body_and_numbers(slide_env, monkeypatch):
     assert "시범 운영" in body and "시범 운영" not in banned  # 본문에 있는 낱말
     assert "2026" not in banned and "옛고객사이름" in banned
     assert any(TOKEN.casefold() in phrase for phrase in banned)  # 틀에서 지운 옛 글자
+
+
+def test_fixed_theme_failure_retries_server_slides(slide_env, monkeypatch):
+    """고정 테마로 그리다 예외가 나면 서버 구성(fallback_slides)으로 한 번 더 그린다(작성은 실패하지 않는다)."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    real = pipeline_module.fit_and_check
+    calls = []
+
+    def flaky(slides, template, **options):
+        calls.append(template is None)
+        if len(calls) <= 2:  # 틀로 그리기·고정 테마 다시 그리기 모두 실패
+            raise RuntimeError("render failed")
+        return real(slides, template, **options)
+
+    monkeypatch.setattr(pipeline_module, "fit_and_check", flaky)
+    env = slide_env()
+    content = generate(env)
+    assert content["state"] == "completed"
+    assert calls == [False, True, True]
+    slides = content["document"]["slides"]
+    assert slides[0]["visual"] == "cover" and {s["visual"] for s in slides[1:]} <= {"cards", "text", "table"}
+    assert "SLIDE_COMPOSE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
+
+
+def test_slide_compose_failure_saves_without_slides(slide_env, monkeypatch):
+    """서버 구성으로도 그리지 못하면 slides 없이 저장(예전 내보내기 경로)하고 세션 경고를 남긴다."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    def broken(slides, template, **options):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(pipeline_module, "fit_and_check", broken)
+    env = slide_env()
+    content = generate(env)
+    assert content["state"] == "completed"
+    assert "slides" not in content["document"]
+    assert "SLIDE_COMPOSE_UNAVAILABLE" in content["analysis_warnings"]
+    assert "slide_check" not in {check["id"] for check in content["document"]["checks"]}
+
+
+def test_slide_compose_cancel_is_not_swallowed(slide_env, monkeypatch):
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.studio_v2_generation import StudioCancelled
+
+    def cancelled(slides, template, **options):
+        raise StudioCancelled()
+
+    monkeypatch.setattr(pipeline_module, "fit_and_check", cancelled)
+    env = slide_env()
+    generate(env)
+    assert env.repo.status == "cancelled"  # 대체 그리기로 삼키지 않고 취소로 끝난다

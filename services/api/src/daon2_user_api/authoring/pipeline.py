@@ -108,6 +108,7 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 
 
 _LOG = logging.getLogger(__name__)
+SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
 
 
 class KnowledgeCollector:
@@ -854,9 +855,13 @@ class AuthoringPipeline:
                     "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
         if session.get("output_formats") == ["pptx"]:
             ctx.progress(95, "슬라이드 구성")
-            document["slides"], slide_checks = self._compose_slides(ctx, session, template, document, pack, knowledge, reference_sources)
+            slides, slide_checks = self._compose_slides(ctx, session, template, document, pack, knowledge, reference_sources)
+            if slides is not None:
+                document["slides"] = slides
             checks.extend(slide_checks)
         final = transition(session, "completed")
+        if session.get("output_formats") == ["pptx"] and "slides" not in document:  # 예전 내보내기 경로로 저장했다
+            final["analysis_warnings"] = list(dict.fromkeys([*(final.get("analysis_warnings") or []), SLIDE_COMPOSE_WARNING]))
         final["document"] = document
         used = [ref for unit in session["units"] for p in unit["paragraphs"] for ref in p["refs"]]
         if references is not None and template.style == "terms":
@@ -867,8 +872,10 @@ class AuthoringPipeline:
 
     def _compose_slides(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, document: Mapping[str, Any],
                         pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
-                        reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """슬라이드 구성(§5.3-A·D·E): 모델 구성 → 서버 검사 → 넘침 맞추기 → 렌더·자동 점검. (document.slides, 점검 항목들)."""
+                        reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
+        """슬라이드 구성(§5.3-A·D·E): 모델 구성 → 서버 검사 → 넘침 맞추기 → 렌더·자동 점검. (document.slides, 점검 항목들).
+        틀로 그리지 못하면 고정 Daon2 테마로, 그것도 못하면 서버 구성(fallback_slides)을 고정 테마로 다시 그리고, 그래도
+        못하면 (None, [])(slides 없이 저장 → 예전 내보내기 경로, 세션 경고 SLIDE_COMPOSE_UNAVAILABLE). 취소는 그대로 올린다."""
         loaded = load_template(ctx.context, session.get("template_choice"), store=self._templates, reader=self._original_reader)
         content, info = (loaded.content, loaded.info) if loaded is not None else (None, {})
         counts: dict[str, int] = {}
@@ -898,16 +905,23 @@ class AuthoringPipeline:
         latest = [slides]  # 틀로 그리다 실패하면 그때까지 줄이고 맞춘 슬라이드로 다시 그린다
         options = {"shorten": shorten, "banned_texts": banned, "title": template.draft_title, "closing_note": NOTICES[template.style],
                    "cancel_check": ctx.cancel_check, "keep": lambda fitted: latest.append(fitted)}
-        try:
-            fitted, issues = fit_and_check(slides, content, **options)
-        except StudioCancelled:
-            raise
-        except Exception:  # noqa: BLE001 — 틀로 그리지 못하면 고정 Daon2 테마로 그린다(§5.3-G)
-            if content is None:
+        # 틀(있으면) → 고정 Daon2 테마(그때까지 줄이고 맞춘 슬라이드, §5.3-G) → 고정 테마에 서버 구성 순으로 그린다.
+        attempts = (["template"] if content is not None else []) + ["fixed", "server"]
+        fitted: list[dict[str, Any]] | None = None
+        issues: list[dict[str, Any]] = []
+        for attempt in attempts:
+            if attempt != "template":
+                loaded = None
+            try:
+                planned = slides if attempt == "template" else latest[-1] if attempt == "fixed" else fallback_slides(document)
+                fitted, issues = fit_and_check(planned, content if attempt == "template" else None, **options)
+                break
+            except StudioCancelled:
                 raise
-            _LOG.warning("AUTHORING_PPTX_TEMPLATE_RENDER_FAILED")
-            loaded = None
-            fitted, issues = fit_and_check(latest[-1], None, **options)
+            except Exception:  # noqa: BLE001 — 다음 방법으로 그린다(작성 전체를 실패시키지 않는다)
+                _LOG.warning("AUTHORING_PPTX_RENDER_FAILED attempt=%s", attempt)
+        if fitted is None:
+            return None, []
         checks = [slide_check(fitted, issues)]
         if loaded is not None:
             checks.append(cleanup_check(info))
