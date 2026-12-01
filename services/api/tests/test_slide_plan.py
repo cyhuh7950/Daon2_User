@@ -457,3 +457,33 @@ def test_load_template_merges_stored_cleanup_info() -> None:
     assert result.info["removed_texts"][0] == "예전에 지운 문구"
     assert any(TOKEN in text for text in result.info["removed_texts"][1:])
     assert result.info["removed_pictures"] == 2
+
+
+def test_validate_plan_moves_pending_only_content_to_notes() -> None:
+    """실서버 1차 D5: 미결 표시만 있는 내용("사업비와 세부 산정 조건: [작성 필요]")은 슬라이드로 만들지 않고 노트에 남긴다.
+    내용 있는 슬라이드의 미결 항목도 빼서 그 슬라이드 노트로."""
+    pending = {"visual": "text", "headline": "사업비와 세부 산정 조건", "refs": [], "notes": "",
+               "items": [{"title": "", "text": "사업비와 세부 산정 조건: [작성 필요]", "value": None}]}
+    mixed = {**cards("세 단계로 전환해 공백을 없앱니다", 3), "notes": "대본"}
+    mixed["items"].append({"title": "투입 인력", "text": "[확인 필요]", "value": None})
+    slides, _ = validate_plan({"slides": [COVER, mixed, pending]}, DOC, EVIDENCE)
+    visible = [s["headline"] for s in slides] + [v for s in slides for i in s["items"] for v in (i["title"], i["text"])]
+    assert not any("필요]" in text for text in visible)
+    assert [s["visual"] for s in slides] == ["cover", "cards"]
+    assert len(slides[1]["items"]) == 3
+    assert "투입 인력: [확인 필요]" in slides[1]["notes"] and slides[1]["notes"].startswith("대본")
+    assert "사업비와 세부 산정 조건: [작성 필요]" in slides[-1]["notes"]
+
+
+def test_fallback_slides_drop_pending_only_content() -> None:
+    from daon2_user_api.authoring.slide_plan import fallback_slides
+
+    doc = {"title": "제안서", "sections": [
+        {"key": "a", "title": "1. 사업 이해", "paragraphs": [{"text": "민원 처리 시간을 30% 줄였다.", "refs": []},
+                                                            {"text": "세 단계로 전환한다.", "refs": []}]},
+        {"key": "b", "title": "2. 사업비", "paragraphs": [{"text": "[작성 필요]", "refs": []}]}],
+           "coverage": [], "requirements": []}
+    slides = fallback_slides(doc)
+    visible = [s["headline"] for s in slides] + [v for s in slides for i in s["items"] for v in (i["title"], i["text"])]
+    assert not any("작성 필요" in text for text in visible)
+    assert "[작성 필요]" in slides[-1]["notes"]

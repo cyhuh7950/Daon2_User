@@ -15,6 +15,8 @@
 - 연속 반복: 같은 visual을 3장 넘게 연달아 쓰지 않는다. "(계속)" 슬라이드(`continued`)는 앞 슬라이드의 이어짐이라 세지 않고,
   요구사항 대응표(`requirements`)는 한 표를 나눈 것이라 세지 않는다.
 - 모델이 실패하면 `fallback_slides`가 예전 문장 추출(`authored_slides`)로 `cards`·`text` 슬라이드를 만든다(글자 나열 금지 유지).
+- 미결 표시("[작성 필요]"·"[확인 필요]")만 있는 항목은 슬라이드에 두지 않고 그 슬라이드 노트로, 그런 항목뿐인 슬라이드는
+  빼고 마지막 슬라이드 노트로 옮긴다(`_drop_pending`). 표지·장 구분 제목은 그대로 둔다.
 """
 from __future__ import annotations
 
@@ -71,6 +73,8 @@ _ALTERNATIVES = {"cards": ("icon_rows", "grid", "compare"), "icon_rows": ("cards
 _UPGRADE = {"cards": "compare", "compare": "text", "icon_rows": "cards", "steps": "cards", "timeline": "cards",
             "grid": "cards", "kpi": "cards", "agenda": "cards"}
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_PENDING = re.compile(r"\[(?:작성|확인) 필요\]")
+PENDING_NOTE = "미결 항목"
 _SENTENCE = re.compile(r"(?<=[.?!。다요])\s+")
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
@@ -273,6 +277,50 @@ def _regroup(slide: dict[str, Any]) -> list[dict[str, Any]]:
     return [_coerce(slide)]
 
 
+# ---------------------------------------------------------------- 미결 표시
+
+def _pending_note(item: Mapping[str, Any], headline: str) -> str | None:
+    """미결 표시만 있는 항목이면 노트에 남길 글("주제: [작성 필요]"), 아니면 None. 표시를 뺀 나머지가 비었거나 항목 제목·
+    슬라이드 헤드라인을 되풀이할 뿐이면 미결 표시만 있는 것으로 본다."""
+    title, text = _s(item.get("title")), _s(item.get("text"))
+    marks = _PENDING.findall(f"{title} {text}")
+    if not marks:
+        return None
+    def rest(value: str) -> str:
+        return _PENDING.sub("", value).strip(" :·-–—")
+    left_title, left_text = rest(title), rest(text)
+    if left_text and left_text not in (left_title, rest(headline)):
+        return None
+    subject = left_title or left_text or rest(headline)
+    return f"{subject}: {' '.join(dict.fromkeys(marks))}" if subject else " ".join(dict.fromkeys(marks))
+
+
+def _drop_pending(slides: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """미결 표시만 있는 항목을 빼서 그 슬라이드 노트에 남긴다. 항목이 모두 빠지고 표·차트도 없는 슬라이드는 빼고 그 노트 글을
+    돌려준다((남은 슬라이드, 옮길 노트 글), `_carry_pending`이 마지막 슬라이드에 붙인다). 표지·장 구분·목차는 항목만 뺀다."""
+    out: list[dict[str, Any]] = []
+    carried: list[str] = []
+    for slide in slides:
+        notes = [note for note in (_pending_note(item, slide["headline"]) for item in slide["items"]) if note]
+        if not notes:
+            out.append(slide)
+            continue
+        items = [item for item in slide["items"] if _pending_note(item, slide["headline"]) is None]
+        if not items and not slide["table"] and not slide["chart"] and slide["visual"] not in ("cover", "section", "agenda"):
+            carried.extend(notes)
+            continue
+        line = f"{PENDING_NOTE}: " + " / ".join(notes)
+        out.append({**slide, "items": items, "notes": "\n".join(part for part in (slide["notes"], line) if part)})
+    return out, carried
+
+
+def _carry_pending(slides: list[dict[str, Any]], carried: list[str]) -> None:
+    """빼낸 슬라이드의 미결 노트 글을 마지막 슬라이드 노트 끝에 붙인다."""
+    if carried and slides:
+        line = f"{PENDING_NOTE}: " + " / ".join(carried)
+        slides[-1] = {**slides[-1], "notes": "\n".join(part for part in (slides[-1]["notes"], line) if part)}
+
+
 # ---------------------------------------------------------------- 검사(validate_plan)
 
 def _budget_issues(number: int, slide: dict[str, Any]) -> list[str]:
@@ -384,6 +432,7 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
     if not isinstance(raw, list) or not raw:
         return [], ["슬라이드가 없습니다"]
     violations: list[str] = []
+    carried: list[str] = []  # 미결 표시만 있어 뺀 슬라이드의 노트 글
     body: set[str] = set()
     for section in document.get("sections") or []:
         for paragraph in section.get("paragraphs") or []:
@@ -402,6 +451,11 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
             violations.append(f"{number}번 슬라이드: 정해진 구성 유형이 아닙니다({slide['visual']})")
             slide["visual"] = "cards"
         violations.extend(_budget_issues(number, slide))
+        kept, moved = _drop_pending([slide])  # 모델이 쓴 항목 수로 검사한 뒤 뺀다(뺀 탓으로 다시 묻지 않는다)
+        carried.extend(moved)
+        if not kept:
+            continue
+        slide = kept[0]
         if slide["visual"] == "chart" and slide["chart"] is None:
             violations.append(f"{number}번 슬라이드: chart 자료가 맞지 않습니다")
             slide = _as(slide, "cards", keep_value=False)
@@ -421,6 +475,7 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
         return [], violations + ["슬라이드가 없습니다"]
     slides = _fix_order(slides, document, violations)
     _break_runs(slides, violations)
+    _carry_pending(slides, carried)
     return slides, violations
 
 
@@ -783,7 +838,10 @@ def fallback_slides(document: Mapping[str, Any]) -> list[dict[str, Any]]:
             visual = "text" if len(bullets) == 1 else "cards"
             out.extend(_regroup(slide_shape({"visual": visual, "headline": raw["title"], "notes": notes, "refs": refs,
                                              "items": [{"title": "", "text": b} for b in bullets]})))
+    out, carried = _drop_pending(out)
+    out = [part for slide in out for part in _regroup(slide)]  # 항목을 뺀 슬라이드는 유형 범위를 다시 맞춘다
     _break_runs(out, [])
+    _carry_pending(out, carried)
     return out
 
 

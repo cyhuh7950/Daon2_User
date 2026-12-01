@@ -51,7 +51,7 @@ _PRESET_TEXT_RECT = {'diamond': (0.50, 0.50), 'ellipse': (0.7071, 0.7071), 'tria
                      'rtTriangle': (0.50, 0.3333), 'pentagon': (0.60, 0.6667), 'hexagon': (0.7071, 0.7071),
                      'octagon': (0.7071, 0.7071), 'cloud': (0.60, 0.55), 'teardrop': (0.7071, 0.7071)}
 
-_TOKEN = re.compile(r'\{\{|xxxx|lorem|\(\s*\)|\[\s*\]', re.IGNORECASE)
+_TOKEN = re.compile(r'\{\{|xxxx|lorem|\(\s*\)|\[\s*\]|\[(?:작성|확인) 필요\]', re.IGNORECASE)  # 미결 표시도
 
 
 def _x(el, path):

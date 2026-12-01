@@ -332,3 +332,11 @@ def test_low_contrast_uses_wcag_ratio_like_renderer() -> None:
     assert codes(_card_text("FFFFFF", "888888", 18)) == []
     assert codes(_card_text("FFFFFF", "888888", 12)) == [(1, "low_contrast")]
     assert codes(_card_text("FFFFFF", "888888", 14, bold=True)) == []
+
+
+def test_detects_pending_markers_as_placeholder_token() -> None:
+    """실서버 1차 D5: 미결 표시 "[작성 필요]"·"[확인 필요]"도 자리표시자 문구다."""
+    prs, (slide,) = new_deck()
+    textbox(slide, 2, 2, 12, 2, "사업비와 세부 산정 조건: [작성 필요]")
+    textbox(slide, 2, 5, 12, 2, "투입 인력 [확인 필요]")
+    assert codes(save(prs)) == [(1, "placeholder_token")] * 2
