@@ -9,6 +9,9 @@ import zlib
 from typing import ClassVar
 from uuid import uuid4
 
+# OLE 복합 파일 시작 바이트. 암호를 건 오피스 문서가 이 형식이다.
+_OLE_COMPOUND_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
 
 class SourceRejected(ValueError):
     """Raised when a Source fails the registration security gate."""
@@ -141,6 +144,9 @@ class SourceIngestor:
             raise SourceRejected("MIME_MISMATCH")
         if corrupted:
             raise SourceRejected("CORRUPTED_SOURCE")
+        if extension in {".pptx", ".docx"} and content.startswith(_OLE_COMPOUND_MAGIC):
+            # 암호를 건 오피스 문서는 zip이 아니라 OLE 복합 파일로 저장된다. 손상이 아니라 암호 파일로 알린다.
+            raise SourceRejected("SOURCE_ENCRYPTED")
         if not self._signature_matches(extension, content):
             raise SourceRejected("CORRUPTED_SOURCE")
         if encrypted:

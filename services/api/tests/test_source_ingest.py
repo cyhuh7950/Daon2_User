@@ -167,6 +167,17 @@ class SourceIngestTests(unittest.TestCase):
         with self.assertRaisesRegex(SourceRejected, "^SOURCE_ENCRYPTED$"):
             self.ingestor.register_file("source.docx", SourceIngestor._MIME_BY_EXTENSION[".docx"], encrypted_zip())
 
+    def test_password_protected_office_file_is_reported_encrypted_not_corrupted(self) -> None:
+        # 암호를 건 PPTX·DOCX는 zip이 아니라 OLE 복합 파일로 저장된다. 서명 검사보다 먼저 암호 파일로 알린다.
+        ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 1024
+        for extension in ("pptx", "docx"):
+            with self.subTest(extension=extension):
+                with self.assertRaisesRegex(SourceRejected, "^SOURCE_ENCRYPTED$"):
+                    self.ingestor.register_file(f"source.{extension}", SourceIngestor._MIME_BY_EXTENSION[f".{extension}"], ole)
+        # 다른 형식의 OLE 바이트는 지금처럼 서명 불일치로 본다.
+        with self.assertRaisesRegex(SourceRejected, "^CORRUPTED_SOURCE$"):
+            self.ingestor.register_file("source.pdf", "application/pdf", ole)
+
     def test_ooxml_actual_compression_bomb_rejected_before_any_member_read(self) -> None:
         content = ooxml_zip(b"A" * 200000, compression=zipfile.ZIP_DEFLATED)
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
