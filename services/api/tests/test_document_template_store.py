@@ -19,11 +19,11 @@ from docx import Document
 from pptx import Presentation
 from psycopg.types.json import Jsonb
 
-from daon2_user_api.authoring.template_maker import TemplateResult
+from daon2_user_api.authoring.template_maker import TemplateResult, _fit_info, template_info_bytes
 from daon2_user_api.authoring.templates import AuthoringError
 from daon2_user_api.document_template_store import DocumentTemplate, PostgresDocumentTemplateStore
 from daon2_user_api.object_queue import ObjectKeyPolicy, ObjectStorageError, StagedObject, StoredObject
-from daon2_user_api.cloud_storage import CloudAccessContext
+from daon2_user_api.cloud_storage import CloudAccessContext, CloudDatabaseError
 from daon2_user_api.source_ingest import SourceRejected
 from daon2_user_api.studio_workspace import StudioContext
 
@@ -36,9 +36,10 @@ _FAKE_DDL = """
 CREATE TABLE document_templates (
   tenant_id text NOT NULL, workspace_id text NOT NULL, template_id text NOT NULL,
   scope text NOT NULL CHECK (scope IN ('org','workspace')), format text NOT NULL CHECK (format IN ('pptx','docx')),
-  name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200), origin text NOT NULL CHECK (origin IN ('upload','generated')),
+  name text NOT NULL CHECK (length(name) BETWEEN 1 AND __NAME_MAX__), origin text NOT NULL CHECK (origin IN ('upload','generated')),
   source_version_id text NULL, source_sha256 text NULL, object_key text NOT NULL, sha256 text NOT NULL,
-  byte_size integer NOT NULL, info_json text NOT NULL DEFAULT '{}', is_org_default boolean NOT NULL DEFAULT false,
+  byte_size integer NOT NULL, info_json text NOT NULL DEFAULT '{}' CHECK (pg_jsonb_text_octets(info_json)<=__INFO_MAX__),
+  is_org_default boolean NOT NULL DEFAULT false,
   created_by text NOT NULL, created_at text NOT NULL DEFAULT (now()), updated_at text NOT NULL DEFAULT (now()),
   deleted_at text NULL,
   PRIMARY KEY (tenant_id,template_id),
@@ -51,6 +52,21 @@ CREATE UNIQUE INDEX document_templates_org_default_uniq ON document_templates(te
 CREATE UNIQUE INDEX document_templates_generated_uniq ON document_templates(tenant_id,workspace_id,format,source_sha256)
   WHERE origin='generated' AND deleted_at IS NULL;
 """
+
+
+# 가짜 DDL의 상한은 0091 SQL에서 그대로 읽는다(마이그레이션 상한과 가짜가 어긋나지 않게).
+_INFO_MAX = int(re.search(r"octet_length\(info_json::text\)<=(\d+)", SQL).group(1))
+_NAME_MAX = int(re.search(r"char_length\(name\) BETWEEN 1 AND (\d+)", SQL).group(1))
+_FAKE_DDL = _FAKE_DDL.replace("__INFO_MAX__", str(_INFO_MAX)).replace("__NAME_MAX__", str(_NAME_MAX))
+
+
+def _pg_jsonb_text(value) -> str:
+    """PostgreSQL jsonb의 text 출력처럼 쉼표·콜론 뒤에 공백을 둔 직렬화."""
+    return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
+
+
+def _pg_jsonb_text_octets(raw: str) -> int:
+    return len(_pg_jsonb_text(json.loads(raw)).encode("utf-8"))
 
 
 class _Connection:
@@ -75,6 +91,7 @@ class FakeCloudStore:
     def __init__(self) -> None:
         self.raw = sqlite3.connect(":memory:", isolation_level=None)
         self.raw.create_function("now", 0, lambda: datetime.now(timezone.utc).isoformat())
+        self.raw.create_function("pg_jsonb_text_octets", 1, _pg_jsonb_text_octets)
         self.raw.executescript(_FAKE_DDL)
         self.contexts: list[CloudAccessContext] = []
 
@@ -319,6 +336,108 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.objects.finals()), 2)  # 새 객체로 복사
         self.assertIsInstance(promoted, DocumentTemplate)
 
+
+    def test_max_size_info_fits_db_check_with_pg_spacing(self):
+        # 압축 직렬화 8KiB에 맞춘 info도 jsonb text 출력(쉼표·콜론 뒤 공백)으로는 더 길다.
+        many = _fit_info({"layouts": [{"name": "L", "used": 1} for _ in range(2000)], "removed_texts": [], "kept_pictures": 0})
+        hangul = _fit_info({"layouts": [{"name": f"레이아웃{i}", "used": i} for i in range(11)],
+                            "removed_texts": ["가" * 120] * 21 + ["가" * 11], "kept_pictures": 3})
+        for info in (many, hangul):
+            self.assertLessEqual(template_info_bytes(info), 8192)
+            self.assertLessEqual(len(_pg_jsonb_text(info).encode("utf-8")), 16384)
+            self.assertLessEqual(len(_pg_jsonb_text(info).encode("utf-8")), _INFO_MAX)
+        self.assertGreater(len(_pg_jsonb_text(many).encode("utf-8")), 8192)  # 예전 8192 상한이면 거부됐을 크기
+        for index, info in enumerate((many, hangul)):
+            result = TemplateResult(content=_pptx(str(index)), format="pptx", info=info)
+            saved = self.store.save_generated(_context(), fmt="pptx", name="큰 정보", source_version_id="sv-1",
+                                              source_sha256=f"{index}" * 64, result=result)
+            self.assertEqual(saved.info, info)
+
+    def test_generated_name_kept_exactly_up_to_300(self):
+        name = "가" * 290 + " 기반 템플릿"
+        self.assertEqual(len(name), 297)
+        saved = self.store.save_generated(_context(), fmt="pptx", name=name, source_version_id="sv-1",
+                                          source_sha256="a" * 64, result=_result())
+        self.assertEqual(saved.name, name)  # 자르지 않는다
+        with self.assertRaises(AuthoringError):
+            self.store.save_generated(_context(), fmt="pptx", name="가" * 301, source_version_id="sv-1",
+                                      source_sha256="b" * 64, result=_result())
+
+    def test_first_default_race_keeps_upload_non_default(self):
+        original = self.db._transaction
+
+        @contextmanager
+        def racing(context):
+            with original(context) as connection:
+                execute = connection.execute
+
+                def guarded(sql, params=()):
+                    if sql.startswith("UPDATE document_templates SET is_org_default=true") and "NOT EXISTS" in sql:
+                        # 다른 관리자가 같은 형식 첫 기본을 먼저 넣은 경우(유일 색인 위반)
+                        raise CloudDatabaseError("DATABASE_CONSTRAINT_VIOLATION", retryable=False)
+                    return execute(sql, params)
+                connection.execute = guarded
+                yield connection
+        self.db._transaction = racing  # type: ignore[method-assign]
+        content = _pptx()
+        uploaded = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="경합", content=content)
+        self.assertFalse(uploaded.is_org_default)
+        self.assertEqual(self.store.read_bytes("tenant-a", "ws-a", uploaded.id), content)
+        self.assertTrue(all(key.startswith("_staging/") for key in self.objects.deleted))
+
+    def test_failed_promote_removes_final_object(self):
+        def broken(staged, final_key, **kwargs):
+            self.objects.objects[final_key] = self.objects.objects[staged.key]  # 복사 뒤 확인 실패
+            raise ObjectStorageError("OBJECT_CHECKSUM_MISMATCH")
+        self.objects.promote = broken  # type: ignore[method-assign]
+        with self.assertRaises(AuthoringError) as raised:
+            self.store.upload_org("tenant-a", "admin", fmt="pptx", name="실패", content=_pptx())
+        self.assertEqual(raised.exception.code, "TEMPLATE_UNAVAILABLE")
+        self.assertEqual(self.objects.objects, {})
+
+    def test_successful_insert_never_deletes_object(self):
+        real_select = PostgresDocumentTemplateStore._select
+
+        def flaky(connection, where, params):
+            if where == "tenant_id=%s AND template_id=%s":
+                return None  # 넣기는 됐는데 다시 읽기만 못 한 경우
+            return real_select(connection, where, params)
+        self.store._select = flaky  # type: ignore[method-assign]
+        with self.assertRaises(AuthoringError):
+            self.store.save_generated(_context(), fmt="pptx", name="t", source_version_id="sv-1",
+                                      source_sha256="9" * 64, result=_result())
+        self.assertEqual(len(self.objects.finals()), 1)  # 표가 가리키는 객체는 지우지 않는다
+        self.assertNotIn(self.objects.final_puts[0], self.objects.deleted)
+
+    def test_set_org_default_locks_format_rows_in_order(self):
+        seen = []
+        original = self.db._transaction
+
+        @contextmanager
+        def recording(context):
+            with original(context) as connection:
+                execute = connection.execute
+
+                def record(sql, params=()):
+                    seen.append(sql)
+                    return execute(sql, params)
+                connection.execute = record
+                yield connection
+        first = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="1", content=_pptx("1"))
+        second = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="2", content=_pptx("2"))
+        ws = self.store.save_generated(_context(), fmt="pptx", name="w", source_version_id="sv-1",
+                                       source_sha256="8" * 64, result=_result())
+        self.db._transaction = recording  # type: ignore[method-assign]
+        self.store.set_org_default("tenant-a", "admin", second.id)
+        self.store.promote("tenant-a", "admin", "ws-a", ws.id)
+        locks = [sql for sql in seen if "FOR UPDATE" in sql]
+        self.assertEqual(len(locks), 2)  # 형식 전체 잠금만, 대상 하나를 따로 먼저 잠그지 않는다
+        for sql in locks:
+            self.assertIn("ORDER BY template_id FOR UPDATE", sql)
+            self.assertIn("scope='org' AND format=%s AND deleted_at IS NULL", sql)
+        first_change = next(i for i, sql in enumerate(seen) if sql.startswith("UPDATE"))
+        self.assertLess(seen.index(locks[0]), first_change)  # 잠근 뒤 바꾼다
+        self.assertFalse(self.store.get("tenant-a", "ws-a", first.id).is_org_default)
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,7 +30,7 @@ from .studio_workspace import StudioContext
 ORG_WORKSPACE = "org-templates"
 OBJECT_AREA = "template"
 TEMPLATE_MAX_BYTES = 25 * 1024 * 1024
-NAME_MAX = 200
+NAME_MAX = 300  # 표 상한. 사용자가 바꾸는 이름(1~80자)은 경로 층이 줄인다.
 _FORMATS = ("pptx", "docx")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _READ, _WRITE = "document_template.read", "document_template.write"
@@ -86,10 +86,8 @@ def _format(fmt: str) -> str:
     return fmt
 
 
-def _name(name: str, *, truncate: bool = False) -> str:
+def _name(name: str) -> str:
     value = name.strip() if isinstance(name, str) else ""
-    if truncate:
-        value = value[:NAME_MAX].strip()
     if not 1 <= len(value) <= NAME_MAX:
         raise _invalid("name")
     return value
@@ -141,12 +139,15 @@ class PostgresDocumentTemplateStore:
         digest = hashlib.sha256(content).hexdigest()
         object_id = secrets.token_hex(16)
         staging_key = self._keys.staging_key(scope, OBJECT_AREA, object_id)
+        final_key = self._keys.final_key(scope, OBJECT_AREA, object_id)
         try:
             staged = self._objects.put_staged(staging_key, content, content_type, digest)
-            stored = self._objects.promote(staged, self._keys.final_key(scope, OBJECT_AREA, object_id),
-                                           expected_digest=digest, expected_size=len(content), content_type=content_type)
+            stored = self._objects.promote(staged, final_key, expected_digest=digest, expected_size=len(content),
+                                           content_type=content_type)
         except (ObjectQueueError, OSError):
+            # 복사 뒤 확인이 실패했을 수 있으므로 최종 키도 지운다(최선 노력).
             self._discard(staging_key)
+            self._discard(final_key)
             raise _unavailable() from None
         self._discard(staging_key)
         return stored.key, digest
@@ -156,6 +157,14 @@ class PostgresDocumentTemplateStore:
             self._objects.delete(key)
         except Exception:  # 지우기는 최선 노력(남은 객체는 표가 가리키지 않는다)
             pass
+
+    @staticmethod
+    def _lock_org_format(connection: Any, tenant_id: str, fmt: str) -> set[str]:
+        """같은 형식의 조직 행을 template_id 순서로 잠근다(기본 바꾸기끼리 교착 없음). 잠근 id 집합."""
+        rows = connection.execute(
+            "SELECT template_id FROM document_templates WHERE tenant_id=%s AND scope='org' AND format=%s "
+            "AND deleted_at IS NULL ORDER BY template_id FOR UPDATE", (tenant_id, fmt)).fetchall()
+        return {str(row[0]) for row in rows}
 
     @staticmethod
     def _select(connection: Any, where: str, params: tuple) -> _Row | None:
@@ -180,18 +189,28 @@ class PostgresDocumentTemplateStore:
                     "INSERT INTO document_templates(tenant_id,workspace_id,template_id,scope,format,name,origin,object_key,"
                     "sha256,byte_size,info_json,is_org_default,created_by) VALUES (%s,%s,%s,'org',%s,%s,'upload',%s,%s,%s,%s,false,%s)",
                     (tenant_id, ORG_WORKSPACE, template_id, fmt, clean_name, key, digest, len(content), Jsonb({}), actor_id))
-                # 그 형식의 첫 조직 템플릿이면 기본으로 한다.
-                connection.execute(
-                    "UPDATE document_templates SET is_org_default=true WHERE tenant_id=%s AND template_id=%s AND NOT EXISTS("
-                    "SELECT 1 FROM document_templates d WHERE d.tenant_id=%s AND d.format=%s AND d.scope='org' "
-                    "AND d.is_org_default AND d.deleted_at IS NULL)", (tenant_id, template_id, tenant_id, fmt))
-                row = self._select(connection, "tenant_id=%s AND template_id=%s", (tenant_id, template_id))
         except CloudDatabaseError:
             self._discard(key)
             raise _unavailable() from None
         except BaseException:
             self._discard(key)
             raise
+        # 올리기는 끝났다. 그 형식의 첫 조직 템플릿이면 따로 기본으로 한다. 다른 관리자가 같은 형식 첫 기본을
+        # 먼저 넣어 유일 색인에 걸리면 올린 템플릿은 기본이 아닌 채로 둔다.
+        try:
+            with self._store._transaction(scope) as connection:
+                connection.execute(
+                    "UPDATE document_templates SET is_org_default=true WHERE tenant_id=%s AND template_id=%s AND NOT EXISTS("
+                    "SELECT 1 FROM document_templates d WHERE d.tenant_id=%s AND d.format=%s AND d.scope='org' "
+                    "AND d.is_org_default AND d.deleted_at IS NULL)", (tenant_id, template_id, tenant_id, fmt))
+        except CloudDatabaseError as error:
+            if error.code != "DATABASE_CONSTRAINT_VIOLATION":
+                raise _unavailable() from None
+        try:
+            with self._store._transaction(self._org(tenant_id, actor_id, _READ)) as connection:
+                row = self._select(connection, "tenant_id=%s AND template_id=%s", (tenant_id, template_id))
+        except CloudDatabaseError:
+            raise _unavailable() from None
         if row is None:
             raise _unavailable()
         return row.template
@@ -199,14 +218,13 @@ class PostgresDocumentTemplateStore:
     def set_org_default(self, tenant_id: str, actor_id: str, template_id: str) -> DocumentTemplate:
         try:
             with self._store._transaction(self._org(tenant_id, actor_id, _WRITE)) as connection:
-                target = self._select(connection, "tenant_id=%s AND template_id=%s AND scope='org' AND deleted_at IS NULL FOR UPDATE",
+                target = self._select(connection, "tenant_id=%s AND template_id=%s AND scope='org' AND deleted_at IS NULL",
                                       (tenant_id, template_id))
                 if target is None:
                     raise _unknown()
                 fmt = target.template.format
-                connection.execute(
-                    "SELECT template_id FROM document_templates WHERE tenant_id=%s AND scope='org' AND format=%s "
-                    "AND deleted_at IS NULL FOR UPDATE", (tenant_id, fmt)).fetchall()
+                if template_id not in self._lock_org_format(connection, tenant_id, fmt):
+                    raise _unknown()  # 잠그기 전에 지워졌다
                 connection.execute(
                     "UPDATE document_templates SET is_org_default=false, updated_at=now() WHERE tenant_id=%s AND scope='org' "
                     "AND format=%s AND is_org_default AND template_id<>%s", (tenant_id, fmt, template_id))
@@ -262,7 +280,7 @@ class PostgresDocumentTemplateStore:
             raise _invalid("result")
         if len(result.content) > TEMPLATE_MAX_BYTES:
             raise SourceRejected("LIMIT_EXCEEDED")
-        clean_name = _name(name, truncate=True)
+        clean_name = _name(name)
         existing = self.find_generated(context, fmt, source_sha256)
         if existing is not None:
             return existing
@@ -279,7 +297,8 @@ class PostgresDocumentTemplateStore:
                     "DO NOTHING RETURNING template_id",
                     (context.tenant_id, context.workspace_id, template_id, fmt, clean_name, source_version_id, source_sha256,
                      key, digest, len(result.content), Jsonb(dict(result.info)), context.actor_id)).fetchone()
-                if inserted is None:
+                conflict = inserted is None
+                if conflict:
                     # 동시에 같은 학습 문서로 저장한 쪽이 먼저 남았다: 이 넣기는 하지 않고 기존 것을 돌려준다.
                     row = self._select(connection, "tenant_id=%s AND workspace_id=%s AND format=%s AND origin='generated' "
                                        "AND source_sha256=%s AND deleted_at IS NULL",
@@ -292,11 +311,10 @@ class PostgresDocumentTemplateStore:
         except BaseException:
             self._discard(key)
             raise
+        if conflict:
+            self._discard(key)  # 이 넣기는 하지 않았으므로 방금 올린 객체는 아무도 가리키지 않는다
         if row is None:
-            self._discard(key)
-            raise _unavailable()
-        if row.template.id != template_id:
-            self._discard(key)
+            raise _unavailable()  # 넣기가 됐으면 객체는 표가 가리키므로 지우지 않는다
         return row.template
 
     # ------------------------------------------------------------ 읽기(조직 + 작업공간)
@@ -399,9 +417,7 @@ class PostgresDocumentTemplateStore:
         new_id = "dt-" + secrets.token_hex(16)
         try:
             with self._store._transaction(scope) as connection:
-                connection.execute(
-                    "SELECT template_id FROM document_templates WHERE tenant_id=%s AND scope='org' AND format=%s "
-                    "AND deleted_at IS NULL FOR UPDATE", (tenant_id, original.format)).fetchall()
+                self._lock_org_format(connection, tenant_id, original.format)
                 connection.execute(
                     "UPDATE document_templates SET is_org_default=false, updated_at=now() WHERE tenant_id=%s AND scope='org' "
                     "AND format=%s AND is_org_default", (tenant_id, original.format))
