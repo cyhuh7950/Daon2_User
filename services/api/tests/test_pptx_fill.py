@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 
+from lxml import etree
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
@@ -133,10 +134,10 @@ def test_fill_removes_links_with_steps() -> None:
 
 def test_fill_falls_back_when_items_exceed_pattern() -> None:
     prs, slide = _pattern(_cards_deck(3))
-    before = save(prs)
+    before = etree.tostring(slide._element)
     items = [{"title": f"항목 {index}", "text": "설명"} for index in range(5)]
     assert fill_pattern(slide, {"headline": "다섯 가지", "items": items}) is False
-    assert save(prs) == before  # 실패하면 슬라이드를 건드리지 않는다
+    assert etree.tostring(slide._element) == before  # 실패하면 슬라이드 XML을 건드리지 않는다(저장 시각과 무관)
 
 
 def test_fill_clears_unfilled_runs() -> None:

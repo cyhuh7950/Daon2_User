@@ -364,7 +364,7 @@ class StoreTests(unittest.TestCase):
 
     def test_rename_and_promote(self):
         ws = self.store.save_generated(_context(), fmt="pptx", name="원래", source_version_id="sv-1",
-                                       source_sha256="f" * 64, result=_result())
+                                       source_sha256="f" * 64, result=(result := _result()))
         renamed = self.store.rename("tenant-a", "actor-1", "ws-a", ws.id, "바뀐 이름")
         self.assertEqual(renamed.name, "바뀐 이름")
         with self.assertRaises(AuthoringError):
@@ -373,7 +373,7 @@ class StoreTests(unittest.TestCase):
         self.assertNotEqual(promoted.id, ws.id)
         self.assertEqual((promoted.scope, promoted.is_org_default, promoted.name), ("org", True, "바뀐 이름"))
         self.assertEqual(self.store.org_default("tenant-a", "pptx").id, promoted.id)
-        self.assertEqual(self.store.read_bytes("tenant-a", "ws-z", promoted.id), _result().content)
+        self.assertEqual(self.store.read_bytes("tenant-a", "ws-z", promoted.id), result.content)  # 저장 시각이 바뀌는 다시 만들기와 비교하지 않는다
         self.assertEqual(len(self.objects.finals()), 2)  # 새 객체로 복사
         self.assertIsInstance(promoted, DocumentTemplate)
 
