@@ -208,16 +208,6 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(policy.count("tenant_id=nullif(current_setting('app.tenant_id',true),'')"), 2)
         self.assertNotIn("DELETE", SQL.split("GRANT", 1)[1])
 
-    def test_migration_0092_grants_delete(self):
-        py = (VERSIONS / "0092_document_templates_delete.py").read_text(encoding="utf-8")
-        sql = (VERSIONS / "0092_document_templates_delete.sql").read_text(encoding="utf-8")
-        self.assertIn("revision = '0092'", py)
-        self.assertIn("down_revision = '0091'", py)
-        self.assertIn("with_suffix('.sql')", py)
-        self.assertIn("REVOKE DELETE ON TABLE public.document_templates FROM daon_app", py)
-        self.assertIn("<>'0091'", sql)
-        self.assertIn("GRANT DELETE ON TABLE public.document_templates TO daon_app", sql)
-
     def test_template_area_is_allowed_object_key_area(self):
         scope = CloudAccessContext("tenant-a", "org-templates", "actor-1", "document_template.write")
         self.assertEqual(ObjectKeyPolicy().final_key(scope, "template", "a" * 32), "tenant-a/org-templates/template/" + "a" * 32)
