@@ -81,6 +81,13 @@ class StyleProfileTests(unittest.TestCase):
         self.assertEqual(style_stats(plain, slides=False)["endings"], {"da": 1.0})
         self.assertEqual(mask("2024년", banned_terms(["한빛공사_2024_제안서.pptx"])), "년")
 
+    def test_outline_keeps_multilevel_numbering(self):
+        lines = ["1.1 추진 배경", "2.3.1 세부 일정", "1-1. 개요", "Ⅱ-1. 범위", "제2장의1 총칙", "2024. 사업 개요"]
+        secs = [section(chr(10).join(lines))]
+        got = outline(secs, [])
+        self.assertEqual(got[:5], lines[:5])
+        self.assertNotIn("2024", " ".join(got))
+
     def test_ending_ignores_citation_and_colon(self):
         for text in ("보고합니다:", "보고합니다.[S1]", "보고합니다. [S1]", "보고합니까?", "보고합니다.[K2]"):
             self.assertEqual(sentence_ending(text), "nida", text)

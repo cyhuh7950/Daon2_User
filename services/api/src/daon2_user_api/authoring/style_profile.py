@@ -31,7 +31,12 @@ _BULLET = re.compile(r"^(?P<indent>[ \t]*)(?P<mark>[•·●○▪■□◦▶�
 _TRAILING = " \t\r\n\"'”’)」』]》.?!。…"
 _NOUN_END = re.compile(r"(?:함|음|임|됨)$")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.?!。])\s+")
-_OUTLINE_PREFIX = re.compile(r"^(?:제\s*\d+\s*[장절편조]|\d{1,2}[.)]|[①-⑳]|[Ⅰ-Ⅻ]\s*[.)]?)")
+_OUTLINE_PREFIX = re.compile(
+    r"^(?:제\s*\d+(?:장|절|조|관|편)(?:의\d+)?"
+    r"|\d{1,2}(?:[.\-]\d{1,2}){0,3}[.)]?(?=\s|$)"
+    r"|[Ⅰ-Ⅻ]+(?:[.\-]\d{1,2}){0,3}[.)]?"
+    r"|[가-하][.)]|[①-⑳])"
+)
 _CITATION_TAIL = re.compile(r"(?:\s*\[[SKL]\d+[^\]]*\])+\s*$")
 _PAREN_TAIL = re.compile(r"\s*[(（][^)）]*[)）]\s*$")
 _DIGITS = re.compile(r"\d+(?:[.,]\d+)*")
@@ -227,7 +232,7 @@ def outline(sections: Sequence[SourceSection], banned: Sequence[str], *, limit: 
             line = raw.strip()
             if not line or len(line) > OUTLINE_LINE_MAX or line[-1] in ".?!。":
                 continue
-            if _numbering_key(line):
+            if _numbering_key(line) or _OUTLINE_PREFIX.match(line):
                 add(line)
     return out
 
