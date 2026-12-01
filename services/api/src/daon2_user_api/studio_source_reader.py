@@ -81,7 +81,21 @@ def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_
             number, text = (item.get("page"), item.get("text")) if isinstance(item, Mapping) else (None, None)
             if type(number) is not int or not isinstance(text, str) or not text.strip():
                 continue
-            if not add(office_kind, encode_office_locator(office_kind, number), None, text.strip()):
+            try:
+                locator = encode_office_locator(office_kind, number)
+            except ValueError:
+                raise StudioError("AUTHORING_REFERENCE_UNAVAILABLE", 409) from None
+            body = text.strip()
+            if not sections and len(body) > max_chars:
+                # 첫 섹션이 예산을 넘어도 비워 두지 않는다: 같은 위치로 예산까지 잘라 하나만 낸다.
+                cut = body[:max_chars]
+                boundary = max(cut.rfind(mark) for mark in (" ", "\n", "\t"))
+                if boundary >= max_chars - 200 and boundary > 0:
+                    cut = cut[:boundary]
+                add(office_kind, locator, None, cut.rstrip())
+                truncated = True
+                break
+            if not add(office_kind, locator, None, body):
                 break
         return sections, truncated
     if isinstance(pages, (list, tuple)) and any(isinstance(p, str) and p.strip() for p in pages):

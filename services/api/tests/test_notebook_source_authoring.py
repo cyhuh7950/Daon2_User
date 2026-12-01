@@ -975,6 +975,31 @@ def test_old_docx_fallback_still_works(monkeypatch):
     assert reader.read_section(context, "docx-v1", "docx_block", source.sections[0].locator_value) == ("기존 제안서.docx", "옛 결과의 본문")
 
 
+@pytest.mark.parametrize(("filename", "kind", "value"), [("기존 제안.pptx", "pptx_slide", '{"slide":1}'), ("기존 제안서.docx", "docx_part", '{"part":1}')])
+def test_office_first_section_over_budget_is_truncated_not_dropped(filename, kind, value):
+    first = " ".join(f"문장{i}" for i in range(1200))
+    assert len(first) > 5000
+    reader, context = _office_reader(filename, _office_parser((1, first), (2, "뒤쪽")))
+    source, = reader.read(context, ["office-v1"], max_chars_per_source=4000, require_body=True)
+    assert [(s.locator_kind, s.locator_value) for s in source.sections] == [(kind, value)]
+    assert 0 < len(source.sections[0].text) <= 4000 and source.truncated
+    assert first.startswith(source.sections[0].text) and not source.sections[0].text.endswith(" ")
+
+
+def test_office_locator_out_of_range_is_a_studio_error():
+    reader, context = _office_reader("기존 제안.pptx", _office_parser((9999, "범위 밖")))
+    with pytest.raises(StudioError) as caught:
+        reader.read(context, ["pptx-v1"], require_body=True)
+    assert caught.value.code == "AUTHORING_REFERENCE_UNAVAILABLE"
+
+
+def test_office_result_without_text_sections_is_unavailable():
+    reader, context = _office_reader("기존 제안.pptx", _office_parser((1, "  ")))
+    with pytest.raises(StudioError) as caught:
+        reader.read(context, ["pptx-v1"], require_body=True)
+    assert caught.value.code == "AUTHORING_REFERENCE_UNAVAILABLE"
+
+
 def test_terms_diff_excludes_unseen_clauses_and_tracks_changed_numbers():
     parts = (SourceSection("terms-v1", None, "page", "1", None, "표준계약에서 연체 이율은 연 5.5퍼센트로 정한다."),
              SourceSection("terms-v1", None, "page", "2", None, "구두 배서는 별도 심사를 받는다."))
