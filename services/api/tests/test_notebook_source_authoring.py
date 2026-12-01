@@ -85,12 +85,13 @@ def test_legacy_medical_insurance_answer_can_continue():
         {"key": "base_terms", "source_version_ids": ["terms-v1"]},
         {"key": "changes", "value": "지급 절차를 변경"},
     ]
-    submitted = session.apply_answers(template, current, [legacy_answer, *remaining])
+    # 필수를 채우면 문서 템플릿(선택)을 한 번 제안하므로 나머지는 건너뛴다(WO-N11 ①).
+    submitted = session.apply_answers(template, current, [legacy_answer, *remaining], skip_remaining=True)
     assert submitted["inputs"]["product_type"] == "실손보험"
     assert submitted["state"] == "analyzing"
 
     current["inputs"]["product_type"] = legacy_answer["value"]
-    resumed = session.apply_answers(template, current, remaining)
+    resumed = session.apply_answers(template, current, remaining, skip_remaining=True)
     assert resumed["state"] == "analyzing"
     assert resumed["inputs"]["product_type"] == "실손의료보험"
 
@@ -122,6 +123,7 @@ class FixtureSources:
         "rfp-v1": ("요구서.pdf", RFP),
         "proposal-v1": ("기존 제안서.docx", PROPOSAL),
         "terms-v1": ("기준 약관.txt", TERMS),
+        "slides-v1": ("기존 발표.pptx", PROPOSAL),
     }
 
     def read(self, context, ids, **options):
@@ -213,6 +215,9 @@ class FixtureRepository:
         if self.error_code:
             content["error_code"] = self.error_code
         return self.revision, self.status, content
+
+    def source_version_filenames(self, context, version_ids):
+        return {version: FixtureSources.documents[version][0] for version in version_ids if version in self.allowed}
 
     def require_scope(self, connection, context, versions):
         if not set(versions) <= self.allowed:
@@ -887,6 +892,31 @@ def test_terms_body_review_rechecks_unmatched_quote_once(writing, invalid_replie
     assert [prompt.schema_name for prompt in model.prompts].count("authoring_terms_body_review") == 2
     if expected_state == "paused":
         assert (result["pause_reason"], result["document"]) == ("terms_review_unavailable", None)
+
+
+def test_review_route_accepts_style_source_version_id(writing):
+    client, repo, model, worker = writing
+    opened = client.post(PATH, json={"template_id": "general_document"}).json()["data"]
+    output = PATH + "/" + opened["output_id"]
+    assert client.post(output + "/answers", json={"expected_revision": 1, "skip_remaining": True, "answers": [
+        {"key": "document_goal", "value": "운영 보고"},
+        {"key": "style_references", "source_version_ids": ["proposal-v1", "slides-v1"]},
+    ]}).status_code == 202
+    repo.jobs.clear()
+    repo.status = "completed"
+    repo.content.update({"state": "review", "requirements": [], "units": [],
+                         "plan": {"sections": [{"key": "a", "title": "A", "purpose": "", "requirement_ids": []}], "assumptions": []}})
+    data = client.get(output).json()["data"]
+    assert data["format_question"] == "학습 문서에 PPTX와 DOCX가 함께 있습니다. 어떤 형식으로 만들까요?"
+    blocked = client.put(output + "/review", json={"expected_revision": data["revision_no"], "confirm": True})
+    assert blocked.status_code == 422
+    assert blocked.json()["error"]["code"] == "AUTHORING_FORMAT_REQUIRED"  # 공개 오류 코드로 그대로 나간다
+    receipt = client.put(output + "/review", json={"expected_revision": data["revision_no"], "confirm": True,
+                                                 "output_formats": ["pptx"], "style_source_version_id": "slides-v1"})
+    assert receipt.status_code == 202, receipt.text
+    assert repo.content["output_formats"] == ["pptx"]
+    assert repo.content["style_source_version_id"] == "slides-v1"
+    assert repo.content["state"] == "generating"
 
 
 def test_worker_rechecks_access_revoked_after_queue(writing):

@@ -23,7 +23,7 @@ from .studio_workspace import StudioContext, StudioError
 
 STUDIO_V2_PUBLIC_CODES = frozenset({
     "AUTHORING_STATE_INVALID", "AUTHORING_INPUT_INVALID", "AUTHORING_TEMPLATE_UNKNOWN", "AUTHORING_KNOWLEDGE_UNAVAILABLE", "AUTHORING_PLAN_REQUIRED",
-    "AUTHORING_REFERENCE_UNAVAILABLE", "AUTHORING_SOURCE_ROLE_CONFLICT", "AUTHORING_TERMS_REVIEW_REQUIRED",
+    "AUTHORING_REFERENCE_UNAVAILABLE", "AUTHORING_SOURCE_ROLE_CONFLICT", "AUTHORING_TERMS_REVIEW_REQUIRED", "AUTHORING_FORMAT_REQUIRED",
     "STUDIO_NO_READY_SOURCE", "STUDIO_TYPE_UNAVAILABLE", "STUDIO_VERSION_CONFLICT", "STUDIO_VALIDATION_FAILED",
     "STUDIO_GENERATION_FAILED", "STUDIO_CANCELLED", "STUDIO_EXTERNAL_PROVIDER_UNSUPPORTED", "STUDIO_REVISION_TOO_LARGE",
     "STUDIO_SOURCE_TOO_LARGE", "NOTEBOOK_SCOPE_REQUIRED", "NOTEBOOK_SCOPE_MISMATCH",
@@ -513,6 +513,7 @@ class ReviewBody(_Strict):
     requirements: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
     plan_sections: list[dict[str, Any]] | None = Field(default=None, max_length=30)
     output_formats: list[str] | None = Field(default=None, max_length=4)
+    style_source_version_id: str | None = Field(default=None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
     confirm: bool = False
 
 
@@ -613,5 +614,6 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
         _require_query_keys(request, frozenset())
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         data = await asyncio.to_thread(authoring.review, ctx, _out(output_id), body.expected_revision, requirements=body.requirements,
-                                       plan_sections=body.plan_sections, output_formats=body.output_formats, confirm=body.confirm)
+                                       plan_sections=body.plan_sections, output_formats=body.output_formats, confirm=body.confirm,
+                                       style_source_version_id=body.style_source_version_id)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)

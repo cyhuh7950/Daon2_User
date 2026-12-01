@@ -23,6 +23,9 @@ REFERENCE_INPUTS = {
     "insurance_terms_draft": "base_terms",
 }
 STYLE_REFERENCES = {"key": "style_references", "question": "양식으로 삼을 기존 문서를 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 5}
+DOCUMENT_TEMPLATE = {"key": "document_template", "question": "문서 템플릿 파일이 있으면 노트북에서 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 1}
+# 노트북 소스 경로에서 _inputs가 붙이는 선택 입력. 질문 수 한도(MAX_QUESTIONS)에 세지 않고, 건너뛰어도 미결 항목으로 남기지 않는다.
+INJECTED_INPUTS = ("document_template", "style_references")
 GROUNDING_WARNINGS = {"ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _TRANSITIONS = {"collecting": {"analyzing", "cancelled"}, "analyzing": {"review", "failed", "cancelled"}, "review": {"generating", "analyzing", "cancelled"},
@@ -50,9 +53,12 @@ def reference_input_key(template: AuthoringTemplate) -> str:
 def _inputs(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     if not session.get("notebook_references"):
         return list(template.inputs)
+    defined = {item["key"] for item in template.inputs}
+    # 템플릿이 같은 키를 이미 정의했으면 붙이지 않는다(템플릿 데이터에는 두지 않는다).
+    extra = [dict(DOCUMENT_TEMPLATE)] if "document_template" not in defined else []
     reference_key = REFERENCE_INPUTS.get(template.template_id)
-    if reference_key is None:  # 학습 문서 입력이 없는 템플릿에는 선택 입력을 끝에 붙인다(템플릿 데이터에는 두지 않는다)
-        return [*template.inputs, dict(STYLE_REFERENCES)]
+    if reference_key is None:  # 학습 문서 입력이 없는 템플릿에는 선택 입력을 끝에 붙인다
+        return [*template.inputs, *extra, *([dict(STYLE_REFERENCES)] if "style_references" not in defined else [])]
     items: list[Mapping[str, Any]] = []
     for item in template.inputs:
         if item["key"] == reference_key:
@@ -63,7 +69,7 @@ def _inputs(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[Map
         elif reference_key == "base_terms" and item["key"] == "changes":
             item = {**item, "required": True, "question": "기준 약관에서 바꾸려는 점을 적어 주세요."}
         items.append(item)
-    return items
+    return [*items, *extra]
 
 
 def pending(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -74,7 +80,10 @@ def pending(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[dic
     if required:
         return [_question(i) for i in required[:MAX_QUESTIONS]]
     optional = [i for i in asked if not i["required"] and i["key"] not in done]
-    return [_question(i) for i in optional[:MAX_QUESTIONS]]
+    defined = {item["key"] for item in template.inputs}
+    injected = [i for i in optional if i["key"] in INJECTED_INPUTS and i["key"] not in defined]
+    regular = [i for i in optional if i not in injected]
+    return [_question(i) for i in [*regular[:MAX_QUESTIONS], *injected]]
 
 
 def requests_for(questions: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
@@ -108,6 +117,15 @@ def reference_versions(template: AuthoringTemplate, session: Mapping[str, Any]) 
         return []
     reference = session["inputs"].get(reference_input_key(template))
     return source_versions(reference) if reference and "source_version_ids" in reference else []
+
+
+def template_version(session: Mapping[str, Any]) -> str | None:
+    """노트북 문서 템플릿으로 고른 버전. 문서 템플릿은 학습 문서가 아니다."""
+    if not session.get("notebook_references"):
+        return None
+    value = session["inputs"].get("document_template")
+    versions = source_versions(value) if isinstance(value, Mapping) else []
+    return versions[0] if versions else None
 
 
 def generation_versions(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[str]:
@@ -319,7 +337,8 @@ def apply_outline(session: Mapping[str, Any], change: Sequence[Mapping[str, Any]
 
 
 def unresolved_inputs(assumptions: Sequence[Mapping[str, Any]]) -> list[str]:
-    return [f"{item['key']}: [작성 필요]" for item in assumptions if item.get("default") == "[작성 필요]"]
+    # 건너뛴 학습 문서·문서 템플릿은 본문에 채울 내용이 아니므로 미결 항목으로 남기지 않는다.
+    return [f"{item['key']}: [작성 필요]" for item in assumptions if item.get("default") == "[작성 필요]" and item.get("key") not in INJECTED_INPUTS]
 
 
 def validate_review_edit(requirements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:

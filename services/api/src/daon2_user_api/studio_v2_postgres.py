@@ -115,6 +115,15 @@ READY_SOURCE_VERSIONS_SQL = (
     "ORDER BY nb.version_id")
 
 
+# 작성 출력 형식 판단(WO-N11 ①)에 쓰는 파일 이름: READY_SOURCE_VERSIONS_SQL과 같은 노트북 소스 연결 범위로 거른다.
+SOURCE_VERSION_FILENAMES_SQL = (
+    "SELECT DISTINCT nb.version_id, sv.canonical_json->>'filename' FROM notebook_bindings nb JOIN source_versions sv "
+    "ON sv.tenant_id=nb.tenant_id AND sv.workspace_id=nb.workspace_id AND sv.record_id=nb.version_id "
+    "WHERE nb.tenant_id=%s AND nb.workspace_id=%s AND nb.notebook_id=%s AND nb.binding_kind='source' AND nb.version_id = ANY(%s) "
+    "AND NOT EXISTS(SELECT 1 FROM notebook_source_unbindings u WHERE u.tenant_id=nb.tenant_id "
+    "AND u.workspace_id=nb.workspace_id AND u.notebook_id=nb.notebook_id AND u.source_id=nb.record_id AND u.source_version_id=nb.version_id)")
+
+
 class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
     def __init__(self, cloud_store, *, clock=None, object_storage=None) -> None:  # type: ignore[no-untyped-def]
         self._cloud_store = cloud_store
@@ -147,6 +156,16 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         rows = connection.execute(READY_SOURCE_VERSIONS_SQL,
                                   (context.tenant_id, context.workspace_id, context.notebook_id)).fetchall()
         return [str(row[0]) for row in rows]
+
+    def source_version_filenames(self, context: StudioContext, version_ids: Sequence[str]) -> dict[str, str]:
+        """이 노트북에 연결된(떼어지지 않은) 소스 버전의 파일 이름. 다른 노트북·작업공간 버전은 돌려주지 않는다."""
+        notebook_id = self._require_notebook(context)
+        ids = list(dict.fromkeys(version_ids))
+        if not ids:
+            return {}
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
+            rows = connection.execute(SOURCE_VERSION_FILENAMES_SQL, (context.tenant_id, context.workspace_id, notebook_id, ids)).fetchall()
+        return {str(row[0]): str(row[1]) for row in rows if row[1]}
 
     def _owned_output(self, connection, context: StudioContext, output_id: str, *, lock: bool = False):
         notebook_id = self._require_notebook(context)

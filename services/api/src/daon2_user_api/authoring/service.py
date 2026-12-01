@@ -6,6 +6,7 @@ from typing import Any, Mapping, Sequence
 
 from ..studio_v2_generation import GenerationContext, GenerationResult
 from ..studio_workspace import StudioContext, StudioError
+from . import output_format as O
 from . import session as S
 from .pipeline import AuthoringPipeline
 from .agent import GENERAL_TEMPLATE_ID, reconcile_units
@@ -17,8 +18,10 @@ TYPE_ID = "authored_document"
 
 def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, Any]:
     keys = ("template_id", "analysis", "style", "output_choices", "state", "request_text", "inputs", "assumptions", "pending_questions", "requests", "requirements", "plan", "output_formats",
-            "error_code", "document", "analysis_warnings", "mode", "units", "pause_requested", "pause_reason", "target_pages", "confirm_material", "terms_review")
+            "error_code", "document", "analysis_warnings", "mode", "units", "pause_requested", "pause_reason", "target_pages", "confirm_material", "terms_review",
+            "format_decision", "style_source_version_id", "template_source_version_id", "reference_files")
     data = {k: content.get(k) for k in keys}
+    data["format_question"] = O.question(content)
     if isinstance(data["document"], Mapping):
         data["document"] = result_document(data["document"])
     data["knowledge_count"] = len(content.get("knowledge") or [])
@@ -62,12 +65,28 @@ class AuthoringService:
         analyzing = updated["state"] == "analyzing"
         versions = S.generation_versions(template, updated)
         reference_versions = S.reference_versions(template, updated)
-        result = self._studio.authoring_apply(context, output_id, expected_revision, lambda _content: updated, enqueue_step="analyze" if analyzing else None,
+        decide = self._format_decider(context, template, updated, reference_versions)
+        result = self._studio.authoring_apply(context, output_id, expected_revision, lambda _content: decide(updated), enqueue_step="analyze" if analyzing else None,
                                               source_version_ids=versions, **({"reference_version_ids": reference_versions} if reference_versions else {}))
         return {"output_id": output_id, **result}
 
+    def _format_decider(self, context: StudioContext, template, session: Mapping[str, Any], reference_versions: Sequence[str]):  # type: ignore[no-untyped-def]
+        """학습 문서·문서 템플릿 파일 이름으로 출력 형식을 정하는 함수. 노트북 소스 경로가 아닌 예전 세션은 그대로 둔다."""
+        if not session.get("notebook_references"):
+            return lambda content: content
+        template_version = S.template_version(session)
+        wanted = list(dict.fromkeys([*reference_versions, *([template_version] if template_version else [])]))
+        filenames = self._studio.source_version_filenames(context, wanted) if wanted else {}
+        try:
+            tfile = O.template_file(template_version, filenames)
+        except ValueError:  # 이름이 pptx·docx가 아니거나 이 노트북의 소스가 아니다
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422) from None
+        files = O.reference_files(reference_versions, filenames)
+        return lambda content: O.apply_decision(content, template, files, tfile)
+
     def review(self, context: StudioContext, output_id: str, expected_revision: int, *, requirements: Sequence[Mapping[str, Any]] | None,
-               plan_sections: Sequence[Mapping[str, Any]] | None, output_formats: Sequence[str] | None, confirm: bool) -> dict[str, Any]:
+               plan_sections: Sequence[Mapping[str, Any]] | None, output_formats: Sequence[str] | None, confirm: bool,
+               style_source_version_id: str | None = None) -> dict[str, Any]:
         _, _, current = self._studio.latest_content(context, output_id)
         if current["state"] != "review":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
@@ -95,13 +114,26 @@ class AuthoringService:
         formats = list(output_formats) if output_formats is not None else current["output_formats"]
         if not formats or not set(formats) <= set(template.output["formats"]):
             raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+        format_fields: dict[str, Any] = {"output_formats": formats}
+        if output_formats is not None or style_source_version_id is not None:
+            # 출력 형식은 하나만. 보낸 값이면 사용자가 고른 것으로 본다(틀 학습 문서도 그 형식으로 옮긴다).
+            if len(formats) != 1 or (output_formats is None and O.question(current) is not None):
+                raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+            try:
+                format_fields = O.choose(current, formats[0], style_source_version_id)
+            except ValueError:
+                raise AuthoringError("AUTHORING_INPUT_INVALID", 422) from None
+            if output_formats is None:  # 틀 학습 문서만 바꿀 때는 형식을 고른 것으로 치지 않는다
+                format_fields = {"output_formats": formats, "style_source_version_id": format_fields.get("style_source_version_id")}
+        if confirm and O.question({**current, **format_fields}) is not None:
+            raise AuthoringError("AUTHORING_FORMAT_REQUIRED", 422)
         if confirm:
             assigned = {r for s in plan["sections"] for r in s["requirement_ids"]}
             if ids - assigned and plan["sections"]:
                 plan["sections"][0]["requirement_ids"] = list(dict.fromkeys(plan["sections"][0]["requirement_ids"] + sorted(ids - assigned)))
 
         def mutate(content: dict[str, Any]) -> dict[str, Any]:
-            content.update({"requirements": cleaned, "plan": plan, "output_formats": formats})
+            content.update({"requirements": cleaned, "plan": plan, **format_fields})
             if content.get("mode") == "agent":
                 content["units"] = reconcile_units(content["units"], plan["sections"])
             return S.transition(content, "generating") if confirm else content
