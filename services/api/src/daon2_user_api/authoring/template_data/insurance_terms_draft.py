@@ -35,5 +35,5 @@ TEMPLATE = {
     "checks": [
         {"id": "terms_required_clauses", "kind": "ruleset", "ruleset_id": "rs-terms-clauses", "tool": "ruleset_evaluate", "title": "약관 필수 조항 점검"},
     ],
-    "output": {"formats": ["docx"], "default": ["docx"]},
+    "output": {"formats": ["docx", "pptx"], "default": ["docx"]},
 }

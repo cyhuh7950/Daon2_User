@@ -46,6 +46,10 @@ function scanWarning(warning) {
   return msg(`authoring.review.warning.${code}`, { detail: detail ?? "" });
 }
 
+// 노트북 문서 템플릿은 이름이 .pptx·.docx인 소스만 받는다(서버 TEMPLATE_FORMATS와 같은 규칙).
+const TEMPLATE_KEY = "document_template";
+const isTemplateFile = (source) => /\.(pptx|docx)$/iu.test(String(source.filename ?? "").trim());
+
 function Questions({ session, sources, adapter, onSubmit, busy }) {
   const [values, setValues] = useState({});
   const [connectors, setConnectors] = useState(null);
@@ -82,7 +86,9 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
     event.preventDefault();
     const answers = [];
     for (const q of session.pending_questions) {
-      if (q.kind === "source_ref" && values[q.key]?.length) answers.push({ key: q.key, source_version_ids: values[q.key] });
+      // 건너뛸 때는 고른 문서 템플릿을 보내지 않고 건너뜀만 보낸다(서버가 전에 저장한 값도 해제한다).
+      if (skipRemaining && q.key === TEMPLATE_KEY) answers.push({ key: q.key, skip: true });
+      else if (q.kind === "source_ref" && values[q.key]?.length) answers.push({ key: q.key, source_version_ids: values[q.key] });
       else if (q.kind === "knowledge_ref" && picked.length && connector && scope) {
         answers.push({ key: q.key, knowledge_ref: { connector_id: connector.connector_id, project_id: scope.project_id, work_package_id: scope.work_package_id, document_ids: picked } });
       } else if ((q.kind === "text" || q.kind === "structured") && values[q.key]?.trim()) answers.push({ key: q.key, value: values[q.key] });
@@ -94,7 +100,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
   return <form onSubmit={submit} aria-label={msg("authoring.questions")}>
     {session.pending_questions.map((q) => <fieldset key={q.key} style={{ border: 0, padding: 0, margin: "12px 0" }}>
       <legend><strong>{q.question}</strong>{q.required ? <span aria-label={msg("authoring.required")}> *</span> : <span> {msg("authoring.optional")}</span>}</legend>
-      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
+      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready && (q.key !== TEMPLATE_KEY || isTemplateFile(s))).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
         <input type={q.max_sources === 1 ? "radio" : "checkbox"} name={q.key} checked={(values[q.key] ?? []).includes(s.sourceVersionId)}
           disabled={q.key === "reference_proposals" && (session.inputs?.rfp_document?.source_version_ids ?? []).includes(s.sourceVersionId)}
           onChange={() => setValues((v) => {
@@ -102,7 +108,8 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
           const list = v[q.key] ?? [];
           return { ...v, [q.key]: list.includes(s.sourceVersionId) ? list.filter((id) => id !== s.sourceVersionId) : [...list, s.sourceVersionId].slice(0, MAX_SOURCE_FILES) };
         })} /> {s.filename ?? s.sourceId}</label>)}
-        {sources.every((s) => !s.ready) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
+        {q.key === TEMPLATE_KEY ? !sources.some((s) => s.ready && isTemplateFile(s)) && <p>{msg("authoring.template.none")}</p>
+          : sources.every((s) => !s.ready) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
       {q.kind === "knowledge_ref" && <div>
         {connectors === null ? <p role="status">…</p> : connectors.length === 0 ? <p>{msg("authoring.no_connectors")}</p> : <>
           <label>{msg("authoring.connector")} <select value={connectorId} onChange={(event) => { setConnectorId(event.target.value); setScopeIndex(0); setPicked([]); }}>
@@ -124,12 +131,36 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
   </form>;
 }
 
+const OFFICE_FORMATS = new Set(["docx", "pptx"]);
+const extensionOf = (name) => { const match = /\.([^.\s]+)$/u.exec(String(name ?? "").trim()); return match ? match[1].toLowerCase() : null; };
+
+/** 확인 단계에서 무엇이 결과 모양을 정하는지: 노트북 문서 템플릿, 같은 형식 학습 문서(둘 이상이면 고름), 없으면 기본 서식.
+ * 서버가 확정할 때 최종으로 정하고, 여기서는 고른 형식에 맞춰 바로 보여 준다. */
+function formatShape(session, sources, format) {
+  const filename = (id) => sources.find((source) => source.sourceVersionId === id)?.filename;
+  const templateId = session.inputs?.document_template?.source_version_ids?.[0] ?? null;
+  const templateExt = templateId ? extensionOf(filename(templateId)) : null;
+  const templateFormat = OFFICE_FORMATS.has(templateExt) ? templateExt
+    : templateId && session.template_source_version_id === templateId ? session.output_formats?.[0] : null;
+  if (templateId && templateFormat === format) return { template: filename(templateId) ?? templateId, candidates: [] };
+  const candidates = (session.reference_files ?? []).filter((file) => file.format === format)
+    .map((file) => ({ id: file.source_version_id, name: filename(file.source_version_id) ?? file.source_version_id }));
+  return { template: null, candidates };
+}
+
 function Review({ session, sources = [], onConfirm, busy }) {
   const [requirements, setRequirements] = useState(session.requirements);
   const [sections, setSections] = useState(session.plan?.sections ?? []);
-  const [formats, setFormats] = useState(session.output_formats ?? ["docx"]);
+  const decision = session.format_decision ?? null;
+  const asking = Boolean(decision?.needs_choice && !decision?.chosen);
+  // 출력 형식은 하나만. 묻는 경우에는 고르기 전까지 비워 두고, 예전 세션은 저장된 첫 형식을 고른 채로 둔다.
+  const [format, setFormat] = useState(asking ? null : (session.output_formats?.[0] ?? "docx"));
+  const [styleSource, setStyleSource] = useState(session.style_source_version_id ?? null);
   const baseOnly = session.analysis === "base_document";
-  const choices = session.output_choices ?? ["docx", "pptx"];
+  const choices = (session.output_choices ?? ["docx", "pptx"]).filter((f) => OFFICE_FORMATS.has(f));
+  const shape = decision && format ? formatShape(session, sources, format) : null;
+  const style = shape && !shape.template && shape.candidates.length
+    ? (shape.candidates.some((c) => c.id === styleSource) ? styleSource : shape.candidates[0].id) : null;
   const sourceRoles = ["rfp_document", "reference_proposals", "base_terms"].flatMap((key) => {
     const input = session.inputs?.[key];
     if (!input) return [];
@@ -163,10 +194,17 @@ function Review({ session, sources = [], onConfirm, busy }) {
       <button type="button" className="studio-icon-button" aria-label={msg("authoring.review.plan.up", { title: s.title })} disabled={i === 0} onClick={() => move(i, -1)}><StudioIcon name="chevron_down" size={16} style={{ transform: "rotate(180deg)" }} /></button>
       <button type="button" className="studio-icon-button" aria-label={msg("authoring.review.plan.down", { title: s.title })} disabled={i === sections.length - 1} onClick={() => move(i, 1)}><StudioIcon name="chevron_down" size={16} /></button>
       <button type="button" className="studio-icon-button" aria-label={msg("authoring.review.plan.delete", { title: s.title })} disabled={sections.length <= 1} onClick={() => setSections((list) => list.filter((_, j) => j !== i))}><StudioIcon name="delete" size={16} /></button></li>)}</ol>
-    <fieldset style={{ border: 0, padding: 0 }}><legend>{msg("authoring.review.formats")}</legend>{choices.map((f) => <label key={f} style={{ marginRight: 12 }}>
-      <input type="checkbox" checked={formats.includes(f)} onChange={() => setFormats((list) => list.includes(f) ? list.filter((x) => x !== f) : [...list, f])} /> {f.toUpperCase()}</label>)}</fieldset>
-    <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary" disabled={busy || (!baseOnly && requirements.length === 0) || formats.length === 0}
-      onClick={() => onConfirm({ requirements, planSections: sections, outputFormats: formats })}>{msg("authoring.review.confirm")}</button></div>
+    <fieldset style={{ border: 0, padding: 0 }}><legend>{msg("authoring.review.formats")}</legend>
+      {asking && <p role="status">{msg(`authoring.review.format.question.${decision.reason}`)}</p>}
+      {choices.map((f) => <label key={f} style={{ marginRight: 12 }}>
+        <input type="radio" name="authoring-output-format" checked={format === f} onChange={() => setFormat(f)} /> {f.toUpperCase()}</label>)}
+      {shape && (shape.template ? <p><small>{msg("authoring.review.format.template", { name: shape.template })}</small></p>
+        : shape.candidates.length > 1 ? <p><label>{msg("authoring.review.format.style_pick")} <select value={style} onChange={(event) => setStyleSource(event.target.value)}>
+          {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>
+        : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
+        : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
+    <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary" disabled={busy || (!baseOnly && requirements.length === 0) || !format}
+      onClick={() => onConfirm({ requirements, planSections: sections, outputFormats: [format], ...(style ? { styleSourceVersionId: style } : {}) })}>{msg("authoring.review.confirm")}</button></div>
   </div>;
 }
 
@@ -224,7 +262,7 @@ function RuleConsistency({ check }) {
   </div>;
 }
 
-function Result({ document, formats = ["docx", "pptx"], onDownload, onOpenEvidence }) {
+function Result({ document, formats = [], onDownload, onOpenEvidence }) {
   const [tab, setTab] = useState("body");
   const style = document.style ?? "proposal";
   const tabs = (RESULT_TABS[style] ?? RESULT_TABS.proposal).filter(([id]) => id !== "coverage" || document.analysis !== "base_document");
@@ -263,12 +301,12 @@ function Result({ document, formats = ["docx", "pptx"], onDownload, onOpenEviden
         : c.id === "law_crosscheck" ? <p>{msg("authoring.check.law_summary", { related: c.summary?.related ?? 0, conflict: c.summary?.possible_conflict ?? 0 })} <small>{msg("authoring.check.law_hint")}</small></p>
         : <p>{msg("authoring.check.coverage_summary", { covered: c.summary?.covered ?? 0, partial: c.summary?.partial ?? 0, missing: c.summary?.missing ?? 0 })}</p>}</section>)}
     {tab === "open" && <ul>
-      {(document.assumptions ?? []).filter((item) => item.default !== "[작성 필요]").map((item) => <li key={item.key}>
+      {(document.assumptions ?? []).filter((item) => item.default !== PLACEHOLDER).map((item) => <li key={item.key}>
         {item.key}: {item.reason} → {item.default}
       </li>)}
       {document.open_items.length ? document.open_items.map((item) => <li key={item}>{item}</li>) : <li>{msg("authoring.open.empty")}</li>}
     </ul>}
-    <div className="studio-row">{[...formats.filter((f) => f !== "pdf"), "pdf"].map((f) => <button key={f} type="button" className="studio-btn" onClick={() => onDownload(f)}>{msg("authoring.download", { format: f.toUpperCase() })}</button>)}</div>
+    <div className="studio-row">{formats.filter((f) => OFFICE_FORMATS.has(f)).map((f) => <button key={f} type="button" className="studio-btn" onClick={() => onDownload(f)}>{msg("authoring.download", { format: f.toUpperCase() })}</button>)}</div>
   </div>;
 }
 
@@ -419,7 +457,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
         {session.mode === "agent" && (session.state === "generating" || session.state === "paused") && session.units?.length > 0 && <UnitProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutline} onRedo={redoUnit} onMaterial={applyMaterial} />}
         {session.mode === "agent" && session.state === "completed" && <button type="button" className="studio-btn" disabled={busy} onClick={reopen}>{msg("authoring.reopen")}</button>}
         {session.state === "review" && <Review session={session} sources={sources} busy={busy} onConfirm={confirm} />}
-        {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_choices ?? ["docx", "pptx"]}
+        {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_formats?.length ? session.output_formats : (session.output_choices ?? [])}
           onDownload={download} onOpenEvidence={onOpenEvidence && ((ref) => onOpenEvidence(id, session.revision_no, ref))} />}
         {session.mode === "agent" && session.state === "completed" && typeof studio.listEditTurns === "function"
           && <StudioChatEdit studio={studio} outputId={id} onApplied={async () => { await load(); onChanged?.(); }} />}

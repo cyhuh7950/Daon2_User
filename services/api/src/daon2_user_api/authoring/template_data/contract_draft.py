@@ -35,5 +35,5 @@ TEMPLATE = {
         {"id": "contract_required_clauses", "kind": "ruleset", "ruleset_id": "rs-contract-clauses", "tool": "ruleset_evaluate", "title": "계약서 필수 조항 점검"},
         {"id": "law_crosscheck", "kind": "law", "title": "법령 대조표"},
     ],
-    "output": {"formats": ["docx"], "default": ["docx"]},
+    "output": {"formats": ["docx", "pptx"], "default": ["docx"]},
 }

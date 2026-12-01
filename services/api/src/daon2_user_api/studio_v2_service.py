@@ -102,9 +102,13 @@ class StudioV2Service(PostgresStudioV2Repository):
         if format_name not in spec.export_formats:
             raise StudioError("EXPORT_FORMAT_UNSUPPORTED", 400)
         content = (output.get("revision") or {}).get("content") or {}
-        choices = content.get("output_choices") if str(output["type_id"]) == "authored_document" else None
-        if isinstance(choices, list) and choices and format_name != "pdf" and format_name not in choices:
-            raise StudioError("EXPORT_FORMAT_UNSUPPORTED", 400)  # 템플릿이 제공하지 않는 형식(예: 약관·계약서의 PPTX)
+        if str(output["type_id"]) == "authored_document":
+            # 작성 문서는 세션이 정한 형식(output_formats)만 받는다. 형식 정보가 없는 예전 문서는 템플릿 선택지(output_choices)를 따른다.
+            chosen = content.get("output_formats")
+            if not (isinstance(chosen, list) and chosen):
+                chosen = content.get("output_choices")
+            if isinstance(chosen, list) and chosen and format_name not in chosen:
+                raise StudioError("EXPORT_FORMAT_UNSUPPORTED", 400)
         if output.get("revision") is None:
             raise StudioError("STUDIO_VERSION_CONFLICT", 409)
         body = content.get("body")

@@ -181,6 +181,8 @@ export const STUDIO_ERRORS = Object.freeze({
   AUTHORING_REFERENCE_UNAVAILABLE: "기준 문서의 본문을 읽을 수 없습니다. 처리 상태를 확인하고 기준 문서를 다시 선택하세요.",
   AUTHORING_TERMS_REVIEW_REQUIRED: "약관 본문 검사에서 표시된 소목차를 수정하거나 다시 작성하세요.",
   AUTHORING_SOURCE_ROLE_CONFLICT: "제안요청서와 참고 제안서는 서로 다른 소스를 선택하세요.",
+  AUTHORING_FORMAT_REQUIRED: "출력 형식을 골라 주세요.",
+  AUTHORING_INPUT_INVALID: "입력한 내용을 확인해 주세요.",
   NOTEBOOK_SCOPE_MISMATCH: "선택한 소스를 이 노트북에서 사용할 수 없습니다. 소스 목록을 확인한 뒤 다시 선택하세요.",
   STUDIO_TYPE_UNAVAILABLE: "아직 제공하지 않는 유형입니다.",
   STUDIO_VERSION_CONFLICT: "다른 곳에서 먼저 변경되었습니다. 새로 고친 뒤 다시 시도하세요.",

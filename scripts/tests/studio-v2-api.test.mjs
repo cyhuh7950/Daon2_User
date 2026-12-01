@@ -5,7 +5,7 @@ import {
   StudioV2Error, cancelStudioOutput, createStudioMemo, createStudioOutput, deleteStudioOutput, downloadStudioExport, getStudioCustomization,
   applyStudioEditTurn, createStudioEditTurn, discardStudioEditTurn, listStudioEditTurns,
   getStudioEvidenceContent, getStudioOutput, listStudioOutputs, listStudioTypes, regenerateStudioOutput, renameStudioOutput, saveStudioCustomization,
-  createMemoSource, reflectMemoSource,
+  createMemoSource, reflectMemoSource, reviewAuthoringSession,
 } from "../../apps/web/lib/studio-v2-api.js";
 
 const OID = `sv2-${"a".repeat(32)}`;
@@ -199,4 +199,14 @@ test("노트북 어댑터는 질문 도구 조회·저장을 노트북 범위로
   assert.equal((await adapter.saveQuestionTools({ approved_knowledge: false })).tools.length, 1);
   assert.ok(calls.every((c) => c.url.endsWith("/notebooks/nb-1/question-tools")));
   assert.deepEqual(calls.map((c) => c.init?.method ?? c.method), ["GET", "PUT"]);
+});
+
+test("작성 확인 요청은 출력 형식 하나와 틀 학습 문서를 보낸다", async () => {
+  const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, revision_no: 4, state: "generating", queued: true }));
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["pptx"], styleSourceVersionId: "sv-p2", confirm: true, fetchImpl });
+  assert.equal(calls[0].init.method, "PUT");
+  assert.ok(calls[0].url.endsWith(`/authoring/sessions/${OID}/review`));
+  assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 3, confirm: true, output_formats: ["pptx"], style_source_version_id: "sv-p2" });
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["docx"], fetchImpl });
+  assert.equal("style_source_version_id" in JSON.parse(calls[1].init.body), false);
 });

@@ -625,11 +625,12 @@ export async function answerAuthoringSession(workspaceId, outputId, { notebookId
   return data;
 }
 
-export async function reviewAuthoringSession(workspaceId, outputId, { notebookId, expectedRevision, requirements, planSections, outputFormats, confirm = false, signal, fetchImpl } = {}) {
+export async function reviewAuthoringSession(workspaceId, outputId, { notebookId, expectedRevision, requirements, planSections, outputFormats, styleSourceVersionId, confirm = false, signal, fetchImpl } = {}) {
   const body = { expected_revision: expectedRevision, confirm };
   if (requirements) body.requirements = requirements;
   if (planSections) body.plan_sections = planSections;
   if (outputFormats) body.output_formats = outputFormats;
+  if (styleSourceVersionId) body.style_source_version_id = styleSourceVersionId;
   const { data } = await json(await request("PUT", `${base(workspaceId, notebookId)}/authoring/sessions/${outputId}/review`, { body, signal, fetchImpl }),
     (d) => isObject(d) && Number.isSafeInteger(d.revision_no));
   return data;
