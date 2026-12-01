@@ -17,6 +17,7 @@ from pptx.enum.shapes import PP_PLACEHOLDER
 from pptx.oxml.shapes.picture import CT_Picture
 from pptx.util import Inches
 
+from daon2_user_api.authoring.docx_patterns import pattern_blocks
 from daon2_user_api.authoring.template_maker import (
     TemplateResult,
     make_template,
@@ -624,9 +625,12 @@ class DocxTemplateTests(unittest.TestCase):
         self.assertEqual(result.format, "docx")
         doc = Document(io.BytesIO(result.content))
         body = doc.element.body
-        self.assertEqual([child.tag for child in body], [qn("w:sectPr")])
-        self.assertFalse(body.findall(".//" + qn("w:p")))
-        self.assertFalse(body.findall(".//" + qn("w:tbl")))
+        # 패턴 블록 외 본문 0(④ 설계 개정): 머리 행 없는 2×2 표는 패턴이 아니라 본문 전체가 지워진다
+        inside = {id(element) for _, _, elements in pattern_blocks(body) for element in elements}
+        rest = [child for child in body if id(child) not in inside
+                and child.tag not in (qn("w:bookmarkStart"), qn("w:bookmarkEnd"))]
+        self.assertEqual([child.tag for child in rest], [qn("w:sectPr")])
+        self.assertEqual(pattern_blocks(body), [])
         self.assertIn("Heading1", [style.style_id for style in doc.styles])
         names = zipfile.ZipFile(io.BytesIO(result.content)).namelist()
         self.assertIn("word/numbering.xml", names)

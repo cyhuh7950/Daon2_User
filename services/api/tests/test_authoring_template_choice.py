@@ -112,6 +112,8 @@ def made(monkeypatch):
         info = {"removed_texts": [], "kept_pictures": 0}
         if fmt == "pptx":  # make_template은 PPTX 정보에 패턴 판 번호를 넣는다
             info.update({"pattern_version": 1, "patterns": []})
+        else:  # DOCX 정보에는 DOCX 패턴 판 번호(④)
+            info.update({"docx_pattern_version": 1, "patterns": []})
         return TemplateResult(content=b"template-" + fmt.encode(), format=fmt, info=info)
 
     monkeypatch.setattr(TC, "make_template", fake_make)
@@ -617,17 +619,38 @@ def test_saved_template_without_pattern_version_is_rebuilt(build, made):
     assert len(made) == 1
 
 
-def test_generate_choice_rebuilds_old_pptx_and_keeps_docx(made):
+def test_generate_choice_rebuilds_old_pptx_and_docx(made):
     session = {"style_source_version_id": "slides-v1"}
-    for fmt, rebuilt in (("pptx", True), ("docx", False)):
+    for fmt in ("pptx", "docx"):
         store, reader = FakeTemplateStore(), FakeOriginalReader()
         store.add("tenant-test", "ws-test", old_generated("dt-old", fmt))
         choice = {"origin": "generate", "format": fmt, "template_id": None, "source_version_id": "slides-v1", "name": "보고서 기반 템플릿"}
         new, warn = TC.prepare(CONTEXT, {**session, "template_choice": choice}, store=store, reader=reader)
         assert warn is False
-        assert new["template_id"] == ("dt-gen1" if rebuilt else "dt-old")
-        assert store.deletes == ([("tenant-test", "actor-test", "ws-test", "dt-old")] if rebuilt else [])
-    assert made == [(LEARNING_ORIGINAL, "pptx")]
+        assert new["template_id"] == "dt-gen1"
+        assert store.deletes == [("tenant-test", "actor-test", "ws-test", "dt-old")]
+    assert made == [(LEARNING_ORIGINAL, "pptx"), (LEARNING_ORIGINAL, "docx")]
+
+
+def test_saved_docx_template_without_pattern_version_is_rebuilt(made):
+    """③-0 DOCX 저장 템플릿(docx_pattern_version 없음)은 다시 만들고, 판 번호가 있으면 그대로 쓴다."""
+    store, reader = FakeTemplateStore(), FakeOriginalReader()
+    store.add("tenant-test", "ws-test", old_generated("dt-current", "docx", info={"docx_pattern_version": 1, "patterns": []}))
+    choice = {"origin": "saved", "format": "docx", "template_id": "dt-current", "source_version_id": "slides-v1", "name": "예전 기반 템플릿"}
+    session = {"style_source_version_id": "slides-v1", "template_choice": choice}
+    assert TC.prepare(CONTEXT, session, store=store, reader=reader) == (None, False)
+    assert made == [] and store.deletes == []
+    store.rows.clear()
+    # PPTX 판 번호만 있는 DOCX 정보도 예전 것으로 본다
+    store.add("tenant-test", "ws-test", old_generated("dt-old", "docx", info={"pattern_version": 1, "removed_texts": []}))
+    session["template_choice"] = {**choice, "template_id": "dt-old"}
+    new, warn = TC.prepare(CONTEXT, session, store=store, reader=reader)
+    assert warn is False
+    assert new == {"origin": "saved", "format": "docx", "template_id": "dt-gen1", "source_version_id": "slides-v1",
+                   "name": "예전 기반 템플릿"}
+    assert made == [(LEARNING_ORIGINAL, "docx")]
+    assert store.deletes == [("tenant-test", "actor-test", "ws-test", "dt-old")]
+    assert store.get("tenant-test", "ws-test", "dt-gen1").info["docx_pattern_version"] == 1
 
 
 def test_rebuild_ignores_delete_failure_and_keeps_current_pattern_template(made):

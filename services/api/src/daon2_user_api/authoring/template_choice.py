@@ -10,7 +10,8 @@
 - 같은 학습 문서 판단은 원본 sha256(객체 기록의 digest, StudioOriginalReader가 확인하는 값)으로 한다.
   만든 템플릿 바이트는 실행마다 달라지므로 결과 sha256으로 비교하지 않는다.
 - (③ 개정) 패턴 슬라이드가 없는 예전 PPTX 저장 템플릿(정보에 `pattern_version`이 1이 아님)은 쓰지 않고 학습 문서로
-  다시 만들어 저장한 뒤 예전 것을 지운다(지우기 실패는 넘어간다). DOCX는 그대로 쓴다.
+  다시 만들어 저장한 뒤 예전 것을 지운다(지우기 실패는 넘어간다). (④ 개정) 패턴 블록이 없는 예전 DOCX 저장
+  템플릿(정보에 `docx_pattern_version`이 1이 아님)도 같은 방식으로 다시 만든다.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 
 from ..studio_v2_generation import StudioCancelled
-from .template_maker import PATTERN_VERSION, make_template
+from .template_maker import DOCX_PATTERN_VERSION, PATTERN_VERSION, make_template
 
 if TYPE_CHECKING:  # 순환 가져오기를 피한다(저장소가 template_maker·templates를 가져옴)
     from ..document_template_store import DocumentTemplate
@@ -51,8 +52,15 @@ def generated_name(learning_name: str | None) -> str:
 
 
 def _stale(template: "DocumentTemplate | None") -> bool:
-    """패턴 슬라이드가 없는 예전 PPTX 템플릿인지(다시 만들 대상)."""
-    return template is not None and template.format == "pptx" and (template.info or {}).get("pattern_version") != PATTERN_VERSION
+    """패턴이 없는 예전 템플릿인지(다시 만들 대상): PPTX는 패턴 슬라이드 판, DOCX는 패턴 블록 판으로 본다."""
+    if template is None:
+        return False
+    info = template.info or {}
+    if template.format == "pptx":
+        return info.get("pattern_version") != PATTERN_VERSION
+    if template.format == "docx":
+        return info.get("docx_pattern_version") != DOCX_PATTERN_VERSION
+    return False
 
 
 def _choice(origin: str, fmt: str, template_id: str | None, source_version_id: str | None, name: str) -> dict[str, Any]:
