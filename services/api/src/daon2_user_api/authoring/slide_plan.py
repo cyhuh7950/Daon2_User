@@ -12,6 +12,10 @@
   (`RenderResult.overflow`)는 칸 "body"다.
 - 새 사실 금지: 줄인 글에 원문에 없는 숫자가 있으면 버린다. `kpi` 값·`chart` 값의 숫자는 그 슬라이드 refs 근거 글자나 본문
   문단 글자에 그대로 있어야 한다(없으면 `cards`로 바꾸고 값은 버린다).
+- 헤드라인: 슬라이드가 하는 일을 설명하는 지시문("~를 묶는다"·"~를 정리합니다" 등, `_META_HEADLINE`)은 위반으로 다시
+  묻는다(서버가 결론을 지어낼 수 없으므로 고치지는 않는다).
+- 슬라이드 수 목표(`slide_target`): 요청 글의 "N장"·"N~M장", 없으면 세션 target_pages. 내용 슬라이드(표지·목차·장 구분·
+  "(계속)" 제외)가 목표 위 끝의 1.5배를 넘으면 위반으로 다시 묻는다(나누기로 늘어난 장은 세지 않는다).
 - 연속 반복: 같은 visual을 3장 넘게 연달아 쓰지 않는다. "(계속)" 슬라이드(`continued`)는 앞 슬라이드의 이어짐이라 세지 않고,
   요구사항 대응표(`requirements`)는 한 표를 나눈 것이라 세지 않는다.
 - 모델이 실패하면 `fallback_slides`가 예전 문장 추출(`authored_slides`)로 `cards`·`text` 슬라이드를 만든다(글자 나열 금지 유지).
@@ -74,6 +78,13 @@ _UPGRADE = {"cards": "compare", "compare": "text", "icon_rows": "cards", "steps"
             "grid": "cards", "kpi": "cards", "agenda": "cards"}
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _PENDING = re.compile(r"\[(?:작성|확인) 필요\]")
+# 슬라이드가 하는 일을 설명하는 지시문 헤드라인의 끝(결론이 아니다)
+_META_HEADLINE = re.compile(r"(?:묶는다|묶습니다|세운다|세웁니다|연계한다|연계합니다|구분한다|구분합니다|정리한다|정리합니다|"
+                            r"소개한다|소개합니다|제시한다|제시합니다|살펴본다|살펴봅니다)[.!]?$")
+_NON_CONTENT = frozenset(("cover", "agenda", "section"))
+TARGET_SLACK = 1.5  # 내용 슬라이드 수가 목표 위 끝의 이 배수를 넘으면 위반
+_TARGET_RANGE = re.compile(r"(?<![제\d])(\d{1,2})\s*(?:~|-|–|에서)\s*(\d{1,2})\s*장")
+_TARGET_ONE = re.compile(r"(?<![제\d])(\d{1,2})\s*장")
 PENDING_NOTE = "미결 항목"
 _SENTENCE = re.compile(r"(?<=[.?!。다요])\s+")
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -87,10 +98,15 @@ BUDGET_TEXT = (
 SLIDE_PLAN_SYSTEM = (
     "당신은 작성이 끝난 문서를 발표 슬라이드로 구성하는 도구입니다. 먼저 전체 제목 순서(표지 cover → 목차 agenda → 장 구분 section → "
     "내용 → 요구사항 대응표 requirements → 맺음)를 정한 뒤 슬라이드마다 구성 유형(visual)과 헤드라인을 정합니다. "
-    "1) 헤드라인은 그 슬라이드의 결론을 말하는 문장(40자 이내)이고, 헤드라인만 이어 읽어도 제안의 흐름이 서야 합니다. "
+    "1) 헤드라인은 그 슬라이드 내용의 주장·결론을 말하는 문장(40자 이내)이고, 헤드라인만 이어 읽어도 제안의 흐름이 서야 합니다. "
+    "슬라이드가 하는 일을 설명하는 지시문(예: '차별점과 강점을 묶는다', '핵심 지표를 세운다', '수행 팀과 과제를 연계한다', "
+    "'절차를 구분한다', '~를 정리한다·소개한다·제시한다·살펴본다')은 쓰지 않습니다. "
+    "좋은 예: '중단 없는 3단계 전환으로 업무 공백을 없앱니다'. 헤드라인 문장 끝은 학습 문서 통계의 문장 끝을 따릅니다. "
     "2) 내용 슬라이드마다 정보를 담은 시각 구성(cards·icon_rows·steps·timeline·compare·grid·kpi·table·chart) 하나를 고릅니다. "
     "글머리표 나열 슬라이드는 만들지 않습니다. text는 핵심 메시지 하나일 때만 씁니다. "
-    "3) 같은 visual을 3장 넘게 연달아 쓰지 않습니다. "
+    "3) 같은 visual을 3장 넘게 연달아 쓰지 않습니다. [우선 쓸 구성 유형]이 있으면 내용이 맞는 한 그 유형을 먼저 고릅니다"
+    "(절차·단계는 steps, 일정·연혁은 timeline, 근거 있는 숫자는 kpi, 네 갈래는 grid). [슬라이드 수 목표]가 있으면 내용 슬라이드"
+    "(표지·목차·장 구분 제외)를 그 수에 맞추고 최대 장 수를 넘지 않게 내용을 묶습니다. "
     "4) 슬라이드 글자는 본문 문단 문장과 근거 번호 안에서만 줄여 씁니다. 새 사실·숫자·이름을 넣지 않습니다. "
     "kpi 값과 chart 값의 숫자는 그 슬라이드 refs 근거나 본문 문단에 그대로 있는 숫자만 씁니다. refs에는 본문에 붙은 근거 번호만 씁니다. "
     f"5) 유형별 항목 수와 글자 예산(공백 포함)을 지킵니다: {BUDGET_TEXT} "
@@ -321,6 +337,37 @@ def _carry_pending(slides: list[dict[str, Any]], carried: list[str]) -> None:
         slides[-1] = {**slides[-1], "notes": "\n".join(part for part in (slides[-1]["notes"], line) if part)}
 
 
+# ---------------------------------------------------------------- 슬라이드 수 목표
+
+def slide_target(session: Mapping[str, Any]) -> tuple[int, int] | None:
+    """슬라이드 수 목표 (아래 끝, 위 끝). 요청 글의 "N~M장"·"N장"("제N장"은 장 번호라 뺀다), 없으면 세션 target_pages."""
+    text = str(session.get("request_text") or "")
+    found = _TARGET_RANGE.search(text)
+    if found:
+        low, high = sorted((int(found.group(1)), int(found.group(2))))
+        if low > 0:
+            return low, high
+    found = _TARGET_ONE.search(text)
+    if found and int(found.group(1)) > 0:
+        return int(found.group(1)), int(found.group(1))
+    pages = session.get("target_pages")
+    if isinstance(pages, int) and not isinstance(pages, bool) and pages > 0:
+        return pages, pages
+    return None
+
+
+def _target_text(target: tuple[int, int]) -> str:
+    return f"{target[0]}장" if target[0] == target[1] else f"{target[0]}~{target[1]}장"
+
+
+def _target_max(target: tuple[int, int]) -> int:
+    return math.floor(target[1] * TARGET_SLACK)
+
+
+def _content_count(slides: list[dict[str, Any]]) -> int:
+    return sum(1 for slide in slides if slide["visual"] not in _NON_CONTENT and not slide["continued"])
+
+
 # ---------------------------------------------------------------- 검사(validate_plan)
 
 def _budget_issues(number: int, slide: dict[str, Any]) -> list[str]:
@@ -425,9 +472,9 @@ def _fix_order(slides: list[dict[str, Any]], document: Mapping[str, Any], violat
     return out
 
 
-def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
-                  evidence_texts: Mapping[str, str]) -> tuple[list[dict[str, Any]], list[str]]:
-    """(서버 규칙으로 고친 슬라이드, 위반 목록). 위반이 없으면 모델이 준 그대로(모양만 맞춤)."""
+def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any], evidence_texts: Mapping[str, str], *,
+                  target: tuple[int, int] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """(서버 규칙으로 고친 슬라이드, 위반 목록). 위반이 없으면 모델이 준 그대로(모양만 맞춤). target은 슬라이드 수 목표."""
     raw = data.get("slides") if isinstance(data, Mapping) else None
     if not isinstance(raw, list) or not raw:
         return [], ["슬라이드가 없습니다"]
@@ -451,6 +498,9 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
             violations.append(f"{number}번 슬라이드: 정해진 구성 유형이 아닙니다({slide['visual']})")
             slide["visual"] = "cards"
         violations.extend(_budget_issues(number, slide))
+        if slide["visual"] not in _NON_CONTENT and _META_HEADLINE.search(slide["headline"].removesuffix(CONTINUED.strip()).strip()):
+            violations.append(f"{number}번 슬라이드: 헤드라인 '{slide['headline']}'은 슬라이드가 하는 일을 설명합니다. "
+                              "그 슬라이드 내용의 주장·결론을 말하는 문장으로 쓰세요")
         kept, moved = _drop_pending([slide])  # 모델이 쓴 항목 수로 검사한 뒤 뺀다(뺀 탓으로 다시 묻지 않는다)
         carried.extend(moved)
         if not kept:
@@ -476,6 +526,9 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
     slides = _fix_order(slides, document, violations)
     _break_runs(slides, violations)
     _carry_pending(slides, carried)
+    if target is not None and _content_count(slides) > _target_max(target):
+        violations.append(f"내용 슬라이드 {_content_count(slides)}장이 목표 {_target_text(target)}의 {TARGET_SLACK}배"
+                          f"(최대 {_target_max(target)}장)를 넘습니다. 내용을 묶어 장 수를 줄이세요")
     return slides, violations
 
 
@@ -515,8 +568,10 @@ def _document_block(document: Mapping[str, Any]) -> str:
 
 
 def slide_plan_prompt(document: Mapping[str, Any], *, style_profile: Mapping[str, Any] | None, pattern_types: list[str],
-                      pattern_counts: Mapping[str, int] | None = None, violations: Sequence[str] = ()) -> StudioPrompt:
-    """슬라이드 구성 요청. 학습 PPTX 구성 유형은 많이 쓴 순(pattern_counts가 있으면 장 수와 함께)."""
+                      pattern_counts: Mapping[str, int] | None = None, violations: Sequence[str] = (),
+                      target: tuple[int, int] | None = None) -> StudioPrompt:
+    """슬라이드 구성 요청. 학습 PPTX 구성 유형은 "우선 쓸 구성 유형"으로 많이 쓴 순(pattern_counts가 있으면 장 수와 함께).
+    target(슬라이드 수 목표)이 있으면 내용 슬라이드 수와 최대 장 수를 준다."""
     counts = pattern_counts or {}
     ordered = sorted(dict.fromkeys(pattern_types), key=lambda t: -counts.get(t, 0))
     patterns = ", ".join(f"{t} {counts[t]}장" if t in counts else t for t in ordered) or "없음"
@@ -524,7 +579,10 @@ def slide_plan_prompt(document: Mapping[str, Any], *, style_profile: Mapping[str
     coverage_block = "\n".join(f"- {_clean(row.get('requirement_id') or row.get('id', ''))} ({_clean(row.get('status', ''))}): "
                                f"{_clean(_s(row.get('text'))[:80])}"
                                for row in coverage[:40]) or "- 없음"
-    user = (f"[학습 PPTX 구성 유형(많이 쓴 순)] {_clean(patterns)}\n"
+    target_line = (f"[슬라이드 수 목표] 내용 슬라이드 {_target_text(target)}(표지·목차·장 구분 제외, 최대 {_target_max(target)}장)\n"
+                   if target is not None else "")
+    user = (f"[우선 쓸 구성 유형(학습 PPTX에서 많이 쓴 순, 내용이 맞으면 먼저 쓰고 유형마다 한 번 이상)] {_clean(patterns)}\n"
+            f"{target_line}"
             f"[학습 문서 슬라이드 통계·문체 지침]\n<style_guide>\n{_profile_block(style_profile)}\n</style_guide>\n"
             f"[문서(제목과 본문, 문단 앞 [ ]는 근거 번호)]\n<document>\n# {_clean(document.get('title') or '')}\n"
             f"{_document_block(document)}\n</document>\n"
@@ -532,7 +590,7 @@ def slide_plan_prompt(document: Mapping[str, Any], *, style_profile: Mapping[str
     if violations:
         user += "\n[지난 응답에서 고칠 점]\n<violations>\n" + "\n".join(f"- {_clean(v)}" for v in violations[:30]) + "\n</violations>"
     return StudioPrompt(system=SLIDE_PLAN_SYSTEM, user=user, json_schema=SLIDE_PLAN_SCHEMA, max_output_tokens=6000,
-                        prompt_version="authoring-slide-plan-v1", schema_name="authoring_slide_plan")
+                        prompt_version="authoring-slide-plan-v2", schema_name="authoring_slide_plan")
 
 
 def shorten_prompt(items: Sequence[Mapping[str, Any]]) -> StudioPrompt:

@@ -27,7 +27,7 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .pptx_template_source import load_template
-from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, validate_plan
+from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -884,7 +884,7 @@ class AuthoringPipeline:
         evidence = {p.ref: p.text for p in pack.passages}
         evidence.update({str(k["ref"]): str(k.get("text") or "") for k in knowledge})
         profile = slide_style(session.get("style_profile"), reference_sources, session.get("style_source_version_id"))
-        slides = self._plan_slides(ctx, document, profile, counts, evidence)
+        slides = self._plan_slides(ctx, document, profile, counts, evidence, slide_target(session))
 
         asked: list[bool] = []
 
@@ -928,21 +928,23 @@ class AuthoringPipeline:
         return fitted, checks
 
     def _plan_slides(self, ctx: GenerationContext, document: Mapping[str, Any], profile: Mapping[str, Any] | None,
-                     counts: Mapping[str, int], evidence: Mapping[str, str]) -> list[dict[str, Any]]:
-        """모델 구성을 검사해 고친다. 위반이 있으면 한 번 다시 묻고, 그래도 있으면 서버 규칙으로 고친 결과. 모델 실패는 서버 구성."""
+                     counts: Mapping[str, int], evidence: Mapping[str, str],
+                     target: tuple[int, int] | None = None) -> list[dict[str, Any]]:
+        """모델 구성을 검사해 고친다. 위반이 있으면 한 번 다시 묻고, 그래도 있으면 서버 규칙으로 고친 결과. 모델 실패는 서버 구성.
+        target은 슬라이드 수 목표(요청 글의 "N~M장" 또는 target_pages)."""
         def ask(violations: Sequence[str] = ()) -> Mapping[str, Any]:
             ctx.cancel_check()
             prompt = slide_plan_prompt(document, style_profile=profile, pattern_types=list(counts), pattern_counts=counts,
-                                       violations=violations)
+                                       violations=violations, target=target)
             return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
 
         try:
-            slides, violations = validate_plan(ask(), document, evidence)
+            slides, violations = validate_plan(ask(), document, evidence, target=target)
         except (StudioError, ValueError, KeyError, TypeError):
             return fallback_slides(document)
         if violations:
             try:
-                again, _ = validate_plan(ask(violations), document, evidence)
+                again, _ = validate_plan(ask(violations), document, evidence, target=target)
             except (StudioError, ValueError, KeyError, TypeError):
                 again = []
             slides = again or slides

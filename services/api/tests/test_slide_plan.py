@@ -38,7 +38,7 @@ def test_slide_plan_prompt_shape() -> None:
     prompt = slide_plan_prompt(DOC, style_profile={"stats": {"bullets_per_slide": 3.5, "bullet_chars": 22.0},
                                                    "guide_lines": ["~다로 끝낸다"]},
                                pattern_types=["cards", "kpi"], pattern_counts={"cards": 5, "kpi": 2})
-    assert prompt.prompt_version == "authoring-slide-plan-v1" and prompt.schema_name == "authoring_slide_plan"
+    assert prompt.prompt_version == "authoring-slide-plan-v2" and prompt.schema_name == "authoring_slide_plan"
     assert prompt.max_output_tokens == 6000
     assert "3장 넘게" in prompt.system and "새 사실" in prompt.system and "헤드라인" in prompt.system
     assert "[S1] 민원 처리 시간을 30% 줄였다." in prompt.user and "<document>" in prompt.user and "cards 5장" in prompt.user and "3.5" in prompt.user
@@ -487,3 +487,52 @@ def test_fallback_slides_drop_pending_only_content() -> None:
     visible = [s["headline"] for s in slides] + [v for s in slides for i in s["items"] for v in (i["title"], i["text"])]
     assert not any("작성 필요" in text for text in visible)
     assert "[작성 필요]" in slides[-1]["notes"]
+
+
+# ---------------------------------------------------------------- 실서버 1차 결함(D2: 지시문투 헤드라인)
+
+def test_slide_plan_prompt_asks_conclusion_headlines_in_learning_style() -> None:
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[])
+    assert "묶는다" in prompt.system and "중단 없는 3단계 전환으로 업무 공백을 없앱니다" in prompt.system
+    assert "문장 끝" in prompt.system
+
+
+def test_validate_plan_flags_meta_headlines() -> None:
+    meta = ["차별점과 강점을 묶는다", "핵심 지표를 세운다", "수행 팀과 과제를 연계한다", "전환 절차를 단계별로 구분한다",
+            "사업 범위를 정리합니다", "추진 일정을 살펴본다"]
+    for headline in meta:
+        _, violations = validate_plan({"slides": [COVER, cards(headline)]}, DOC, EVIDENCE)
+        assert any("헤드라인" in v and "결론" in v for v in violations), headline
+    for headline in ("세 단계로 전환해 업무 공백을 없앱니다", "민원 처리 시간을 30% 줄였다"):
+        _, violations = validate_plan({"slides": [COVER, cards(headline)]}, DOC, EVIDENCE)
+        assert violations == [], (headline, violations)
+
+
+# ---------------------------------------------------------------- 실서버 1차 결함(D6: 목표 장수·학습 패턴 우선)
+
+def test_slide_target_from_request_text_or_target_pages() -> None:
+    from daon2_user_api.authoring.slide_plan import slide_target
+
+    assert slide_target({"request_text": "제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요.", "target_pages": 20}) == (5, 6)
+    assert slide_target({"request_text": "8장으로 만들어 주세요"}) == (8, 8)
+    assert slide_target({"request_text": "제3장 내용을 반영해 주세요", "target_pages": 10}) == (10, 10)
+    assert slide_target({"request_text": "짧게", "target_pages": None}) is None
+
+
+def test_slide_plan_prompt_gives_target_and_preferred_patterns() -> None:
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=["cards", "steps", "kpi", "timeline"],
+                               pattern_counts={"cards": 2, "steps": 1, "kpi": 1, "timeline": 1}, target=(5, 6))
+    assert "5~6장" in prompt.user and "최대 9장" in prompt.user
+    assert "우선 쓸 구성 유형" in prompt.user and "steps 1장" in prompt.user and "timeline 1장" in prompt.user
+    assert "우선" in prompt.system
+
+
+def test_validate_plan_flags_too_many_content_slides_for_target() -> None:
+    plan = [COVER] + [cards(f"{i}번째 결론으로 업무 공백을 줄입니다") if i % 2 else
+                      {**cards(f"{i}번째 결론으로 처리 시간을 줄입니다"), "visual": "icon_rows"} for i in range(10)]
+    _, violations = validate_plan({"slides": plan}, DOC, EVIDENCE, target=(5, 6))
+    assert any("목표" in v and "9장" in v for v in violations)
+    _, violations = validate_plan({"slides": plan[:10]}, DOC, EVIDENCE, target=(5, 6))  # 내용 9장(1.5배)까지는 괜찮다
+    assert not any("목표" in v for v in violations)
+    _, violations = validate_plan({"slides": plan}, DOC, EVIDENCE)
+    assert not any("목표" in v for v in violations)

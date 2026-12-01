@@ -243,3 +243,13 @@ def test_slide_compose_cancel_is_not_swallowed(slide_env, monkeypatch):
     env = slide_env()
     generate(env)
     assert env.repo.status == "cancelled"  # 대체 그리기로 삼키지 않고 취소로 끝난다
+
+
+def test_pipeline_gives_slide_target_from_request_text(slide_env):
+    """실서버 1차 D6: 요청 글의 "N~M장"을 슬라이드 수 목표로 프롬프트에 준다(학습 패턴은 우선 쓸 유형으로)."""
+    env = slide_env()
+    env.repo.content["request_text"] = "제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요."
+    generate(env)
+    plan = [prompt for prompt in env.model.prompts if prompt.schema_name == "authoring_slide_plan"][0]
+    assert "5~6장" in plan.user and "최대 9장" in plan.user
+    assert "우선 쓸 구성 유형" in plan.user and "cards" in plan.user
