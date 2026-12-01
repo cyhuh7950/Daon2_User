@@ -31,6 +31,7 @@ DOCX_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 RT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
@@ -111,6 +112,18 @@ def xml_parts(content: bytes) -> dict[str, str]:
     archive = zipfile.ZipFile(io.BytesIO(content))
     return {name: archive.read(name).decode("utf-8", "replace") for name in archive.namelist()
             if name.endswith(".xml") or name.endswith(".rels")}
+
+
+def all_members(content: bytes) -> dict[str, bytes]:
+    archive = zipfile.ZipFile(io.BytesIO(content))
+    return {name: archive.read(name) for name in archive.namelist()}
+
+
+def leaked(content: bytes, needle: str) -> list[str]:
+    """zip 항목 이름과 모든 항목 바이트(XML이든 아니든)에서 옛 문구가 든 항목 이름."""
+    forms = (needle.encode("utf-8"), needle.encode("utf-16-le"))
+    return [name for name, data in all_members(content).items()
+            if needle in name or any(form in data for form in forms)]
 
 
 def content_type_of(content: bytes, part_name: str) -> str | None:
@@ -231,6 +244,156 @@ def docx_header_fixture() -> bytes:
     return save_docx(doc)
 
 
+CHART_XML = (
+    '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+    '<c:chart><c:title><c:tx><c:v>한빛 사업 금액 5억</c:v></c:tx></c:title></c:chart></c:chartSpace>'
+)
+CHART_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+SECRET_URL = "https://www.hanbit-client.co.kr/secret"
+
+
+def docx_body_parts_fixture() -> bytes:
+    """본문 그림·외부 하이퍼링크·차트 파트·서식 파일 경로·옛 날짜가 든 문서(머리말 그림은 남아야 함)."""
+    import datetime
+
+    from docx.opc.constants import RELATIONSHIP_TYPE as DRT
+
+    doc = Document()
+    doc.core_properties.created = datetime.datetime(2019, 3, 4, 5, 6, 7)
+    doc.core_properties.last_printed = datetime.datetime(2019, 3, 5)
+    doc.core_properties.revision = 7
+    doc.add_paragraph("본문 한빛공사")
+    doc.add_picture(io.BytesIO(png_bytes()))
+    paragraph = doc.add_paragraph()
+    link_id = doc.part.relate_to(SECRET_URL, DRT.HYPERLINK, is_external=True)
+    link = OxmlElement("w:hyperlink")
+    link.set(qn("r:id"), link_id)
+    run = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "고객 누리집"
+    run.append(text)
+    link.append(run)
+    paragraph._p.append(link)
+    chart = etree.SubElement(doc.add_paragraph().add_run()._r,
+                             "{http://schemas.openxmlformats.org/drawingml/2006/chart}chart")
+    chart.set(qn("r:id"), "rId99")
+    settings = doc.part._settings_part
+    template_id = settings.relate_to(
+        "file:///C:/Users/홍길동/Documents/한빛공사_제안양식.dotx", f"{RT}/attachedTemplate", is_external=True)
+    attached = OxmlElement("w:attachedTemplate")
+    attached.set(qn("r:id"), template_id)
+    doc.settings.element.append(attached)
+    header = doc.sections[0].header
+    header.paragraphs[0].add_run().add_picture(io.BytesIO(png_bytes()))
+    content = save_docx(doc)
+    header_name = next(name for name in all_members(content)
+                       if name.startswith("word/header") and name.endswith(".xml"))
+
+    def rename(raw: bytes) -> bytes:
+        return re.sub(rb'(<pic:cNvPr [^>]*name=")[^"]*"', lambda m: m.group(1) + "한빛공사_로고.png\"".encode(), raw)
+
+    return rewrite_zip(
+        content,
+        add={"word/charts/chart1.xml": CHART_XML},
+        edit={
+            header_name: rename,
+            "[Content_Types].xml": add_override("/word/charts/chart1.xml", CHART_TYPE),
+            "word/_rels/document.xml.rels": add_rel("rId99", f"{RT}/chart", "charts/chart1.xml"),
+        },
+    )
+
+
+def pptx_view_props_fixture() -> bytes:
+    """개요 보기 슬라이드 목록(viewProps)과 마스터의 슬라이드 이동 하이퍼링크가 슬라이드를 가리키는 덱."""
+    from pptx.opc.constants import RELATIONSHIP_TYPE as PRT
+
+    prs = Presentation()
+    slides = []
+    for index in range(2):
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = f"한빛공사 슬라이드 {index}"
+        slide.notes_slide.notes_text_frame.text = "노트 한빛 금액 5억"
+        slides.append(slide)
+    master = prs.slide_master
+    _image_part, image_id = master.part.get_or_add_image_part(io.BytesIO(png_bytes()))
+    picture = CT_Picture.new_pic(901, "한빛 로고", "한빛", image_id, Inches(8), Inches(0.2), Inches(1), Inches(1))
+    jump_id = master.part.relate_to(slides[1].part, PRT.SLIDE)
+    c_nv_pr = picture.find(f".//{{{P_NS}}}cNvPr")
+    jump = etree.SubElement(c_nv_pr, f"{{{A_NS}}}hlinkClick")
+    jump.set(f"{{{RT}}}id", jump_id)
+    jump.set("action", "ppaction://hlinksldjump")
+    master.shapes._spTree.append(picture)
+    content = save_pptx(prs)
+    outline = (
+        '<p:outlineViewPr><p:cViewPr><p:scale><a:sx n="33" d="100"/><a:sy n="33" d="100"/></p:scale>'
+        '<p:origin x="0" y="0"/></p:cViewPr><p:sldLst><p:sld r:id="rId1" collapse="1"/></p:sldLst>'
+        '</p:outlineViewPr></p:viewPr>'
+    )
+    rels = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL_NS}">'
+        f'<Relationship Id="rId1" Type="{RT}/slide" Target="slides/slide1.xml"/></Relationships>'
+    )
+    return rewrite_zip(
+        content,
+        add={"ppt/_rels/viewProps.xml.rels": rels},
+        edit={"ppt/viewProps.xml": lambda raw: raw.decode("utf-8").replace("</p:viewPr>", outline).encode("utf-8")},
+    )
+
+
+def _field_runs(target, instruction: str, result: str, form_default: str | None = None) -> None:  # type: ignore[no-untyped-def]
+    begin = OxmlElement("w:r")
+    mark = OxmlElement("w:fldChar")
+    mark.set(qn("w:fldCharType"), "begin")
+    if form_default is not None:
+        data = OxmlElement("w:ffData")
+        text_input = OxmlElement("w:textInput")
+        default = OxmlElement("w:default")
+        default.set(qn("w:val"), form_default)
+        text_input.append(default)
+        data.append(text_input)
+        mark.append(data)
+    begin.append(mark)
+    target.append(begin)
+    instr_run = OxmlElement("w:r")
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = instruction
+    instr_run.append(instr)
+    target.append(instr_run)
+    for kind, text in (("separate", None), (None, result), ("end", None)):
+        run = OxmlElement("w:r")
+        if kind:
+            element = OxmlElement("w:fldChar")
+            element.set(qn("w:fldCharType"), kind)
+        else:
+            element = OxmlElement("w:t")
+            element.text = text
+        run.append(element)
+        target.append(run)
+
+
+def docx_header_fields_fixture() -> bytes:
+    """머리말에 HYPERLINK 복합 필드·QUOTE 단순 필드·양식 글자 필드, 꼬리말에 PAGE·NUMPAGES 필드."""
+    doc = Document()
+    paragraph = doc.sections[0].header.paragraphs[0]
+    _field_runs(paragraph._p, ' HYPERLINK "https://www.hanbit-client.co.kr/" ', "고객 누리집")
+    _field_runs(paragraph._p, " FORMTEXT ", "기본 글", form_default="한빛 기본값")
+    simple = OxmlElement("w:fldSimple")
+    simple.set(qn("w:instr"), ' QUOTE "한빛" ')
+    run = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "한빛"
+    run.append(text)
+    simple.append(run)
+    paragraph._p.append(simple)
+    footer = doc.sections[0].footer.paragraphs[0]
+    _field_runs(footer._p, " PAGE ", "1")
+    pages = OxmlElement("w:fldSimple")
+    pages.set(qn("w:instr"), " NUMPAGES ")
+    footer._p.append(pages)
+    return save_docx(doc)
+
+
 def margins(content: bytes) -> tuple[int, int, int, int]:
     section = Document(io.BytesIO(content)).sections[0]
     return (section.left_margin, section.right_margin, section.top_margin, section.bottom_margin)
@@ -328,11 +491,12 @@ class DocxTemplateTests(unittest.TestCase):
 class CommonTemplateTests(unittest.TestCase):
     def test_generated_templates_contain_no_old_text(self) -> None:
         for content, fmt in ((pptx_master_fixture(), "pptx"), (docx_header_fixture(), "docx"),
-                             (pptx_deck_with_notes_comments_props()[0], "pptx")):
+                             (pptx_deck_with_notes_comments_props()[0], "pptx"),
+                             (docx_body_parts_fixture(), "docx"), (pptx_view_props_fixture(), "pptx"),
+                             (docx_header_fields_fixture(), "docx")):
             with self.subTest(fmt=fmt):
                 result = make_template(content, fmt)
-                joined = "".join(xml_parts(result.content).values())
-                self.assertEqual(joined.count("한빛"), 0)
+                self.assertEqual(leaked(result.content, "한빛"), [])
 
     def test_potx_dotx_input_accepted(self) -> None:
         potx = set_main_type(pptx_master_fixture(), "/ppt/presentation.xml", PPTX_TEMPLATE_MAIN)
@@ -370,6 +534,101 @@ class CommonTemplateTests(unittest.TestCase):
         with self.assertRaises(SourceRejected) as ctx:
             make_template(save_docx(Document()), "pdf")
         self.assertEqual(str(ctx.exception), "UNSUPPORTED_FORMAT")
+
+
+class PrunePackageTests(unittest.TestCase):
+    def test_docx_body_media_hyperlink_and_chart_pruned(self) -> None:
+        result = make_template(docx_body_parts_fixture(), "docx")
+        members = all_members(result.content)
+        self.assertEqual(len([name for name in members if name.startswith("word/media/")]), 1)
+        self.assertFalse([name for name in members if "chart" in name.lower()])
+        self.assertNotIn("relationships/image", members["word/_rels/document.xml.rels"].decode())
+        self.assertEqual(leaked(result.content, "hanbit-client"), [])
+        self.assertEqual(leaked(result.content, "한빛"), [])
+        self.assertNotIn("/word/charts/", members["[Content_Types].xml"].decode())
+        Document(io.BytesIO(result.content))
+
+    def test_pptx_view_props_and_master_slide_jump_pruned(self) -> None:
+        result = make_template(pptx_view_props_fixture(), "pptx")
+        members = all_members(result.content)
+        self.assertFalse([name for name in members
+                          if name.startswith(("ppt/slides/", "ppt/notesSlides/", "ppt/comments"))])
+        self.assertNotIn(b"sldLst", members["ppt/viewProps.xml"])
+        self.assertNotIn(b"hlinksldjump", b"".join(members.values()))
+        self.assertEqual(leaked(result.content, "한빛"), [])
+        self.assertNotIn("/ppt/slides/", members["[Content_Types].xml"].decode())
+        self.assertEqual(len(Presentation(io.BytesIO(result.content)).slides), 0)
+
+    def test_docx_attached_template_removed(self) -> None:
+        result = make_template(docx_body_parts_fixture(), "docx")
+        members = all_members(result.content)
+        self.assertNotIn(b"attachedTemplate", members["word/settings.xml"])
+        self.assertEqual(leaked(result.content, "홍길동"), [])
+        self.assertFalse([name for name, data in members.items() if b"attachedTemplate" in data])
+
+    def test_core_dates_and_revision_reset(self) -> None:
+        import datetime
+
+        before = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+        before -= datetime.timedelta(seconds=2)
+        prs = Presentation()
+        prs.core_properties.created = datetime.datetime(2019, 3, 4)
+        prs.core_properties.last_printed = datetime.datetime(2019, 3, 5)
+        prs.core_properties.revision = 9
+        for content, fmt in ((docx_body_parts_fixture(), "docx"), (save_pptx(prs), "pptx")):
+            with self.subTest(fmt=fmt):
+                result = make_template(content, fmt)
+                if fmt == "docx":
+                    core = Document(io.BytesIO(result.content)).core_properties
+                else:
+                    core = Presentation(io.BytesIO(result.content)).core_properties
+                self.assertEqual(core.created, core.modified)
+                self.assertGreaterEqual(core.created.replace(tzinfo=None), before)
+                self.assertIsNone(core.last_printed)
+                self.assertEqual(core.revision, 1)
+                self.assertNotIn(b"2019", all_members(result.content)["docProps/core.xml"])
+
+    def test_picture_names_neutral(self) -> None:
+        docx_result = make_template(docx_body_parts_fixture(), "docx")
+        header = next(data for name, data in all_members(docx_result.content).items()
+                      if name.startswith("word/header") and name.endswith(".xml")).decode("utf-8")
+        self.assertNotIn("한빛공사_로고", header)
+        names = re.findall(r'<(?:pic:cNvPr|wp:docPr) [^>]*name="([^"]*)"', header)
+        self.assertTrue(names)
+        self.assertTrue(all(re.fullmatch(r"그림 \d+", name) for name in names), names)
+        pptx_result = make_template(pptx_view_props_fixture(), "pptx")
+        master = all_members(pptx_result.content)["ppt/slideMasters/slideMaster1.xml"].decode("utf-8")
+        picture_names = re.findall(r'<p:pic>.*?<p:cNvPr [^>]*name="([^"]*)"', master, re.S)
+        self.assertTrue(picture_names)
+        self.assertTrue(all(re.fullmatch(r"그림 \d+", name) for name in picture_names), picture_names)
+
+    def test_date_field_cache_empty(self) -> None:
+        prs = Presentation()
+        for shape in prs.slide_master.placeholders:
+            if shape.placeholder_format.type == PP_PLACEHOLDER.DATE:
+                paragraph = shape._element.txBody.find(f"{{{A_NS}}}p")
+                field = etree.SubElement(paragraph, f"{{{A_NS}}}fld")
+                field.set("id", "{11111111-1111-1111-1111-111111111111}")
+                field.set("type", "datetime1")
+                etree.SubElement(field, f"{{{A_NS}}}t").text = "2019-03-04 한빛"
+        result = make_template(save_pptx(prs), "pptx")
+        self.assertEqual(leaked(result.content, "2019-03-04"), [])
+        master = all_members(result.content)["ppt/slideMasters/slideMaster1.xml"].decode("utf-8")
+        self.assertIn('type="datetime1"', master)
+        self.assertIn('type="slidenum"', master)
+
+    def test_header_fields_other_than_page_removed(self) -> None:
+        result = make_template(docx_header_fields_fixture(), "docx")
+        self.assertEqual(leaked(result.content, "hanbit-client"), [])
+        self.assertEqual(leaked(result.content, "한빛"), [])
+        members = all_members(result.content)
+        header = b"".join(data for name, data in members.items() if name.startswith("word/header"))
+        footer = b"".join(data for name, data in members.items() if name.startswith("word/footer"))
+        for word in (b"QUOTE", b"HYPERLINK", b"FORMTEXT", b"ffData", b"fldChar"):
+            self.assertNotIn(word, header)
+        self.assertIn(b" PAGE ", footer)
+        self.assertIn(b"NUMPAGES", footer)
+        self.assertEqual(footer.count(b'w:fldCharType="begin"'), footer.count(b'w:fldCharType="end"'))
 
 
 if __name__ == "__main__":

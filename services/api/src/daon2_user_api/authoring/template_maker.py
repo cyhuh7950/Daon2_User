@@ -11,9 +11,12 @@
 """
 from __future__ import annotations
 
+import datetime
 import io
 import json
+import posixpath
 import zipfile
+from urllib.parse import unquote
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,6 +63,25 @@ _REVISION_DROP = frozenset((
     "commentRangeStart", "commentRangeEnd",
 ))
 _REVISION_UNWRAP = frozenset(("ins", "moveTo"))
+_O = "urn:schemas-microsoft-com:office:office"
+# 관계 Id를 담는 속성의 이름공간(관계 r:·Strict 관계·VML o:relid 등).
+_REL_ID_NAMESPACES = (f"{{{_R}}}", "{http://purl.oclc.org/ooxml/officeDocument/relationships}", f"{{{_O}}}")
+# 속성으로 가리키지 않아도 쓰이는 구조 관계(정리 단계에서 남김).
+_IMPLICIT_RELS = frozenset((
+    "officeDocument", "core-properties", "extended-properties",
+    "styles", "stylesWithEffects", "numbering", "settings", "webSettings", "fontTable", "theme",
+    "footnotes", "endnotes",
+    "slideMaster", "slideLayout", "notesMaster", "handoutMaster", "presProps", "viewProps", "tableStyles",
+))
+# 가리켜도 지우는 관계: 슬라이드·노트·메모, 사용자 지정 XML·속성, 미리보기, 서식 파일·편지 병합 원본.
+_ALWAYS_DROP_RELS = frozenset((
+    "slide", "notesSlide", "comments", "commentAuthors", "authors", "customXml", "custom-properties",
+    "thumbnail", "attachedTemplate", "mailMergeSource", "recipientData", "glossaryDocument",
+    "commentsExtended", "commentsIds", "commentsExtensible", "people",
+))
+_PACKAGE_RELS_KEPT = frozenset(("officeDocument", "core-properties", "extended-properties"))
+# 머리말·꼬리말에 남기는 필드 명령(첫 낱말).
+_KEPT_FIELDS = frozenset(("PAGE", "NUMPAGES", "SECTIONPAGES"))
 _KEEP_RUN_CHILDREN = frozenset((f"{{{_W}}}drawing", f"{{{_W}}}pict", f"{{{_W}}}fldChar",
                                 f"{{{_W}}}instrText", f"{{{_W}}}object"))
 
@@ -83,14 +105,14 @@ def make_template(content: bytes, fmt: str) -> TemplateResult:
         raise SourceRejected("UNSUPPORTED_FORMAT")
     archive = check_office_package(content, fmt)
     try:
-        normalized = _normalize_main_type(archive, main_part)
+        normalized = _normalize_main_type(archive, content, main_part)
     finally:
         archive.close()
     if fmt == "pptx":
         output, info = _make_pptx(normalized)
     else:
         output, info = _make_docx(normalized)
-    return TemplateResult(content=output, format=fmt, info=_fit_info(info))
+    return TemplateResult(content=_prune_package(output), format=fmt, info=_fit_info(info))
 
 
 # ---------------------------------------------------------------- 공통
@@ -99,7 +121,7 @@ def _parser() -> etree.XMLParser:
     return etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
 
 
-def _normalize_main_type(archive: zipfile.ZipFile, main_part: str) -> bytes:
+def _normalize_main_type(archive: zipfile.ZipFile, content: bytes, main_part: str) -> bytes:
     """본 파트가 .potx·.dotx 콘텐츠 형식이면 일반 형식으로 바꾼 패키지 바이트를 만든다(라이브러리가 템플릿 형식을 열지 않음)."""
     raw = archive.read("[Content_Types].xml")
     root = etree.fromstring(raw, _parser())
@@ -111,15 +133,17 @@ def _normalize_main_type(archive: zipfile.ZipFile, main_part: str) -> bytes:
         if replacement:
             element.set("ContentType", replacement)
             changed = True
+    if not changed:
+        return content
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as target:
         for info in archive.infolist():
             if info.filename.endswith("/"):
                 continue
             data = archive.read(info)
-            if changed and info.filename == "[Content_Types].xml":
+            if info.filename == "[Content_Types].xml":
                 data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
-            target.writestr(info.filename, data)
+            target.writestr(info, data)  # 항목의 압축 방식을 그대로 쓴다.
     return buffer.getvalue()
 
 
@@ -169,11 +193,116 @@ def _related_parts(source: Any, kind: str) -> list[Any]:
 
 
 def _clear_core(core: Any) -> None:
+    """글자 속성은 빈 값, 만든·고친 날짜는 만든 때(UTC, 같은 값), 마지막 인쇄는 지우고 수정 번호는 1."""
     for field in _CORE_TEXT_FIELDS:
         try:
             setattr(core, field, "")
         except (AttributeError, ValueError, TypeError):
             continue
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+    core.created = now
+    core.modified = now
+    core.revision = 1
+    element = getattr(core, "_element", None)
+    if element is not None:
+        for child in list(element):
+            if _local(child.tag) == "lastPrinted":
+                element.remove(child)
+
+
+def _remove_all(root: Any, names: set[str]) -> None:
+    for element in [element for element in root.iter() if _local(element.tag) in names]:
+        parent = element.getparent()
+        if parent is not None:
+            parent.remove(element)
+
+
+def _neutral_picture_names(root: Any) -> None:
+    """남긴 그림의 이름은 "그림 N"으로, 대체 글(설명·제목, VML o:title·alt)은 비운다(파일 이름에 옛 글자)."""
+    number = 0
+    for element in root.iter(tag=etree.Element):
+        name = _local(element.tag)
+        if name == "docPr" or (name == "cNvPr" and _local(element.getparent().tag) == "nvPicPr"):
+            number += 1
+            element.set("name", f"그림 {number}")
+        if name in {"docPr", "cNvPr"}:
+            for attribute in ("descr", "title"):
+                if element.get(attribute):
+                    element.set(attribute, "")
+        if element.tag.startswith(f"{{{_V}}}"):
+            if element.get(f"{{{_O}}}title") is not None:
+                element.set(f"{{{_O}}}title", "")
+            if element.get("alt") is not None:
+                element.set("alt", "")
+
+
+def _prune_package(content: bytes) -> bytes:
+    """남은 파트에서 가리키지 않는 관계를 지우고, `_rels/.rels`에서 닿는 파트만 저장한다(Override도 같이)."""
+    source = zipfile.ZipFile(io.BytesIO(content))
+    names = {info.filename: info for info in source.infolist() if not info.filename.endswith("/")}
+    by_lower = {name.lower(): name for name in names}
+    output: dict[str, bytes] = {}
+
+    def resolve(owner: str, target: str) -> str | None:
+        target = unquote(target)
+        path = target.lstrip("/") if target.startswith("/") else posixpath.join(posixpath.dirname(owner), target)
+        return by_lower.get(posixpath.normpath(path).lower())
+
+    def prune_rels(owner: str, rels_name: str, keep: Any) -> list[str]:
+        if rels_name not in names:
+            return []
+        root = etree.fromstring(source.read(rels_name), _parser())
+        targets: list[str] = []
+        for rel in list(root):
+            kind = _rel_kind(rel.get("Type") or "")
+            if not keep(rel.get("Id"), kind):
+                root.remove(rel)
+                continue
+            if (rel.get("TargetMode") or "").lower() != "external":
+                found = resolve(owner, rel.get("Target") or "")
+                if found:
+                    targets.append(found)
+        if len(root):
+            output[rels_name] = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        return targets
+
+    queue = prune_rels("", "_rels/.rels", lambda _rid, kind: kind in _PACKAGE_RELS_KEPT)
+    reachable: set[str] = set()
+    while queue:
+        part = queue.pop()
+        if part in reachable:
+            continue
+        reachable.add(part)
+        data = source.read(part)
+        output[part] = data
+        referenced: set[str] = set()
+        try:
+            root = etree.fromstring(data, _parser()) if data.lstrip()[:1] == b"<" else None
+        except etree.XMLSyntaxError:
+            root = None
+        if root is not None:
+            for element in root.iter(tag=etree.Element):
+                for attribute, value in element.attrib.items():
+                    if attribute.startswith(_REL_ID_NAMESPACES):
+                        referenced.add(value)
+        folder, _, base = part.rpartition("/")
+        rels_name = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
+        queue.extend(prune_rels(part, rels_name, lambda rid, kind: kind not in _ALWAYS_DROP_RELS
+                                and (rid in referenced or kind in _IMPLICIT_RELS)))
+
+    types = etree.fromstring(source.read("[Content_Types].xml"), _parser())
+    kept_lower = {name.lower() for name in output}
+    for element in list(types):
+        if _local(element.tag) == "Override" and (element.get("PartName") or "").lstrip("/").lower() not in kept_lower:
+            types.remove(element)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as target:
+        target.writestr("[Content_Types].xml",
+                        etree.tostring(types, xml_declaration=True, encoding="UTF-8", standalone=True))
+        for name, data in output.items():
+            target.writestr(names[name], data)
+    source.close()
+    return buffer.getvalue()
 
 
 def _clean_app_properties(package: Any) -> None:
@@ -255,6 +384,12 @@ def _make_pptx(content: bytes) -> tuple[bytes, dict]:
                 parent.getparent().remove(parent)
     _drop_rels(presentation, _DROP_PPTX_RELS)
     _drop_rels(presentation.package, _DROP_PACKAGE_RELS)
+    # 개요 보기 슬라이드 목록(viewProps의 p:sldLst)도 슬라이드를 가리킨다.
+    for part in _related_parts(presentation, "viewProps"):
+        root = _part_root(part)
+        if root is not None:
+            _remove_all(root, {"sldLst"})
+            _store_root(part, root)
 
     removed = _Removed()
     pictures = 0
@@ -308,12 +443,14 @@ def _clean_pptx_design(root: Any, removed: _Removed) -> None:
                 texts.append("".join(node.text or "" for node in run.iter(f"{{{_A}}}t")))
                 paragraph.remove(run)
             removed.add("".join(texts))
-    # 그림·도형의 대체 글(설명·제목)에도 옛 이름이 들어갈 수 있다.
-    for element in root.iter():
-        if _local(element.tag) == "cNvPr":
-            for attribute in ("descr", "title"):
-                if element.get(attribute):
-                    element.set(attribute, "")
+    # 날짜 필드의 캐시 글자(옛 날짜)는 비운다. 필드 요소는 남겨 열 때 다시 계산한다.
+    for field in root.iter(f"{{{_A}}}fld"):
+        if (field.get("type") or "").startswith("datetime"):
+            for node in field.iter(f"{{{_A}}}t"):
+                node.text = ""
+    # 하이퍼링크 동작(슬라이드 이동·외부 주소)은 지운다. 관계는 정리 단계에서 빠진다.
+    _remove_all(root, {"hlinkClick", "hlinkMouseOver", "hlinkHover"})
+    _neutral_picture_names(root)
 
 
 # ---------------------------------------------------------------- DOCX
@@ -348,7 +485,9 @@ def _make_docx(content: bytes) -> tuple[bytes, dict]:
             if root is None:
                 continue
             _strip_revisions(root)
+            _prune_fields(root)
             pictures += _clean_story(root, removed)
+            _neutral_picture_names(root)
             _store_root(part, root)
     for kind, item in (("footnotes", "footnote"), ("endnotes", "endnote")):
         for part in _related_parts(document_part, kind):
@@ -368,8 +507,9 @@ def _make_docx(content: bytes) -> tuple[bytes, dict]:
     for part in _related_parts(document_part, "settings"):
         root = _part_root(part)
         if root is not None:
-            for element in list(root.iterchildren(f"{{{_W}}}docVars")):
-                root.remove(element)
+            for tag in ("docVars", "attachedTemplate", "mailMerge"):
+                for element in list(root.iterchildren(f"{{{_W}}}{tag}")):
+                    root.remove(element)
             _store_root(part, root)
 
     _drop_rels(document_part, _DROP_DOCX_RELS)
@@ -444,6 +584,55 @@ def _strip_revisions(root: Any) -> None:
             parent.remove(element)
 
 
+def _field_kept(instruction: str) -> bool:
+    words = instruction.split()
+    return bool(words) and words[0].upper() in _KEPT_FIELDS
+
+
+def _prune_fields(root: Any) -> None:
+    """머리말·꼬리말에서 PAGE·NUMPAGES·SECTIONPAGES 밖의 필드(명령·결과 런째)와 하이퍼링크를 지운다."""
+    for simple in list(root.iter(f"{{{_W}}}fldSimple")):
+        if not _field_kept(simple.get(f"{{{_W}}}instr") or "") and simple.getparent() is not None:
+            simple.getparent().remove(simple)
+    stack: list[dict] = []
+    doomed: list[Any] = []
+
+    def close(field: dict) -> None:
+        if not _field_kept("".join(field["instr"])):
+            doomed.extend(field["runs"])
+
+    for run in list(root.iter(f"{{{_W}}}r")):
+        for field in stack:
+            field["runs"].append(run)
+        for node in run:
+            if node.tag == f"{{{_W}}}fldChar":
+                kind = node.get(f"{{{_W}}}fldCharType")
+                if kind == "begin":
+                    stack.append({"runs": [run], "instr": [], "separated": False})
+                elif kind == "separate" and stack:
+                    stack[-1]["separated"] = True
+                elif kind == "end" and stack:
+                    close(stack.pop())
+            elif node.tag == f"{{{_W}}}instrText" and stack and not stack[-1]["separated"]:
+                stack[-1]["instr"].append(node.text or "")
+    while stack:
+        close(stack.pop())
+    for run in doomed:
+        if run.getparent() is not None:
+            run.getparent().remove(run)
+    # 양식 필드 기본 글자, 머리말 하이퍼링크(외부 주소 관계)는 감싼 것만 벗긴다.
+    _remove_all(root, {"ffData"})
+    for link in list(root.iter(f"{{{_W}}}hyperlink")):
+        parent = link.getparent()
+        if parent is None:
+            continue
+        index = parent.index(link)
+        for child in list(link):
+            parent.insert(index, child)
+            index += 1
+        parent.remove(link)
+
+
 def _clean_story(root: Any, removed: _Removed) -> int:
     """머리말·꼬리말: 그림·필드 런은 남기고(그 안의 w:t만 지움) 글자 런은 지운다. 남은 그림 수를 돌려준다."""
     texts: dict[Any, list[str]] = {}
@@ -485,9 +674,4 @@ def _clean_story(root: Any, removed: _Removed) -> int:
         if element.get("string"):
             removed.add(element.get("string"))
             element.set("string", "")
-    for element in root.iter():
-        if _local(element.tag) in {"docPr", "cNvPr"}:
-            for attribute in ("descr", "title"):
-                if element.get(attribute):
-                    element.set(attribute, "")
     return sum(1 for _ in root.iter(f"{{{_W}}}drawing")) + sum(1 for _ in root.iter(f"{{{_W}}}pict"))
