@@ -28,6 +28,8 @@ _TRAILING = " \t\r\n\"'”’)」』]》.?!。…"
 _NOUN_END = re.compile(r"(?:함|음|임|됨)$")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.?!。])\s+")
 _OUTLINE_PREFIX = re.compile(r"^(?:제\s*\d+\s*[장절편조]|\d{1,2}[.)]|[①-⑳]|[Ⅰ-Ⅻ]\s*[.)]?)")
+_CITATION_TAIL = re.compile(r"(?:\s*\[[SKL]\d+[^\]]*\])+\s*$")
+_PAREN_TAIL = re.compile(r"\s*[(（][^)）]*[)）]\s*$")
 _DIGITS = re.compile(r"\d+(?:[.,]\d+)*")
 OUTLINE_LINE_MAX = 80
 MASK_CHAR = "○"
@@ -35,10 +37,10 @@ MASK_CHAR = "○"
 
 def sentence_ending(sentence: str) -> str:
     """문장 끝 분류 키 하나: da · nida · noun · yo · other."""
-    core = sentence.strip().rstrip(_TRAILING)
+    core = _CITATION_TAIL.sub("", sentence.strip()).rstrip(_TRAILING + ":：")
     if not core:
         return "other"
-    if core.endswith("니다"):
+    if core.endswith(("니다", "니까")):
         return "nida"
     if core.endswith("요"):
         return "yo"
@@ -84,15 +86,21 @@ def split_sentences(text: str) -> list[str]:
 
 
 def _stat_sentences(sections: Sequence[SourceSection]) -> list[str]:
-    """통계 대상 문장: 제목처럼 끝 기호도 문장 끝 형태도 없는 줄은 뺀다."""
+    """통계 대상 문장. 끝 기호 없는 30자 이하 제목 줄은 뺀다(글머리표 줄은 끝 형태가 있을 때만 센다)."""
     out = []
     for section in sections:
-        for sentence in split_sentences(section.text):
-            if len(sentence) < 2:
-                continue
-            if sentence[-1] not in ".?!。" and sentence_ending(sentence) == "other":
-                continue
-            out.append(sentence)
+        for raw in section.text.splitlines():
+            bullet = bool(_BULLET.match(raw))
+            for sentence in split_sentences(raw):
+                if len(sentence) < 2:
+                    continue
+                if sentence[-1] not in ".?!。":
+                    if bullet:
+                        if sentence_ending(sentence) == "other":
+                            continue
+                    elif len(sentence) <= 30:
+                        continue
+                out.append(sentence)
     return out
 
 
@@ -173,10 +181,11 @@ def mask(text: str, banned: Sequence[str], *, keep_numbering: bool = False) -> s
             prefix, text = text[:match.end()], text[match.end():]
     text = _SYNTHETIC_PROPOSAL_TITLE.sub("", text)
     text = _REFERENCE_PARTY.sub("", text)
-    text = _DIGITS.sub(MASK_CHAR, text)
     for word in sorted(banned, key=len, reverse=True):
+        word = _PAREN_TAIL.sub("", word)
         if word:
             text = re.sub(re.escape(word), "", text, flags=re.IGNORECASE)
+    text = _DIGITS.sub(MASK_CHAR, text)
     return re.sub(r"[ 	]{2,}", " ", prefix + text).strip()
 
 
