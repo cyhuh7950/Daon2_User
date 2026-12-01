@@ -91,7 +91,10 @@ def test_notebook_deletion_removes_generated_templates():
     scope_index = next(i for i, sql in enumerate(sqls) if "delete_notebook_scope" in sql)
     assert template_index < scope_index  # 같은 거래 안에서 소스 판을 지우기 전에 템플릿부터
     sql, params = db.connection.calls[template_index]
-    assert "origin='generated'" in sql and "RETURNING object_key" in sql
+    assert "origin='generated'" in sql and "RETURNING object_key" in sql  # 업로드·조직 템플릿은 조건에서 빠진다
+    assert "tenant_id=%s AND workspace_id=%s AND origin='generated'" in sql  # 같은 테넌트·작업공간만
+    assert "b.notebook_id=%s" in sql and "b.tenant_id=%s" in sql and "b.workspace_id=%s" in sql  # 다른 노트북 소스는 제외
+    assert sql.count("%s") == len(params) == 5
     assert "notebook_bindings" in sql and "binding_kind='source'" in sql and "version_id" in sql
     assert params == ("tenant", "workspace", "tenant", "workspace", "nb-1")
     # 템플릿 객체도 기존 소스 객체와 함께 지운다
