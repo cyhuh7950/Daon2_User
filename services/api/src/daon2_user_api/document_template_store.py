@@ -389,18 +389,18 @@ class PostgresDocumentTemplateStore:
         return row.template
 
     def delete(self, tenant_id: str, actor_id: str, workspace_id: str | None, template_id: str) -> None:
-        """부드러운 지우기. 조직 기본이면 기본도 해제한다. 객체는 남긴다(이미 고른 세션은 생성 때 다시 확인)."""
+        """완전 지우기. 행을 지우고(조직 기본이면 기본도 함께 사라진다) 커밋 뒤 객체를 최선 노력으로 지운다."""
         scope = self._write_scope(tenant_id, actor_id, workspace_id)
         try:
             with self._store._transaction(scope) as connection:
-                changed = connection.execute(
-                    "UPDATE document_templates SET deleted_at=now(), is_org_default=false, updated_at=now() "
-                    "WHERE tenant_id=%s AND workspace_id=%s AND template_id=%s AND deleted_at IS NULL",
-                    (tenant_id, scope.workspace_id, template_id)).rowcount
+                row = connection.execute(
+                    "DELETE FROM document_templates WHERE tenant_id=%s AND workspace_id=%s AND template_id=%s "
+                    "RETURNING object_key", (tenant_id, scope.workspace_id, template_id)).fetchone()
         except CloudDatabaseError:
             raise _unavailable() from None
-        if changed != 1:
+        if row is None:
             raise _unknown()
+        self._discard(str(row[0]))
 
     def promote(self, tenant_id: str, actor_id: str, workspace_id: str, template_id: str) -> DocumentTemplate:
         """작업공간 템플릿을 새 객체로 복사해 조직 템플릿으로 만들고 그 형식의 조직 기본으로 한다."""

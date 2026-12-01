@@ -138,11 +138,18 @@ class PostgresNotebookDeletionStore:
                     "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s",
                     (context.tenant_id, context.workspace_id, request_id),
                 )
+                # 이 노트북 소스로 만든 문서 템플릿은 소스 판이 사라지기 전에 같은 거래에서 지운다.
+                template_rows = connection.execute(
+                    "DELETE FROM document_templates WHERE tenant_id=%s AND workspace_id=%s AND origin='generated' "
+                    "AND source_version_id IN (SELECT b.version_id FROM notebook_bindings b WHERE b.tenant_id=%s "
+                    "AND b.workspace_id=%s AND b.notebook_id=%s AND b.binding_kind='source') RETURNING object_key",
+                    (context.tenant_id, context.workspace_id, context.tenant_id, context.workspace_id, str(request[0])),
+                ).fetchall()
                 rows = connection.execute(
                     "SELECT object_key FROM delete_notebook_scope(%s,%s,%s) WHERE object_key IS NOT NULL",
                     (context.tenant_id, context.workspace_id, str(request[0])),
                 ).fetchall()
-                object_keys = [str(row[0]) for row in rows]
+                object_keys = [str(row[0]) for row in rows] + [str(row[0]) for row in template_rows]
                 connection.execute(
                     "UPDATE notebook_deletion_requests SET current_step='objects' "
                     "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s",

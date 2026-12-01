@@ -208,6 +208,16 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(policy.count("tenant_id=nullif(current_setting('app.tenant_id',true),'')"), 2)
         self.assertNotIn("DELETE", SQL.split("GRANT", 1)[1])
 
+    def test_migration_0092_grants_delete(self):
+        py = (VERSIONS / "0092_document_templates_delete.py").read_text(encoding="utf-8")
+        sql = (VERSIONS / "0092_document_templates_delete.sql").read_text(encoding="utf-8")
+        self.assertIn("revision = '0092'", py)
+        self.assertIn("down_revision = '0091'", py)
+        self.assertIn("with_suffix('.sql')", py)
+        self.assertIn("REVOKE DELETE ON TABLE public.document_templates FROM daon_app", py)
+        self.assertIn("<>'0091'", sql)
+        self.assertIn("GRANT DELETE ON TABLE public.document_templates TO daon_app", sql)
+
     def test_template_area_is_allowed_object_key_area(self):
         scope = CloudAccessContext("tenant-a", "org-templates", "actor-1", "document_template.write")
         self.assertEqual(ObjectKeyPolicy().final_key(scope, "template", "a" * 32), "tenant-a/org-templates/template/" + "a" * 32)
@@ -306,11 +316,30 @@ class StoreTests(unittest.TestCase):
         self.store.delete("tenant-a", "admin", None, org.id)
         self.assertIsNone(self.store.org_default("tenant-a", "docx"))
         self.assertIsNone(self.store.get("tenant-a", "ws-a", org.id))
-        row = self.db.raw.execute("SELECT is_org_default, deleted_at FROM document_templates WHERE template_id=?", (org.id,)).fetchone()
-        self.assertEqual(row[0], 0)
-        self.assertIsNotNone(row[1])
         again = self.store.upload_org("tenant-a", "admin", fmt="docx", name="새 워드", content=_docx())
         self.assertTrue(again.is_org_default)  # 지운 뒤 다시 올리면 첫 템플릿처럼 기본
+
+    def test_delete_removes_row_and_object(self):
+        org = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="덱", content=_pptx())
+        key = self.db.raw.execute("SELECT object_key FROM document_templates WHERE template_id=?", (org.id,)).fetchone()[0]
+        self.assertIn(key, self.objects.objects)
+        self.store.delete("tenant-a", "admin", None, org.id)
+        # 행 자체가 없고(deleted_at 표시가 아님) 그 키의 객체가 지워졌다
+        self.assertEqual(self.db.raw.execute("SELECT count(*) FROM document_templates WHERE template_id=?", (org.id,)).fetchone()[0], 0)
+        self.assertIn(key, self.objects.deleted)
+        self.assertNotIn(key, self.objects.objects)
+        with self.assertRaises(AuthoringError) as again:
+            self.store.delete("tenant-a", "admin", None, org.id)
+        self.assertEqual(again.exception.status, 404)
+
+    def test_delete_object_failure_does_not_fail_after_commit(self):
+        org = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="덱", content=_pptx())
+
+        def boom(key):
+            raise OSError("down")
+        self.objects.delete = boom  # type: ignore[method-assign]
+        self.store.delete("tenant-a", "admin", None, org.id)  # 커밋 뒤 최선 노력이라 실패하지 않는다
+        self.assertEqual(self.db.raw.execute("SELECT count(*) FROM document_templates").fetchone()[0], 0)
 
     def test_org_template_upload_runs_package_check(self):
         with self.assertRaises(SourceRejected) as raised:
