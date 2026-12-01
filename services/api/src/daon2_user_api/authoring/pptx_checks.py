@@ -379,7 +379,7 @@ def _check_slide(slide, prs, theme, clr_map, fonts, size) -> list[dict]:
             if max(-x, x + w - slide_w, -y, y + h - slide_h) > _OFF_TOLERANCE:
                 off_text.append(item.box)
     for item in items:
-        if item.box is None or item.kind == 'grpSp' and False:
+        if item.box is None:
             continue
         x, y, w, h = item.box
         edges = {'왼쪽': -x, '오른쪽': x + w - slide_w, '위쪽': -y, '아래쪽': y + h - slide_h}
