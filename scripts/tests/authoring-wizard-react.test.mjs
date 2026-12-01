@@ -192,7 +192,7 @@ test("완료 화면은 고지 문구·탭·[작성 필요] 강조·다운로드�
     assert.ok(text(view).includes("통과 — 확인"));
     await view.click(buttonByText(view.container, "가정·미결"));
     assert.ok(text(view).includes("price_schedule"));
-    await view.click(buttonByText(view.container, "DOCX 다운로드"));
+    await view.click(buttonByText(view.container, "DOCX 내려받기"));
     assert.deepEqual(studio.calls.at(-1), ["download", OID, "docx"]);
   } finally { await view.close(); }
 });
@@ -242,14 +242,15 @@ const CONTRACT_DOC = { notice: "AI 작성 초안, 전문가 검토 필요 · 법
     rows: [{ section_key: "price", section_title: "제3조(대금)", law_ref: "L1", law: "가상 보험업법 제3조(조문 3)", article_excerpt: "…", relation: "possible_conflict", note: "한도가 다를 수 있다." }] }] };
 const BASE_ONLY = { ...base, analysis: "base_document", style: "terms", output_choices: ["docx"], output_formats: ["docx"], requirements: [], knowledge_count: 6 };
 
-test("약관 결과: 변경 표시 탭이 유지·수정·신규와 삭제 제안을 보이고, 요구사항 대응표 탭과 PPTX 다운로드는 없다", async () => {
+test("약관 결과: 변경 표시 탭이 유지·수정·신규와 삭제 제안을 보이고, 요구사항 대응표 탭과 PPTX·PDF 내려받기는 없다", async () => {
   const studio = fakeStudio([{ ...BASE_ONLY, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: TERMS_DOC }]);
   const view = await mount(studio, { outputId: OID });
   try {
     await view.flush();
     assert.equal(buttonByText(view.container, "요구사항 대응표"), undefined);
-    assert.equal(buttonByText(view.container, "PPTX 다운로드"), undefined);
-    assert.ok(buttonByText(view.container, "DOCX 다운로드") && buttonByText(view.container, "PDF 다운로드"));
+    assert.equal(buttonByText(view.container, "PPTX 내려받기"), undefined);
+    assert.ok(buttonByText(view.container, "DOCX 내려받기"));
+    assert.equal(buttonByText(view.container, "PDF 내려받기"), undefined);
     await view.click(buttonByText(view.container, "변경 표시"));
     for (const needle of ["유지", "수정", "신규", "삭제 제안", "기준에만 있던 문장입니다."]) assert.ok(text(view).includes(needle), needle);
     assert.equal(findElements(view.container, (n) => n.getAttribute?.("data-diff") === "modified")[0].getAttribute("title"), "기준: 연체 시 해지할 수 있다.");
@@ -496,5 +497,153 @@ test("승인 규칙 사례 대조: 건너뛴 점검은 기존 건너뜀 문구�
     await view.flush();
     await view.click(buttonByText(view.container, "점검"));
     assert.ok(text(view).includes("점검하지 못했습니다(승인 규칙 없음)"));
+  } finally { await view.close(); }
+});
+
+// ---- 출력 형식 하나 고르기(WO-N11 ①) ----
+const FMT_REVIEW = { ...base, state: "review", pending_questions: [], requests: [], revision_no: 3, output_choices: ["docx", "pptx"],
+  requirements: [{ id: "REQ-001", text: "다중 인증", mandatory: true, category: "", refs: [] }],
+  plan: { sections: [{ key: "a", title: "1. 사업의 이해", purpose: "", knowledge_refs: [], requirement_ids: ["REQ-001"] }] },
+  format_decision: { reason: "template", needs_choice: false, chosen: false }, format_question: null, reference_files: [],
+  style_source_version_id: null, template_source_version_id: null };
+const FMT_SOURCES = [{ sourceVersionId: "sv-p1", filename: "제안A.pptx", ready: true }, { sourceVersionId: "sv-p2", filename: "제안B.pptx", ready: true },
+  { sourceVersionId: "sv-d1", filename: "기준.docx", ready: true }, { sourceVersionId: "sv-tpl", filename: "회사양식.pptx", ready: true }];
+const radios = (view) => findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).type === "radio");
+const radio = (view, label) => radios(view).find((n) => n.parentNode.textContent.trim() === label);
+const confirmButton = (view) => buttonByText(view.container, "확정하고 초안 만들기");
+const downloadLabels = (view) => findElements(view.container, (n) => n.tagName === "BUTTON" && n.textContent.includes("내려받기")).map((n) => n.textContent.trim());
+
+test("확인 단계 형식은 하나만 고른다", async () => {
+  const studio = fakeStudio([FMT_REVIEW]);
+  const view = await mount(studio, { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.deepEqual(radios(view).map((n) => n.parentNode.textContent.trim()), ["DOCX", "PPTX"]);
+    assert.equal(reactProps(radio(view, "DOCX")).checked, true);
+    await view.act(async () => reactProps(radio(view, "PPTX")).onChange());
+    assert.equal(reactProps(radio(view, "PPTX")).checked, true);
+    assert.equal(reactProps(radio(view, "DOCX")).checked, false);
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.deepEqual(input.outputFormats, ["pptx"]);
+  } finally { await view.close(); }
+});
+
+test("학습 문서로 정한 형식이 미리 선택된다", async () => {
+  const session = { ...FMT_REVIEW, output_formats: ["pptx"], format_decision: { reason: "pptx", needs_choice: false, chosen: false },
+    reference_files: [{ source_version_id: "sv-p1", format: "pptx" }], style_source_version_id: "sv-p1" };
+  const view = await mount(fakeStudio([session]), { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.equal(reactProps(radio(view, "PPTX")).checked, true);
+    assert.equal(reactProps(radio(view, "DOCX")).checked, false);
+    assert.ok(text(view).includes("학습 문서 제안A.pptx으로 템플릿을 만듭니다."));
+  } finally { await view.close(); }
+});
+
+test("섞이면 질문을 보이고 고르기 전에는 확정할 수 없다", async () => {
+  const session = { ...FMT_REVIEW, format_decision: { reason: "mixed", needs_choice: true, chosen: false },
+    format_question: "학습 문서에 PPTX와 DOCX가 함께 있습니다. 어떤 형식으로 만들까요?",
+    reference_files: [{ source_version_id: "sv-p1", format: "pptx" }, { source_version_id: "sv-d1", format: "docx" }] };
+  const studio = fakeStudio([session]);
+  const view = await mount(studio, { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("학습 문서에 PPTX와 DOCX가 함께 있습니다. 어떤 형식으로 만들까요?"));
+    assert.ok(radios(view).every((n) => reactProps(n).checked === false));
+    assert.equal(reactProps(confirmButton(view)).disabled, true);
+    await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
+    assert.equal(reactProps(confirmButton(view)).disabled, false);
+    assert.ok(text(view).includes("학습 문서 기준.docx으로 템플릿을 만듭니다."));
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.deepEqual(input.outputFormats, ["docx"]);
+  } finally { await view.close(); }
+});
+
+test("PDF뿐이면 PDF 질문을 보이고 고르기 전에는 확정할 수 없다", async () => {
+  const session = { ...FMT_REVIEW, format_decision: { reason: "pdf_only", needs_choice: true, chosen: false },
+    format_question: "학습 문서가 PDF뿐입니다. 어떤 형식으로 만들까요?", reference_files: [{ source_version_id: "sv-x", format: "pdf" }] };
+  const view = await mount(fakeStudio([session]), { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("학습 문서가 PDF뿐입니다. 어떤 형식으로 만들까요?"));
+    assert.equal(reactProps(confirmButton(view)).disabled, true);
+  } finally { await view.close(); }
+});
+
+test("사용할 모양 표시: 노트북 문서 템플릿, 다른 형식을 고르면 학습 문서", async () => {
+  const session = { ...FMT_REVIEW, output_formats: ["pptx"], inputs: { document_template: { source_version_ids: ["sv-tpl"] } },
+    format_decision: { reason: "document_template", needs_choice: false, chosen: false }, template_source_version_id: "sv-tpl",
+    reference_files: [{ source_version_id: "sv-d1", format: "docx" }] };
+  const view = await mount(fakeStudio([session]), { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("문서 템플릿: 회사양식.pptx"));
+    await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
+    assert.ok(!text(view).includes("문서 템플릿: 회사양식.pptx"));
+    assert.ok(text(view).includes("학습 문서 기준.docx으로 템플릿을 만듭니다."));
+  } finally { await view.close(); }
+});
+
+test("사용할 모양 표시: 같은 형식 학습 문서가 둘이면 고를 수 있고 바꾼 값이 확정에 간다", async () => {
+  const session = { ...FMT_REVIEW, output_formats: ["pptx"], format_decision: { reason: "pptx", needs_choice: false, chosen: false },
+    reference_files: [{ source_version_id: "sv-p1", format: "pptx" }, { source_version_id: "sv-p2", format: "pptx" }], style_source_version_id: "sv-p1" };
+  const studio = fakeStudio([session]);
+  const view = await mount(studio, { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    const select = findElements(view.container, (n) => n.tagName === "SELECT")[0];
+    assert.ok(select);
+    assert.deepEqual(findElements(select, (n) => n.tagName === "OPTION").map((n) => n.textContent), ["제안A.pptx", "제안B.pptx"]);
+    assert.equal(reactProps(select).value, "sv-p1");
+    await view.act(async () => reactProps(select).onChange({ target: { value: "sv-p2" } }));
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.deepEqual([input.outputFormats, input.styleSourceVersionId], [["pptx"], "sv-p2"]);
+  } finally { await view.close(); }
+});
+
+test("사용할 모양 표시: 같은 형식 학습 문서가 없으면 기본 서식", async () => {
+  const view = await mount(fakeStudio([FMT_REVIEW]), { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("이 형식의 템플릿·학습 문서가 없어 기본 서식으로 만듭니다."));
+    assert.equal(findElements(view.container, (n) => n.tagName === "SELECT").length, 0);
+  } finally { await view.close(); }
+});
+
+test("예전 세션(형식 결정 없음)은 저장된 첫 형식을 고른 채 막지 않는다", async () => {
+  const { format_decision: _d, format_question: _q, reference_files: _r, ...legacy } = FMT_REVIEW;
+  const studio = fakeStudio([{ ...legacy, output_formats: ["pptx", "docx"] }]);
+  const view = await mount(studio, { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.equal(reactProps(radio(view, "PPTX")).checked, true);
+    assert.equal(reactProps(confirmButton(view)).disabled, false);
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.deepEqual(input.outputFormats, ["pptx"]);
+  } finally { await view.close(); }
+});
+
+test("완료 화면은 고른 형식 버튼 하나만", async () => {
+  const done = { ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: DOCUMENT, output_formats: ["pptx"], output_choices: ["docx", "pptx"] };
+  const studio = fakeStudio([done]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.deepEqual(downloadLabels(view), ["PPTX 내려받기"]);
+    await view.click(buttonByText(view.container, "PPTX 내려받기"));
+    assert.deepEqual(studio.calls.at(-1), ["download", OID, "pptx"]);
+  } finally { await view.close(); }
+});
+
+test("예전 문서는 저장된 형식 모두", async () => {
+  const done = { ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: DOCUMENT, output_formats: ["docx", "pptx"], output_choices: ["docx", "pptx"] };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.deepEqual(downloadLabels(view), ["DOCX 내려받기", "PPTX 내려받기"]);
   } finally { await view.close(); }
 });
