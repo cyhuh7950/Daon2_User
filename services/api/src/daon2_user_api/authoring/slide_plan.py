@@ -78,13 +78,19 @@ _UPGRADE = {"cards": "compare", "compare": "text", "icon_rows": "cards", "steps"
             "grid": "cards", "kpi": "cards", "agenda": "cards"}
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _PENDING = re.compile(r"\[(?:작성|확인) 필요\]")
-# 슬라이드가 하는 일을 설명하는 지시문 헤드라인의 끝(결론이 아니다)
-_META_HEADLINE = re.compile(r"(?:묶는다|묶습니다|세운다|세웁니다|연계한다|연계합니다|구분한다|구분합니다|정리한다|정리합니다|"
-                            r"소개한다|소개합니다|제시한다|제시합니다|살펴본다|살펴봅니다)[.!]?$")
+# 슬라이드가 하는 일을 설명하는 지시문 헤드라인(결론이 아니다): 슬라이드 구성 낱말 + 을/를 목적어와 지시문 끝말이 함께 있을 때.
+# "업무를 세 단계로 구분합니다"·"데이터를 실시간으로 연계합니다" 같은 실제 주장은 목적어가 구성 낱말이 아니라 위반이 아니다.
+_META_OBJECT = re.compile(r"(?:차별점|강점|약점|특징|지표|과제|절차|내용|방안|현황|요구사항|역할|항목|범위|일정|단계|구성|요소|"
+                          r"사례|전략|목표|효과|쟁점|개요)(?:을|를)(?=\s|$)")
+_META_ENDING = re.compile(r"(?:묶는다|묶습니다|세운다|세웁니다|연계한다|연계합니다|구분한다|구분합니다|정리한다|정리합니다|"
+                          r"소개한다|소개합니다|제시한다|제시합니다|살펴본다|살펴봅니다)[.!]?$")
 _NON_CONTENT = frozenset(("cover", "agenda", "section"))
 TARGET_SLACK = 1.5  # 내용 슬라이드 수가 목표 위 끝의 이 배수를 넘으면 위반
-_TARGET_RANGE = re.compile(r"(?<![제\d])(\d{1,2})\s*(?:~|-|–|에서)\s*(\d{1,2})\s*장")
-_TARGET_ONE = re.compile(r"(?<![제\d])(\d{1,2})\s*장")
+_TARGET_RANGE = re.compile(r"(?<!\d)(\d{1,2})\s*(?:~|-|–|에서)\s*(\d{1,2})\s*장")
+_TARGET_ONE = re.compile(r"(?<!\d)(\d{1,2})\s*장")
+_TARGET_AFTER = re.compile(r"\s*(?:분량|이내|이하|정도|내외|안팎|짜리|슬라이드|(?:으로|로)\s*(?:만들|구성|작성|줄여|정리))")
+_TARGET_BEFORE = re.compile(r"(?:슬라이드|PPTX?|발표\s*자료|장표)\s*$", re.IGNORECASE)
+_CHAPTER = re.compile(r"제\s*$")
 PENDING_NOTE = "미결 항목"
 _SENTENCE = re.compile(r"(?<=[.?!。다요])\s+")
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -99,8 +105,8 @@ SLIDE_PLAN_SYSTEM = (
     "당신은 작성이 끝난 문서를 발표 슬라이드로 구성하는 도구입니다. 먼저 전체 제목 순서(표지 cover → 목차 agenda → 장 구분 section → "
     "내용 → 요구사항 대응표 requirements → 맺음)를 정한 뒤 슬라이드마다 구성 유형(visual)과 헤드라인을 정합니다. "
     "1) 헤드라인은 그 슬라이드 내용의 주장·결론을 말하는 문장(40자 이내)이고, 헤드라인만 이어 읽어도 제안의 흐름이 서야 합니다. "
-    "슬라이드가 하는 일을 설명하는 지시문(예: '차별점과 강점을 묶는다', '핵심 지표를 세운다', '수행 팀과 과제를 연계한다', "
-    "'절차를 구분한다', '~를 정리한다·소개한다·제시한다·살펴본다')은 쓰지 않습니다. "
+    "슬라이드가 무엇을 하는지 설명하는 문장(예: '차별점과 강점을 묶는다', '핵심 지표를 세운다', '수행 팀과 과제를 연계한다', "
+    "'전환 절차를 구분한다')은 결론이 아니므로 쓰지 않고, 그 슬라이드 내용이 말하는 주장을 씁니다. "
     "좋은 예: '중단 없는 3단계 전환으로 업무 공백을 없앱니다'. 헤드라인 문장 끝은 학습 문서 통계의 문장 끝을 따릅니다. "
     "2) 내용 슬라이드마다 정보를 담은 시각 구성(cards·icon_rows·steps·timeline·compare·grid·kpi·table·chart) 하나를 고릅니다. "
     "글머리표 나열 슬라이드는 만들지 않습니다. text는 핵심 메시지 하나일 때만 씁니다. "
@@ -311,17 +317,57 @@ def _pending_note(item: Mapping[str, Any], headline: str) -> str | None:
     return f"{subject}: {' '.join(dict.fromkeys(marks))}" if subject else " ".join(dict.fromkeys(marks))
 
 
+def _unmark(value: str) -> tuple[str, list[str]]:
+    """(미결 표시를 뗀 글, 뗀 표시들)."""
+    marks = _PENDING.findall(value or "")
+    if not marks:
+        return value, []
+    return _s(_PENDING.sub(" ", value)).strip(" :·-–—"), list(dict.fromkeys(marks))
+
+
+def _mark_note(subject: str, marks: list[str]) -> str:
+    return f"{subject}: {' '.join(marks)}" if subject else " ".join(marks)
+
+
 def _drop_pending(slides: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """미결 표시만 있는 항목을 빼서 그 슬라이드 노트에 남긴다. 항목이 모두 빠지고 표·차트도 없는 슬라이드는 빼고 그 노트 글을
-    돌려준다((남은 슬라이드, 옮길 노트 글), `_carry_pending`이 마지막 슬라이드에 붙인다). 표지·장 구분·목차는 항목만 뺀다."""
+    """미결 표시만 있는 항목을 빼서 그 슬라이드 노트에 남긴다. 내용과 표시가 섞인 항목·헤드라인·표 칸은 표시만 떼어 내용은
+    두고 표시는 노트로. 항목이 모두 빠지고 표·차트도 없는 슬라이드는 빼고 그 노트 글을 돌려준다((남은 슬라이드, 옮길 노트 글),
+    `_carry_pending`이 마지막 슬라이드에 붙인다). 표지·장 구분·목차는 항목만 뺀다."""
     out: list[dict[str, Any]] = []
     carried: list[str] = []
     for slide in slides:
-        notes = [note for note in (_pending_note(item, slide["headline"]) for item in slide["items"]) if note]
+        notes: list[str] = []
+        headline, marks = _unmark(slide["headline"])
+        if marks:
+            notes.append(_mark_note(headline, marks))
+        items = []
+        for item in slide["items"]:
+            note = _pending_note(item, slide["headline"])
+            if note:
+                notes.append(note)
+                continue
+            title, title_marks = _unmark(item["title"])
+            text, text_marks = _unmark(item["text"])
+            if title_marks or text_marks:
+                notes.append(_mark_note(text or title, list(dict.fromkeys(title_marks + text_marks))))
+                item = {**item, "title": title, "text": text}
+            items.append(item)
+        table = slide["table"]
+        if table:
+            rows = []
+            for row in table["rows"]:
+                cells = []
+                for column, cell in zip(table["columns"], row):
+                    value, cell_marks = _unmark(cell)
+                    if cell_marks:
+                        notes.append(_mark_note(f"{_s(row[0]) if row and row[0] != cell else ''} {column}".strip(), cell_marks))
+                    cells.append(value)
+                rows.append(cells + row[len(cells):])
+            table = {**table, "rows": rows}
         if not notes:
             out.append(slide)
             continue
-        items = [item for item in slide["items"] if _pending_note(item, slide["headline"]) is None]
+        slide = {**slide, "headline": headline, "table": table}
         if not items and not slide["table"] and not slide["chart"] and slide["visual"] not in ("cover", "section", "agenda"):
             carried.extend(notes)
             continue
@@ -337,19 +383,28 @@ def _carry_pending(slides: list[dict[str, Any]], carried: list[str]) -> None:
         slides[-1] = {**slides[-1], "notes": "\n".join(part for part in (slides[-1]["notes"], line) if part)}
 
 
+def _is_meta_headline(headline: str) -> bool:
+    """슬라이드가 하는 일을 설명하는 지시문인가(구성 낱말 목적어 + 지시문 끝말)."""
+    text = headline.removesuffix(CONTINUED.strip()).strip()
+    return bool(_META_ENDING.search(text) and _META_OBJECT.search(text))
+
+
 # ---------------------------------------------------------------- 슬라이드 수 목표
 
 def slide_target(session: Mapping[str, Any]) -> tuple[int, int] | None:
-    """슬라이드 수 목표 (아래 끝, 위 끝). 요청 글의 "N~M장"·"N장"("제N장"은 장 번호라 뺀다), 없으면 세션 target_pages."""
+    """슬라이드 수 목표 (아래 끝, 위 끝). 요청 글의 "N~M장", 또는 앞뒤 문맥이 장 수를 말하는 "N장"(뒤에 분량·이내·정도·
+    슬라이드·"으로 만들어" 등, 또는 앞에 슬라이드·PPT). "제N장"(띄어 쓴 "제 N장" 포함)은 장 번호라 뺀다("사진 3장을",
+    "3장 넘게"도 장 수 목표가 아니다). 없으면 세션 target_pages."""
     text = str(session.get("request_text") or "")
-    found = _TARGET_RANGE.search(text)
-    if found:
+    for found in _TARGET_RANGE.finditer(text):
         low, high = sorted((int(found.group(1)), int(found.group(2))))
-        if low > 0:
+        if low > 0 and not _CHAPTER.search(text[:found.start()]):
             return low, high
-    found = _TARGET_ONE.search(text)
-    if found and int(found.group(1)) > 0:
-        return int(found.group(1)), int(found.group(1))
+    for found in _TARGET_ONE.finditer(text):
+        before, after = text[:found.start()], text[found.end():]
+        if int(found.group(1)) > 0 and not _CHAPTER.search(before) \
+                and (_TARGET_AFTER.match(after) or _TARGET_BEFORE.search(before)):
+            return int(found.group(1)), int(found.group(1))
     pages = session.get("target_pages")
     if isinstance(pages, int) and not isinstance(pages, bool) and pages > 0:
         return pages, pages
@@ -366,6 +421,11 @@ def _target_max(target: tuple[int, int]) -> int:
 
 def _content_count(slides: list[dict[str, Any]]) -> int:
     return sum(1 for slide in slides if slide["visual"] not in _NON_CONTENT and not slide["continued"])
+
+
+def over_target(slides: list[dict[str, Any]], target: tuple[int, int] | None) -> bool:
+    """내용 슬라이드(표지·목차·장 구분·"(계속)" 제외)가 목표 위 끝의 1.5배를 넘는가."""
+    return target is not None and _content_count(slides) > _target_max(target)
 
 
 # ---------------------------------------------------------------- 검사(validate_plan)
@@ -498,7 +558,7 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any], evidence
             violations.append(f"{number}번 슬라이드: 정해진 구성 유형이 아닙니다({slide['visual']})")
             slide["visual"] = "cards"
         violations.extend(_budget_issues(number, slide))
-        if slide["visual"] not in _NON_CONTENT and _META_HEADLINE.search(slide["headline"].removesuffix(CONTINUED.strip()).strip()):
+        if slide["visual"] not in _NON_CONTENT and _is_meta_headline(slide["headline"]):
             violations.append(f"{number}번 슬라이드: 헤드라인 '{slide['headline']}'은 슬라이드가 하는 일을 설명합니다. "
                               "그 슬라이드 내용의 주장·결론을 말하는 문장으로 쓰세요")
         kept, moved = _drop_pending([slide])  # 모델이 쓴 항목 수로 검사한 뒤 뺀다(뺀 탓으로 다시 묻지 않는다)
@@ -526,7 +586,7 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any], evidence
     slides = _fix_order(slides, document, violations)
     _break_runs(slides, violations)
     _carry_pending(slides, carried)
-    if target is not None and _content_count(slides) > _target_max(target):
+    if over_target(slides, target):
         violations.append(f"내용 슬라이드 {_content_count(slides)}장이 목표 {_target_text(target)}의 {TARGET_SLACK}배"
                           f"(최대 {_target_max(target)}장)를 넘습니다. 내용을 묶어 장 수를 줄이세요")
     return slides, violations
@@ -581,7 +641,7 @@ def slide_plan_prompt(document: Mapping[str, Any], *, style_profile: Mapping[str
                                for row in coverage[:40]) or "- 없음"
     target_line = (f"[슬라이드 수 목표] 내용 슬라이드 {_target_text(target)}(표지·목차·장 구분 제외, 최대 {_target_max(target)}장)\n"
                    if target is not None else "")
-    user = (f"[우선 쓸 구성 유형(학습 PPTX에서 많이 쓴 순, 내용이 맞으면 먼저 쓰고 유형마다 한 번 이상)] {_clean(patterns)}\n"
+    user = (f"[우선 쓸 구성 유형(학습 PPTX에서 많이 쓴 순, 내용이 맞을 때 우선)] {_clean(patterns)}\n"
             f"{target_line}"
             f"[학습 문서 슬라이드 통계·문체 지침]\n<style_guide>\n{_profile_block(style_profile)}\n</style_guide>\n"
             f"[문서(제목과 본문, 문단 앞 [ ]는 근거 번호)]\n<document>\n# {_clean(document.get('title') or '')}\n"
@@ -620,18 +680,24 @@ def _slot_name(text: str, slide: Mapping[str, Any]) -> str | None:
 
 
 def _capacity(check_item: Any, prs: Any, fonts: Any, text: str) -> int:
-    """이 글 상자(글자 크기·위치 그대로)에 넣어 넘치지 않는 가장 긴 앞부분 글자 수. 첫 글자 런에 넣어 넘침 점검으로 이분 탐색한다."""
+    """이 글 상자(글자 크기·위치 그대로)에 넣어 넘치지 않는 가장 긴 앞부분 글자 수. 첫 글자 런에 넣어 넘침 점검으로 이분 탐색한다.
+    제목 문단 + 설명 문단 칸(설명이 둘째 이후 문단)이면 앞 문단은 그대로 두고 그 문단의 첫 런에 넣어 잰다."""
     nodes = list(check_item.el.iter(f"{{{_A}}}t"))
     if not nodes:
         return 0
     saved = [node.text for node in nodes]
+    paragraphs = list(check_item.el.iter(f"{{{_A}}}p"))
+    own = next((paragraph for paragraph in paragraphs[1:] if _shape_text(paragraph) == _norm(text)), None)
+    targets = list(own.iter(f"{{{_A}}}t")) if own is not None else nodes
+    if not targets:
+        return 0
     try:
-        for node in nodes[1:]:
+        for node in targets[1:]:
             node.text = ""
         low, high = 0, len(text)
         while low < high:
             middle = (low + high + 1) // 2
-            nodes[0].text = text[:middle]
+            targets[0].text = text[:middle]
             if _check_overflow(check_item, prs, fonts) is None:
                 low = middle
             else:
@@ -725,7 +791,7 @@ def _shorten_requests(slides: list[dict[str, Any]], found: Mapping[int, Mapping[
         slide = slides[index]
         for slot, capacity in sorted(found[index].items()):
             if slot == "body":
-                table = slide.get("table") if slide["visual"] in ("table", "requirements") else None
+                table = slide.get("table") if slide["visual"] == "table" else None  # 요구사항 대응표는 RFP 문구라 줄이지 않는다
                 for r, row in enumerate(table["rows"] if table else []):  # 표 칸도 한 번 줄인다(나누기 전)
                     for c, cell in enumerate(row):
                         if len(cell) > SHORTEN_MIN_CHARS * 2:

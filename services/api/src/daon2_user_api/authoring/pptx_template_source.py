@@ -7,7 +7,7 @@
 - `org`·`saved`: 템플릿 저장소 `read_bytes(tenant, workspace, template_id)`. 다시 정리하면 패턴 빈도(`count`)가 템플릿 자신의
   패턴 슬라이드 수가 되므로, 저장된 정보(`store.get(...).info["patterns"]`)에 같은 유형이 있으면 그 빈도를 쓴다.
   저장 템플릿은 이미 정리된 파일이라 다시 정리하면 지운 문구가 0이므로, 저장된 정보의 `removed_texts`(앞, 중복 제거)·
-  `removed_pictures`·`kept_small_pictures`를 다시 정리한 정보에 합친다(점검 탭 "틀에서 지운 문구"·옛 글자 점검).
+  `removed_pictures`·`kept_small_pictures`(큰 값)를 다시 정리한 정보에 합친다(점검 탭 "틀에서 지운 문구"·옛 글자 점검).
 - `notebook`: 원본 리더 `read_named(context, source_version_id, "pptx", action=GENERATE)`.
 - `none`·형식이 다름·저장소 없음·어떤 실패든 None(고정 Daon2 테마로 그린다, §5.3-G). 취소는 그대로 올린다.
 """
@@ -40,14 +40,14 @@ def _stored_counts(info: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _merge_cleanup(info: dict[str, Any], stored: Mapping[str, Any]) -> None:
-    """저장 정보의 정리 결과를 다시 정리한 정보에 합친다. 문구는 저장된 것 먼저(중복 제거). 뺀 그림은 이미 없으므로 더하고,
-    남긴 작은 그림은 다시 정리해도 같은 그림을 다시 세므로 큰 값을 쓴다."""
+    """저장 정보의 정리 결과를 다시 정리한 정보에 합친다. 문구는 저장된 것 먼저(중복 제거). 그림 수는 큰 값: 저장 템플릿은
+    이미 정리된 파일이라 다시 세면 0이고, 조직 템플릿은 원본 파일을 저장해 다시 정리하면 같은 그림을 또 세기 때문이다."""
     def count(value: Any) -> int:
         return value if isinstance(value, int) and value > 0 else 0
     texts = [text for text in [*(stored.get("removed_texts") or []), *(info.get("removed_texts") or [])]
              if isinstance(text, str)]
     info["removed_texts"] = list(dict.fromkeys(texts))
-    info["removed_pictures"] = count(info.get("removed_pictures")) + count(stored.get("removed_pictures"))
+    info["removed_pictures"] = max(count(info.get("removed_pictures")), count(stored.get("removed_pictures")))
     info["kept_small_pictures"] = max(count(info.get("kept_small_pictures")), count(stored.get("kept_small_pictures")))
 
 
