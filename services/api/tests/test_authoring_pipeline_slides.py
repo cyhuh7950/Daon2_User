@@ -14,6 +14,7 @@ from test_notebook_source_authoring import FixtureModel
 from test_pptx_patterns import TOKEN, add_cards, add_kpi, save
 
 CONTENT_VISUALS = set(VISUALS) - {"cover", "agenda", "section"}
+SERVER_VISUALS = {"agenda", "cards", "icon_rows", "grid", "compare", "requirements", "text"}  # 서버 구성(fallback_slides) 유형
 # 기본 틀 제목(44pt, 패턴 제목 칸 한 줄 약 14자)보다 긴 헤드라인 — fit_plan이 줄이기를 한 번 부른다.
 PLAN = {"slides": [
     {"visual": "cover", "headline": "시범 운영 단계별 인수 체계 도입 제안서", "items": [{"title": "", "text": "다온 · 2026", "value": None}],
@@ -143,10 +144,12 @@ def test_slide_plan_model_failure_falls_back_to_visual_slides(slide_env, monkeyp
     content = generate(env)
     assert content["state"] == "completed"
     slides = content["document"]["slides"]
-    assert names(env).count("authoring_slide_plan") == 1  # 모델 실패(StudioError)는 다시 묻지 않는다
+    assert names(env).count("authoring_slide_plan") == 2  # 호출 실패(StudioError)는 한 번만 다시 부른다(E3)
     assert slides[0]["visual"] == "cover"
-    assert {s["visual"] for s in slides[1:]} <= {"cards", "text", "table"}
+    assert {s["visual"] for s in slides[1:]} <= SERVER_VISUALS
+    assert [s["visual"] for s in slides].count("text") <= 1
     assert any(item["text"] == "시범 운영에서는 단계별 인수 목록을 사용한다." for s in slides[1:] for item in s["items"])
+    assert "SLIDE_PLAN_FALLBACK" in content["analysis_warnings"]
     assert {check["id"] for check in content["document"]["checks"]} >= {"slide_check", "template_cleanup"}
 
 
@@ -212,8 +215,9 @@ def test_fixed_theme_failure_retries_server_slides(slide_env, monkeypatch):
     assert content["state"] == "completed"
     assert calls == [False, True, True]
     slides = content["document"]["slides"]
-    assert slides[0]["visual"] == "cover" and {s["visual"] for s in slides[1:]} <= {"cards", "text", "table"}
+    assert slides[0]["visual"] == "cover" and {s["visual"] for s in slides[1:]} <= SERVER_VISUALS
     assert "SLIDE_COMPOSE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
+    assert "SLIDE_PLAN_FALLBACK" in content["analysis_warnings"]  # 서버 구성으로 그렸다(E5, 원인 render_failed)
 
 
 def test_slide_compose_failure_saves_without_slides(slide_env, monkeypatch):
@@ -265,3 +269,96 @@ def test_pipeline_warns_when_slide_count_stays_over_target(slide_env):
     env2 = slide_env()
     env2.repo.content["request_text"] = "5~6장 분량으로 만들어 주세요."
     assert "SLIDE_COUNT_OVER_TARGET" not in (generate(env2).get("analysis_warnings") or [])
+
+
+# ---------------------------------------------------------------- 실서버 재시험 결함(2차): 모델 실패·망가진 응답(E3·E5)
+
+FAIL = StudioError("STUDIO_VALIDATION_FAILED", 502)
+META = {"slides": [PLAN["slides"][0], {**PLAN["slides"][1], "headline": "차별점과 강점을 묶는다"}] + PLAN["slides"][2:]}
+
+
+def _replies(monkeypatch, *replies):
+    """슬라이드 구성 요청마다 차례로 돌려줄 응답(예외면 던진다). 다 쓰면 PLAN."""
+    queue = list(replies)
+    real = SlideModel.generate
+
+    def generate(self, context, prompt, cancel_check=None):
+        if prompt.schema_name == "authoring_slide_plan" and queue:
+            self.prompts.append(prompt)
+            reply = queue.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return _reply(reply)
+        return real(self, context, prompt, cancel_check)
+
+    monkeypatch.setattr(SlideModel, "generate", generate)
+
+
+def _content_visuals(content):
+    return [s["visual"] for s in content["document"]["slides"] if s["visual"] in CONTENT_VISUALS]
+
+
+def test_slide_plan_call_failure_is_retried_once(slide_env, monkeypatch, caplog):
+    """E3: 첫 호출 실패(StudioError)는 한 번 더 부른다. 다음 응답이 좋으면 그대로 쓰고 대체 경고는 없다."""
+    _replies(monkeypatch, FAIL)
+    env = slide_env()
+    content = generate(env)
+    assert names(env).count("authoring_slide_plan") == 2
+    assert _content_visuals(content) == ["cards", "steps", "text"]
+    assert "SLIDE_PLAN_FALLBACK" not in (content.get("analysis_warnings") or [])
+    assert "SLIDE_PLAN_FALLBACK" not in caplog.text
+
+
+def test_slide_plan_call_failures_fall_back_with_warning(slide_env, monkeypatch, caplog):
+    """E3·E5: 호출 실패가 두 번이면 서버 구성으로 가고 세션 경고 SLIDE_PLAN_FALLBACK과 로그(call_failed)를 남긴다."""
+    _replies(monkeypatch, FAIL, FAIL)
+    env = slide_env()
+    with caplog.at_level("WARNING"):
+        content = generate(env)
+    assert names(env).count("authoring_slide_plan") == 2
+    assert "SLIDE_PLAN_FALLBACK" in content["analysis_warnings"]
+    assert "AUTHORING_SLIDE_PLAN_FALLBACK reason=call_failed" in caplog.text
+
+
+def test_broken_plans_twice_fall_back_with_warning(slide_env, monkeypatch, caplog):
+    """E2·E5: 망가진 응답(n113_raw0)이 다시 물은 뒤에도 오면 그 구성을 버리고 서버 구성(글 나열 아님) + 경고(unusable)."""
+    from test_slide_plan import BROKEN_PLAN
+
+    _replies(monkeypatch, BROKEN_PLAN, BROKEN_PLAN)
+    env = slide_env()
+    with caplog.at_level("WARNING"):
+        content = generate(env)
+    assert names(env).count("authoring_slide_plan") == 2  # 망가진 응답 다시 묻기는 1회
+    assert "SLIDE_PLAN_FALLBACK" in content["analysis_warnings"]
+    assert "AUTHORING_SLIDE_PLAN_FALLBACK reason=unusable" in caplog.text
+    slides = content["document"]["slides"]
+    assert all(s["headline"] != BROKEN_PLAN["slides"][0]["headline"] for s in slides)
+    assert _content_visuals(content).count("text") <= 1
+
+
+def test_broken_plan_then_good_plan_uses_good_without_warning(slide_env, monkeypatch):
+    """E5: 다시 물은 결과를 쓰면 경고가 없다."""
+    from test_slide_plan import BROKEN_PLAN
+
+    _replies(monkeypatch, BROKEN_PLAN)
+    env = slide_env()
+    content = generate(env)
+    assert names(env).count("authoring_slide_plan") == 2
+    assert _content_visuals(content) == ["cards", "steps", "text"]
+    assert "SLIDE_PLAN_FALLBACK" not in (content.get("analysis_warnings") or [])
+
+
+def test_reask_call_failure_is_retried_within_three_calls(slide_env, monkeypatch):
+    """E3: 위반으로 다시 묻는 호출이 실패하면 한 번 더(총 3회 상한). 첫 호출 실패 + 망가진 응답 + 다시 묻기도 3회에서 멈춘다."""
+    _replies(monkeypatch, META, FAIL)
+    env = slide_env()
+    content = generate(env)
+    assert names(env).count("authoring_slide_plan") == 3
+    assert "SLIDE_PLAN_FALLBACK" not in (content.get("analysis_warnings") or [])
+    from test_slide_plan import BROKEN_PLAN
+
+    _replies(monkeypatch, FAIL, BROKEN_PLAN, BROKEN_PLAN, FAIL)
+    env2 = slide_env()
+    content2 = generate(env2)
+    assert names(env2).count("authoring_slide_plan") == 3
+    assert "SLIDE_PLAN_FALLBACK" in content2["analysis_warnings"]
