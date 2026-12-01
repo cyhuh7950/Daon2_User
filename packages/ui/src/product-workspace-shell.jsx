@@ -1401,6 +1401,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
       pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
+      dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
       csv: "text/csv", txt: "text/plain", md: "text/markdown", png: "image/png",
       jpg: "image/jpeg", jpeg: "image/jpeg", wav: "audio/wav",
     };
@@ -2285,7 +2287,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             <nav className="source-add-tabs" aria-label="Source 유형">
               {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 연결']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
             </nav>
-            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
+            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). POTX·DOTX(문서 템플릿 전용: 질문·학습 문서에는 쓰지 않음, 매크로·외부 그림 연결 파일은 받지 않음). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
             {sourceAddMode === "text" ? <><textarea value={sourceAddText} onChange={(event) => setSourceAddText(event.target.value)} placeholder="복사한 텍스트를 붙여 넣으세요" disabled={sourceAddPending} /><button type="button" className="primary-button" onClick={() => void submitPastedText()} disabled={sourceAddPending || !sourceAddText.trim()}>{sourceAddPending ? "등록 중" : "텍스트 등록"}</button></> : null}
             {sourceAddMode === "mcp" ? (connectors.some(item=>item.connector_id==='mcp-open-law-go-kr')
               ? <OpenLawSourceForm adapter={adapter} connector={connectors.find(item=>item.connector_id==='mcp-open-law-go-kr')} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} />
@@ -2293,7 +2295,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             {sourceAddMode === "website" ? <WebsiteSourceForm key={workspaceId} adapter={adapter} onRegistered={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} /> : null}
             {sourceAddMode === "drive" ? <div>
               <label className="source-add-dropzone"><strong>로컬·Google Drive 파일 선택</strong><small>PC에 연결된 Google Drive 또는 로컬 위치에서 파일 사본을 선택하세요. Google 웹 연결·자동 동기화는 지원하지 않습니다.</small>
-                <input ref={driveInputRef} type="file" aria-label="로컬·Google Drive 파일 선택" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" disabled={sourceAddPending}
+                <input ref={driveInputRef} type="file" aria-label="로컬·Google Drive 파일 선택" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" disabled={sourceAddPending}
                   onClick={resetDriveSource} onCancel={resetDriveSource}
                   onChange={(event) => { setDriveFile(event.currentTarget.files?.[0] ?? null); setSourceAddError(null); }} />
               </label>

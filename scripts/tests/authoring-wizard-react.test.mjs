@@ -705,3 +705,27 @@ test("문서 템플릿을 고른 뒤 건너뛰면 고른 값을 보내지 않고
     assert.deepEqual(input.answers, [{ key: "document_template", skip: true }]);
   } finally { await view.close(); }
 });
+
+// ---- 템플릿 파일(.potx·.dotx) 소스(WO-N11 ③-0 작업 2) ----
+const TEMPLATE_FILE_SOURCES = [...TEMPLATE_SOURCES, { sourceVersionId: "sv-potx", filename: "회사양식.POTX", ready: true },
+  { sourceVersionId: "sv-dotx", filename: "보고 양식.dotx", ready: true }];
+
+test("문서 템플릿 질문에는 .potx·.dotx 소스도 나온다", async () => {
+  const view = await mount(fakeStudio([templateSession]), { outputId: OID, sources: TEMPLATE_FILE_SOURCES });
+  try {
+    await view.flush();
+    const labels = findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).name === "document_template").map((n) => n.parentNode.textContent.trim());
+    assert.deepEqual(labels, ["회사양식.PPTX", "양식.docx", "회사양식.POTX", "보고 양식.dotx"]);
+  } finally { await view.close(); }
+});
+
+test("템플릿 파일(.potx·.dotx)은 학습 문서 질문에 나오지 않는다", async () => {
+  const STYLE_Q = { key: "style_references", kind: "source_ref", question: "학습 문서를 고르세요.", required: false, choices: [] };
+  const view = await mount(fakeStudio([{ ...base, state: "collecting", pending_questions: [STYLE_Q], requests: [] }]),
+    { outputId: OID, sources: TEMPLATE_FILE_SOURCES });
+  try {
+    await view.flush();
+    const labels = findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).name === "style_references").map((n) => n.parentNode.textContent.trim());
+    assert.deepEqual(labels, ["공고.pdf", "메모.txt", "회사양식.PPTX", "양식.docx"]);
+  } finally { await view.close(); }
+});

@@ -142,6 +142,42 @@ def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
     return archive
 
 
+
+# WO-N11 ③-0: 템플릿 파일(.potx·.dotx)로 받는 본 파트 콘텐츠 형식. 이름만 바꾼 일반 문서(.pptx·.docx 본 파트)도 받는다.
+TEMPLATE_MAIN_CONTENT_TYPES = {
+    "pptx": frozenset((
+        "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    )),
+    "docx": frozenset((
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    )),
+}
+
+
+def check_template_package(content: bytes, kind: str) -> None:
+    """템플릿 파일 올리기 검사: 안전 검사(check_office_package)를 지나고 본 파트가 템플릿·문서 형식이어야 한다."""
+    archive = check_office_package(content, kind)
+    try:
+        try:
+            raw = archive.read(_CONTENT_TYPES)
+        except KeyError:
+            raise SourceRejected("UNSUPPORTED_FORMAT") from None
+        try:
+            content_type = _library_content_types(raw, kind)(_MAIN_PARTS[kind])
+        except (ValueError, KeyError, TypeError, AttributeError, etree.XMLSyntaxError):
+            raise SourceRejected("CORRUPTED_SOURCE") from None
+        if content_type not in TEMPLATE_MAIN_CONTENT_TYPES[kind]:
+            raise SourceRejected("UNSUPPORTED_FORMAT")
+    except SourceRejected:
+        raise
+    except _ZIP_ERRORS:
+        raise SourceRejected("CORRUPTED_SOURCE") from None
+    finally:
+        archive.close()
+
+
 _TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _WHITESPACE = " \t\r\n"
 

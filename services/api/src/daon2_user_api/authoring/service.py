@@ -75,7 +75,7 @@ class AuthoringService:
                         template_answered: bool = False):
         """학습 문서·문서 템플릿 파일 이름으로 출력 형식을 정하는 함수. 노트북 소스 경로가 아닌 예전 세션은 그대로 둔다.
 
-        이번 답변에서 고른 문서 템플릿이 pptx·docx가 아니거나 이 노트북 소스가 아니면 거부한다. 전에 저장한 템플릿이
+        이번 답변에서 고른 문서 템플릿이 pptx·potx·docx·dotx가 아니거나 이 노트북 소스가 아니면 거부한다. 전에 저장한 템플릿이
         더는 맞지 않으면(노트북에서 뗌·이름 바뀜) 입력에서 지우고 계속한다."""
         if not session.get("notebook_references"):
             return lambda content: content
@@ -85,7 +85,7 @@ class AuthoringService:
         stale = False
         try:
             tfile = O.template_file(template_version, filenames)
-        except ValueError:  # 이름이 pptx·docx가 아니거나 이 노트북의 소스가 아니다
+        except ValueError:  # 이름이 pptx·potx·docx·dotx가 아니거나 이 노트북의 소스가 아니다
             if template_answered:
                 raise AuthoringError("AUTHORING_INPUT_INVALID", 422) from None
             tfile, stale = None, True

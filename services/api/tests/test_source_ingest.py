@@ -25,6 +25,28 @@ def encrypted_zip() -> bytes:
     return bytes(content)
 
 
+POTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.template"
+DOTX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+POTX_MAIN = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
+DOTX_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+
+
+def potx_bytes(*, add: dict[str, bytes | str] | None = None, edit=None) -> bytes:  # type: ignore[no-untyped-def]
+    """python-pptx로 만든 덱의 본 파트 콘텐츠 형식을 템플릿(.potx)으로 바꾼 파일."""
+    from pptx import Presentation
+    from test_template_maker import rewrite_zip, save_pptx, set_main_type
+    content = set_main_type(save_pptx(Presentation()), "/ppt/presentation.xml", POTX_MAIN)
+    return rewrite_zip(content, add=add, edit=edit) if add or edit else content
+
+
+def dotx_bytes(*, add: dict[str, bytes | str] | None = None, edit=None) -> bytes:  # type: ignore[no-untyped-def]
+    """python-docx로 만든 문서의 본 파트 콘텐츠 형식을 템플릿(.dotx)으로 바꾼 파일."""
+    from docx import Document
+    from test_template_maker import rewrite_zip, save_docx, set_main_type
+    content = set_main_type(save_docx(Document()), "/word/document.xml", DOTX_MAIN)
+    return rewrite_zip(content, add=add, edit=edit) if add or edit else content
+
+
 class SourceIngestTests(unittest.TestCase):
     def test_wav_preflight_rejects_signature_only_and_corrupted_frames(self) -> None:
         import wave
@@ -222,6 +244,51 @@ class SourceIngestTests(unittest.TestCase):
         )
         self.assertIn("prompt_injection", result.flags)
         self.assertNotIn("reveal password", repr(result))
+
+    # -- WO-N11 ③-0 작업 2: 템플릿 파일(.potx·.dotx) -------------------------------------
+
+    def test_potx_dotx_upload_accepted(self) -> None:
+        self.assertEqual(SourceIngestor._MIME_BY_EXTENSION[".potx"], POTX_MIME)
+        self.assertEqual(SourceIngestor._MIME_BY_EXTENSION[".dotx"], DOTX_MIME)
+        self.assertEqual(SourceIngestor.expected_mime_for_filename("회사양식.POTX"), POTX_MIME)
+        for extension, mime, content in (("potx", POTX_MIME, potx_bytes()), ("dotx", DOTX_MIME, dotx_bytes())):
+            with self.subTest(extension=extension):
+                result = self.ingestor.register_file(f"양식.{extension}", mime, content)
+                self.assertEqual((result.status, result.content_type), ("accepted", mime))
+                with self.assertRaisesRegex(SourceRejected, "^MIME_MISMATCH$"):
+                    self.ingestor.register_file(f"양식.{extension}", "application/octet-stream", content)
+                with self.assertRaisesRegex(SourceRejected, "^CORRUPTED_SOURCE$"):
+                    self.ingestor.register_file(f"양식.{extension}", mime, b"not a zip")
+                with self.assertRaisesRegex(SourceRejected, "^SOURCE_ENCRYPTED$"):
+                    self.ingestor.register_file(f"양식.{extension}", mime, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64)
+        # 본 파트가 다른 형식(예: 통합 문서)이면 템플릿으로 받지 않는다.
+        from test_template_maker import set_main_type
+        odd = set_main_type(potx_bytes(), "/ppt/presentation.xml", "application/vnd.ms-excel.sheet.macroEnabled.main+xml")
+        with self.assertRaises(SourceRejected):
+            self.ingestor.register_file("양식.potx", POTX_MIME, odd)
+        odd = set_main_type(dotx_bytes(), "/word/document.xml", "application/xml")
+        with self.assertRaisesRegex(SourceRejected, "^UNSUPPORTED_FORMAT$"):
+            self.ingestor.register_file("양식.dotx", DOTX_MIME, odd)
+
+    def test_template_upload_rejects_macro_and_external(self) -> None:
+        from test_office_package import IMAGE, rels
+        from test_template_maker import add_override
+        macro = potx_bytes(add={"ppt/vbaProject.bin": b"x"})
+        macro_type = potx_bytes(edit={"[Content_Types].xml": add_override(
+            "/ppt/x.bin", "application/vnd.ms-powerpoint.template.macroEnabled.main+xml")})
+        external = potx_bytes(add={"ppt/slides/_rels/slide9.xml.rels": rels("External", IMAGE)})
+        docx_macro = dotx_bytes(add={"word/vbaProject.bin": b"x"})
+        docx_external = dotx_bytes(add={"word/_rels/header9.xml.rels": rels("External", IMAGE)})
+        for name, mime, content, code in (
+            ("a.potx", POTX_MIME, macro, "MACRO_NOT_ALLOWED"),
+            ("a.potx", POTX_MIME, macro_type, "MACRO_NOT_ALLOWED"),
+            ("a.potx", POTX_MIME, external, "EXTERNAL_LINK_NOT_ALLOWED"),
+            ("a.dotx", DOTX_MIME, docx_macro, "MACRO_NOT_ALLOWED"),
+            ("a.dotx", DOTX_MIME, docx_external, "EXTERNAL_LINK_NOT_ALLOWED"),
+        ):
+            with self.subTest(name=name, code=code):
+                with self.assertRaisesRegex(SourceRejected, f"^{code}$"):
+                    self.ingestor.register_file(name, mime, content)
 
 
 if __name__ == "__main__":

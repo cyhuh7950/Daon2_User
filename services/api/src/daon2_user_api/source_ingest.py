@@ -47,6 +47,9 @@ class SourceIngestor:
         ".pdf": "application/pdf",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        # WO-N11 ③-0: 템플릿 파일. 글자 색인·질문에는 쓰지 않고 문서 템플릿으로만 쓴다.
+        ".potx": "application/vnd.openxmlformats-officedocument.presentationml.template",
+        ".dotx": "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ".csv": "text/csv",
         ".txt": "text/plain",
@@ -91,7 +94,7 @@ class SourceIngestor:
             return False
         if extension == ".pdf":
             return content.startswith(b"%PDF-")
-        if extension in {".docx", ".pptx", ".xlsx"}:
+        if extension in {".docx", ".pptx", ".xlsx", ".potx", ".dotx"}:
             return content.startswith(b"PK\x03\x04")
         if extension == ".png":
             return content.startswith(b"\x89PNG\r\n\x1a\n")
@@ -144,7 +147,7 @@ class SourceIngestor:
             raise SourceRejected("MIME_MISMATCH")
         if corrupted:
             raise SourceRejected("CORRUPTED_SOURCE")
-        if extension in {".pptx", ".docx"} and content.startswith(_OLE_COMPOUND_MAGIC):
+        if extension in {".pptx", ".docx", ".potx", ".dotx"} and content.startswith(_OLE_COMPOUND_MAGIC):
             # 암호를 건 오피스 문서는 zip이 아니라 OLE 복합 파일로 저장된다. 손상이 아니라 암호 파일로 알린다.
             raise SourceRejected("SOURCE_ENCRYPTED")
         if not self._signature_matches(extension, content):
@@ -164,6 +167,10 @@ class SourceIngestor:
         if extension == ".pptx":
             from .pptx_source import read_pptx
             read_pptx(content)
+        if extension in {".potx", ".dotx"}:
+            # 템플릿은 글자를 읽지 않는다. ⓪ 안전 검사(매크로·외부 관계·DOCTYPE·한도)와 본 파트 형식만 확인한다.
+            from .office_package import check_template_package
+            check_template_package(content, "pptx" if extension == ".potx" else "docx")
         if extension == ".xlsx":
             # DOCX·PPTX는 위 read_*가 check_office_package로 안전 검사를 이미 마쳤다.
             self._validate_ooxml(content)

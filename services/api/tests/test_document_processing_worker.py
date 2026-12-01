@@ -169,6 +169,92 @@ class DocumentProcessingWorkerTests(unittest.TestCase):
                 self.assertEqual(queue.events[-1], ('complete', 'run-cp3'))
                 self.assertEqual(store.connection.states['Source'], 'needs_review' if mismatch else 'processing')
 
+    def test_template_source_ready_without_index(self) -> None:
+        """WO-N11 ③-0: .potx·.dotx 소스는 모델 없이 준비 완료(색인 조각 0개)되고 OFFICE_TEXT_NOT_FOUND로 실패하지 않는다."""
+        import copy
+        from contextlib import contextmanager
+        from daon2_user_api.document_index_postgres import PostgresDocumentIndex
+        from daon2_user_api.document_processing import DocumentProcessingContext, DocumentProcessingService
+        from daon2_user_api.document_processing_postgres import PostgresDocumentProcessingRepository
+        from test_document_processing_postgres import FakeCloudStore, FakeObjectStorage
+        import test_document_index_postgres as index_fixture
+        from test_source_ingest import DOTX_MIME, POTX_MIME, dotx_bytes, potx_bytes
+
+        class Resolver:
+            def __init__(self):
+                self.calls = []
+
+            @contextmanager
+            def resolve(self, context, capability):
+                self.calls.append(capability)
+                raise AssertionError("템플릿 소스는 모델을 부르지 않는다")
+
+        class Exploding:
+            def understand(self, *args, **kwargs):
+                raise AssertionError("템플릿 소스는 글자 이해 어댑터를 부르지 않는다")
+
+        context = DocumentProcessingContext("tenant-cp3", "workspace-cp3", "actor-cp3", "trace-cp3", "policy-v1")
+        for kind, filename, mime, content in (("pptx_template", "회사양식.potx", POTX_MIME, potx_bytes()),
+                                              ("docx_template", "양식.DOTX", DOTX_MIME, dotx_bytes())):
+            with self.subTest(kind=kind):
+                store, storage, queue, resolver = FakeCloudStore(), FakeObjectStorage(), FakeQueue(job()), Resolver()
+                store.connection.filename = filename
+                store.connection.content_type = mime
+                store.connection.content = storage.content = content
+                store.connection.states = {"ProcessingRun": "vision_llm_understanding", "Source": "processing"}
+                store.connection.versions = {"ProcessingRun": 2, "Source": 3}
+                service = DocumentProcessingService(PostgresDocumentProcessingRepository(store, storage), resolver,
+                    AdapterFactory(Adapter()), office_text_adapter=Exploding(), text_adapter=Exploding(),
+                    external_text_adapter=Exploding())
+                results = []
+                original_process = service.process_existing
+                service.process_existing = lambda *a, **k: results.append(original_process(*a, **k)) or results[-1]
+                worker = DocumentProcessingWorker("worker-cp3", queue, service, FakeIndex(queue.events), clock=lambda: NOW)
+                self.assertTrue(worker.run_once())
+                self.assertEqual(resolver.calls, [])
+                self.assertEqual(queue.events[-1], ("complete", "run-cp3"))
+                self.assertNotIn("OFFICE_TEXT_NOT_FOUND", str(queue.events))
+                self.assertEqual(store.connection.states["ProcessingRun"], "completed")
+                (result,) = results
+                self.assertEqual((result.status, result.lineage["source_format"]), ("ready", kind))
+                self.assertEqual((result.semantic.key_facts, result.parser.pages, result.parser.page_texts), ((), (), ()))
+                understandings = [params[4].obj for sql, params in store.connection.statements
+                                  if sql.startswith("INSERT INTO understanding_results")]
+                self.assertEqual(len(understandings), 1)
+                self.assertEqual(understandings[0]["lineage"]["source_format"], kind)
+                self.assertEqual([sql for sql, _ in store.connection.statements
+                                  if sql.startswith("INSERT INTO extraction_evidence")], [])
+                # 색인: 근거 구간 0개, 소스는 준비 완료(processing → indexing → ready).
+                cloud = index_fixture.FakeCloudStore()
+                cloud.connection.understanding_payload = copy.deepcopy(understandings[0])
+                PostgresDocumentIndex(cloud).index_result(context, result)
+                self.assertEqual(cloud.connection.inserts, ["index_versions"])
+                self.assertEqual(cloud.connection.index_payload["chunks"], [])
+                self.assertEqual(cloud.connection.index_payload["lineage"]["source_format"], kind)
+                self.assertEqual(cloud.connection.source_state, "ready")
+
+    def test_template_completion_rejects_forged_result_for_normal_office_original(self) -> None:
+        """템플릿 결과는 묶인 원본이 실제 템플릿 파일일 때만 받는다."""
+        from daon2_user_api.document_processing import DocumentProcessingContext
+        from daon2_user_api.document_processing_postgres import PostgresDocumentProcessingRepository
+        from daon2_user_api.template_source import template_only_result
+        from legacy_office_results import PPTX_MIME
+        from test_document_processing_postgres import FakeCloudStore, FakeObjectStorage
+        from test_office_text_understanding import sample_deck
+        context = DocumentProcessingContext("tenant-cp3", "workspace-cp3", "actor-cp3", "trace-cp3", "policy-v1")
+        store, storage = FakeCloudStore(), FakeObjectStorage()
+        store.connection.filename = "deck.pptx"
+        store.connection.content_type = PPTX_MIME
+        store.connection.content = storage.content = sample_deck()
+        store.connection.states = {"ProcessingRun": "vision_llm_understanding", "Source": "processing"}
+        store.connection.versions = {"ProcessingRun": 2, "Source": 3}
+        repository = PostgresDocumentProcessingRepository(store, storage)
+        document = repository.load_source_document(context, "source-cp3", processing_run_id="run-cp3")
+        forged = template_only_result(document, context, "pptx_template")
+        with self.assertRaises(DocumentUnderstandingError):
+            repository.complete(context, "run-cp3", forged)
+        self.assertEqual(store.connection.states["ProcessingRun"], "vision_llm_understanding")
+
     def test_needs_review_result_never_indexes_or_becomes_ready(self):
         from dataclasses import replace
         queue = FakeQueue(job())

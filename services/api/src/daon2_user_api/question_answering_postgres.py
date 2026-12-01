@@ -21,6 +21,7 @@ from .answer_process import safe_answer_process
 from .data_canon import canonical_json_bytes
 from .document_index_postgres import IndexedEvidenceChunk, _source_access_allowed
 from .document_processing import text_source_format
+from .template_source import is_template_filename
 from .text_document_understanding import TEXT_UNDERSTANDING_MAX_BYTES as TEXT_SOURCE_MAX_BYTES  # 텍스트 소스 원문 상한(NB4-F1b, 2 MiB)
 from .document_understanding_adapter import DocumentUnderstandingError
 from .question_answering import GroundedTextResult, TextModelSelection
@@ -858,6 +859,9 @@ class PostgresQuestionAnsweringRepository:
             and str(row[6]) == 'completed')
         audio_ready = (filename.lower().endswith('.wav') and len(row) >= 7
             and str(row[5]) == 'audio/wav' and str(row[6]) == 'completed')
+        if is_template_filename(filename):
+            # WO-N11 ③-0: 템플릿 파일(.potx·.dotx)은 준비 완료여도 질문 근거로 쓰지 않는다(선택 묶음에서는 빠진다).
+            raise QuestionRepositoryError("QUESTION_SOURCE_UNAVAILABLE", status=404)
         if str(row[2]) != "ready" or (
             str(row[4]) != "studio_output"
             and not (filename.lower().endswith((".pdf", ".txt", ".md", ".csv", ".png", ".jpg", ".jpeg")) or xlsx_ready or docx_ready or pptx_ready or audio_ready)

@@ -20,7 +20,11 @@ from .table_reader import TableLimits
 XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_CONTENT_TYPE = "text/csv"
 _FORMATS = {".xlsx": ("xlsx", XLSX_CONTENT_TYPE), ".csv": ("csv", CSV_CONTENT_TYPE)}
-_DOCX = {".docx": ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+_DOCX = {".docx": ("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+         # WO-N11 ③-0: 템플릿 파일(.dotx)도 원본 그대로 읽는다(문서 템플릿으로 쓸 때).
+         ".dotx": ("docx_template", "application/vnd.openxmlformats-officedocument.wordprocessingml.template")}
+_PPTX = {".pptx": ("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+         ".potx": ("pptx_template", "application/vnd.openxmlformats-officedocument.presentationml.template")}
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 
 _ORIGINAL_SQL = (
@@ -54,6 +58,10 @@ class StudioOriginalReader:
 
     def read_docx(self, context: StudioContext, source_version_id: str, *, action: Action, connection=None) -> bytes:  # type: ignore[no-untyped-def]
         return self._read(context, source_version_id, _DOCX, 32 * 1024 * 1024, "STUDIO_SOURCE_TOO_LARGE", action, connection)[0]
+
+    def read_pptx(self, context: StudioContext, source_version_id: str, *, action: Action, connection=None) -> bytes:  # type: ignore[no-untyped-def]
+        """그 노트북의 활성 .pptx·.potx 소스 원본(크기·sha256 확인)."""
+        return self._read(context, source_version_id, _PPTX, 32 * 1024 * 1024, "STUDIO_SOURCE_TOO_LARGE", action, connection)[0]
 
     def _read(self, context: StudioContext, source_version_id: str, formats: dict[str, tuple[str, str]], byte_limit: int,
               size_error: str, action: Action, connection=None) -> tuple[bytes, str, str, str]:  # type: ignore[no-untyped-def]

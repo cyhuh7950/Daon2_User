@@ -46,9 +46,11 @@ function scanWarning(warning) {
   return msg(`authoring.review.warning.${code}`, { detail: detail ?? "" });
 }
 
-// 노트북 문서 템플릿은 이름이 .pptx·.docx인 소스만 받는다(서버 TEMPLATE_FORMATS와 같은 규칙).
+// 노트북 문서 템플릿은 이름이 .pptx·.potx·.docx·.dotx인 소스만 받는다(서버 TEMPLATE_FORMATS와 같은 규칙).
+// 템플릿 파일(.potx·.dotx)은 템플릿으로만 쓰므로 다른 소스 질문(학습 문서·근거)에는 내지 않는다.
 const TEMPLATE_KEY = "document_template";
-const isTemplateFile = (source) => /\.(pptx|docx)$/iu.test(String(source.filename ?? "").trim());
+const isTemplateFile = (source) => /\.(pptx|potx|docx|dotx)$/iu.test(String(source.filename ?? "").trim());
+const isTemplateOnlyFile = (source) => /\.(potx|dotx)$/iu.test(String(source.filename ?? "").trim());
 
 function Questions({ session, sources, adapter, onSubmit, busy }) {
   const [values, setValues] = useState({});
@@ -100,7 +102,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
   return <form onSubmit={submit} aria-label={msg("authoring.questions")}>
     {session.pending_questions.map((q) => <fieldset key={q.key} style={{ border: 0, padding: 0, margin: "12px 0" }}>
       <legend><strong>{q.question}</strong>{q.required ? <span aria-label={msg("authoring.required")}> *</span> : <span> {msg("authoring.optional")}</span>}</legend>
-      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready && (q.key !== TEMPLATE_KEY || isTemplateFile(s))).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
+      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready && (q.key === TEMPLATE_KEY ? isTemplateFile(s) : !isTemplateOnlyFile(s))).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
         <input type={q.max_sources === 1 ? "radio" : "checkbox"} name={q.key} checked={(values[q.key] ?? []).includes(s.sourceVersionId)}
           disabled={q.key === "reference_proposals" && (session.inputs?.rfp_document?.source_version_ids ?? []).includes(s.sourceVersionId)}
           onChange={() => setValues((v) => {
