@@ -515,7 +515,7 @@ def test_slide_target_from_request_text_or_target_pages() -> None:
 
     assert slide_target({"request_text": "제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요.", "target_pages": 20}) == (5, 6)
     assert slide_target({"request_text": "8장으로 만들어 주세요"}) == (8, 8)
-    assert slide_target({"request_text": "제3장 내용을 반영해 주세요", "target_pages": 10}) == (10, 10)
+    assert slide_target({"request_text": "제3장 내용을 반영해 주세요", "target_pages": 10}) is None  # 쪽수는 슬라이드 수가 아님
     assert slide_target({"request_text": "짧게", "target_pages": None}) is None
 
 
@@ -603,14 +603,14 @@ def test_meta_headline_needs_slide_structure_object() -> None:
 
 
 def test_slide_target_ignores_non_count_mentions() -> None:
-    """검토 지적(D6): 장 번호·사진 장수·"N장 넘게"는 목표가 아니다(세션 target_pages를 쓴다)."""
+    """검토 지적(D6): 장 번호·사진 장수·"N장 넘게"는 목표가 아니다(2차 검토: 쪽수 target_pages도 슬라이드 수로 쓰지 않는다)."""
     from daon2_user_api.authoring.slide_plan import slide_target
 
     for text in ("제 3장 내용을 반영해 주세요", "현장 사진 3장을 넣어 주세요", "같은 구성을 3장 넘게 쓰지 말고 만들어 주세요"):
-        assert slide_target({"request_text": text, "target_pages": 20}) == (20, 20), text
+        assert slide_target({"request_text": text, "target_pages": 20}) is None, text
     assert slide_target({"request_text": "7장 정도로 만들어 주세요"}) == (7, 7)
     assert slide_target({"request_text": "슬라이드 6장"}) == (6, 6)
-    assert slide_target({"request_text": "제 2~3장을 반영", "target_pages": 9}) == (9, 9)
+    assert slide_target({"request_text": "제 2~3장을 반영", "target_pages": 9}) is None
 
 
 def test_pending_marker_mixed_with_content_keeps_content() -> None:
@@ -765,7 +765,8 @@ def test_fallback_slides_build_visual_deck_from_chapters() -> None:
     요구사항 대응표는 requirements, 글 슬라이드는 0~1장, 내용 슬라이드는 목표 장수 이하."""
     from daon2_user_api.authoring.slide_plan import _content_count, fallback_slides
 
-    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text=N113_REQUEST, target=(5, 6))
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text=N113_REQUEST, target=(5, 6),
+                             sources=list(N113_EVIDENCE.values()))
     visuals = [s["visual"] for s in slides]
     assert visuals[0] == "cover" and slides[0]["headline"] == "다온시 행정 정보 시스템 고도화 사업"
     assert slides[0]["items"][0]["text"] == "RFP 대응 제안서 초안"
@@ -805,3 +806,78 @@ def test_fallback_slides_without_target_or_chapters() -> None:
     assert [s["visual"] for s in single] == ["cover", "cards"]
     assert [i["text"] for i in single[1]["items"]] == ["민원 처리 시간을 30% 줄였다.", "세 단계로 전환한다."]
     assert single[1]["refs"] == ["S1"]
+
+
+# ---------------------------------------------------------------- 2차 결함 수정 검토 지적
+
+def test_business_name_only_from_title_or_evidence() -> None:
+    """검토 1: 요청 글 군말("이번 요청은"·"첨부한 RFP를 보고")·"신사업"을 사업명으로 뽑지 않는다. 문서 제목·근거 원문에 그대로 있는
+    묶음만, 없으면 첫 장 제목."""
+    from daon2_user_api.authoring.slide_plan import _business_name, fallback_slides
+
+    sources = ["다온시 행정 정보 시스템 고도화 사업 제안요청서", "공공 클라우드 전환 사업 범위"]
+    assert _business_name("이번 요청은 다온시 행정 정보 시스템 고도화 사업 제안서를 만들어 주세요", sources) \
+        == "다온시 행정 정보 시스템 고도화 사업"
+    assert _business_name("첨부한 RFP를 보고 공공 클라우드 전환 사업 제안서 작성", sources) == "공공 클라우드 전환 사업"
+    assert _business_name("첨부한 RFP를 보고 공공 클라우드 전환 사업 제안서 작성", ["다른 자료"]) == ""
+    assert _business_name("신사업 제안서를 만들어 주세요", ["신사업 추진"]) == ""
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="신사업 제안서를 만들어 주세요", sources=sources)
+    assert slides[0]["headline"] == "사업 이해"
+
+
+def test_fallback_refs_keep_picked_sentence_refs_after_merge() -> None:
+    """검토 2: 서버 구성 근거 번호는 고른 문장의 근거를 먼저(항목마다 돌아가며), 장을 묶어도 오른쪽 장 문장 근거가 남는다."""
+    from daon2_user_api.authoring.slide_plan import fallback_slides
+
+    def sec(key, title, text, refs):
+        return {"key": key, "title": title, "paragraphs": [{"text": text, "refs": refs}]}
+    doc = {"title": "제안서", "coverage": [], "requirements": [], "sections": [
+        sec("a__u1", "전환 방식", "기존 시스템을 단계적으로 전환합니다.", ["S1", "S2", "S3", "S4"]),
+        sec("a__u2", "복구 체계", "장애가 나면 30분 안에 복구합니다.", ["S5", "S6", "S7"]),
+        sec("b__u1", "법령 준수", "관련 법령의 보안 기준을 지킵니다.", ["L1"]),
+        sec("b__u2", "외부 사례", "다른 기관의 전환 사례를 참고합니다.", ["K1"])]}
+    slides = fallback_slides(doc, target=(1, 1))
+    content = [s for s in slides if s["visual"] not in ("cover", "agenda")]
+    assert len(content) == 1 and len(content[0]["items"]) == 4
+    refs = content[0]["refs"]
+    assert {"L1", "K1"} <= set(refs) and len(refs) <= 6
+    assert refs[:4] == ["S1", "S5", "L1", "K1"]
+
+
+def test_chart_turned_cards_keeps_categories() -> None:
+    """검토 3: chart가 숫자 근거 부족·범주 초과로 cards가 되어도 범주를 항목으로 옮겨 내용이 사라지지 않는다(설명은 범주와
+    값이 함께 있는 근거 문장, 없으면 비움)."""
+    chart = {"visual": "chart", "headline": "처리 시간이 크게 줄었습니다", "items": [], "refs": ["S1"], "table": None, "notes": "",
+             "chart": {"kind": "bar", "categories": ["처리 시간", "정확도", "만족도"],
+                       "series": [{"name": "개선", "values": [30, 98, 4]}]}}
+    slides, violations = validate_plan({"slides": [COVER, chart]}, DOC, EVIDENCE)
+    assert any("98" in v for v in violations) and not any("비어" in v for v in violations)
+    assert slides[1]["visual"] == "cards"
+    assert [i["title"] for i in slides[1]["items"]] == ["처리 시간", "정확도", "만족도"]
+    assert slides[1]["items"][0]["text"] == "기존 사업에서 민원 처리 시간을 30% 줄였다." and slides[1]["items"][1]["text"] == ""
+    many = {**chart, "chart": {"kind": "bar", "categories": [f"범주 {i}" for i in range(9)],
+                               "series": [{"name": "값", "values": [30] * 9}]}}
+    slides, violations = validate_plan({"slides": [COVER, many]}, DOC, EVIDENCE)
+    assert any("범주" in v for v in violations) and not any("비어" in v for v in violations)
+    assert sum(len(s["items"]) for s in slides[1:]) == 9
+
+
+def test_slide_plan_prompt_uses_pages_only_as_reference() -> None:
+    """검토 5: 문서 쪽수(target_pages)는 슬라이드 수 목표가 아니라 참고로만 준다. 쓸 만함 하한은 요청 글 장 수가 없으면 3장."""
+    from daon2_user_api.authoring.slide_plan import usable_plan
+
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[], pages=30)
+    assert "문서 분량] 30쪽" in prompt.user and "슬라이드 수 목표" not in prompt.user
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[], target=(5, 6), pages=30)
+    assert "슬라이드 수 목표" in prompt.user and "30쪽" not in prompt.user
+    good, _ = validate_plan({"slides": [COVER] + [cards(f"{i} 결론입니다") for i in range(3)]}, DOC, EVIDENCE)
+    assert usable_plan(good, None)
+
+
+def test_refs_split_by_number_pattern() -> None:
+    """검토 6: "[S4][S3]"·"S4 S3"·"S1: 2"·글 하나로 온 refs도 번호 패턴으로 나눠 받는다."""
+    from daon2_user_api.authoring.slide_plan import _refs
+
+    assert _refs(["[S4][S3]", "S4 S3", "S1: 2", "K2", "[L1]"]) == ["S4", "S3", "S1", "K2", "L1"]
+    assert _refs("S2, S3") == ["S2", "S3"]
+    assert _refs(["S3 영업의 본질은 신뢰가 누적되는 과정이다."]) == []

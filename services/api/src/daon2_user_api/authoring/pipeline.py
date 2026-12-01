@@ -27,7 +27,7 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .pptx_template_source import load_template
-from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, over_target, too_few_violation, usable_plan, validate_plan
+from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -896,7 +896,8 @@ class AuthoringPipeline:
                     if isinstance(s, Mapping)}
 
         def server_slides() -> list[dict[str, Any]]:
-            return fallback_slides(document, chapters=chapters, request_text=str(session.get("request_text") or ""), target=target)
+            return fallback_slides(document, chapters=chapters, request_text=str(session.get("request_text") or ""), target=target,
+                                   sources=list(evidence.values()))
 
         slide_warnings: list[str] = []
 
@@ -906,7 +907,7 @@ class AuthoringPipeline:
             if SLIDE_FALLBACK_WARNING not in slide_warnings:
                 slide_warnings.append(SLIDE_FALLBACK_WARNING)
 
-        slides, reason = self._plan_slides(ctx, document, profile, counts, evidence, target)
+        slides, reason = self._plan_slides(ctx, document, profile, counts, evidence, target, document_pages(session))
         if slides is None:
             fell_back(reason or "unusable")
             slides = server_slides()
@@ -958,20 +959,25 @@ class AuthoringPipeline:
 
     def _plan_slides(self, ctx: GenerationContext, document: Mapping[str, Any], profile: Mapping[str, Any] | None,
                      counts: Mapping[str, int], evidence: Mapping[str, str],
-                     target: tuple[int, int] | None = None) -> tuple[list[dict[str, Any]] | None, str | None]:
+                     target: tuple[int, int] | None = None,
+                     pages: int | None = None) -> tuple[list[dict[str, Any]] | None, str | None]:
         """모델 구성을 검사해 고친다. (슬라이드, None) 또는 서버 구성을 써야 하면 (None, 원인 코드 call_failed|unusable).
         위반이 있거나 쓸 만한 내용 슬라이드가 모자라면(`usable_plan`) 위반 목록과 함께 한 번 다시 묻는다. 호출 실패(StudioError)는
         한 번만 다시 부른다. 모델 호출은 모두 `SLIDE_PLAN_CALLS`회까지. 다시 물은 결과 → 처음 결과 중 쓸 만한 것을 쓴다.
-        target은 슬라이드 수 목표(요청 글의 "N~M장" 또는 target_pages)."""
+        응답 모양 이상(ValueError·KeyError·TypeError)은 호출 실패가 아니라 쓸 수 없는 응답으로 본다(다시 묻기 → 서버 구성).
+        target은 요청 글의 슬라이드 수 목표, pages는 문서 쪽수 목표(프롬프트 참고용)."""
         calls: list[str] = []  # "ok" | "failed"
 
         def ask(violations: Sequence[str] = ()) -> Mapping[str, Any] | None:
             while len(calls) < SLIDE_PLAN_CALLS:
                 ctx.cancel_check()
                 prompt = slide_plan_prompt(document, style_profile=profile, pattern_types=list(counts), pattern_counts=counts,
-                                           violations=violations, target=target)
+                                           violations=violations, target=target, pages=pages)
                 try:
                     data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+                except (ValueError, KeyError, TypeError):
+                    calls.append("ok")
+                    return {}  # 쓸 수 없는 응답(validate_plan이 "슬라이드가 없습니다")
                 except StudioError:
                     retried = "failed" in calls
                     calls.append("failed")

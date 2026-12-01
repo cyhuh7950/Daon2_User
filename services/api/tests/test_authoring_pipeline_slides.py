@@ -362,3 +362,31 @@ def test_reask_call_failure_is_retried_within_three_calls(slide_env, monkeypatch
     content2 = generate(env2)
     assert names(env2).count("authoring_slide_plan") == 3
     assert "SLIDE_PLAN_FALLBACK" in content2["analysis_warnings"]
+
+
+def test_slide_plan_malformed_reply_is_unusable_not_fatal(slide_env, monkeypatch, caplog):
+    """검토 4: 응답 모양 이상(ValueError·KeyError·TypeError)은 작성을 실패시키지 않고 쓸 수 없는 응답으로 다시 묻는다."""
+    _replies(monkeypatch, ValueError("bad"))
+    env = slide_env()
+    content = generate(env)
+    assert content["state"] == "completed" and names(env).count("authoring_slide_plan") == 2
+    assert _content_visuals(content) == ["cards", "steps", "text"]
+    _replies(monkeypatch, KeyError("data"), TypeError("shape"))
+    env2 = slide_env()
+    with caplog.at_level("WARNING"):
+        content2 = generate(env2)
+    assert content2["state"] == "completed" and names(env2).count("authoring_slide_plan") == 2
+    assert "SLIDE_PLAN_FALLBACK" in content2["analysis_warnings"]
+    assert "AUTHORING_SLIDE_PLAN_FALLBACK reason=unusable" in caplog.text
+
+
+def test_target_pages_is_not_slide_count(slide_env):
+    """검토 5: 요청 글에 장 수가 없으면 문서 쪽수(target_pages 30)를 슬라이드 수로 쓰지 않는다(내용 3장 구성을 버리지 않음)."""
+    env = slide_env()
+    env.repo.content["request_text"] = "제안서를 PPTX로 만들어 주세요."
+    env.repo.content["target_pages"] = 30
+    content = generate(env)
+    plan = [prompt for prompt in env.model.prompts if prompt.schema_name == "authoring_slide_plan"]
+    assert len(plan) == 1 and "문서 분량] 30쪽" in plan[0].user and "슬라이드 수 목표" not in plan[0].user
+    assert _content_visuals(content) == ["cards", "steps", "text"]
+    assert not {"SLIDE_PLAN_FALLBACK", "SLIDE_COUNT_OVER_TARGET"} & set(content.get("analysis_warnings") or [])

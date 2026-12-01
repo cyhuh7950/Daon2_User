@@ -100,6 +100,8 @@ PENDING_NOTE = "미결 항목"
 _SENTENCE = re.compile(r"(?<=[.?!。다요])\s+")
 _FULL_STOP = re.compile(r"(?<=[.?!。])\s+")
 _REF_SPLIT = re.compile(r"[,，·;/、]")
+_REF_ID = re.compile(r"[SKL]\d+")
+_REF_RUN = re.compile(r"(?:\[?\s*[SKL]\d+(?:\s*:\s*\d+)?\s*\]?\s*)+")  # "[S4][S3]"·"S4 S3"·"S1: 2"
 USABLE_MIN = 3  # 목표가 없을 때 쓸 만한 구성의 최소 내용 슬라이드 수
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
@@ -206,13 +208,17 @@ def _chart(raw: Any) -> dict[str, Any] | None:
 
 
 def _refs(values: Any) -> list[str]:
-    """근거 번호를 낱개로: "[S4]"·"[S4, S3]"·"S4·S3"를 나누고 괄호를 뗀다(번호인지는 validate_plan이 근거와 대조한다)."""
-    out = []
-    for value in values if isinstance(values, list) else []:
+    """근거 번호를 낱개로: "[S4]"·"[S4, S3]"·"S4·S3"·"[S4][S3]"·"S4 S3"·"S1: 2"(위치 붙은 표기)를 번호 패턴(S·K·L + 숫자)으로
+    나눠 받는다. refs가 글 하나로 와도 같다. 번호 패턴이 아닌 글이 섞인 묶음("S3 영업의 본질은…")은 버리고, 띄어쓰기 없는
+    낱말은 그대로 둔다(번호인지는 validate_plan이 근거와 대조한다)."""
+    out: list[str] = []
+    for value in [values] if isinstance(values, str) else values if isinstance(values, list) else []:
         for part in _REF_SPLIT.split(_s(value)):
-            ref = part.strip().strip("[]").strip()
-            if ref:
-                out.append(ref)
+            part = part.strip()
+            if _REF_RUN.fullmatch(part):
+                out.extend(_REF_ID.findall(part))
+            elif part.strip("[]").strip() and not any(ch.isspace() for ch in part.strip("[]").strip()):
+                out.append(part.strip("[]").strip())
     return list(dict.fromkeys(out))
 
 
@@ -413,7 +419,8 @@ def _is_meta_headline(headline: str) -> bool:
 def slide_target(session: Mapping[str, Any]) -> tuple[int, int] | None:
     """슬라이드 수 목표 (아래 끝, 위 끝). 요청 글의 "N~M장", 또는 앞뒤 문맥이 장 수를 말하는 "N장"(뒤에 분량·이내·정도·
     슬라이드·"으로 만들어" 등, 또는 앞에 슬라이드·PPT). "제N장"(띄어 쓴 "제 N장" 포함)은 장 번호라 뺀다("사진 3장을",
-    "3장 넘게"도 장 수 목표가 아니다). 없으면 세션 target_pages."""
+    "3장 넘게"도 장 수 목표가 아니다). 없으면 None — 세션 target_pages는 문서 쪽수라 슬라이드 수로 쓰지 않는다
+    (프롬프트에 "문서 분량 N쪽(참고)"로만 준다, `slide_plan_prompt` pages)."""
     text = str(session.get("request_text") or "")
     for found in _TARGET_RANGE.finditer(text):
         low, high = sorted((int(found.group(1)), int(found.group(2))))
@@ -424,10 +431,13 @@ def slide_target(session: Mapping[str, Any]) -> tuple[int, int] | None:
         if int(found.group(1)) > 0 and not _CHAPTER.search(before) \
                 and (_TARGET_AFTER.match(after) or _TARGET_BEFORE.search(before)):
             return int(found.group(1)), int(found.group(1))
-    pages = session.get("target_pages")
-    if isinstance(pages, int) and not isinstance(pages, bool) and pages > 0:
-        return pages, pages
     return None
+
+
+def document_pages(session: Mapping[str, Any]) -> int | None:
+    """세션 target_pages(문서 쪽수 목표). 슬라이드 수가 아니라 프롬프트 참고용."""
+    pages = session.get("target_pages")
+    return pages if isinstance(pages, int) and not isinstance(pages, bool) and pages > 0 else None
 
 
 def _target_text(target: tuple[int, int]) -> str:
@@ -551,6 +561,24 @@ def _fix_order(slides: list[dict[str, Any]], document: Mapping[str, Any], violat
     return out
 
 
+def _chart_cards(slide: dict[str, Any], evidence_texts: Mapping[str, str], body_texts: Sequence[str]) -> dict[str, Any]:
+    """차트를 쓸 수 없을 때 cards로(내용이 사라지지 않게). 항목이 있으면 그대로, 없으면 범주마다 항목 하나: 제목은 범주,
+    설명은 그 범주와 계열 값 숫자가 함께 있는 근거·본문 문장(없으면 비움). 값 숫자를 새로 쓰지 않는다."""
+    chart = slide["chart"]
+    if slide["items"] or not chart:
+        return _as(slide, "cards", keep_value=False)
+    sentences = [_s(sentence) for text in [*(evidence_texts.get(ref, "") for ref in slide["refs"]), *body_texts]
+                 for sentence in _FULL_STOP.split(_s(text)) if _s(sentence)]
+    items = []
+    for index, category in enumerate(chart["categories"]):
+        values = {_number_text(series["values"][index]) for series in chart["series"]}
+        found = next((sentence for sentence in sentences
+                      if category and category in sentence and values & _numbers(sentence)), "")
+        items.append({"title": _clip(category, SLIDE_TYPES["cards"]["title"]),
+                      "text": _clip(found, SLIDE_TYPES["cards"]["text"]), "value": None})
+    return {**slide, "visual": "cards", "items": items, "table": None, "chart": None}
+
+
 def _shaped(raw: list, violations: list[str]) -> list[tuple[int, dict[str, Any]]]:
     """(번호, 모양을 맞춘 슬라이드). 표지에 온 표는 떼어 표지 바로 뒤 table 슬라이드로(표지 노트·근거 번호도 함께)."""
     out: list[tuple[int, dict[str, Any]]] = []
@@ -588,9 +616,11 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any], evidence
     violations: list[str] = []
     carried: list[str] = []  # 미결 표시만 있어 뺀 슬라이드의 노트 글
     body: set[str] = set()
+    body_texts: list[str] = []
     for section in document.get("sections") or []:
         for paragraph in section.get("paragraphs") or []:
             body |= _numbers(str(paragraph.get("text") or ""))
+            body_texts.append(str(paragraph.get("text") or ""))
     slides: list[dict[str, Any]] = []
     for number, slide in _shaped(raw, violations):
         unknown = [ref for ref in slide["refs"] if ref not in evidence_texts]
@@ -616,14 +646,15 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any], evidence
         elif slide["visual"] == "chart" and (len(slide["chart"]["categories"]) > SLIDE_TYPES["chart"]["categories"]
                                              or len(slide["chart"]["series"]) > SLIDE_TYPES["chart"]["series"]):
             violations.append(f"{number}번 슬라이드: chart 범주·계열이 너무 많습니다")
-            slide = _as(slide, "cards", keep_value=False)
+            slide = _chart_cards(slide, evidence_texts, body_texts)
         if slide["visual"] == "kpi" and any(not item["value"] for item in slide["items"]):
             violations.append(f"{number}번 슬라이드: kpi 항목에 값이 없습니다")
             slide = _as(slide, "cards", keep_value=True)
         missing = _unsupported_numbers(slide, evidence_texts, body)
         if missing:
             violations.append(f"{number}번 슬라이드: {slide['visual']} 숫자 {', '.join(missing)}가 근거·본문에 없습니다")
-            slide = _as(slide, "cards", keep_value=False)
+            slide = _chart_cards(slide, evidence_texts, body_texts) if slide["visual"] == "chart" \
+                else _as(slide, "cards", keep_value=False)
         if slide["visual"] not in _NON_CONTENT and not slide["items"] and not slide["table"] and not slide["chart"]:
             # 빈 내용 슬라이드는 노트를 글 슬라이드로 바꾸지 않고 뺀다(글 나열 금지)
             violations.append(f"{number}번 슬라이드: {slide['visual']} 내용(항목·표·차트)이 비어 있습니다")
@@ -677,7 +708,7 @@ def _document_block(document: Mapping[str, Any]) -> str:
 
 def slide_plan_prompt(document: Mapping[str, Any], *, style_profile: Mapping[str, Any] | None, pattern_types: list[str],
                       pattern_counts: Mapping[str, int] | None = None, violations: Sequence[str] = (),
-                      target: tuple[int, int] | None = None) -> StudioPrompt:
+                      target: tuple[int, int] | None = None, pages: int | None = None) -> StudioPrompt:
     """슬라이드 구성 요청. 학습 PPTX 구성 유형은 "우선 쓸 구성 유형"으로 많이 쓴 순(pattern_counts가 있으면 장 수와 함께).
     target(슬라이드 수 목표)이 있으면 내용 슬라이드 수와 최대 장 수를 준다."""
     counts = pattern_counts or {}
@@ -688,7 +719,8 @@ def slide_plan_prompt(document: Mapping[str, Any], *, style_profile: Mapping[str
                                f"{_clean(_s(row.get('text'))[:80])}"
                                for row in coverage[:40]) or "- 없음"
     target_line = (f"[슬라이드 수 목표] 내용 슬라이드 {_target_text(target)}(표지·목차·장 구분 제외, 최대 {_target_max(target)}장)\n"
-                   if target is not None else "")
+                   if target is not None else
+                   f"[문서 분량] {pages}쪽(작성 문서 분량 참고, 슬라이드 수가 아님)\n" if pages else "")
     user = (f"[우선 쓸 구성 유형(학습 PPTX에서 많이 쓴 순, 내용이 맞을 때 우선)] {_clean(patterns)}\n"
             f"{target_line}"
             f"[학습 문서 슬라이드 통계·문체 지침]\n<style_guide>\n{_profile_block(style_profile)}\n</style_guide>\n"
@@ -998,11 +1030,13 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
 _UNIT_KEY = re.compile(r"^(.+)__u\d+$")  # 소목차 키 "<장 키>__u<번호>"
 _NUMBERED = re.compile(r"^\d+\.\s*")
 _PENDING_ONLY = re.compile(r"[^.?!。]*:\s*(?:\[(?:작성|확인) 필요\]\s*)+")  # "사업비와 세부 산정 조건: [작성 필요]"
-_NAME_CHARS = r"[^\s,.()「」『』\"']"
-_BUSINESS = re.compile(rf"({_NAME_CHARS}+(?:\s+{_NAME_CHARS}+){{0,7}}?\s*사업)(?:의)?\s*(?:제안|발표)")
+_BUSINESS = re.compile(r"(?<=\s)사업(?:의)?\s*(?:제안|발표)")  # 띄어 쓴 "… 사업 제안서"(신사업은 아님)
+_NAME_WORD = re.compile(r"[^\s,.()「」『』\"'“”‘’]+")
+BUSINESS_WORDS = 8  # 사업명 앞 낱말 상한
 FALLBACK_ITEMS = 4  # 서버 구성에서 장을 묶을 때 한 장 cards 항목 상한
 FALLBACK_TEXT = 60  # 서버 구성 항목 설명: 바꿀 수 있는 유형(icon_rows·grid 60자)에도 맞는 문장을 먼저 고른다
 FALLBACK_NOTES = 800
+FALLBACK_REFS = 6  # 서버 구성 슬라이드 근거 번호 상한
 
 
 def _clip(text: str, limit: int) -> str:
@@ -1068,24 +1102,44 @@ def _merge(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
     """이웃 두 장을 한 장으로(항목은 `FALLBACK_ITEMS`개까지, 나머지 글은 노트에 남는다)."""
     both = f"{left['title']} · {right['title']}"
     return {**left, "title": both if len(both) <= HEADLINE_MAX else left["title"],
-            "items": (left["items"] + right["items"])[:FALLBACK_ITEMS], "notes": f"{left['notes']} {right['notes']}",
+            "items": (left["items"] + right["items"])[:FALLBACK_ITEMS],
+            "picked": (left["picked"] + right["picked"])[:FALLBACK_ITEMS], "notes": f"{left['notes']} {right['notes']}",
             "refs": left["refs"] + right["refs"], "single": False}
 
 
-def _business_name(request_text: str) -> str:
-    """요청 글의 사업명("○○ 사업 제안서"의 앞부분). 없으면 빈 글."""
-    found = _BUSINESS.search(request_text or "")
-    name = _s(found.group(1)) if found else ""
-    return name if len(name) <= HEADLINE_MAX else ""
+def _picked_refs(group: Mapping[str, Any]) -> list[str]:
+    """고른 문장의 근거를 항목마다 돌아가며 먼저(묶은 장의 문장 근거도 남게), 남는 자리에 그 장의 나머지 근거. `FALLBACK_REFS`개까지."""
+    picked = group["picked"]
+    first = [refs[index] for index in range(max((len(refs) for refs in picked), default=0)) for refs in picked if index < len(refs)]
+    return list(dict.fromkeys(first + list(group["refs"])))[:FALLBACK_REFS]
+
+
+def _business_name(request_text: str, sources: Sequence[str]) -> str:
+    """요청 글의 사업명. "… 사업 제안서" 앞 낱말을 "사업"에 붙여 늘려 가며, 문서 제목·근거 원문(sources)에 그대로 있는 가장 긴
+    묶음(2낱말 이상)을 고른다(요청 글의 군말 "이번 요청은"·"첨부한 RFP를 보고"는 원문에 없어 빠진다). 없으면 빈 글."""
+    pool = " ".join(_s(text) for text in sources)
+    for found in _BUSINESS.finditer(request_text or ""):
+        words = _s(request_text[:found.start()]).split()
+        best = ""
+        for count in range(1, min(BUSINESS_WORDS, len(words)) + 1):
+            if not _NAME_WORD.fullmatch(words[-count]):
+                break
+            name = " ".join(words[-count:] + ["사업"])
+            if name in pool and len(name) <= HEADLINE_MAX:
+                best = name
+        if best:
+            return best
+    return ""
 
 
 def fallback_slides(document: Mapping[str, Any], *, chapters: Mapping[str, str] | None = None, request_text: str = "",
-                    target: tuple[int, int] | None = None) -> list[dict[str, Any]]:
+                    target: tuple[int, int] | None = None, sources: Sequence[str] = ()) -> list[dict[str, Any]]:
     """서버 구성(모델 구성을 쓸 수 없을 때, 글자 나열 금지 유지). 표지(요청 글 사업명 → 첫 장 제목 → 문서 제목, 부제는 문서 제목)
     → 목차(장 3~8개) → 장마다 cards(소목차 제목 + 그 소목차에서 덱에 아직 없는 첫 문장) → 요구사항 대응표(requirements).
     소목차가 하나뿐인 장은 앞(없거나 차면 뒤) 장과 묶고, 섹션 하나가 장인 예전 문서는 그 문단 첫 문장들로 cards.
     글 슬라이드(text)는 내용이 정말 한 문장일 때만. target(슬라이드 수 목표)이 있으면 내용 슬라이드가 위 끝을 넘지 않게
-    항목이 적은 이웃 장끼리 묶는다. chapters는 장 키 → 장 제목(작성 계획 plan.sections)."""
+    항목이 적은 이웃 장끼리 묶는다. chapters는 장 키 → 장 제목(작성 계획 plan.sections), sources는 근거 원문(사업명 확인용).
+    슬라이드 근거 번호는 고른 문장의 근거를 먼저, 남는 자리(6개까지)에 그 장의 나머지 근거."""
     groups, pending = _fallback_groups(document, chapters or {})
     used: set[str] = set()
     for group in groups:
@@ -1098,6 +1152,7 @@ def fallback_slides(document: Mapping[str, Any], *, chapters: Mapping[str, str] 
             picks = [(subs[0][0], _pick(subs[0][1], used))]
         group["items"] = [{"title": _clip(title, SLIDE_TYPES["cards"]["title"]), "text": pick[0], "value": None}
                           for title, pick in picks if pick]
+        group["picked"] = [pick[1] for _, pick in picks if pick]  # 항목마다 고른 문장의 근거
         group["single"] = len(subs) == 1 and len(group["items"]) == 1
     groups = [group for group in groups if group["items"]]
     index = 0
@@ -1117,7 +1172,8 @@ def fallback_slides(document: Mapping[str, Any], *, chapters: Mapping[str, str] 
         groups[best:best + 2] = [_merge(groups[best], groups[best + 1])]
 
     titles = [group["title"] for group in groups]
-    cover = _clip(_business_name(request_text) or (titles[0] if titles else "") or _s(document.get("title")) or "제안",
+    cover = _clip(_business_name(request_text, [_s(document.get("title")), *sources]) or (titles[0] if titles else "")
+                  or _s(document.get("title")) or "제안",
                   HEADLINE_MAX)
     subtitle = _s(document.get("title"))
     out = [slide_shape({"visual": "cover", "headline": cover,
@@ -1129,7 +1185,7 @@ def fallback_slides(document: Mapping[str, Any], *, chapters: Mapping[str, str] 
         visual = "text" if len(group["items"]) == 1 else "cards"
         out.extend(_regroup(slide_shape({"visual": visual, "headline": _clip(group["title"], HEADLINE_MAX),
                                          "items": group["items"], "notes": group["notes"][:FALLBACK_NOTES],
-                                         "refs": list(dict.fromkeys(group["refs"]))[:6]})))
+                                         "refs": _picked_refs(group)})))
     if coverage:
         rows = [[_s(row.get("requirement_id") or row.get("id")), _s(row.get("text")),
                  STATUS_LABEL.get(row.get("status"), _s(row.get("status")))] for row in coverage]
