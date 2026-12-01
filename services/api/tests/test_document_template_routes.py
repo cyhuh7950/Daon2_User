@@ -300,3 +300,66 @@ def test_store_name_rejects_control_characters(bad):
     with pytest.raises(AuthoringError) as caught:
         _name(bad)
     assert caught.value.code == "DOCUMENT_TEMPLATE_INVALID:name"
+
+
+# ------------------------------------------------------------ 실제 앱(create_app) 경계: 요청 본문 미들웨어
+@pytest.fixture
+def real_app(monkeypatch, tmp_path):
+    from unittest.mock import patch
+
+    from daon2_user_api import document_template_routes
+    from daon2_user_api.audit import AuditEventStore
+    from daon2_user_api.authorization import AuthorizationService, SqliteAuthorizationRepository
+    from daon2_user_api.identity import IdentityPrincipal
+    from daon2_user_api.runtime import WEB_SESSION_COOKIE, RuntimeDependencies, RuntimeSettings, create_app
+    from test_identity_support import POLICY_VERSION, create_service, identity_session_view
+
+    store = FakeStore()
+    # 클라우드 DB 없는 시험 앱: 저장소 자리에 메모리 저장소를 넣는다.
+    monkeypatch.setattr(document_template_routes, "_UnavailableStore", lambda: store)
+    db = tmp_path / "runtime.sqlite3"
+    audit = AuditEventStore()
+    identity, identity_repository, _, clock = create_service(db, audit_store=audit)
+    repository = SqliteAuthorizationRepository(db)
+    authorization = AuthorizationService(repository=repository, audit_store=audit, clock=clock, identity_service=identity)
+    dependencies = RuntimeDependencies(
+        settings=RuntimeSettings.for_test(database_path=db, policy_version=POLICY_VERSION), identity_service=identity,
+        authorization_service=authorization, audit_store=audit, identity_repository=identity_repository,
+        authorization_repository=repository, studio_v2_service=object(), knowledge_connector_service=object())
+    app = create_app(dependencies)
+
+    def as_user(user_id):
+        principal = IdentityPrincipal(user_id, f"session-{user_id}", f"device-{user_id}", "tenant-001")
+        return patch.object(identity, "describe_access", return_value=identity_session_view(principal))
+
+    with TestClient(app, base_url="http://127.0.0.1", cookies={WEB_SESSION_COOKIE: "opaque"}) as client:
+        yield SimpleNamespace(client=client, store=store, as_user=as_user)
+    dependencies.close()
+
+
+def _post(client, content, content_type, filename="회사 서식.pptx"):
+    return client.post("/api/v1/admin/document-templates", content=content,
+                       headers={"Content-Type": content_type, "X-Template-Filename": "UTF-8''" + quote(filename)})
+
+
+def test_real_app_accepts_org_template_upload_bytes(real_app):
+    body = b"PK" + b"\0" * 100_000  # 일반 JSON 상한(64KiB)보다 큼
+    with real_app.as_user("admin"):
+        created = _post(real_app.client, body, PPTX)
+        dotx = _post(real_app.client, b"PK-dotx", "application/vnd.openxmlformats-officedocument.wordprocessingml.template", "양식.dotx")
+    assert created.status_code == 201, created.text
+    assert dotx.status_code == 201, dotx.text
+    assert real_app.store.uploads[0][2:] == ("pptx", "회사 서식", body)
+
+
+def test_real_app_rejects_wrong_type_large_body_and_non_admin(real_app):
+    with real_app.as_user("admin"):
+        wrong = _post(real_app.client, b"{}", "application/json")
+        pdf = _post(real_app.client, b"%PDF", "application/pdf")
+        large = _post(real_app.client, b"\0" * (25 * 1024 * 1024 + 1), PPTX)
+    with real_app.as_user("member-1"):
+        denied = _post(real_app.client, b"PK", PPTX)
+    assert (wrong.status_code, pdf.status_code) == (415, 415)
+    assert large.status_code == 413
+    assert denied.status_code == 403
+    assert real_app.store.uploads == []

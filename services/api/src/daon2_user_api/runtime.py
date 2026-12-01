@@ -267,6 +267,15 @@ def _source_boundary_event(
     )
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 _SOURCE_UPLOAD_PATH = re.compile(r"^/api/v1/workspaces/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/sources$")
+# 조직 문서 템플릿 올리기(WO-N11 ③-0): 본문은 파일 바이트. 경로가 25MiB까지 흘려 읽는다(소스 올리기와 같음).
+_DOCUMENT_TEMPLATE_UPLOAD_PATH = "/api/v1/admin/document-templates"
+_DOCUMENT_TEMPLATE_UPLOAD_TYPES = frozenset({
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.presentationml.template",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+})
+_DOCUMENT_TEMPLATE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
 _SOURCE_FILENAME = re.compile(r"^[^/\\\x00-\x1f]{1,251}$")
 _ENCODED_FILENAME_PREFIX = "UTF-8''"
 _QUESTION_REQUEST_TIMEOUT_SECONDS = None
@@ -2929,7 +2938,11 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 is_source_upload = (
                     request.method == "POST" and _SOURCE_UPLOAD_PATH.fullmatch(request.url.path) is not None
                 )
-                if is_source_upload:
+                is_template_upload = request.method == "POST" and request.url.path == _DOCUMENT_TEMPLATE_UPLOAD_PATH
+                if is_template_upload:
+                    if content_type not in _DOCUMENT_TEMPLATE_UPLOAD_TYPES:
+                        return _error_response(415, "UNSUPPORTED_MEDIA_TYPE", trace_id)
+                elif is_source_upload:
                     filename = _source_filename(request.headers.get("x-source-filename", ""))
                     expected_type = SourceIngestor.expected_mime_for_filename(filename)
                     if expected_type is None:
@@ -2950,12 +2963,13 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 )
                 if declared is not None:
                     try:
-                        limit = dependencies.settings.source_upload_max_bytes if is_source_upload else body_limit
+                        limit = (dependencies.settings.source_upload_max_bytes if is_source_upload
+                                 else _DOCUMENT_TEMPLATE_UPLOAD_MAX_BYTES if is_template_upload else body_limit)
                         if int(declared) > limit:
                             return _error_response(413, "REQUEST_TOO_LARGE", trace_id)
                     except ValueError:
                         return _error_response(400, "INVALID_REQUEST", trace_id)
-                if not is_source_upload:
+                if not is_source_upload and not is_template_upload:
                     body = await request.body()
                     if len(body) > body_limit:
                         return _error_response(413, "REQUEST_TOO_LARGE", trace_id)
