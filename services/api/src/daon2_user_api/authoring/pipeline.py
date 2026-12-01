@@ -1160,10 +1160,15 @@ class AuthoringPipeline:
         def check(data: Mapping[str, Any] | None) -> tuple[dict[str, Any], list[str]] | None:
             if data is None:
                 return None
+            dropped: list[str] = []
             try:
-                return validate_docx_plan(data, document, chapters, evidence)
+                checked = validate_docx_plan(data, document, chapters, evidence, dropped=dropped)
             except (ValueError, KeyError, TypeError):
                 return {"chapters": []}, ["문서 구성 응답을 읽을 수 없습니다"]
+            if dropped:  # 실서버에서 블록이 빠진 원인을 본다(개수·이유 코드만, 본문 글자 없음)
+                reasons = ",".join(f"{reason}:{dropped.count(reason)}" for reason in sorted(set(dropped)))
+                _LOG.warning("AUTHORING_DOCX_PLAN_BLOCKS_DROPPED count=%d reasons=%s", len(dropped), reasons)
+            return checked
 
         first_data = ask()
         first = check(first_data)

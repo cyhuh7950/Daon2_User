@@ -737,3 +737,16 @@ def test_name_sources_reads_rfp_head():
 
     fake._reader = Broken()
     assert AuthoringPipeline._name_sources(fake, ctx, session, template, {"title": "제목"}, ContextPack((), False, 0), []) == ["제목"]
+
+
+def test_docx_plan_dropped_blocks_logged(docx_env, monkeypatch, caplog):
+    """④ 품질 2: 검사에서 뺀 블록은 개수·이유 코드만 로그로 남긴다(본문 글자 없음)."""
+    text = "시범 운영에서는 단계별 인수 목록을 사용한다."
+    box = {"after_unit": "a__u1", "type": "callout", "text": text, "items": None, "table": None, "refs": []}
+    repeated = {"chapters": [{"chapter_key": "a", "summary": [text], "refs": ["S1"], "blocks": [box, dict(box)]}], "author": None}
+    _docx_replies(monkeypatch, repeated, repeated)
+    with caplog.at_level("WARNING"):
+        content = generate(docx_env())
+    assert "AUTHORING_DOCX_PLAN_BLOCKS_DROPPED count=1 reasons=repeat_callout:1" in caplog.text
+    assert text not in caplog.text
+    assert [b["type"] for b in content["document"]["docx_plan"]["chapters"][0]["blocks"]] == ["callout"]

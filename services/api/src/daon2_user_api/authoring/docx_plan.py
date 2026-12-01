@@ -7,7 +7,8 @@
 
 - 새 사실 금지: 요약·블록 글은 그 장 본문 문장·근거 번호 안에서만. 요약·상자 글·숫자 행 값·표 칸의 숫자는 그 블록 근거 글자나
   본문 문단에 그대로 있어야 한다(없으면 그 문장·블록을 뺀다).
-- 예산: 요약 1~3문장, 블록 장마다 0~2개, 같은 블록 유형은 3장 넘게 연달아 쓰지 않는다. 숫자 행 2~4칸(값 8자·라벨 20자),
+- 예산: 요약 1~3문장, 블록 장마다 0~2개, 같은 블록 유형은 3장 넘게 연달아 쓰지 않는다. 앞에서 쓴 숫자 행과 값이 같거나
+  절반 넘게 겹치는 숫자 행·같은 글의 상자는 뺀다(④ 품질 2). 숫자 행 2~4칸(값 8자·라벨 20자),
   표 열 5·행 8·칸 30자, 상자 200자.
 - 근거 번호: 그 장 문단에 붙은 번호만 남긴다(모르는 번호만 버리고, 남은 번호가 없을 때만 위반).
 - 모델이 실패하거나 쓸 수 없으면 `fallback_docx_plan`: 장마다 첫 소목차의 첫 문장들로 요약만(블록 없음).
@@ -24,6 +25,7 @@ from .slide_plan import _FULL_STOP, _NUMBER, _PENDING, _TABLE_SCHEMA, DOCUMENT_C
 from .style_profile import _clean
 
 BLOCK_TYPES = ("callout", "kpi_row", "table")
+DROP_REASONS = ("invalid", "over_budget", "repeat_kpi", "repeat_callout", "run_limit")  # 검사에서 뺀 블록의 이유 코드(로그)
 SUMMARY_MAX = 3  # 요약 문장 수 상한
 SUMMARY_CHARS = 300  # 서버 요약(대체)의 글자 상한
 BLOCKS_MAX = 2  # 장마다 블록 수 상한
@@ -39,7 +41,9 @@ DOCX_PLAN_SYSTEM = (
     "1) 장(chapter_key)마다 summary에 그 장의 핵심을 1~3문장으로 씁니다. 문장은 그 장 본문 문장에서 고르거나 줄여 씁니다. "
     "2) 내용이 맞을 때만 장마다 블록을 0~2개 고릅니다: callout(본문 한 문장을 강조하는 상자, text 200자), kpi_row(근거 있는 숫자 "
     "2~4개, items의 value 8자·label 20자), table(비교·정리 표, 열 5개 이하·행 8개 이하·칸 30자). after_unit에는 그 블록을 둘 "
-    "소목차 키(### 앞 [ ] 안)를 씁니다. 같은 블록 유형을 3장 넘게 연달아 쓰지 않습니다. 쓰지 않는 칸(text·items·table)은 null입니다. "
+    "소목차 키(### 앞 [ ] 안)를 씁니다. 장 본문에 숫자·비교·목록이 있으면 그 장에 블록을 1개 두기를 권합니다. "
+    "같은 숫자 강조(kpi_row 값 묶음)나 같은 상자 글을 다른 장에 되풀이하지 않습니다(장마다 그 장의 숫자만). "
+    "같은 블록 유형을 3장 넘게 연달아 쓰지 않습니다. 쓰지 않는 칸(text·items·table)은 null입니다. "
     "3) 새 사실·숫자·이름을 넣지 않습니다. kpi_row 값과 표 칸의 숫자는 그 장 본문 문단이나 refs 근거에 그대로 있는 숫자만 씁니다. "
     "refs에는 그 장 본문에 붙은 근거 번호만 하나씩 따로 씁니다(예: [\"S3\", \"S4\"]). "
     "4) author에는 <proposer> 글에 적힌 작성 회사 이름만 글자 그대로 씁니다. 회사 이름이 없으면 null입니다. "
@@ -212,7 +216,39 @@ def _block(raw: Any, where: str, chapter: Mapping[str, Any], allowed: set[str], 
     return block
 
 
-def _break_runs(planned: list[dict[str, Any]], violations: list[str]) -> None:
+def _kpi_values(block: Mapping[str, Any]) -> set[str]:
+    return {"".join(item["value"].split()) for item in block["items"] or []}
+
+
+def _drop_repeats(planned: list[dict[str, Any] | None], violations: list[str], dropped: list[str]) -> None:
+    """문서 순서로 보며, 앞에서 이미 쓴 숫자 행과 값 묶음이 같거나(순서 무관) 절반 넘게 겹치는 숫자 행과 같은 글의 상자를 뺀다
+    (④ 품질 2, 실서버: 같은 숫자 4개 행이 4장에 되풀이됨)."""
+    kpis: list[set[str]] = []
+    callouts: set[str] = set()
+    for number, item in enumerate(planned, 1):
+        if item is None:
+            continue
+        kept = []
+        for block in item["blocks"]:
+            if block["type"] == "kpi_row":
+                values = _kpi_values(block)
+                if any(values == seen or 2 * len(values & seen) > len(values) for seen in kpis):
+                    violations.append(f"{number}장: 앞 장의 숫자 강조(kpi_row)를 되풀이했습니다")
+                    dropped.append("repeat_kpi")
+                    continue
+                kpis.append(values)
+            elif block["type"] == "callout":
+                text = "".join(str(block["text"] or "").split())
+                if text in callouts:
+                    violations.append(f"{number}장: 앞에서 쓴 요약 상자(callout) 글을 되풀이했습니다")
+                    dropped.append("repeat_callout")
+                    continue
+                callouts.add(text)
+            kept.append(block)
+        item["blocks"] = kept
+
+
+def _break_runs(planned: list[dict[str, Any]], violations: list[str], dropped: list[str] | None = None) -> None:
     """같은 블록 유형이 `MAX_RUN`장 넘게 연달아 나오면 넘친 장의 그 유형 블록을 뺀다(빠진 장은 연속을 끊는다)."""
     runs = {kind: 0 for kind in BLOCK_TYPES}
     for number, item in enumerate(planned, 1):
@@ -224,6 +260,8 @@ def _break_runs(planned: list[dict[str, Any]], violations: list[str]) -> None:
                 runs[kind] += 1
                 if runs[kind] > MAX_RUN:
                     violations.append(f"{number}장: {kind} 블록을 {MAX_RUN}장 넘게 연달아 썼습니다")
+                    if dropped is not None:
+                        dropped += ["run_limit"] * sum(1 for block in item["blocks"] if block["type"] == kind)
                     item["blocks"] = [block for block in item["blocks"] if block["type"] != kind]
                     runs[kind] = 0
             else:
@@ -231,9 +269,11 @@ def _break_runs(planned: list[dict[str, Any]], violations: list[str]) -> None:
 
 
 def validate_docx_plan(data: Mapping, document: Mapping, chapters: list[dict],
-                       evidence_texts: Mapping[str, str]) -> tuple[dict, list[str]]:
+                       evidence_texts: Mapping[str, str], *, dropped: list[str] | None = None) -> tuple[dict, list[str]]:
     """(서버 규칙으로 고친 구성, 위반 목록). 구성에는 모델이 준 장 중 쓸 수 있는 것만 문서 장 순서로 담는다(빠진 장은 위반,
-    `complete_plan`이 서버 요약으로 채운다). 쓸 수 있는 장이 하나도 없으면 {"chapters": []}."""
+    `complete_plan`이 서버 요약으로 채운다). 쓸 수 있는 장이 하나도 없으면 {"chapters": []}.
+    dropped가 있으면 뺀 블록마다 이유 코드(`DROP_REASONS`)를 더한다(로그용 — 본문 글자는 담지 않는다)."""
+    dropped = dropped if dropped is not None else []
     raw = data.get("chapters") if isinstance(data, Mapping) else None
     if not isinstance(raw, list) or not raw:
         return {"chapters": []}, ["문서 구성(chapters)이 없습니다"]
@@ -277,16 +317,19 @@ def validate_docx_plan(data: Mapping, document: Mapping, chapters: list[dict],
         blocks_raw = item.get("blocks") if isinstance(item.get("blocks"), list) else []
         if len(blocks_raw) > BLOCKS_MAX:
             violations.append(f"{number}장: 블록이 {BLOCKS_MAX}개를 넘습니다")
+            dropped += ["over_budget"] * (len(blocks_raw) - BLOCKS_MAX)
             blocks_raw = blocks_raw[:BLOCKS_MAX]
         blocks = [block for index, raw_block in enumerate(blocks_raw, 1)
                   if (block := _block(raw_block, f"{number}장 블록 {index}", chapter, allowed, evidence_texts, body,
                                       violations)) is not None]
+        dropped += ["invalid"] * (len(blocks_raw) - len(blocks))
         given[key] = {"chapter_key": key, "summary": summary, "refs": known, "blocks": blocks}
     planned = [given.get(str(c["key"])) for c in chapters]
     for number, chapter in enumerate(chapters, 1):
         if str(chapter["key"]) not in mentioned:
             violations.append(f"{number}장({chapter['key']}) 구성이 없습니다")
-    _break_runs(planned, violations)
+    _drop_repeats(planned, violations, dropped)
+    _break_runs(planned, violations, dropped)
     return {"chapters": [item for item in planned if item is not None]}, violations
 
 
@@ -329,4 +372,4 @@ def docx_plan_prompt(document: Mapping, *, chapters: list[dict], style_profile: 
     if violations:
         user += "\n[지난 응답에서 고칠 점]\n<violations>\n" + "\n".join(f"- {_clean(v)}" for v in violations[:30]) + "\n</violations>"
     return StudioPrompt(system=DOCX_PLAN_SYSTEM, user=user, json_schema=DOCX_PLAN_SCHEMA, max_output_tokens=4000,
-                        prompt_version="authoring-docx-plan-v1", schema_name="authoring_docx_plan")
+                        prompt_version="authoring-docx-plan-v2", schema_name="authoring_docx_plan")
