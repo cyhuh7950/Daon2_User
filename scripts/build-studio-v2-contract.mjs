@@ -278,7 +278,8 @@ const paths = {
 
 // 문서 템플릿(WO-N11 ③-0): 조직 템플릿(시스템 관리자만, 아니면 403)과 작업공간 목록·내려받기(보기)·이름 바꾸기·지우기(편집).
 // 올리기 본문은 파일 바이트(헤더 Content-Type·X-Template-Filename, 형식은 확장자), 최대 25MiB. 오류 코드는 StudioV2Error와 따로 둔다.
-const DOCUMENT_TEMPLATE_ERRORS = ["INVALID_REQUEST", "AUTHENTICATION_REQUIRED", "FORBIDDEN", "TEMPLATE_UNKNOWN", "TEMPLATE_UNAVAILABLE", "DOCUMENT_TEMPLATE_INVALID",
+// RESOURCE_UNAVAILABLE(404)·CURRENT_ACCESS_DENIED(403)은 작업공간 권한 서비스가 돌려준다.
+const DOCUMENT_TEMPLATE_ERRORS = ["INVALID_REQUEST", "AUTHENTICATION_REQUIRED", "FORBIDDEN", "RESOURCE_UNAVAILABLE", "CURRENT_ACCESS_DENIED", "TEMPLATE_UNKNOWN", "TEMPLATE_UNAVAILABLE", "DOCUMENT_TEMPLATE_INVALID",
   "REQUEST_TOO_LARGE", "UNSUPPORTED_FORMAT", "MIME_MISMATCH", "CORRUPTED_SOURCE", "SOURCE_ENCRYPTED", "LIMIT_EXCEEDED", "MACRO_NOT_ALLOWED", "EXTERNAL_LINK_NOT_ALLOWED"];
 const TEMPLATE_ID = { type: "string", pattern: "^dt-[0-9a-f]{32}$" };
 const OFFICE_TYPES = ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"];

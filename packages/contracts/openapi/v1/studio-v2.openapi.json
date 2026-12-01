@@ -5874,6 +5874,8 @@
                   "INVALID_REQUEST",
                   "AUTHENTICATION_REQUIRED",
                   "FORBIDDEN",
+                  "RESOURCE_UNAVAILABLE",
+                  "CURRENT_ACCESS_DENIED",
                   "TEMPLATE_UNKNOWN",
                   "TEMPLATE_UNAVAILABLE",
                   "DOCUMENT_TEMPLATE_INVALID",

@@ -278,3 +278,25 @@ def test_routes_answer_unavailable_without_store(monkeypatch):
         assert response.json()["error"]["code"] == "TEMPLATE_UNAVAILABLE"
         assert upload(client).status_code == 503
     assert audits == []
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "a\x7fb", "\x01이름", "탭\t이름"])
+def test_rename_rejects_control_characters(env, bad):
+    mine = env.store.add_workspace("tenant-a", "ws-1")
+    response = env.client.patch(f"/api/v1/workspaces/ws-1/document-templates/{mine.id}", json={"name": bad})
+    assert response.status_code == 422
+    assert env.store.rows[mine.id]["template"].name == "보고서 기반 템플릿"
+
+
+def test_upload_rejects_control_characters_in_filename(env):
+    assert upload(env.client, filename="서식\x7f.pptx").status_code == 422
+    assert upload(env.client, filename="서식\n이름.pptx").status_code == 422
+    assert env.store.uploads == []
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "a\x7fb", "a\x00b"])
+def test_store_name_rejects_control_characters(bad):
+    from daon2_user_api.document_template_store import _name
+    with pytest.raises(AuthoringError) as caught:
+        _name(bad)
+    assert caught.value.code == "DOCUMENT_TEMPLATE_INVALID:name"

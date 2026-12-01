@@ -6,7 +6,8 @@ import { msg } from "./studio-messages.ko.js";
 // 문서 템플릿 설정 화면(WO-N11 ③-0). api는 apps/web/app/settings/document-templates/page.jsx가 만든다.
 // 조직 템플릿 목록(listOrg)이 403이면 관리자가 아니다: 조직 쓰기 버튼(올리기·기본으로·지우기·조직 기본으로 올리기)을 그리지 않는다.
 // api: { listOrg, upload(file), setDefault(id), deleteOrg(id), listWorkspace?, download?(id), rename?(id, name), deleteWorkspace?(id), promote?(id) }
-// 작업공간 함수는 작업공간이 있을 때만 준다.
+// 작업공간 함수는 작업공간이 있을 때만 준다. canEdit=false(작업공간 편집 권한 없음)면 이름 바꾸기·지우기를 그리지 않는다.
+// 지금 웹 설정 화면에는 작업공간 편집 권한 신호가 없어 기본값(true)을 쓰고, 권한이 없으면 서버 403 안내를 보인다.
 
 const errorText = (error) => {
   switch (error?.code) {
@@ -64,11 +65,12 @@ function TemplateRow({ template, admin, busy, actions }) {
 
 function TemplateTable({ items, admin, busy, actions }) {
   return <div style={{ overflowX: "auto" }}><table className="connectors-table">
+    <thead><tr><th scope="col">{msg("dtpl.col.name")}</th><th scope="col">{msg("dtpl.col.format")}</th><th scope="col">{msg("dtpl.col.origin")}</th><th scope="col">{msg("dtpl.col.actions")}</th></tr></thead>
     <tbody>{items.map((template) => <TemplateRow key={`${template.template_id}:${template.name}`} template={template} admin={admin} busy={busy} actions={actions} />)}</tbody>
   </table></div>;
 }
 
-export function DocumentTemplatesPane({ api, save = defaultSave }) {
+export function DocumentTemplatesPane({ api, save = defaultSave, canEdit = true }) {
   const [state, setState] = useState({ status: "loading", admin: false, org: [], workspace: [] });
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -130,12 +132,12 @@ export function DocumentTemplatesPane({ api, save = defaultSave }) {
   const actions = {
     download: hasWorkspace && typeof api.download === "function" ? (template) => run(async () => save(await api.download(template.template_id))) : null,
     setDefault: (template) => run(() => api.setDefault(template.template_id), () => msg("dtpl.done.default", { name: template.name })),
-    rename: typeof api.rename === "function" ? (template, name) => {
+    rename: canEdit && typeof api.rename === "function" ? (template, name) => {
       const clean = String(name ?? "").trim();
       if (clean.length < 1 || clean.length > 80) { setNotice(msg("dtpl.error.name")); return Promise.resolve(); }
       return run(() => api.rename(template.template_id, clean), () => msg("dtpl.done.rename", { name: clean }));
     } : null,
-    removeWorkspace: typeof api.deleteWorkspace === "function",
+    removeWorkspace: canEdit && typeof api.deleteWorkspace === "function",
     remove: (template) => run(() => (template.scope === "org" ? api.deleteOrg(template.template_id) : api.deleteWorkspace(template.template_id)),
       () => msg("dtpl.done.delete", { name: template.name })),
     promote: typeof api.promote === "function" ? (template) => run(() => api.promote(template.template_id), () => msg("dtpl.done.promote", { name: template.name })) : null,

@@ -25,7 +25,8 @@ from .authorization import Action
 
 _WORKSPACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _TEMPLATE_ID = re.compile(r"^dt-[0-9a-f]{32}$")
-_FILENAME = re.compile(r"^[^/\\\x00-\x1f]{1,251}$")
+_FILENAME = re.compile(r"^[^/\\\x00-\x1f\x7f]{1,251}$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 TEMPLATE_MAX_BYTES = 25 * 1024 * 1024
 NAME_MAX = 80
 # 확장자 → (형식, 받는 Content-Type). 형식은 확장자로만 정한다.
@@ -244,7 +245,7 @@ def register_document_template_routes(app: FastAPI, dependencies: Any, store: An
                 raise _TemplateRequestError(422, "DOCUMENT_TEMPLATE_INVALID") from None
             name = body.get("name") if isinstance(body, dict) and set(body) == {"name"} else None
             name = name.strip() if isinstance(name, str) else ""
-            if not 1 <= len(name) <= NAME_MAX:
+            if not 1 <= len(name) <= NAME_MAX or _CONTROL.search(name):
                 raise _TemplateRequestError(422, "DOCUMENT_TEMPLATE_INVALID")
             updated = await asyncio.to_thread(store.rename, principal.tenant_id, principal.user_id, id, target, name)
             _audit(principal, request, "document_template.rename", target, id)

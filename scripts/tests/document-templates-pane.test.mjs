@@ -164,3 +164,21 @@ test("BFF는 문서 템플릿 경로만 정해진 메서드로 넘기고 파일 
   assert.equal(rename.status, 201);
   assert.equal(seen.at(-1)[1], "PATCH");
 });
+
+test("문서 템플릿 표에는 열 머리글이 있고, 편집할 수 없으면(canEdit=false) 이름 바꾸기·지우기가 없다", async () => {
+  const view = await mount(workspaceApi([], { admin: false }), { canEdit: false });
+  try {
+    await view.flush();
+    const headers = findElements(section(view, "workspace"), (n) => n.tagName === "TH").map((n) => n.textContent.trim());
+    assert.deepEqual(headers, ["이름", "형식", "출처", "작업"]);
+    assert.deepEqual(findElements(section(view, "org"), (n) => n.tagName === "TH").map((n) => n.textContent.trim()), ["이름", "형식", "출처", "작업"]);
+    assert.deepEqual(buttons(section(view, "workspace")), ["내려받기"]);
+  } finally { await view.close(); }
+});
+
+test("계약의 문서 템플릿 오류 코드에 권한 서비스 코드가 있다", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const contract = JSON.parse(await readFile(path.join(root, "packages/contracts/openapi/v1/studio-v2.openapi.json"), "utf8"));
+  const codes = contract.components.schemas.DocumentTemplateError.properties.error.properties.code.enum;
+  for (const code of ["RESOURCE_UNAVAILABLE", "CURRENT_ACCESS_DENIED", "TEMPLATE_UNKNOWN", "TEMPLATE_UNAVAILABLE"]) assert.ok(codes.includes(code), code);
+});

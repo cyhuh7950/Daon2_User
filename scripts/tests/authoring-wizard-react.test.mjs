@@ -790,6 +790,6 @@ test("템플릿을 쓰지 못한 경고는 실제로 쓴 템플릿 이름으로 
   const view = await mount(fakeStudio([done]), { outputId: OID });
   try {
     await view.flush();
-    assert.ok(text(view).includes("문서 템플릿을 쓰지 못해 고정 서식으로 만들었습니다."), text(view));
+    assert.ok(text(view).includes("문서 템플릿을 쓰지 못해 고정 서식(으)로 만들었습니다."), text(view));
   } finally { await view.close(); }
 });

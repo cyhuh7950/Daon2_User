@@ -33,6 +33,7 @@ TEMPLATE_MAX_BYTES = 25 * 1024 * 1024
 NAME_MAX = 300  # 표 상한. 사용자가 바꾸는 이름(1~80자)은 경로 층이 줄인다.
 _FORMATS = ("pptx", "docx")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _READ, _WRITE = "document_template.read", "document_template.write"
 _READER = "document-template-reader"
 _CONTENT_TYPES = {
@@ -88,7 +89,7 @@ def _format(fmt: str) -> str:
 
 def _name(name: str) -> str:
     value = name.strip() if isinstance(name, str) else ""
-    if not 1 <= len(value) <= NAME_MAX:
+    if not 1 <= len(value) <= NAME_MAX or _CONTROL.search(value):  # 제어 문자(줄바꿈·DEL 포함)는 받지 않는다
         raise _invalid("name")
     return value
 
