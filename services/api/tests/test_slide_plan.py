@@ -344,3 +344,27 @@ def test_old_text_check_ignores_body_phrase_but_flags_old_client() -> None:
     banned = old_text_banned(["추진 전략", "한빛정보통신"], ["추진 전략은 세 갈래로 나눈다."], [])
     old = [i["detail"] for i in check_deck(content, banned_texts=banned, visuals=["cards"]) if i["code"] == "old_text"]
     assert len(old) == 1 and "한빛정보통신" in old[0]
+
+
+def test_fit_plan_checks_cancel_every_round() -> None:
+    """맞추기 라운드마다 취소를 확인한다(fit_and_check가 받은 cancel_check를 넘긴다)."""
+    import pytest
+
+    long_text = "가나다라마바사 아자차카타파하 " * 10
+    slide = {**cards("네 가지 준비 사항이 있습니다", 4, long_text.strip()), "table": None, "chart": None, "notes": "",
+             "continued": False}
+    calls = []
+    fit_plan([slide], None, cancel_check=lambda: calls.append(1))
+    assert len(calls) >= 2  # 처음 + 나누기 라운드
+
+    class Stop(Exception):
+        pass
+
+    def stop():
+        raise Stop()
+    with pytest.raises(Stop):
+        fit_plan([slide], None, cancel_check=stop)
+    seen = []
+    fit_and_check([slide], None, shorten=None, banned_texts=[], title="t", closing_note="",
+                  cancel_check=lambda: seen.append(1))
+    assert len(seen) > len(calls)  # fit_plan 안에서도 확인

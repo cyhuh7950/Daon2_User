@@ -677,8 +677,14 @@ def _relieve(slide: dict[str, Any], slots: Mapping[str, int | None]) -> list[dic
 
 
 def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None = None,
-             keep: Callable[[list[dict[str, Any]]], None] | None = None) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
-    """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만."""
+             keep: Callable[[list[dict[str, Any]]], None] | None = None,
+             cancel_check: Callable[[], None] | None = None) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
+    """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만.
+    cancel_check가 있으면 처음과 라운드마다 부른다(취소면 그 예외가 그대로 올라간다)."""
+    def check() -> None:
+        if cancel_check is not None:
+            cancel_check()
+    check()
     slides = copy.deepcopy(list(slides))
     found, used = _measure(slides, template)
     if found and shorten is not None:
@@ -693,6 +699,7 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
     for _ in range(FIT_ROUNDS):
         if not found:
             break
+        check()
         changed = False
         for index in sorted(found, reverse=True):
             parts = _relieve(slides[index], found[index])
@@ -783,7 +790,7 @@ def fit_and_check(slides: list[dict[str, Any]], template: bytes | None, *, short
                   keep: Callable[[list[dict[str, Any]]], None] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """fit_plan → 렌더·자동 점검 → 넘침이 남으면 나누기·더 큰 유형으로 고쳐 다시 점검(최대 2회, 줄이기 모델은 처음 한 번만).
     (슬라이드, 남은 점검 항목)."""
-    slides, _ = fit_plan(slides, template, shorten=shorten, keep=keep)
+    slides, _ = fit_plan(slides, template, shorten=shorten, keep=keep, cancel_check=cancel_check)
     if keep is not None:
         keep(copy.deepcopy(slides))
     issues: list[dict[str, Any]] = []
@@ -793,7 +800,7 @@ def fit_and_check(slides: list[dict[str, Any]], template: bytes | None, *, short
         _, issues = render_checked(template, slides, banned_texts=banned_texts, title=title, closing_note=closing_note)
         if attempt == MAX_REPAIRS or not any(issue["code"] == "overflow" for issue in issues):
             break
-        fixed, _ = fit_plan(slides, template)  # 줄이기 모델은 처음 한 번만
+        fixed, _ = fit_plan(slides, template, cancel_check=cancel_check)  # 줄이기 모델은 처음 한 번만
         if fixed == slides:
             break
         slides = fixed
