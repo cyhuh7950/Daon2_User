@@ -25,6 +25,7 @@ from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
+from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE  # 정규식은 style_profile.py로 옮겼다
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -53,11 +54,6 @@ _SCOPE_NOTE = re.compile(
 _MISSING_PROPOSAL_INPUT = re.compile(
     r"현재 입력 범위에서는?\s+(?:세부 인원|투입 인원|담당자|제안사 정보|가격|사업비|착수일|완료일)"
     r"(?:은|는|을|를)?\s+(?:제시|확정|기재)할 수 없(?:다|습니다)[.。]?$"
-)
-_SYNTHETIC_PROPOSAL_TITLE = re.compile(r"(?im)^\s*(?:[A-Z]{2,}\d+\s+)?synthetic\s+(?:reference\s+)?proposal\b[^\n]*")
-_REFERENCE_PARTY = re.compile(
-    r"(?im)\b(?P<role>delivery owner|review owner|client name|customer name|고객명|발주처명|납품 담당 조직|검토 담당 조직)"
-    r"\s*[:：]\s*[^\n.!?]+"
 )
 _REFERENCE_FIXTURE_NOTICE = re.compile(r"(?im)^\s*synthetic (?:fixture|test data|sample) only[^\n]*")
 _RFP_SOURCE = re.compile(r"제안\s*요청서|(?<![a-z0-9])RFP(?![a-z0-9])|발주처", re.IGNORECASE)
