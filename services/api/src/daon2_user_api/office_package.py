@@ -12,7 +12,7 @@ from .source_ingest import SourceRejected
 
 OFFICE_MAX_BYTES = 25 * 1024 * 1024
 OFFICE_MAX_UNCOMPRESSED = 256 * 1024 * 1024
-# 라이브러리가 lxml 트리로 해석할 수 있는 XML 항목(내용이 <로 시작)의 압축 해제 합계와 `<` 바이트 수(요소 수 상한).
+# 라이브러리가 lxml 트리로 해석할 수 있는 XML 항목(이름·매체 모양과 상관없이 내용이 <로 시작)의 압축 해제 합계와 `<` 바이트 수(요소 수 상한).
 # lxml 메모리는 요소 수에 비례하므로 두 한도를 함께 둔다. 그림 등 매체는 세지 않는다.
 OFFICE_MAX_XML_UNCOMPRESSED = 48 * 1024 * 1024
 OFFICE_MAX_XML_ELEMENTS = 2_000_000
@@ -45,16 +45,6 @@ _CHART_EXTERNAL_DATA_TYPES = frozenset((
     "http://purl.oclc.org/ooxml/officeDocument/relationships/package",
 ))
 _CHART_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
-# 알려진 매체·바이너리 시작 바이트. 이 항목은 XML로 세지 않는다(라이브러리가 XML로 해석하면 어차피 실패한다).
-_MEDIA_SIGNATURES = (
-    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM", b"II*\x00", b"MM\x00*",
-    b"\x01\x00\x00\x00",  # EMF
-    b"\xd7\xcd\xc6\x9a", b"\x01\x00\x09\x00", b"\x02\x00\x09\x00",  # WMF
-    b"II\xbc",  # WDP/JXR
-    b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"RIFF",  # MP3·WAV
-    _OLE_MAGIC, b"PK\x03\x04",  # OLE(.bin)·포함 패키지
-    b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf",  # 글꼴
-)
 # XML 판정 전에 건너뛰는 앞 바이트: 공백, BOM(UTF-8·UTF-16·UTF-32), UTF-16·32의 NUL.
 _XML_LEAD = b" \t\r\n\x00\xef\xbb\xbf\xfe\xff"
 _REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -106,13 +96,6 @@ def _check_relationships(data: bytes, *, chart: bool = False) -> None:
         if rel_type in _RECORDED_EXTERNAL_TYPES or (chart and rel_type in _CHART_EXTERNAL_DATA_TYPES):
             continue
         raise SourceRejected("EXTERNAL_LINK_NOT_ALLOWED")
-
-
-def _is_media(name: str, head: bytes) -> bool:
-    if name.lower().endswith(".odttf"):
-        # 난독화한 포함 글꼴은 시작 바이트가 정해져 있지 않다.
-        return True
-    return head.startswith(_MEDIA_SIGNATURES) or head[4:8] == b"ftyp"  # MP4·M4A
 
 
 def _library_content_types(raw: bytes, kind: str):  # type: ignore[no-untyped-def]
@@ -208,6 +191,14 @@ def _doctype_scanned(name: str) -> bool:
     return name == _CONTENT_TYPES or lower.endswith(".rels") or lower.endswith(".xml")
 
 
+def _doctype_root_allowed(name: str, root: object) -> bool:
+    """DOCTYPE을 허용하는 루트: svg(그림). 이름이 .xml·.rels가 아닌 항목은 Mac PowerPoint의 프린터 설정 plist도.
+
+    plist는 printerSettings*.bin으로 저장되며 라이브러리는 XML로 해석하지 않는다(이전부터 받던 실제 파일).
+    """
+    return root == "svg" or (root == "plist" and not _doctype_scanned(name))
+
+
 def _root_parser() -> etree.XMLPullParser:
     # 엔티티를 풀지 않고 외부 DTD·네트워크를 읽지 않는 파서로 첫 요소만 확인한다.
     return etree.XMLPullParser(events=("start",), resolve_entities=False, no_network=True,
@@ -262,7 +253,7 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
         # 라이브러리가 차트 파트로 보는 파트의 관계 파일만(이름 대소문자 그대로) 차트 연결을 허용한다.
         chart_rels = {_rels_name(name) for name in names
                       if not name.endswith("/") and content_type(name) == _CHART_CONTENT_TYPE}
-    # 라이브러리 해석 전에 XML 항목(내용이 <로 시작)의 합계 바이트와 < 수를 센다.
+    # 라이브러리 해석 전에 XML 항목(이름·매체 서명과 상관없이 앞 공백·BOM 뒤 첫 바이트가 <)의 합계 바이트와 < 수를 센다.
     # 판정 대기 중인 항목: 앞 공백·BOM만 읽은 바이트 수. True/False: 판정 끝.
     xml_state: dict[str, bool | int] = {}
     xml_totals = [0, 0]
@@ -273,9 +264,6 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
         if state is False:
             return
         if state is not True:
-            if state == 0 and _is_media(name, chunk[:16]):
-                xml_state[name] = False
-                return
             rest = chunk.lstrip(_XML_LEAD)
             if not rest:
                 xml_state[name] = state + len(chunk)
@@ -309,7 +297,8 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
     def inspect(member: zipfile.ZipInfo, chunk: bytes) -> None:
         account(member, chunk)
         name = member.filename
-        if not _doctype_scanned(name):
+        # DOCTYPE 검사 대상: 이름(.xml·.rels·[Content_Types].xml)이거나 내용으로 XML로 판정한 항목.
+        if not (_doctype_scanned(name) or xml_state.get(name) is True):
             return
         always = name == _CONTENT_TYPES or name.lower().endswith(".rels")
         window = carry.get(name, b"") + chunk
@@ -319,9 +308,9 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
                 raise SourceRejected("UNSUPPORTED_FORMAT")
             doctype_members.add(name)
         if not always:
-            # 루트가 svg인 .xml 항목만 DOCTYPE을 허용한다. 루트는 lxml로 판정한다.
+            # 루트가 svg인 항목만 DOCTYPE을 허용한다(내용으로만 XML인 항목은 Mac 프린터 설정 plist도). 루트는 lxml로 판정한다.
             root = root_of(name, chunk)
-            if name in doctype_members and root is not None and root != "svg":
+            if name in doctype_members and root is not None and not _doctype_root_allowed(name, root):
                 raise SourceRejected("UNSUPPORTED_FORMAT")
         else:
             buffer = collected.setdefault(name, bytearray())
@@ -331,7 +320,7 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
 
     scan_zip_members(archive, inspect)
     for name in doctype_members:
-        if roots.get(name) != "svg":
+        if not _doctype_root_allowed(name, roots.get(name)):
             # 끝까지 읽어도 루트를 확인하지 못했으면 거부한다.
             raise SourceRejected("UNSUPPORTED_FORMAT")
     types = collected.get(_CONTENT_TYPES, b"")

@@ -286,6 +286,9 @@ class OfficePackageTests(unittest.TestCase):
             "ppt/custom/item.dat": b"<a>" + b"x" * 5000 + b"</a>",
             "ppt/slides/slide9": b"\xef\xbb\xbf \r\n<a>" + b"x" * 5000 + b"</a>",
             "ppt/other/u16.bin": "<a>{}</a>".format("x" * 2500).encode("utf-16"),
+            # 이름·매체 서명 모양과 상관없이 <로 시작하면 XML이다(재검토 G1·G2).
+            "ppt/fonts/f.odttf": b"<a>" + b"x" * 5000 + b"</a>",
+            "ppt/media/m.mp4": b"<aaaftyp>" + b"x" * 5000 + b"</aaaftyp>",
         }
         for name, body in cases.items():
             with self.subTest(name=name):
@@ -295,9 +298,9 @@ class OfficePackageTests(unittest.TestCase):
                     self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), "LIMIT_EXCEEDED")
                 with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", total):
                     check_office_package(data, "pptx").close()
-        # 매체 서명·글꼴·<로 시작하지 않는 바이너리는 세지 않는다(안에 <가 많아도).
+        # <로 시작하지 않는 매체·글꼴·바이너리는 세지 않는다(안에 <가 많아도).
         for name, body in {"ppt/media/a.png": b"\x89PNG\r\n\x1a\n" + b"<a/>" * 2000,
-                           "ppt/fonts/f.odttf": b"<" + b"<a/>" * 2000,
+                           "ppt/fonts/f.odttf": b"\x9a\x13" + b"<a/>" * 2000,
                            "ppt/embeddings/o.bin": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"<a/>" * 2000,
                            "ppt/media/m.mp4": b"\0\0\0\x18ftypmp42" + b"<a/>" * 2000,
                            "ppt/other/raw.bin": b"Z" + b"<a/>" * 2000}.items():
@@ -330,6 +333,47 @@ class OfficePackageTests(unittest.TestCase):
                     with patch.object(pptx_source, "Presentation") as opened:
                         self.assertEqual(code_of(lambda: pptx_source.read_pptx(data)), code)
                     opened.assert_not_called()
+
+    def test_media_lookalike_xml_parts_over_element_limit_rejected(self) -> None:
+        # 재검토 G1: 4~8바이트째가 ftyp인 루트, G2: 슬라이드 형식을 붙인 .odttf 이름. 둘 다 XML로 센다.
+        over = office_package.OFFICE_MAX_XML_ELEMENTS + 1000
+        g1 = tiny_elements(over).replace(b"<r>", b"<aaaftyp>", 1).replace(b"</r>", b"</aaaftyp>")
+        self.assertEqual(g1[4:8], b"ftyp")
+        types = CONTENT_TYPES.replace("</Types>", f'<Override PartName="/ppt/slides/slide1.odttf" ContentType="{SLIDE_CT}"/></Types>')
+        for name, body, content_types in (("ppt/slides/slide1.xml", g1, CONTENT_TYPES),
+                                          ("ppt/slides/slide1.odttf", tiny_elements(over), types)):
+            with self.subTest(name=name):
+                data = make_zip("pptx", {name: body}, compression=zipfile.ZIP_DEFLATED, content_types=content_types)
+                self.assertTrue(all(m.file_size <= OFFICE_MAX_RATIO * m.compress_size
+                                    for m in zipfile.ZipFile(io.BytesIO(data)).infolist()))
+                self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), "LIMIT_EXCEEDED")
+
+    def test_real_media_and_fonts_still_accepted(self) -> None:
+        # PNG·JPEG·MP4·난독화 글꼴이 든 실제 모양의 덱·문서는 계속 받는다.
+        import os
+        media = {"ppt/media/image1.png": b"\x89PNG\r\n\x1a\n" + os.urandom(200_000),
+                 "ppt/media/image2.jpeg": b"\xff\xd8\xff\xe0" + os.urandom(200_000),
+                 "ppt/media/media1.mp4": b"\0\0\0\x18ftypmp42" + os.urandom(200_000),
+                 "ppt/fonts/font1.fntdata": os.urandom(100_000),
+                 "ppt/fonts/font2.odttf": b"\x9a" + os.urandom(100_000)}
+        for kind, extra in (("pptx", media), ("docx", {k.replace("ppt/", "word/"): v for k, v in media.items()})):
+            with self.subTest(kind=kind):
+                check_office_package(make_zip(kind, extra, compression=zipfile.ZIP_DEFLATED), kind).close()
+
+    def test_doctype_checked_on_xml_detected_by_content(self) -> None:
+        # 이름이 .xml이 아니어도 내용이 XML이면 DOCTYPE을 검사한다. svg 루트 예외는 그대로다.
+        doctype = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e "a">]><x>&e;</x>'
+        for name in ("ppt/slides/slide1", "ppt/custom/item.dat"):
+            with self.subTest(name=name):
+                content = make_zip("pptx", {name: doctype})
+                self.assertEqual(code_of(lambda: check_office_package(content, "pptx")), "UNSUPPORTED_FORMAT")
+        svg = '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd"><svg/>'
+        check_office_package(make_zip("pptx", {"ppt/media/image1.svg": svg}), "pptx").close()
+        # Mac 프린터 설정 plist 예외는 이름이 .xml·.rels가 아닌 항목에만 있다.
+        plist = '<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "x.dtd"><plist/>'
+        check_office_package(make_zip("pptx", {"ppt/printerSettings/printerSettings1.bin": plist}), "pptx").close()
+        named = make_zip("pptx", {"ppt/slides/slide1.xml": plist})
+        self.assertEqual(code_of(lambda: check_office_package(named, "pptx")), "UNSUPPORTED_FORMAT")
 
     def test_chart_rels_decided_like_library_unslashed_override_rejected(self) -> None:
         # 재검토 F3: 슬래시 없는 Override는 라이브러리에서 어떤 파트에도 맞지 않는다. 슬라이드를 차트로 속일 수 없다.
@@ -554,7 +598,7 @@ class OfficePackageTests(unittest.TestCase):
 
 
     def test_library_readers_safe_on_disguised_parts(self) -> None:
-        # 비 .xml 이름의 XML 부품은 검사기가 보지 않으므로 실제 라이브러리 읽기가 안전한지 확인한다.
+        # 비 .xml 이름의 XML 부품: 검사기는 내용으로 XML을 판정해 DOCTYPE을 거부하고, 라이브러리 읽기도 따로 안전한지 확인한다.
         import docx
         import pptx
         laughs = '<!ENTITY a "lol">' + "".join(
@@ -580,7 +624,7 @@ class OfficePackageTests(unittest.TestCase):
                                                           keep_old=kind == "docx")))
             for kind, payload, content in cases:
                 with self.subTest(kind=kind, payload=payload):
-                    check_office_package(content, kind).close()
+                    self.assertEqual(code_of(lambda: check_office_package(content, kind)), "UNSUPPORTED_FORMAT")
                     opener = pptx.Presentation if kind == "pptx" else docx.Document
                     started = time.monotonic()
                     try:
