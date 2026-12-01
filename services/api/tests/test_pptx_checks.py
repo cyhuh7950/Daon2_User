@@ -194,6 +194,14 @@ def test_rendered_deck_with_template_patterns_has_no_issues() -> None:
     prs = Presentation()
     add_cards(prs)
     add_kpi(prs)
+    # 기본 틀의 제목은 44pt라 긴 헤드라인이 넘친다(점검이 잡는 것이 맞다). 틀 제목 크기를 28pt로 줄여 쓴다.
+    for node in prs.slide_masters[0]._element.iter(f"{{{_A}}}defRPr"):
+        if node.get("sz") == "4400":
+            node.set("sz", "2800")
+    for layout in prs.slide_layouts:
+        for node in layout._element.iter(f"{{{_A}}}defRPr", f"{{{_A}}}rPr"):
+            if node.get("sz") in ("4400", "6000"):
+                node.set("sz", "2800")
     template = make_template(save(prs), "pptx").content
     visuals = ["cover", "cards", "kpi", "steps", "text"]
     slides = [spec(visual) for visual in visuals]
@@ -213,3 +221,74 @@ def test_rendered_deck_on_dark_master_has_no_issues() -> None:
     result = render_deck(save(prs), [spec(visual) for visual in visuals], title="제안서", closing_note="")
     assert result.overflow == []
     assert check_deck(result.content, banned_texts=[], visuals=visuals) == []
+
+
+def test_default_autoshape_with_font_ref_white_text_is_not_low_contrast() -> None:
+    prs, (slide,) = new_deck()
+    shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(2), Cm(2), Cm(10), Cm(3))  # 스타일 fontRef lt1(흰 글자)
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor.from_string("101820")
+    shape.text_frame.text = "글자 색 지정 없음"
+    shape.text_frame.paragraphs[0].runs[0].font.size = Pt(18)
+    assert codes(save(prs)) == []
+
+
+def _fixed_title_deck(scale: str | None):  # type: ignore[no-untyped-def]
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    title = slide.shapes.title
+    title.text = "아주 긴 제목 문장이 틀에서 물려받은 상자 크기를 넘도록 계속 이어지고 또 이어집니다 " * 3
+    body = title.text_frame._txBody.find(f"{{{_A}}}bodyPr")
+    for child in list(body):
+        body.remove(child)
+    fit = body.makeelement(f"{{{_A}}}normAutofit", {} if scale is None else {"fontScale": scale})
+    body.append(fit)
+    return prs
+
+
+def test_norm_autofit_without_font_scale_is_still_checked() -> None:
+    assert [c for _, c in codes(save(_fixed_title_deck(None)))] == ["overflow"]
+
+
+def test_norm_autofit_with_font_scale_shrinks_text_before_checking() -> None:
+    assert codes(save(_fixed_title_deck("20000"))) == []  # 20%로 줄어 들어간다
+
+
+def test_sp_auto_fit_is_skipped() -> None:
+    prs, (slide,) = new_deck()
+    box = textbox(slide, 2, 2, 4, 1.2, "작은 상자에 아주 긴 글이 들어 있어도 상자가 자랍니다 " * 3)
+    box.text_frame.auto_size = MSO_AUTO_SIZE.SHAPE_TO_FIT_TEXT
+    assert codes(save(prs)) == []
+
+
+def _png() -> bytes:
+    import io as _io
+
+    from PIL import Image
+    buffer = _io.BytesIO()
+    Image.new("RGB", (8, 8), (30, 90, 160)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_picture_and_table_partly_off_slide_are_flagged() -> None:
+    import io as _io
+    prs, (slide,) = new_deck()
+    slide.shapes.add_picture(_io.BytesIO(_png()), Cm(20), Cm(2), Cm(8), Cm(4))  # 끝 28cm > 25.4cm
+    slide.shapes.add_table(2, 2, Cm(1), Cm(10), Cm(30), Cm(3))  # 끝 31cm
+    assert codes(save(prs)) == [(1, "off_slide"), (1, "off_slide")]
+
+
+def test_full_slide_background_picture_is_not_off_slide() -> None:
+    import io as _io
+    prs, (slide,) = new_deck()
+    slide.shapes.add_picture(_io.BytesIO(_png()), 0, 0, prs.slide_width, prs.slide_height)
+    slide.shapes.add_picture(_io.BytesIO(_png()), Cm(-0.2), Cm(2), Cm(5), Cm(4))  # 0.2cm 걸침은 허용
+    assert codes(save(prs)) == []
+
+
+def test_picture_covering_text_is_occluded() -> None:
+    import io as _io
+    prs, (slide,) = new_deck()
+    textbox(slide, 2, 2, 8, 2, "그림에 가려질 글")
+    slide.shapes.add_picture(_io.BytesIO(_png()), Cm(1.5), Cm(1.5), Cm(9), Cm(3))
+    assert codes(save(prs)) == [(1, "occluded")]

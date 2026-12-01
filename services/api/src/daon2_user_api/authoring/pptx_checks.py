@@ -174,6 +174,8 @@ _NO_FILL = _Fill(False)
 
 def _fill_of(item: _Item, theme: dict[str, str], clr_map: dict[str, str]) -> _Fill:
     """도형 자신의 채움. 없음·반투명은 불투명 아님. 그라데이션·그림·무늬는 불투명(색 모름)."""
+    if item.kind == 'pic':
+        return _Fill(True)  # 그림은 불투명으로 본다(투명 PNG는 알 수 없다)
     if item.kind != 'sp':
         return _NO_FILL
     sp_pr = _x(item.el, './p:spPr')
@@ -228,7 +230,7 @@ def _backdrop(index: int, items: list[_Item], fills: list[_Fill], slide_bg: str 
     cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
     for j in range(index - 1, -1, -1):
         other = items[j]
-        if other.kind != 'sp' or not fills[j].opaque or other.box is None:
+        if other.kind not in ('sp', 'pic') or not fills[j].opaque or other.box is None:
             continue
         x, y, w, h = other.box
         if x <= cx <= x + w and y <= cy <= y + h:
@@ -238,24 +240,37 @@ def _backdrop(index: int, items: list[_Item], fills: list[_Fill], slide_bg: str 
 
 def _run_color(shape, para_index: int, run, theme, clr_map) -> str | None:
     """런 글자 색: 런 → 상속 계층 → 도형 스타일 글꼴 참조 → 테마 tx1(dk1). 색을 못 풀면 None."""
-    layers = []
+    own_el = shape._element
+    inherited = text_property_layers(shape, para_index)
+    own = [e for e in inherited if own_el in e.iterancestors()]  # 문단 defRPr·도형 lstStyle
+    outer = [e for e in inherited if own_el not in e.iterancestors()]  # 레이아웃·마스터·txStyles·defaultTextStyle
     rpr = run.find('{%s}rPr' % _A)
-    if rpr is not None:
-        layers.append(rpr)
-    layers.extend(text_property_layers(shape, para_index))
-    for layer in layers:
+    is_placeholder = bool(_x(own_el, './p:nvSpPr/p:nvPr/p:ph'))
+    ref = [] if is_placeholder else _x(own_el, './p:style/a:fontRef')
+
+    def resolve(layer):
         fill = layer.find('{%s}solidFill' % _A)
         if fill is not None:
             color = _color_child(fill)
             value, translucent = _color(color, theme, clr_map) if color is not None else (None, False)
-            return None if translucent else value
+            return True, (None if translucent else value)
         if layer.find('{%s}noFill' % _A) is not None:
-            return None
-    ref = _x(shape._element, './p:style/a:fontRef')
+            return True, None
+        return False, None
+
+    # 런 → 문단·도형 lstStyle → (자리표시자가 아니면) 도형 스타일 fontRef → 레이아웃·마스터·기본 글자 스타일 → 테마 dk1
+    for layer in ([rpr] if rpr is not None else []) + own:
+        done, value = resolve(layer)
+        if done:
+            return value
     if ref:
         color = _color_child(ref[0])
         if color is not None:
             return _color(color, theme, clr_map)[0]
+    for layer in outer:
+        done, value = resolve(layer)
+        if done:
+            return value
     return theme.get('dk1')
 
 
@@ -319,11 +334,18 @@ def _check_overflow(item: _Item, prs, fonts) -> str | None:
     if item.kind != 'sp' or not _shape_text(item).strip():
         return None
     chain = body_pr_chain(item.shape)
+    font_scale, line_reduction = 1.0, 0.0
     for bp in chain:  # 맞춤은 처음 정한 곳(도형 → 레이아웃 → 마스터)을 따른다
         fit = [c for c in bp if _local(c) in ('normAutofit', 'spAutoFit', 'noAutofit')]
         if fit:
-            if _local(fit[0]) != 'noAutofit':
-                return None  # 글이 줄거나 상자가 자란다(OfficeCLI와 같다)
+            if _local(fit[0]) == 'spAutoFit':
+                return None  # 상자가 글에 맞춰 자란다
+            if _local(fit[0]) == 'normAutofit':  # 저장된 줄임 비율(fontScale·lnSpcReduction)만 반영, 없으면 줄이지 않은 것으로 본다
+                try:
+                    font_scale = int(fit[0].get('fontScale', '100000')) / 100000.0
+                    line_reduction = int(fit[0].get('lnSpcReduction', '0')) / 100000.0
+                except ValueError:
+                    pass
             break
     wrap = next((bp.get('wrap') for bp in chain if bp.get('wrap')), 'square')
     vert = next((bp.get('vert') for bp in chain if bp.get('vert')), 'horz')
@@ -342,8 +364,9 @@ def _check_overflow(item: _Item, prs, fonts) -> str | None:
     font = resolve_font_name(item.shape, fonts)
     need_pt = 0.0
     for index, para in enumerate(_x(el, './p:txBody/a:p')):
-        size = resolve_font_pt(item.shape, index)
+        size = resolve_font_pt(item.shape, index) * font_scale
         mult, space, fixed = _paragraph_spacing(para)
+        mult = max(mult - line_reduction, 0.1)
         height = measure_height(_para_text(para), font_name=font, size_pt=size, width_emu=usable_w,
                                 ea_font_name=ea) / _EMU_PT
         if fixed is not None:
@@ -393,6 +416,11 @@ def _check_slide(slide, prs, theme, clr_map, fonts, size) -> list[dict]:
                     bx < x + w and bx + bw > x and by < y + h and by + bh > y for bx, by, bw, bh in off_text):
                 issues.append(('off_slide', f"도형 '{item.name}'이 슬라이드 {edge} 가장자리를 {_cm(worst)} 넘어 "
                                             f'안의 글을 자릅니다'))
+        elif item.kind in ('pic', 'graphicFrame') and worst > _OFF_TOLERANCE and w > 0 and h > 0:
+            full_bleed = item.kind == 'pic' and w >= slide_w - _OFF_TOLERANCE and h >= slide_h - _OFF_TOLERANCE
+            kind_name = '그림' if item.kind == 'pic' else '표·차트'
+            if not full_bleed:  # 슬라이드 크기만 한 배경 그림은 제외
+                issues.append(('off_slide', f"{kind_name} '{item.name}'이 슬라이드 {edge} 가장자리를 {_cm(worst)} 넘습니다"))
         elif w > 0 and h > 0 and (x >= slide_w or y >= slide_h or x + w <= 0 or y + h <= 0):
             issues.append(('off_slide', f"'{item.name}'이 슬라이드 밖에 있어 보이지 않습니다"))
 
@@ -405,7 +433,7 @@ def _check_slide(slide, prs, theme, clr_map, fonts, size) -> list[dict]:
             continue
         for j in range(i + 1, len(items)):
             other = items[j]
-            if other.kind != 'sp' or other.box is None or not fills[j].opaque:
+            if other.kind not in ('sp', 'pic') or other.box is None or not fills[j].opaque:
                 continue
             ox, oy, ow, oh = other.box
             iw = min(x + w, ox + ow) - max(x, ox)
