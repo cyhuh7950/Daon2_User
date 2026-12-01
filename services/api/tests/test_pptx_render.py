@@ -148,3 +148,35 @@ def test_render_reports_overflow_and_same_title_size() -> None:
             if tops and not slide.placeholders:
                 titles.add(_sizes(tops[0]._element)[0])
         assert titles == {expected}
+
+
+def _deck_on(rgb: str, *, title_slide: bool = True) -> bytes:
+    prs = Presentation()
+    fill = prs.slide_masters[0].background.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor.from_string(rgb)
+    if not title_slide:
+        prs.slide_layouts.remove(prs.slide_layouts.get_by_name("Title Slide"))
+    return save(prs)
+
+
+def _title_color(slide, headline: str) -> str | None:  # type: ignore[no-untyped-def]
+    shape = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == headline)
+    color = shape.text_frame.paragraphs[0].runs[0].font.color
+    return str(color.rgb) if color.type is not None else None
+
+
+def test_title_text_color_follows_background_contrast() -> None:
+    for background, white in (("3A5A8C", True), ("EEF1F6", False)):
+        result = render_deck(_deck_on(background), [spec("cover"), spec("cards")], title="t", closing_note="")
+        assert result.used == ["layout:cover", "builtin:cards"]
+        prs = opened(result)
+        cover = _title_color(prs.slides[0], SPECS["cover"]["headline"])
+        cards = _title_color(prs.slides[1], SPECS["cards"]["headline"])
+        if white:
+            assert cover == "FFFFFF" and cards == "FFFFFF", background
+        else:
+            assert cover != "FFFFFF" and cards == "000000", background
+        builtin = render_deck(_deck_on(background, title_slide=False), [spec("cover")], title="t", closing_note="")
+        assert builtin.used == ["builtin:cover"]
+        assert _title_color(opened(builtin).slides[0], SPECS["cover"]["headline"]) == "FFFFFF"  # dk2 배경판 위

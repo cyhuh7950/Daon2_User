@@ -448,3 +448,14 @@ def test_deck_title_size_is_fixed_by_slide_width() -> None:
             slide = drawn(visual, size)
             sizes.add(_sizes(_title_shape(slide, SPECS[visual]["headline"])._element)[0])
         assert sizes == {deck_title_pt(size[0])}
+
+
+def test_text_color_follows_wcag_contrast() -> None:
+    """중간 어두운 바탕(3A5A8C: 지각 밝기 0.34, WCAG 0.10)에서도 흰색이 대비가 커서 흰 글자."""
+    from daon2_user_api.authoring.pptx_layouts import contrast, text_color_on
+
+    assert text_color_on("3A5A8C", DEFAULT_THEME) == "FFFFFF"
+    assert contrast("FFFFFF", "3A5A8C") > contrast("000000", "3A5A8C")
+    assert text_color_on("EEF1F6", DEFAULT_THEME) == "000000"
+    assert text_color_on(DEFAULT_THEME["dk2"], DEFAULT_THEME) == "FFFFFF"
+    assert text_color_on(DEFAULT_THEME["accent1"], DEFAULT_THEME) == "FFFFFF"

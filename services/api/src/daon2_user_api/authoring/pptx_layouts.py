@@ -12,8 +12,8 @@ recipes"에서 아이디어만 참고해 새로 썼다(코드 옮김 없음).
   작업 7이 글자 예산·나누기로 막는다). 글꼴은 테마 `+mj`·`+mn`만.
 - 배치: 칸·줄 높이는 내용 높이(같은 줄 카드는 같은 높이)이고, 블록 묶음을 본문 영역 안에서 세로 가운데에 둔다.
   차트만 영역 높이를 채운다. 그리기 함수는 `_Ctx.dry`면 도형을 만들지 않고 쓸 높이만 계산한다(크기 고르기용).
-- 색: 테마 accent1~6·dk·lt 값(`theme`). 채움 밝기 30% 미만 위 글자는 `FFFFFF`, 아니면 dk1·dk2 중 어두운 색.
-  `dark`(마스터·레이아웃 배경이 어두움)면 배경 위 글자도 `FFFFFF`.
+- 색: 테마 accent1~6·dk·lt 값(`theme`). 채움·배경 위 글자는 `text_color_on`: 흰색과 dk1·dk2 중 어두운 색 가운데
+  WCAG 대비가 큰 쪽. `dark`(렌더러가 실제 배경에 그 함수를 적용해 흰색이 이김)면 배경 위 글자가 `FFFFFF`.
 - 덱 모티프: 강조색(accent1) 번호 원(`ellipse`)을 agenda·icon_rows·steps·timeline·section에 같게 쓴다. 단계·타임라인은
   번호 원을 화살표 커넥터(`tailEnd type="triangle"`)로 잇는다(두 줄·두 열로 나누면 줄·열 안에서만 잇고 번호가 순서를
   보인다). 제목 밑 장식 줄·왼쪽 색 띠·이모지는 쓰지 않는다.
@@ -52,7 +52,6 @@ TEXT_WIDTH = 0.8  # text 줄바꿈 폭(본문 영역 폭 비율)
 COVER_PT, SECTION_PT = 44, 40
 TABLE_MIN_CHARS = 3  # 표 열 최소 폭(본문 한글 글자 수)
 TABLE_MIN_RATIO = 0.12  # 표 열 최소 폭(표 폭 비율)
-DARK = 0.30  # 채움 밝기(상대 휘도) 이 값 미만이면 어두운 채움
 # 고정 Daon2 테마(studio_v2_ooxml._THEME과 같은 값). 템플릿 테마에 없는 색도 이 값으로 채운다.
 DEFAULT_THEME = {"dk1": "000000", "lt1": "FFFFFF", "dk2": "1F2A44", "lt2": "EEF1F6", "accent1": "3B6FD8",
                  "accent2": "D9534F", "accent3": "3FA37A", "accent4": "8E5BD1", "accent5": "E0A100",
@@ -156,20 +155,17 @@ class _Ctx:
         return (self.theme.get(name) or DEFAULT_THEME[name]).upper()
 
     def ink(self, fill: str) -> str:
-        """채움 위 글자 색."""
-        if luminance(fill) < DARK:
-            return "FFFFFF"
-        darkest = min((self.color("dk1"), self.color("dk2")), key=luminance)
-        return darkest if luminance(darkest) < DARK else "000000"
+        """채움 위 글자 색(`text_color_on`)."""
+        return text_color_on(fill, self.theme)
 
     def bg_ink(self) -> str:
+        """배경 위 글자 색. dark는 렌더러가 실제 배경에 `text_color_on`을 적용한 결과(흰색이 이김)다."""
         return "FFFFFF" if self.dark else self.ink(self.color("lt1"))
 
     def accent_on(self, fill: str) -> str:
         """채움 위 강조 글자: accent1의 대비가 3:1 이상이면 accent1, 아니면 일반 글자 색."""
         accent = self.color("accent1")
-        a, b = sorted((luminance(accent), luminance(fill)))
-        return accent if (b + 0.05) / (a + 0.05) >= 3 else self.ink(fill)
+        return accent if contrast(accent, fill) >= 3 else self.ink(fill)
 
     @property
     def surface(self) -> str:
@@ -182,6 +178,19 @@ class _Ctx:
         inner = max(width - 2 * _INSET_LR, 1)
         height = measure_height(text or " ", font_name=latin, size_pt=pt, width_emu=inner, ea_font_name=ea)
         return max(height, round(pt * 1.32 * _EMU_PT)) + 2 * _INSET_TB
+
+
+def contrast(a: str, b: str) -> float:
+    """WCAG 대비(1~21)."""
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def text_color_on(fill: str, theme: dict[str, str]) -> str:
+    """바탕(fill) 위 글자 색: 흰색(FFFFFF)과 어두운 글자색(테마 dk1·dk2 중 어두운 것) 중 WCAG 대비가 큰 쪽(같으면
+    어두운 색). 내장 틀의 채움·배경 글자와 틀 레이아웃 표지·장 구분 글자가 모두 이 함수로 고른다."""
+    dark = min(((theme.get(name) or DEFAULT_THEME[name]).upper() for name in ("dk1", "dk2")), key=luminance)
+    return "FFFFFF" if contrast("FFFFFF", fill) > contrast(dark, fill) else dark
 
 
 def _dry_run(ctx: _Ctx, fn: Callable[[], int]) -> int:
