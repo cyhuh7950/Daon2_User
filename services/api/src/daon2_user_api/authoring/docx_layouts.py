@@ -6,7 +6,7 @@
 - 숫자 강조 행: 한 행 표(칸 2~4), 값은 본문 크기의 2배 굵게(accent1), 라벨은 본문 크기.
 - 표: 틀 표 스타일(사용 빈도 1위, `StyleMap.table`)이 있으면 그 스타일, 없으면 머리 행 음영(accent1, 흰 굵은 글자) 표.
   열 폭은 글자 길이 비율·최소 폭(본문 폭의 12% 또는 본문 3자)·본문 폭 안.
-- 글자 크기는 본문 스타일 기준(줄이지 않음). 표지 제목만 자리(본문 폭 3줄)를 넘으면 `text_fit`으로 줄인다(30pt → 20pt까지).
+- 글자 크기는 본문 스타일 기준(줄이지 않음). 표지 제목도 줄이지 않는다(설계 §5.4 F, 넘침은 `builtin_cover_title_fits`로 잰다).
 """
 from __future__ import annotations
 
@@ -29,9 +29,8 @@ _TOP_RULE = 12  # 요약 상자 위 테두리 1.5pt(1/8pt 단위, 12pt 이하)
 _CELL_MARGIN = 108
 _MIN_RATIO = 0.12
 _MIN_CHARS = 3
-_COVER_TITLE_PT = 30
-_COVER_TITLE_MIN_PT = 20
-_COVER_TITLE_LINES = 3
+COVER_TITLE_PT = 30
+COVER_TITLE_LINES = 3  # 표지 제목 자리: 본문 폭 3줄(넘치면 렌더러가 overflow로 알림, 글자 크기는 유지)
 _TWIPS_EMU = 635
 _FONT_FALLBACK = "Malgun Gothic"
 
@@ -313,26 +312,24 @@ def add_builtin_table(doc: Any, anchor: Any, columns: list[str], rows: list[list
     anchor.addprevious(spacer())
 
 
-def fitted_size(text: str, *, font: str, start_pt: float, min_pt: float, width_twips: int, height_emu: int) -> float:
-    """text가 폭 width_twips·높이 height_emu 안에 들어가는 가장 큰 크기(start_pt에서 1pt씩 줄이되 min_pt 아래로는 줄이지 않음)."""
-    size = float(start_pt)
+def text_fits(text: str, *, font: str, size_pt: float, width_twips: int, height_emu: int) -> bool:
+    """text가 폭 width_twips·높이 height_emu 안에 들어가는가(`text_fit.measure_height`, 높이 1.05배까지 허용). 크기는 바꾸지 않는다."""
     width_emu = max(width_twips, 1) * _TWIPS_EMU
-    while size > min_pt and measure_height(text, font_name=font, size_pt=size, width_emu=width_emu) > height_emu * 1.05:
-        size -= 1
-    return max(size, float(min_pt))
+    return measure_height(text, font_name=font, size_pt=size_pt, width_emu=width_emu) <= height_emu * 1.05
+
+
+def builtin_cover_title_fits(doc: Any, title: str) -> bool:
+    """내장 표지 제목(30pt)이 본문 폭 3줄 안에 드는가."""
+    return text_fits(title, font=body_font(doc), size_pt=COVER_TITLE_PT, width_twips=body_width(doc),
+                     height_emu=round(COVER_TITLE_LINES * COVER_TITLE_PT * 1.32 * 12700))
 
 
 def add_builtin_cover(doc: Any, anchor: Any, *, title: str, subtitle: str | None, author: str | None, date: str | None,
                       theme: dict[str, str]) -> None:
-    """내장 표지: 위 여백 → accent1 굵은 선 위 제목(30pt 굵게, dk2, 본문 폭 3줄을 넘으면 20pt까지 줄임) → 부제(accent1)
+    """내장 표지: 위 여백 → accent1 굵은 선 위 제목(30pt 굵게, dk2, 글자 크기 유지) → 부제(accent1)
     → 아래쪽에 날짜·작성 주체. 값 없는 줄은 넣지 않는다. 다음 내용은 새 쪽에서 시작한다(목차 제목의 쪽 앞 나누기)."""
-    width = body_width(doc)
-    font = body_font(doc)
     body = body_half_points(doc)
-    lines_emu = round(_COVER_TITLE_LINES * _COVER_TITLE_PT * 1.32 * 12700)
-    size = fitted_size(title, font=font, start_pt=_COVER_TITLE_PT, min_pt=_COVER_TITLE_MIN_PT, width_twips=width,
-                       height_emu=lines_emu)
-    anchor.addprevious(paragraph([run(title, bold=True, size=round(size * 2), color=theme["dk2"])],
+    anchor.addprevious(paragraph([run(title, bold=True, size=COVER_TITLE_PT * 2, color=theme["dk2"])],
                                  before=3600, after=240, border_top=(theme["accent1"], 36), keep_next=True))
     if subtitle:
         anchor.addprevious(paragraph([run(subtitle, size=max(body + 10, 30), color=theme["accent1"])], after=120))

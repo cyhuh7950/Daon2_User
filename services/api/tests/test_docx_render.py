@@ -267,11 +267,101 @@ def test_no_left_stripe_in_builtin_callout():
         _assert_no_left_stripe(tbl, docx_theme(rendered))
 
 
-def test_long_cover_title_shrinks_within_minimum():
-    long_title = "누리청 차세대 민원 통합 플랫폼과 지능형 상담 서비스 구축 및 운영 고도화 사업 제안서 " * 2
-    doc = {**document(), "title": long_title.strip()}
-    result = render_document(None, doc, PLAN, style="proposal", notice=NOTICE, chapters=CHAPTERS, cover=COVER)
+LONG_TITLE = ("누리청 차세대 민원 통합 플랫폼과 지능형 상담 서비스 구축 및 운영 고도화 사업 제안서 " * 2).strip()
+
+
+def title_sizes(result, needle: str) -> list[int]:  # type: ignore[no-untyped-def]
     children = list(body(result))
-    title = children[find(children, long_title.strip()[:20])]
-    sizes = [int(node.get(qn("w:val"))) for node in title.iter(qn("w:sz"))]
-    assert sizes and 40 <= max(sizes) < 60  # 30pt에서 줄이되 20pt 아래로는 줄이지 않는다
+    title = children[find(children, needle)]
+    return [int(node.get(qn("w:val"))) for node in title.iter(qn("w:sz"))]
+
+
+def test_long_cover_title_keeps_size_and_reports_overflow():
+    """설계 §5.4 F: 표지 제목은 text_fit으로 재기만 하고 글자 크기는 유지, 넘치면 결과 overflow로 알린다(작업 5 cover_overflow)."""
+    long_doc = {**document(), "title": LONG_TITLE}
+    builtin = render_document(None, long_doc, PLAN, style="proposal", notice=NOTICE, chapters=CHAPTERS, cover=COVER)
+    assert max(title_sizes(builtin, LONG_TITLE[:20])) == 60  # 내장 표지 30pt 그대로
+    assert builtin.overflow == ["cover_title"]
+    template = learning_template()
+    pattern = render_document(template.content, long_doc, PLAN, style="proposal", notice=NOTICE, info=template.info,
+                              chapters=CHAPTERS, cover=COVER)
+    assert "pattern:cover" in pattern.used
+    assert max(title_sizes(pattern, LONG_TITLE[:20])) == 56  # 학습 표지 제목 28pt 그대로
+    assert pattern.overflow == ["cover_title"]
+    assert render(None).overflow == [] and render(learning_template()).overflow == []
+
+
+def cover_texts(result) -> list[str]:  # type: ignore[no-untyped-def]
+    children = list(body(result))
+    return [text_of(p) for child in children[:toc_index(children)] for p in child.iter(qn("w:p"))]
+
+
+def test_cover_without_date_drops_line():
+    template = learning_template()
+    full = cover_texts(render(template))
+    result = render_document(template.content, document(), PLAN, style="proposal", notice=NOTICE, info=template.info,
+                             chapters=CHAPTERS, cover={"subtitle": COVER["subtitle"], "author": COVER["author"]})
+    dated = [text for text in full if text]
+    assert COVER["date"] in dated
+    without = cover_texts(result)
+    assert COVER["date"] not in without
+    assert len(without) == len(full) - 1  # 날짜 줄을 빈 줄로 남기지 않고 줄째 지움
+
+
+def bookmarks_inside_paragraphs(content: bytes) -> bytes:
+    """Word로 저장하면 흔한 모양: 본문 단계 패턴 북마크 시작·끝을 블록 첫·끝 문단 안으로 옮긴다."""
+    doc = Document(io.BytesIO(content))
+    root = doc.element.body
+    for start in [node for node in root if node.tag == qn("w:bookmarkStart")
+                  and (node.get(qn("w:name")) or "").startswith("daon_pattern_")]:
+        end = next(node for node in root if node.tag == qn("w:bookmarkEnd") and node.get(qn("w:id")) == start.get(qn("w:id")))
+        first, last = start.getnext(), end.getprevious()
+        first_p = first if first.tag == qn("w:p") else next(first.iter(qn("w:p")))
+        last_p = last if last.tag == qn("w:p") else list(last.iter(qn("w:p")))[-1]
+        root.remove(start)
+        root.remove(end)
+        first_p.insert(1 if first_p.find(qn("w:pPr")) is not None else 0, start)
+        last_p.append(end)
+    return save(doc)
+
+
+def test_pattern_originals_removed_when_bookmarks_inside_paragraphs():
+    template = learning_template()
+    moved = bookmarks_inside_paragraphs(template.content)
+    before = Document(io.BytesIO(moved)).element.body
+    assert [node for node in before.iter(qn("w:bookmarkStart")) if node.getparent() is not before]
+    result = render_document(moved, document(), PLAN, style="proposal", notice=NOTICE, info=template.info,
+                             chapters=CHAPTERS, cover=COVER)
+    root = body(result)
+    names = [node.get(qn("w:name")) or "" for node in root.iter(qn("w:bookmarkStart"))]
+    assert not [name for name in names if name.startswith("daon_pattern_")]
+    children = list(root)
+    last_block = max(index for _, index in result.located)
+    tail = children[last_block:-1]
+    # 마지막 부록 블록 뒤에 남은 빈 원본 패턴(빈 표·표지 구역 문단)이 없다
+    assert not [child for child in tail if child.tag == qn("w:tbl") and not text_of(child).strip()]
+    assert not [child for child in tail if child.find(f"{qn('w:pPr')}/{qn('w:sectPr')}") is not None]
+
+
+def test_unpaired_pattern_bookmark_start_only_removed():
+    template = learning_template()
+    doc = Document(io.BytesIO(template.content))
+    root = doc.element.body
+    ends = [node for node in root if node.tag == qn("w:bookmarkEnd")]
+    root.remove(ends[-1])  # 마지막 패턴의 짝 끝을 없앤다
+    result = render_document(save(doc), document(), PLAN, style="proposal", notice=NOTICE, info=template.info,
+                             chapters=CHAPTERS, cover=COVER)
+    names = [node.get(qn("w:name")) or "" for node in body(result).iter(qn("w:bookmarkStart"))]
+    assert not [name for name in names if name.startswith("daon_pattern_")]
+
+
+def test_failed_divider_leaves_no_pending_page_break(monkeypatch):
+    import daon2_user_api.authoring.docx_render as module
+    monkeypatch.setattr(module, "fill_divider", lambda *args, **kwargs: False)
+    result = render(learning_template())
+    children = list(body(result))
+    chapter2 = find(children, "2. 추진 전략", toc_end(children) + 1)
+    assert "pattern:title_band" in result.used and "pattern:divider" not in result.used
+    breaks = [child for child in children[chapter2 - 1:chapter2 + 1]
+              if child.find(f"{qn('w:pPr')}/{qn('w:pageBreakBefore')}") is not None]
+    assert breaks == []  # 장 구분 실패 뒤 제목 띠 앞에서 쪽을 나누지 않는다

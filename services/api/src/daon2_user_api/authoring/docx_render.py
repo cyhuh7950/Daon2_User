@@ -6,7 +6,7 @@
 문서 구성 순서(Global Constraints):
   표지 → 목차 → 장마다 [장 제목] → 장 요약 상자 → 소목차(제목 2)·문단(본문, 근거 번호 윗첨자) → 블록(after_unit 뒤) → 부록
 - 표지: cover 패턴(제목 역할이 있을 때) 복제·`fill_cover`, 없으면 내장 표지. 제목이 자리(글 상자 크기, 아니면 본문 폭 3줄)를
-  넘으면 `text_fit`으로 글자를 줄인다(원래 크기의 60%·14pt 중 큰 값 아래로는 줄이지 않음, 메인 판단).
+  넘는지 `text_fit`으로 재기만 하고 글자 크기는 유지한다(설계 §5.4 F). 넘치면 결과 `overflow`에 "cover_title"(작업 5 cover_overflow).
 - 목차: 목차 제목 + `TOC \\o "1-2" \\h \\z \\u` 필드, 필드 결과 자리에 쪽 번호 없는 목차 문단(장·소목차·부록 제목)을 미리 채운다.
   `w:updateFields`는 넣지 않는다(설계 F). 작성 안내(notice)는 목차 쪽 끝에 작은 글자로.
 - 장 제목: divider 패턴 → title_band 패턴 → 학습 문서 직접 서식(`info["heading_format"]`, 틀에서 제목 1 스타일을 쓰지 않았을 때)
@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from docx import Document
@@ -35,7 +35,7 @@ from ..studio_v2_ooxml import build_docx
 from .docx_fill import FILL_ROLE_PREFIX, clone_block, fill_band, fill_callout, fill_cover, fill_divider, fill_kpi_row, \
     fill_table
 from .docx_layouts import add_builtin_callout, add_builtin_cover, add_builtin_kpi_row, add_builtin_table, body_half_points, \
-    body_width, docx_theme, element, fitted_size, paragraph, run, spacer
+    body_font, body_width, builtin_cover_title_fits, docx_theme, element, paragraph, run, spacer, text_fits
 from .docx_patterns import _BLOCK_NAME, _Styles, _paragraph_breaks, _paragraph_style, cover_roles, pattern_blocks
 from .docx_styles import strip_heading_number, style_map
 from .export import DIFF_LABEL, authored_appendix, result_document
@@ -51,8 +51,6 @@ _TXBX = qn("w:txbxContent")
 _WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 _INSET_LR, _INSET_TB = 91440, 45720
 _TWIPS_EMU = 635
-_SHRINK_RATIO = 0.6
-_SHRINK_FLOOR_PT = 14
 _TITLE_LINES = 3
 
 
@@ -61,6 +59,7 @@ class DocxRenderResult:
     content: bytes
     used: list[str]  # 블록마다 "pattern:<유형>"·"builtin:<유형>"
     located: list[tuple[str, int]]  # (위치, 본문 자식 인덱스) — used와 같은 순서
+    overflow: list[str] = field(default_factory=list)  # 자리를 넘친 것: "cover_title"(작업 5 cover_overflow)
 
 
 # ---------------------------------------------------------------- 문서 장 묶기
@@ -100,6 +99,7 @@ class _Builder:
         self.heading_format = self._heading_format(info)
         self.style_ids = {style.get(qn("w:styleId")) for style in doc.styles.element.iterchildren(qn("w:style"))}
         self.records: list[tuple[str, str, Any]] = []
+        self.overflow: list[str] = []
         self.pending_break = False
         self.page_top = True
 
@@ -200,52 +200,41 @@ class _Builder:
             def make() -> None:
                 copies = clone_block(self.doc, source, self.anchor)
                 holder["title"] = _role_paragraph(copies, "title")
-                fill_cover(copies, title=title, subtitle=subtitle or None, author=author or None, date=date or "")
+                fill_cover(copies, title=title, subtitle=subtitle or None, author=author or None, date=date or None)
                 holder["copies"] = copies
 
             first = self.insert(make)
-            if holder.get("title") is not None:
-                self._shrink_title(holder["title"], title)
+            if holder.get("title") is not None and not self._title_fits(holder["title"], title):
+                self.overflow.append("cover_title")
             last = holder["copies"][-1] if holder.get("copies") else None
             self.page_top = last is not None and last.tag == qn("w:p") and _paragraph_breaks(last)[1]
             self.record("표지", "pattern:cover", first)
             return
         first = self.insert(lambda: add_builtin_cover(self.doc, self.anchor, title=title, subtitle=subtitle, author=author,
                                                       date=date, theme=self.theme))
+        if not builtin_cover_title_fits(self.doc, title):
+            self.overflow.append("cover_title")
         self.record("표지", "builtin:cover", first)
 
-    def _shrink_title(self, target: Any, title: str) -> None:
-        """표지 제목이 자리(글 상자면 그 크기, 아니면 본문 폭 3줄)를 넘으면 채운 런 글자 크기를 줄인다(줄이기만)."""
+    def _title_fits(self, target: Any, title: str) -> bool:
+        """채운 표지 제목이 자리(글 상자면 그 크기, 아니면 본문 폭 3줄)에 드는가. 글자 크기는 바꾸지 않는다(설계 §5.4 F)."""
         filled = next((node for node in target.iter(qn("w:r")) if "".join(t.text or "" for t in node.iter(qn("w:t")))), None)
         if filled is None:
-            return
+            return True
         size = filled.find(f"{qn('w:rPr')}/{qn('w:sz')}")
         try:
-            start = int(size.get(qn("w:val"))) / 2 if size is not None else _Styles(self.doc.styles.element).pt(
+            size_pt = int(size.get(qn("w:val"))) / 2 if size is not None else _Styles(self.doc.styles.element).pt(
                 _paragraph_style(target))
         except (TypeError, ValueError):
-            return
-        floor = max(start * _SHRINK_RATIO, _SHRINK_FLOOR_PT)
-        if start <= floor:
-            return
+            return True
         box = _text_box_extent(target)
         if box is not None:
             width, height = max(box[0] - 2 * _INSET_LR, 1) // _TWIPS_EMU, max(box[1] - 2 * _INSET_TB, 1)
         else:
-            width, height = self.width, round(_TITLE_LINES * start * 1.32 * 12700)
+            width, height = self.width, round(_TITLE_LINES * size_pt * 1.32 * 12700)
         fonts = filled.find(f"{qn('w:rPr')}/{qn('w:rFonts')}")
         font = (fonts.get(qn("w:eastAsia")) or fonts.get(qn("w:ascii"))) if fonts is not None else None
-        fitted = fitted_size(title, font=font or "Malgun Gothic", start_pt=start, min_pt=floor, width_twips=width,
-                             height_emu=height)
-        if fitted >= start:
-            return
-        properties = filled.get_or_add_rPr()
-        for tag in ("w:sz", "w:szCs"):
-            node = properties.find(qn(tag))
-            if node is None:
-                node = element(tag)
-                properties.append(node)
-            node.set(qn("w:val"), str(round(fitted * 2)))
+        return text_fits(title, font=font or body_font(self.doc), size_pt=size_pt, width_twips=width, height_emu=height)
 
     # -------------------------------------------------------- 목차
 
@@ -291,6 +280,7 @@ class _Builder:
             for kind, fill in (("divider", fill_divider), ("title_band", fill_band)):
                 if kind not in self.patterns:
                     continue
+                waiting = self.pending_break
                 if kind == "divider":
                     self.page_break()
                 holder: dict[str, Any] = {}
@@ -307,6 +297,7 @@ class _Builder:
 
                 first = self.insert(make)
                 if first is None:
+                    self.pending_break = waiting  # 장 구분을 못 넣었으면 그 앞 쪽 나누기도 거둔다
                     continue
                 if kind == "divider":
                     last = holder["copies"][-1]
@@ -453,20 +444,30 @@ class _Builder:
     # -------------------------------------------------------- 마무리
 
     def remove_patterns(self) -> None:
-        children = list(self.body)
-        index = 0
-        while index < len(children):
-            child = children[index]
-            if child.tag == qn("w:bookmarkStart") and _BLOCK_NAME.match(child.get(qn("w:name")) or ""):
-                mark = child.get(qn("w:id"))
-                stop = next((position for position in range(index + 1, len(children))
-                             if children[position].tag == qn("w:bookmarkEnd") and children[position].get(qn("w:id")) == mark),
-                            index)
-                for node in children[index:stop + 1]:
-                    self.body.remove(node)
-                index = stop + 1
+        """패턴 원본 블록을 지운다. 북마크 시작·끝이 문단(표 칸) 안에 들어가 있어도(Word로 저장한 틀) 둘을 품은 본문 자식 범위를
+        지운다. 짝 끝이 없는 시작은 북마크만 지우고 내용은 남긴다(작업 5 pattern_leftover가 잡는다)."""
+        body = self.body
+        starts = [node for node in body.iter(qn("w:bookmarkStart")) if _BLOCK_NAME.match(node.get(qn("w:name")) or "")]
+        ends = {node.get(qn("w:id")): node for node in body.iter(qn("w:bookmarkEnd"))}
+        for start in starts:
+            first = _top(body, start)
+            if first is None:
+                continue  # 앞 범위와 함께 이미 지워졌다
+            end = ends.get(start.get(qn("w:id")))
+            last = _top(body, end) if end is not None else None
+            children = list(body)
+            if last is None or children.index(last) < children.index(first):
+                start.getparent().remove(start)
                 continue
-            index += 1
+            for node in children[children.index(first):children.index(last) + 1]:
+                body.remove(node)
+
+
+def _top(body: Any, node: Any) -> Any:
+    """node를 품은 본문 단계 자식(본문에서 떨어졌으면 None)."""
+    while node is not None and node.getparent() is not body:
+        node = node.getparent()
+    return node
 
 
 def _strings(values: Any) -> list[str]:
@@ -586,7 +587,8 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
     core.last_modified_by = ""
     buffer = io.BytesIO()
     doc.save(buffer)
-    return DocxRenderResult(content=_normalize_zip(buffer.getvalue()), used=used, located=located)
+    return DocxRenderResult(content=_normalize_zip(buffer.getvalue()), used=used, located=located,
+                            overflow=list(builder.overflow))
 
 
 def _text(value: Any) -> str | None:
