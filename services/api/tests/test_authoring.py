@@ -273,6 +273,18 @@ class ExportTests(unittest.TestCase):
         for needle in ("AI 작성 초안, 전문가 검토 필요", "목차", "1. 사업의 이해", "부록 A. 요구사항 대응표", "부록 B. 근거 목록", "부록 C. 가정과 미결 항목", "[작성 필요]"):
             self.assertIn(needle, text, needle)
 
+    def test_export_appendix_lists_style_match(self):
+        output = self.output()
+        output["revision"]["content"]["document"]["checks"].append(
+            {"id": "style_match", "title": "문체 일치", "status": "done", "summary": {"match_rate": 75, "dominant": "nida", "document_dominant": "nida"},
+             "items": [{"section_title": "1. 개요", "text": "결과를 공유한다."}]})
+        elements = authored_elements(output)
+        lines = [e[1] for e in elements if e[0] == "p"]
+        self.assertIn("문체 일치: 학습 문서와 문장 끝 일치율 75%", lines)
+        text = zipfile.ZipFile(io.BytesIO(export_v2("docx", output).content)).read("word/document.xml").decode()
+        self.assertIn("문체 일치", text)
+        self.assertIn("75%", text)
+
     def test_pptx_is_derived_from_the_document_only(self):
         output = self.output()
         slides = authored_slides(output)

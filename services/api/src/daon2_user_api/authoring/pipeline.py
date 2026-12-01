@@ -25,6 +25,7 @@ from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
+from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -53,11 +54,6 @@ _SCOPE_NOTE = re.compile(
 _MISSING_PROPOSAL_INPUT = re.compile(
     r"현재 입력 범위에서는?\s+(?:세부 인원|투입 인원|담당자|제안사 정보|가격|사업비|착수일|완료일)"
     r"(?:은|는|을|를)?\s+(?:제시|확정|기재)할 수 없(?:다|습니다)[.。]?$"
-)
-_SYNTHETIC_PROPOSAL_TITLE = re.compile(r"(?im)^\s*(?:[A-Z]{2,}\d+\s+)?synthetic\s+(?:reference\s+)?proposal\b[^\n]*")
-_REFERENCE_PARTY = re.compile(
-    r"(?im)\b(?P<role>delivery owner|review owner|client name|customer name|고객명|발주처명|납품 담당 조직|검토 담당 조직)"
-    r"\s*[:：]\s*[^\n.!?]+"
 )
 _REFERENCE_FIXTURE_NOTICE = re.compile(r"(?im)^\s*synthetic (?:fixture|test data|sample) only[^\n]*")
 _RFP_SOURCE = re.compile(r"제안\s*요청서|(?<![a-z0-9])RFP(?![a-z0-9])|발주처", re.IGNORECASE)
@@ -291,11 +287,13 @@ class AuthoringPipeline:
             if template.style == "proposal":
                 sample = replace(sample, passages=tuple(_reference_proposal_passage(p) for p in sample.passages))
             reference_outline = f"\n[참고 문서 또는 기준 약관]\n{sample.render()}\n"
+        learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
+        heading_block = outline_prompt_block(learning_headings) if template.style != "terms" else ""
         prompt = StudioPrompt(system=OUTLINE_SYSTEM, user=(
             f"[요청] {session.get('request_text') or ''}\n[입력] {goal or '없음'}\n[목표 분량] {str(pages) + '페이지' if pages else '지정 없음'}\n"
             f"[템플릿 절. 이 절은 없앨 수 없고 key를 그대로 씁니다]\n{sections}\n"
             "[요구사항]\n" + ("\n".join(f"- {r['id']}: {r['text'][:120]}" for r in requirements[:60]) or "- 없음") +
-            reference_outline + ("\n각 장을 독립적인 작성 단위 하나로 정하세요. 장에 실제로 있는 조항과 사용자가 요청한 변경을 반영하는 데 필요한 분량만 정하세요."
+            reference_outline + heading_block + ("\n각 장을 독립적인 작성 단위 하나로 정하세요. 장에 실제로 있는 조항과 사용자가 요청한 변경을 반영하는 데 필요한 분량만 정하세요."
                                  if notebook_terms else "\n각 절의 소목차(subsections)를 정하고 소목차별 목표 글자 수(target_chars)를 정하세요. 소목차 하나는 1500자 이내로 하고, 목표 분량을 채우도록 필요한 만큼 나누세요.")),
             json_schema=OUTLINE_SCHEMA, max_output_tokens=2000, prompt_version="authoring-outline-v1", schema_name="authoring_outline")
         try:
@@ -307,7 +305,23 @@ class AuthoringPipeline:
         assign_requirements_to_plan(requirements, plan)
         updated = copy.deepcopy(session)
         updated.update({"requirements": requirements, "plan": {"sections": plan, "assumptions": []}, "units": units, "knowledge": [], "analysis_warnings": scan_warnings})
+        updated.pop("style_profile", None)
+        if reference_sources:
+            ctx.cancel_check()
+            ctx.progress(70, "문체 분석")
+            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample),
+                                    outline_lines=learning_headings)
+            if profile is not None:
+                updated["style_profile"] = profile
         return transition(updated, "review")
+
+    def _style_guide(self, ctx: GenerationContext, stats: Mapping[str, Any], sample: str) -> list[str]:
+        """문체 지침 5~10줄을 모델에 한 번 묻는다. 실패하면 빈 목록으로 두고 작성은 계속한다."""
+        try:
+            lines = self._llm.generate(ctx.context, guide_prompt(stats, sample), cancel_check=ctx.cancel_check).data["guide_lines"]
+        except (StudioError, ValueError, KeyError, TypeError):
+            return []
+        return list(lines) if isinstance(lines, (list, tuple)) else []
 
     def _plan_unit(self, ctx: GenerationContext, unit: Mapping[str, Any], target: Any) -> tuple[tuple[str, ...], ...]:
         """이 소목차를 쓰려면 어떤 자료가 필요한지 LLM에 묻는다(K-2). 답을 못 받으면 소목차 제목으로 찾는다."""
@@ -398,10 +412,16 @@ class AuthoringPipeline:
                 "문제가 된 중복이나 충돌만 제거하고, 정상 조항의 번호는 보존하세요. 수정 과정 설명은 반환하지 마세요.\n"
                 + json.dumps({"issue": repair_issue, "paragraphs": unit["paragraphs"]}, ensure_ascii=False)
             )
+        profile = session.get("style_profile")
+        style_block = ""
+        rendered = render_style_block(profile) if profile else ""
+        if rendered:
+            system += "\n" + STYLE_SYSTEM_SENTENCE
+            style_block = rendered + "\n\n"
         prompt = StudioPrompt(system=system, user=(
             f"[작성할 소목차] {unit['title']}\n[절] {unit['section_title']}\n[목적] {unit['purpose']}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
-            f"{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
+            f"{style_block}{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
             json_schema=UNIT_SCHEMA, max_output_tokens=min(1800, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
@@ -794,6 +814,7 @@ class AuthoringPipeline:
             checks.append({"id": "rfp_requirement_coverage", "title": "요구사항 대응표", "status": "done", "summary": {s: sum(1 for c in coverage if c["status"] == s) for s in ("covered", "partial", "missing")}})
         checks.append(self.ruleset(ctx, template, document_sections))
         checks.append(evidence_integrity(document_sections, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
+        checks.append(style_match_check(session.get("style_profile"), document_sections))
         checks.append(self._terms_units(ctx, session, document_sections))
         if template.style == "contract":
             checks.append(self.law_crosscheck(ctx, template, document_sections, knowledge))
