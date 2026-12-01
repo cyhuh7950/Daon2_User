@@ -986,6 +986,24 @@ def test_office_first_section_over_budget_is_truncated_not_dropped(filename, kin
     assert first.startswith(source.sections[0].text) and not source.sections[0].text.endswith(" ")
 
 
+@pytest.mark.parametrize(("filename", "kind", "key"), [("큰 제안.pptx", "pptx_slide", "slide"), ("큰 제안서.docx", "docx_part", "part")])
+def test_large_office_reference_reopens_late_sections_with_same_text(filename, kind, key):
+    # 작성 예산(960,000자)으로 읽은 뒤쪽 섹션이 근거 보기에서도 같은 글로 열려야 한다(기본 예산 120,000자와 무관).
+    pages = [(n, f"{n}번 내용 " + "가나다라마바사 " * 250) for n in range(1, 151)]
+    assert sum(len(text) for _, text in pages) > 240_000
+    reader, context = _office_reader(filename, _office_parser(*pages))
+    source, = reader.read(context, ["office-v1"], max_chars_per_source=960_000, require_body=True)
+    late = source.sections[-1]
+    assert late.locator_value == f'{{"{key}":150}}'
+    assert reader.read_section(context, "office-v1", kind, late.locator_value) == (filename, late.text)
+    # 첫 섹션이 작성 예산에서 잘렸다면 다시 열 때는 전체 글이고, 잘린 글은 그 앞부분이다.
+    first = " ".join(f"문장{i}" for i in range(30000))
+    reader, context = _office_reader(filename, _office_parser((1, first), (2, "뒤쪽")))
+    cut, = reader.read(context, ["office-v1"], max_chars_per_source=4000, require_body=True)
+    reopened = reader.read_section(context, "office-v1", kind, cut.sections[0].locator_value)
+    assert reopened == (filename, first) and first.startswith(cut.sections[0].text)
+
+
 def test_office_locator_out_of_range_is_a_studio_error():
     reader, context = _office_reader("기존 제안.pptx", _office_parser((9999, "범위 밖")))
     with pytest.raises(StudioError) as caught:

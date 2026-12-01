@@ -16,6 +16,7 @@ from .cloud_storage import CloudAccessContext
 from .studio_workspace import StudioContext, StudioError
 
 MAX_SECTION_CHARS = 3000
+_OFFICE_SUFFIX = {"pptx_slide": ".pptx", "docx_part": ".docx"}
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
 
 
@@ -133,6 +134,19 @@ class StudioSourceReader:
         self._store = cloud_store
         self._storage = object_storage
 
+    @staticmethod
+    def _source_row(connection, context: StudioContext, version_id: str):  # type: ignore[no-untyped-def]
+        """(source_id, 파일명, parser_validation) 한 줄. 삭제된 Source는 None."""
+        return connection.execute(
+            "SELECT sv.source_id,COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename',sv.record_id),"
+            "(SELECT ur.canonical_json->'parser_validation' FROM understanding_results ur WHERE ur.tenant_id=sv.tenant_id "
+            " AND ur.workspace_id=sv.workspace_id AND ur.source_version_id=sv.record_id ORDER BY ur.version DESC LIMIT 1) "
+            "FROM source_versions sv JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id "
+            "WHERE sv.tenant_id=%s AND sv.workspace_id=%s AND sv.record_id=%s "
+            "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
+            "AND d.source_id=sv.source_id AND d.source_active=false)",
+            (context.tenant_id, context.workspace_id, version_id)).fetchone()
+
     def read(self, context: StudioContext, source_version_ids: Sequence[str], *, max_chars_per_source: int = 120_000,
              require_body: bool = False, action: Action = Action.GENERATE, connection=None) -> tuple[SourceText, ...]:  # type: ignore[no-untyped-def]
         result: list[SourceText] = []
@@ -140,15 +154,7 @@ class StudioSourceReader:
         transaction = self._store._transaction(scope) if connection is None else nullcontext(connection)
         with transaction as connection:
             for version_id in source_version_ids:
-                row = connection.execute(
-                    "SELECT sv.source_id,COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename',sv.record_id),"
-                    "(SELECT ur.canonical_json->'parser_validation' FROM understanding_results ur WHERE ur.tenant_id=sv.tenant_id "
-                    " AND ur.workspace_id=sv.workspace_id AND ur.source_version_id=sv.record_id ORDER BY ur.version DESC LIMIT 1) "
-                    "FROM source_versions sv JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id "
-                    "WHERE sv.tenant_id=%s AND sv.workspace_id=%s AND sv.record_id=%s "
-                    "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
-                    "AND d.source_id=sv.source_id AND d.source_active=false)",
-                    (context.tenant_id, context.workspace_id, version_id)).fetchone()
+                row = self._source_row(connection, context, version_id)
                 if row is None:
                     if require_body:
                         raise StudioError("AUTHORING_REFERENCE_UNAVAILABLE", 409)
@@ -211,8 +217,34 @@ class StudioSourceReader:
 
     def read_section(self, context: StudioContext, source_version_id: str, locator_kind: str, locator_value: str) -> tuple[str, str] | None:
         """(파일명, 본문) — 근거 보기에서 span이 없는 로케이터를 다시 찾는다."""
+        if locator_kind in _OFFICE_SUFFIX:
+            return self._office_section(context, source_version_id, locator_kind, locator_value)
         for source in self.read(context, [source_version_id], require_body=locator_kind == "docx_block", action=Action.VIEW):
             matches = [s.text for s in source.sections if s.locator_kind == locator_kind and s.locator_value == locator_value]
             if matches:
                 return source.filename, "\n\n".join(matches)
+        return None
+
+    def _office_section(self, context: StudioContext, source_version_id: str, locator_kind: str,
+                        locator_value: str) -> tuple[str, str] | None:
+        """슬라이드·부분 번호로 그 장의 전체 글을 바로 찾는다. 읽기 예산과 무관하게 작성 때와 같은 글이 열린다."""
+        from .office_text_understanding import decode_office_locator
+        try:
+            number = decode_office_locator(locator_kind, locator_value)
+        except ValueError:
+            return None
+        scope = CloudAccessContext(context.tenant_id, context.workspace_id, context.actor_id, "studio.v2.read")
+        with self._store._transaction(scope) as connection:
+            row = self._source_row(connection, context, source_version_id)
+        if row is None or not str(row[1]).lower().endswith(_OFFICE_SUFFIX[locator_kind]):
+            return None
+        parser = row[2] if isinstance(row[2], dict) else {}
+        pages = parser.get("page_texts")
+        if parser.get("role") != "office_text_layer" or not isinstance(pages, (list, tuple)):
+            return None
+        for item in pages:
+            if isinstance(item, Mapping) and item.get("page") == number and type(item.get("page")) is int:
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    return str(row[1]), text.strip()
         return None
