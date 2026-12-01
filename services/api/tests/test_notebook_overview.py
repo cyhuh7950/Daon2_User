@@ -289,6 +289,13 @@ class ServiceTests(unittest.TestCase):
         self.db.ready["notebook-1"].remove("sv-dot")
         self.assertFalse(self.service.get(CTX, "notebook-1")["stale"])
 
+    def test_overview_sql_rewrite_must_change_query(self):
+        """검토 m-1: 공유 SQL 모양이 바뀌어 파일 이름 열을 붙이지 못하면 가져올 때 바로 실패한다."""
+        self.assertNotEqual(nov.OVERVIEW_READY_SOURCES_SQL, READY_SOURCE_VERSIONS_SQL)
+        self.assertIn("canonical_json->>'filename'", nov.OVERVIEW_READY_SOURCES_SQL.split(" FROM ", 1)[0])
+        with self.assertRaises(RuntimeError):
+            nov._with_source_filename("SELECT sv.record_id FROM source_versions sv")
+
     def test_regenerate_requeues_finished_row_and_clears_previous_content(self):
         self._ready_row(sha(["sv-1"]))
         data = self.service.regenerate(CTX, "notebook-1")

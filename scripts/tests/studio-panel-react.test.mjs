@@ -453,6 +453,35 @@ test("셸 진입점: 체크 해제한 소스는 생성에서 제외되고 처리
   } finally { await view.close(); }
 });
 
+test("셸 진입점: 템플릿 파일(.potx·.dotx)은 Studio 선택 수·생성 소스에 들어가지 않는다(WO-N11 ③-0)", async () => {
+  const sources = [
+    { sourceId: "s1", sourceVersionId: "sv-pdf", filename: "공고.pdf", ready: true, sourceState: "ready" },
+    { sourceId: "s2", sourceVersionId: "sv-tpl", filename: "회사양식.POTX", ready: true, sourceState: "ready" },
+    { sourceId: "s3", sourceVersionId: "sv-dot", filename: "양식.dotx", ready: true, sourceState: "ready" },
+  ];
+  // PDF를 체크 해제하면 고른 소스는 0개: 템플릿만으로는 생성하지 않는다.
+  let studio = fakeStudio([]);
+  let view = await mountWith("StudioFallbackGate", { adapter: { studioV2: studio }, sources, unchecked: new Set(["sv-pdf"]) });
+  try {
+    await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await view.act(async () => { byLabel(view.container, "퀴즈").dispatchEvent(new MinimalEvent("click")); });
+    assert.equal(studio.calls.filter((c) => c[0] === "create").length, 0);
+  } finally { await view.close(); }
+  // PDF를 고르면 생성 요청에는 PDF만 간다.
+  studio = fakeStudio([]);
+  view = await mountWith("StudioFallbackGate", { adapter: { studioV2: studio }, sources });
+  try {
+    await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await view.act(async () => { byLabel(view.container, "퀴즈").dispatchEvent(new MinimalEvent("click")); });
+    assert.deepEqual(studio.calls.find((c) => c[0] === "create")[1].sourceVersionIds, ["sv-pdf"]);
+  } finally { await view.close(); }
+  // 작성 마법사에는 템플릿을 포함한 전체 소스를 넘긴다(문서 템플릿 질문은 authoring-wizard-react 시험이 확인).
+  const { readFile } = await import("node:fs/promises");
+  const panel = await readFile(path.resolve(import.meta.dirname, "../../packages/ui/src/studio-panel.jsx"), "utf8");
+  assert.match(panel, /<AuthoringWizard studio=\{studio\} sources=\{sources\}/u);
+  assert.match(panel, /<StudioPanelGate studio=\{studio\} fallback=\{fallback\} onAskAboutNode=\{onAskAboutNode\} refreshToken=\{refreshToken\} sources=\{sources\}/u);
+});
+
 test("동시 한도(기본 2)를 넘은 접수 산출물만 '대기 중'으로 구분하고, 실행 중·낙관적 카드는 '생성 중'이다(ST-T26)", async () => {
   const studio = fakeStudio([
     item({ output_id: OID("1"), title: "실행1", status: "generating", created_at: "2026-10-20T00:00:01Z" }),

@@ -125,10 +125,19 @@ def _view(row: Sequence[Any], current: str) -> dict[str, Any]:
 
 # 개요의 준비된 소스: Studio와 같은 판정에 파일 이름을 더해 템플릿 파일(.potx·.dotx, WO-N11 ③-0)을 뺀다.
 # 템플릿은 개요 근거가 아니므로 첫 자동 생성·지문(stale) 판단에도 넣지 않는다.
-OVERVIEW_READY_SOURCES_SQL = READY_SOURCE_VERSIONS_SQL.replace(
-    "SELECT nb.version_id FROM ",
-    "SELECT nb.version_id,COALESCE(sv.canonical_json->>'filename',(SELECT s.canonical_json->>'filename' FROM sources s "
-    "WHERE s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id),'') FROM ", 1)
+_READY_SELECT = "SELECT nb.version_id FROM "
+
+
+def _with_source_filename(sql: str) -> str:
+    """준비 소스 SQL에 파일 이름 열을 붙인다. 공유 SQL 모양이 바뀌어 붙이지 못하면 가져올 때 바로 실패한다."""
+    if not sql.startswith(_READY_SELECT):
+        raise RuntimeError("OVERVIEW_READY_SOURCES_SQL_REWRITE_FAILED")
+    return ("SELECT nb.version_id,COALESCE(sv.canonical_json->>'filename',(SELECT s.canonical_json->>'filename' FROM sources s "
+            "WHERE s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id),'') FROM "
+            + sql[len(_READY_SELECT):])
+
+
+OVERVIEW_READY_SOURCES_SQL = _with_source_filename(READY_SOURCE_VERSIONS_SQL)
 
 
 def _ready_versions(connection: Any, key: Sequence[str]) -> list[str]:

@@ -489,7 +489,9 @@ export function StudioFallbackGate({ adapter, sources = [], unchecked = new Set(
   canEdit = true, onMemoSourceChanged, openOutputRequest = null, focusOutputRequest = null, onDiscoveryAdded }) {
   const studio = adapter?.studioV2;
   if (!studio) return fallback;
-  const ready = sources.filter((source) => source.ready);
+  // 템플릿 파일(.potx·.dotx, WO-N11 ③-0)은 문서 템플릿으로만 쓴다. 선택 수·생성 소스에서 빼고,
+  // 작성 마법사(문서 템플릿 질문)에는 전체 sources를 그대로 넘긴다.
+  const ready = sources.filter((source) => source.ready && !/\.(potx|dotx)$/iu.test(String(source.filename ?? "").trim()));
   const checked = ready.filter((source) => !unchecked.has(source.sourceVersionId)).map((source) => source.sourceVersionId);
   const processing = sources.filter((source) => !source.ready && ["processing", "queued", "pending", "uploaded"].includes(source.sourceState)).length;
   return <StudioPanelGate studio={studio} fallback={fallback} onAskAboutNode={onAskAboutNode} refreshToken={refreshToken} sources={sources}
