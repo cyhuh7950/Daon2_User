@@ -647,3 +647,46 @@ test("예전 문서는 저장된 형식 모두", async () => {
     assert.deepEqual(downloadLabels(view), ["DOCX 내려받기", "PPTX 내려받기"]);
   } finally { await view.close(); }
 });
+
+// ---- 노트북 문서 템플릿 질문(WO-N11 ① 최종 검토) ----
+const TEMPLATE_Q = { key: "document_template", kind: "source_ref", question: "문서 템플릿 파일이 있으면 노트북에서 선택해 주세요.", required: false, max_sources: 1, choices: [] };
+const TEMPLATE_SOURCES = [{ sourceVersionId: "sv-pdf", filename: "공고.pdf", ready: true }, { sourceVersionId: "sv-txt", filename: "메모.txt", ready: true },
+  { sourceVersionId: "sv-ppt", filename: "회사양식.PPTX", ready: true }, { sourceVersionId: "sv-doc", filename: "양식.docx", ready: true }];
+const templateSession = { ...base, state: "collecting", pending_questions: [TEMPLATE_Q], requests: [] };
+
+test("문서 템플릿 질문에는 PPTX·DOCX 소스만 보인다", async () => {
+  const view = await mount(fakeStudio([templateSession]), { outputId: OID, sources: TEMPLATE_SOURCES });
+  try {
+    await view.flush();
+    const labels = findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).name === "document_template").map((n) => n.parentNode.textContent.trim());
+    assert.deepEqual(labels, ["회사양식.PPTX", "양식.docx"]);
+    assert.ok(!text(view).includes("공고.pdf"));
+    assert.ok(!text(view).includes("메모.txt"));
+  } finally { await view.close(); }
+});
+
+test("PPTX·DOCX 소스가 없으면 안내하고 건너뛸 수 있다", async () => {
+  const studio = fakeStudio([templateSession, { ...templateSession, state: "analyzing", pending_questions: [] }]);
+  const view = await mount(studio, { outputId: OID, sources: TEMPLATE_SOURCES.slice(0, 2) });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("노트북에 PPTX·DOCX 문서 템플릿이 없습니다."));
+    assert.equal(findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).name === "document_template").length, 0);
+    await view.click(buttonByText(view.container, "나머지 건너뛰기"));
+    const [, input] = studio.calls.find(([action]) => action === "answer");
+    assert.deepEqual([input.answers, input.skipRemaining], [[{ key: "document_template", skip: true }], true]);
+  } finally { await view.close(); }
+});
+
+test("문서 템플릿을 고른 뒤 건너뛰면 고른 값을 보내지 않고 건너뜀만 보낸다", async () => {
+  const studio = fakeStudio([templateSession, { ...templateSession, state: "analyzing", pending_questions: [] }]);
+  const view = await mount(studio, { outputId: OID, sources: TEMPLATE_SOURCES });
+  try {
+    await view.flush();
+    const pick = findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n).name === "document_template")[0];
+    await view.act(async () => reactProps(pick).onChange());
+    await view.click(buttonByText(view.container, "나머지 건너뛰기"));
+    const [, input] = studio.calls.find(([action]) => action === "answer");
+    assert.deepEqual(input.answers, [{ key: "document_template", skip: true }]);
+  } finally { await view.close(); }
+});

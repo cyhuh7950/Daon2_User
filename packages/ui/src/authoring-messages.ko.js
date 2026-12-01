@@ -67,6 +67,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.choose": "선택",
   "authoring.next": "다음",
   "authoring.skip": "나머지 건너뛰기",
+  "authoring.template.none": "노트북에 PPTX·DOCX 문서 템플릿이 없습니다.",
   "authoring.group.default": "참고 문서",
   "authoring.group.proposal": "기존 제안서",
   "authoring.group.insurance_terms": "기준 약관",

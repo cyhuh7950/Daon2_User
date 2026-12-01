@@ -117,8 +117,9 @@ READY_SOURCE_VERSIONS_SQL = (
 
 # 작성 출력 형식 판단(WO-N11 ①)에 쓰는 파일 이름: READY_SOURCE_VERSIONS_SQL과 같은 노트북 소스 연결 범위로 거른다.
 SOURCE_VERSION_FILENAMES_SQL = (
-    "SELECT DISTINCT nb.version_id, sv.canonical_json->>'filename' FROM notebook_bindings nb JOIN source_versions sv "
+    "SELECT DISTINCT nb.version_id, COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename') FROM notebook_bindings nb JOIN source_versions sv "
     "ON sv.tenant_id=nb.tenant_id AND sv.workspace_id=nb.workspace_id AND sv.record_id=nb.version_id "
+    "JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id "
     "WHERE nb.tenant_id=%s AND nb.workspace_id=%s AND nb.notebook_id=%s AND nb.binding_kind='source' AND nb.version_id = ANY(%s) "
     "AND NOT EXISTS(SELECT 1 FROM notebook_source_unbindings u WHERE u.tenant_id=nb.tenant_id "
     "AND u.workspace_id=nb.workspace_id AND u.notebook_id=nb.notebook_id AND u.source_id=nb.record_id AND u.source_version_id=nb.version_id) "

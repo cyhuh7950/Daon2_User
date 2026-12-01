@@ -46,6 +46,10 @@ function scanWarning(warning) {
   return msg(`authoring.review.warning.${code}`, { detail: detail ?? "" });
 }
 
+// 노트북 문서 템플릿은 이름이 .pptx·.docx인 소스만 받는다(서버 TEMPLATE_FORMATS와 같은 규칙).
+const TEMPLATE_KEY = "document_template";
+const isTemplateFile = (source) => /\.(pptx|docx)$/iu.test(String(source.filename ?? "").trim());
+
 function Questions({ session, sources, adapter, onSubmit, busy }) {
   const [values, setValues] = useState({});
   const [connectors, setConnectors] = useState(null);
@@ -82,7 +86,9 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
     event.preventDefault();
     const answers = [];
     for (const q of session.pending_questions) {
-      if (q.kind === "source_ref" && values[q.key]?.length) answers.push({ key: q.key, source_version_ids: values[q.key] });
+      // 건너뛸 때는 고른 문서 템플릿을 보내지 않고 건너뜀만 보낸다(서버가 전에 저장한 값도 해제한다).
+      if (skipRemaining && q.key === TEMPLATE_KEY) answers.push({ key: q.key, skip: true });
+      else if (q.kind === "source_ref" && values[q.key]?.length) answers.push({ key: q.key, source_version_ids: values[q.key] });
       else if (q.kind === "knowledge_ref" && picked.length && connector && scope) {
         answers.push({ key: q.key, knowledge_ref: { connector_id: connector.connector_id, project_id: scope.project_id, work_package_id: scope.work_package_id, document_ids: picked } });
       } else if ((q.kind === "text" || q.kind === "structured") && values[q.key]?.trim()) answers.push({ key: q.key, value: values[q.key] });
@@ -94,7 +100,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
   return <form onSubmit={submit} aria-label={msg("authoring.questions")}>
     {session.pending_questions.map((q) => <fieldset key={q.key} style={{ border: 0, padding: 0, margin: "12px 0" }}>
       <legend><strong>{q.question}</strong>{q.required ? <span aria-label={msg("authoring.required")}> *</span> : <span> {msg("authoring.optional")}</span>}</legend>
-      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
+      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready && (q.key !== TEMPLATE_KEY || isTemplateFile(s))).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
         <input type={q.max_sources === 1 ? "radio" : "checkbox"} name={q.key} checked={(values[q.key] ?? []).includes(s.sourceVersionId)}
           disabled={q.key === "reference_proposals" && (session.inputs?.rfp_document?.source_version_ids ?? []).includes(s.sourceVersionId)}
           onChange={() => setValues((v) => {
@@ -102,7 +108,8 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
           const list = v[q.key] ?? [];
           return { ...v, [q.key]: list.includes(s.sourceVersionId) ? list.filter((id) => id !== s.sourceVersionId) : [...list, s.sourceVersionId].slice(0, MAX_SOURCE_FILES) };
         })} /> {s.filename ?? s.sourceId}</label>)}
-        {sources.every((s) => !s.ready) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
+        {q.key === TEMPLATE_KEY ? !sources.some((s) => s.ready && isTemplateFile(s)) && <p>{msg("authoring.template.none")}</p>
+          : sources.every((s) => !s.ready) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
       {q.kind === "knowledge_ref" && <div>
         {connectors === null ? <p role="status">…</p> : connectors.length === 0 ? <p>{msg("authoring.no_connectors")}</p> : <>
           <label>{msg("authoring.connector")} <select value={connectorId} onChange={(event) => { setConnectorId(event.target.value); setScopeIndex(0); setPicked([]); }}>

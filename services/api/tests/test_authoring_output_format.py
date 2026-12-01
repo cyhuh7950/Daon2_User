@@ -377,3 +377,17 @@ def test_source_version_filenames_excludes_deleted_sources():
     PostgresStudioV2Repository(SimpleNamespace(_transaction=transaction)).source_version_filenames(CTX, ["sv-a"])
     statement = connection.sql[0]
     assert "deletion_requests" in statement and "d.source_active=false" in statement
+
+
+def test_source_version_filenames_fall_back_to_source_name():
+    """버전에 파일 이름이 없으면 다른 읽기 경로처럼 소스 단위 이름을 쓴다(학습 문서가 형식 판단에서 조용히 빠지지 않게)."""
+    connection = _Rows()
+
+    @contextmanager
+    def transaction(scope):
+        yield connection
+
+    PostgresStudioV2Repository(SimpleNamespace(_transaction=transaction)).source_version_filenames(CTX, ["sv-a"])
+    statement = connection.sql[0]
+    assert "COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename')" in statement
+    assert "JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id" in statement
