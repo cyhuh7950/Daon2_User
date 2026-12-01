@@ -12,6 +12,8 @@ from .source_ingest import SourceRejected
 
 OFFICE_MAX_BYTES = 25 * 1024 * 1024
 OFFICE_MAX_UNCOMPRESSED = 256 * 1024 * 1024
+# 라이브러리가 lxml 트리로 모두 해석하는 XML 항목의 압축 해제 합계. 그림 등 매체는 세지 않는다.
+OFFICE_MAX_XML_UNCOMPRESSED = 48 * 1024 * 1024
 OFFICE_MAX_MEMBERS = 4000
 OFFICE_MAX_RATIO = 100
 
@@ -27,6 +29,20 @@ _HYPERLINK_TYPES = frozenset((
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
     "http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink",
 ))
+# 저장만 하고 따라가지 않는 외부 관계(어느 관계 파일에 있어도 됨): 하이퍼링크, Word 서식 파일(attachedTemplate).
+_RECORDED_EXTERNAL_TYPES = _HYPERLINK_TYPES | frozenset((
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/attachedTemplate",
+))
+# 차트 파트의 c:externalData가 가리키는 연결 통합 문서. PowerPoint·Word는 연결 차트를 oleObject Type으로 저장한다.
+# 차트 파트(콘텐츠 형식으로 판정)의 관계 파일에서만 허용한다. 슬라이드·본문의 OLE 개체 연결은 계속 거부한다.
+_CHART_EXTERNAL_DATA_TYPES = frozenset((
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/oleObject",
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/package",
+))
+_CHART_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
 _REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
@@ -61,7 +77,7 @@ def _has_doctype(data: bytes) -> bool:
     return b"<!doctype" in data.lower() or b"<!doctype" in data.replace(b"\x00", b"").lower()
 
 
-def _check_relationships(data: bytes) -> None:
+def _check_relationships(data: bytes, *, chart: bool = False) -> None:
     parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
     try:
         root = etree.fromstring(data, parser)
@@ -70,9 +86,12 @@ def _check_relationships(data: bytes) -> None:
     for rel in root.iter(f"{{{_REL_NS}}}Relationship"):
         if (rel.get("TargetMode") or "").lower() != "external":
             continue
-        # 하이퍼링크는 저장만 하고 따라가지 않으므로 허용한다. 그 밖의 외부 대상은 거부한다.
-        if rel.get("Type") not in _HYPERLINK_TYPES:
-            raise SourceRejected("EXTERNAL_LINK_NOT_ALLOWED")
+        # 하이퍼링크·서식 파일·차트 연결 통합 문서는 저장만 하고 따라가지 않으므로 허용한다(Type 정확 비교).
+        # 외부 그림·OLE 개체·프레임 등 그 밖의 외부 대상은 거부한다.
+        rel_type = rel.get("Type")
+        if rel_type in _RECORDED_EXTERNAL_TYPES or (chart and rel_type in _CHART_EXTERNAL_DATA_TYPES):
+            continue
+        raise SourceRejected("EXTERNAL_LINK_NOT_ALLOWED")
 
 
 def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
@@ -104,15 +123,18 @@ _TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _WHITESPACE = " \t\r\n"
 
 
-def _check_content_types(archive: zipfile.ZipFile) -> None:
-    """[Content_Types].xml의 중복 Override·Default(대소문자 무시)를 거부한다.
+def _check_content_types(archive: zipfile.ZipFile) -> tuple[dict[str, str], dict[str, str]]:
+    """[Content_Types].xml의 중복 Override·Default(대소문자 무시)를 거부하고 (Default, Override) 표를 돌려준다.
 
+    표의 키는 소문자 확장자·선행 슬래시 없는 소문자 파트 이름, 값은 콘텐츠 형식이다.
     DOCTYPE 검사 대상은 여기서 정하지 않는다(항목 이름으로 판정).
     """
+    defaults: dict[str, str] = {}
+    overrides: dict[str, str] = {}
     try:
         info = archive.getinfo(_CONTENT_TYPES)
     except KeyError:
-        return
+        return defaults, overrides
     if info.file_size > _COLLECT_MAX:
         raise SourceRejected("LIMIT_EXCEEDED")
     raw = archive.read(info)
@@ -135,6 +157,29 @@ def _check_content_types(archive: zipfile.ZipFile) -> None:
             # 라이브러리는 대소문자를 구분하지 않고 마지막 항목을 쓰므로 중복은 거부한다.
             raise SourceRejected("UNSUPPORTED_FORMAT")
         seen.add(key)
+        (defaults if key[0] == "default" else overrides)[key[1]] = (element.get("ContentType") or "").strip().lower()
+    return defaults, overrides
+
+
+def _content_type_of(name: str, defaults: dict[str, str], overrides: dict[str, str]) -> str:
+    lower = name.lower()
+    if lower in overrides:
+        return overrides[lower]
+    return defaults.get(lower.rsplit(".", 1)[1], "") if "." in lower.rsplit("/", 1)[-1] else ""
+
+
+def _xml_parsed(name: str, content_type: str) -> bool:
+    """라이브러리가 XML로 해석할 수 있는 항목: 이름이 .xml·.rels·[Content_Types].xml이거나 XML 콘텐츠 형식(그림 제외)."""
+    if _doctype_scanned(name):
+        return True
+    if content_type.startswith("image/"):
+        return False
+    return content_type.endswith("+xml") or content_type in {"application/xml", "text/xml"}
+
+
+def _rels_name(part: str) -> str:
+    folder, _, base = part.rpartition("/")
+    return f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
 
 
 def _doctype_scanned(name: str) -> bool:
@@ -186,7 +231,13 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
     # .xml 항목의 루트 판정: 판정 중이면 파서, 끝나면 루트 지역 이름(판정 실패는 "").
     roots: dict[str, etree.XMLPullParser | str] = {}
     doctype_members: set[str] = set()
-    _check_content_types(archive)
+    defaults, overrides = _check_content_types(archive)
+    # 라이브러리 해석 전에 XML 항목 합계를 막는다(작은 요소 수천만 개로 lxml 메모리가 폭주하는 것을 막음).
+    xml_total = sum(member.file_size for member in members
+                    if _xml_parsed(member.filename, _content_type_of(member.filename, defaults, overrides)))
+    if xml_total > OFFICE_MAX_XML_UNCOMPRESSED:
+        raise SourceRejected("LIMIT_EXCEEDED")
+    chart_rels = {_rels_name(part) for part, content_type in overrides.items() if content_type == _CHART_CONTENT_TYPE}
 
     def root_of(name: str, chunk: bytes) -> str | None:
         state = roots.get(name)
@@ -236,4 +287,4 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
         raise SourceRejected("MACRO_NOT_ALLOWED")
     for name, data in collected.items():
         if name != _CONTENT_TYPES:
-            _check_relationships(bytes(data))
+            _check_relationships(bytes(data), chart=name.lower() in chart_rels)

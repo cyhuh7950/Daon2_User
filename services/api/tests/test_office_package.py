@@ -64,6 +64,91 @@ def info_of(content: bytes, name: str) -> zipfile.ZipInfo:
     return next(i for i in zipfile.ZipFile(io.BytesIO(content)).infolist() if i.filename == name)
 
 
+ATTACHED_TEMPLATE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate"
+ATTACHED_TEMPLATE_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships/attachedTemplate"
+OLE_OBJECT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"
+OLE_OBJECT_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships/oleObject"
+PACKAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package"
+PACKAGE_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships/package"
+
+
+def bulky_package(sizes: dict[str, int]) -> bytes:
+    """0을 주로 두고 1을 1/64 확률로 섞은 큰 항목(압축률 약 17배)을 넣은 PPTX 꼴 zip."""
+    import os
+    table = bytes(48 + (1 if i % 64 == 0 else 0) for i in range(256))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        archive.writestr("[Content_Types].xml", CONTENT_TYPES)
+        archive.writestr(MAIN["pptx"], "<root/>")
+        for name, size in sizes.items():
+            body = os.urandom(size).translate(table)
+            if name.endswith(".xml"):
+                body = b"<a>" + body[7:] + b"</a>"
+            archive.writestr(name, body)
+    return buffer.getvalue()
+
+
+def rel_xml(rel_id: str, rel_type: str, target: str) -> str:
+    return f'<Relationship Id="{rel_id}" Type="{rel_type}" Target="{target}" TargetMode="External"/>'
+
+
+def replace_member(content: bytes, name: str, data: bytes | str | None, *, drop: tuple[str, ...] = ()) -> bytes:
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for info in source.infolist():
+            if info.filename == name or info.filename in drop:
+                continue
+            archive.writestr(info.filename, source.read(info))
+        if data is not None:
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def docx_with_settings_rels(relationship: str) -> bytes:
+    from docx import Document
+    document = Document()
+    document.add_paragraph("본문 문단")
+    out = io.BytesIO()
+    document.save(out)
+    body = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f"{relationship}</Relationships>")
+    return replace_member(out.getvalue(), "word/_rels/settings.xml.rels", body)
+
+
+def pptx_with_linked_chart(link_type: str, *, extra_rel: str = "") -> bytes:
+    """python-pptx로 차트를 만든 뒤 들어 있는 통합 문서를 빼고 외부 통합 문서 연결로 바꾼다(PowerPoint 연결 차트 모양)."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    chart_data = CategoryChartData()
+    chart_data.categories = ["가", "나"]
+    chart_data.add_series("계열", (1, 2))
+    chart = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(4), Inches(3), chart_data).chart
+    chart.has_title = True
+    chart.chart_title.text_frame.text = "연결 차트 제목"
+    out = io.BytesIO()
+    deck.save(out)
+    content = out.getvalue()
+    archive = zipfile.ZipFile(io.BytesIO(content))
+    rels_name = next(n for n in archive.namelist() if n.startswith("ppt/charts/_rels/"))
+    root = etree.fromstring(archive.read(rels_name))
+    embedded = [rel for rel in root if rel.get("Type") == PACKAGE]
+    assert len(embedded) == 1
+    rel_id = embedded[0].get("Id")
+    workbook = "ppt/" + embedded[0].get("Target").replace("../", "")
+    assert workbook in archive.namelist()
+    others = "".join(etree.tostring(rel, encoding="unicode") for rel in root if rel.get("Type") != PACKAGE)
+    body = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f"{others}{rel_xml(rel_id, link_type, 'file:///C:/data/sales.xlsx')}{extra_rel}</Relationships>")
+    return replace_member(content, rels_name, body, drop=(workbook,))
+
+
 class OfficePackageTests(unittest.TestCase):
     def test_limit_constants(self) -> None:
         self.assertEqual(OFFICE_MAX_BYTES, 25 * 1024 * 1024)
@@ -145,6 +230,89 @@ class OfficePackageTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 bad = make_zip(kind, {name: rels("External", IMAGE)})
                 self.assertEqual(code_of(lambda: check_office_package(bad, kind)), "EXTERNAL_LINK_NOT_ALLOWED")
+
+    def test_xml_parts_total_limit_rejects_before_library_parse(self) -> None:
+        self.assertEqual(office_package.OFFICE_MAX_XML_UNCOMPRESSED, 48 * 1024 * 1024)
+        # 0·1만 섞은 XML은 압축률이 약 17배라 크기·총량·비율 한도 안에서 XML 합계만 48MiB를 넘긴다.
+        over = office_package.OFFICE_MAX_XML_UNCOMPRESSED + 1024 * 1024
+        data = bulky_package({"ppt/slides/slide1.xml": over})
+        members = zipfile.ZipFile(io.BytesIO(data)).infolist()
+        self.assertLessEqual(len(data), OFFICE_MAX_BYTES)
+        self.assertLessEqual(sum(m.file_size for m in members), OFFICE_MAX_UNCOMPRESSED)
+        self.assertTrue(all(m.file_size <= OFFICE_MAX_RATIO * m.compress_size for m in members))
+        self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), "LIMIT_EXCEEDED")
+        from daon2_user_api import pptx_source
+        with patch.object(pptx_source, "Presentation") as opened:
+            self.assertEqual(code_of(lambda: pptx_source.read_pptx(data)), "LIMIT_EXCEEDED")
+        opened.assert_not_called()
+
+    def test_large_media_with_small_xml_still_accepted(self) -> None:
+        data = bulky_package({"ppt/media/image1.png": 120 * 1024 * 1024})
+        self.assertLessEqual(len(data), OFFICE_MAX_BYTES)
+        check_office_package(data, "pptx").close()
+
+    def test_xml_limit_counts_parts_declared_xml_by_content_type(self) -> None:
+        # 이름이 .xml이 아니어도 Override·Default가 XML 콘텐츠 형식이면 라이브러리가 해석할 수 있으므로 함께 센다.
+        types = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Default Extension="dat" ContentType="application/vnd.custom+xml"/>'
+            '<Override PartName="/ppt/slides/slide1.bin" '
+            'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>'
+        )
+        for name in ("ppt/slides/slide1.bin", "ppt/custom/item.dat"):
+            with self.subTest(name=name):
+                data = make_zip("pptx", {name: "<a>" + "x" * 5000 + "</a>"}, content_types=types)
+                total = sum(m.file_size for m in zipfile.ZipFile(io.BytesIO(data)).infolist())
+                with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", total - 1):
+                    self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), "LIMIT_EXCEEDED")
+                with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", total):
+                    check_office_package(data, "pptx").close()
+        # 매체·바이너리는 세지 않는다.
+        media = make_zip("pptx", {"ppt/media/a.png": b"\x89PNG" + b"x" * 5000})
+        xml_total = sum(m.file_size for m in zipfile.ZipFile(io.BytesIO(media)).infolist() if not m.filename.endswith(".png"))
+        with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", xml_total):
+            check_office_package(media, "pptx").close()
+
+    def test_recorded_only_external_relationships_accepted(self) -> None:
+        for template_type in (ATTACHED_TEMPLATE, ATTACHED_TEMPLATE_STRICT):
+            with self.subTest(template_type=template_type):
+                data = docx_with_settings_rels(rel_xml("rId1", template_type, "file:///C:/templates/report.dotx"))
+                check_office_package(data, "docx").close()
+                from daon2_user_api.docx_source import read_docx
+                self.assertTrue(any("본문" in block["text"] for block in read_docx(data).blocks))
+        for link_type in (OLE_OBJECT, OLE_OBJECT_STRICT, PACKAGE, PACKAGE_STRICT):
+            with self.subTest(link_type=link_type):
+                data = pptx_with_linked_chart(link_type)
+                check_office_package(data, "pptx").close()
+                from daon2_user_api.pptx_source import read_pptx
+                self.assertTrue(any(block["text"] == "연결 차트 제목" for block in read_pptx(data).blocks))
+
+    def test_other_external_relationships_still_rejected(self) -> None:
+        cases = [
+            # 외부 그림
+            ("pptx", "ppt/slides/_rels/slide1.xml.rels", IMAGE),
+            # 슬라이드·본문의 OLE 개체 연결
+            ("pptx", "ppt/slides/_rels/slide1.xml.rels", OLE_OBJECT),
+            ("docx", "word/_rels/document.xml.rels", OLE_OBJECT),
+            # 프레임, 설정 관계 파일의 다른 외부 종류
+            ("docx", "word/_rels/document.xml.rels", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/frame"),
+            ("docx", "word/_rels/settings.xml.rels", OLE_OBJECT),
+            # 비슷하게 생긴 Type
+            ("docx", "word/_rels/settings.xml.rels", ATTACHED_TEMPLATE + "x"),
+        ]
+        for kind, name, rel_type in cases:
+            with self.subTest(name=name, rel_type=rel_type):
+                bad = make_zip(kind, {name: rels("External", rel_type)})
+                self.assertEqual(code_of(lambda: check_office_package(bad, kind)), "EXTERNAL_LINK_NOT_ALLOWED")
+        # 차트 경로에 두었어도 콘텐츠 형식이 차트가 아니면 OLE 연결은 거부한다.
+        fake = make_zip("pptx", {"ppt/charts/_rels/chart1.xml.rels": rels("External", OLE_OBJECT),
+                                 "ppt/charts/chart1.xml": "<root/>"})
+        self.assertEqual(code_of(lambda: check_office_package(fake, "pptx")), "EXTERNAL_LINK_NOT_ALLOWED")
+        # 진짜 연결 차트의 관계 파일에 외부 그림을 더하면 거부한다.
+        mixed = pptx_with_linked_chart(OLE_OBJECT, extra_rel=rel_xml("rId9", IMAGE, "https://example.com/a.png"))
+        self.assertEqual(code_of(lambda: check_office_package(mixed, "pptx")), "EXTERNAL_LINK_NOT_ALLOWED")
 
     def test_doctype_rejected(self) -> None:
         doctype = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><x>&e;</x>'
