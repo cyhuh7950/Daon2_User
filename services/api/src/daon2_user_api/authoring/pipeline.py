@@ -25,7 +25,9 @@ from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
-from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
+from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
+from .pptx_template_source import load_template
+from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -106,6 +108,7 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 
 
 _LOG = logging.getLogger(__name__)
+SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
 
 
 class KnowledgeCollector:
@@ -735,7 +738,7 @@ class AuthoringPipeline:
         if reference_sources:
             references = build_pack(reference_sources, budget_chars=sum(len(section.text) for source in reference_sources for section in source.sections),
                                     stable_ref_offset=ref_offset)
-        return self._finish_units(ctx, current, template, pack, provider, references)
+        return self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
 
     def _prepare_template(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
         """템플릿 준비(③-0): 쓸 템플릿을 확정해 세션에 저장한다. 실패해도 작성은 계속한다(고정 서식 + 경고)."""
@@ -823,7 +826,7 @@ class AuthoringPipeline:
         return term_consistency(sections, concepts) if concepts else {**base, "status": "skipped", "reason": "no_approved_concepts"}
 
     def _finish_units(self, ctx: GenerationContext, session: dict[str, Any], template: AuthoringTemplate, pack: ContextPack, provider: tuple[str, str, str],
-                      references: ContextPack | None = None) -> GenerationResult:
+                      references: ContextPack | None = None, reference_sources: Sequence[SourceText] = ()) -> GenerationResult:
         ctx.progress(92, "점검")
         knowledge = session.get("knowledge") or []
         document_sections = [{"key": u["key"], "title": u["title"], "paragraphs": u["paragraphs"], "open_items": u["open_items"]} for u in session["units"]]
@@ -847,16 +850,103 @@ class AuthoringPipeline:
             *(item for unit in session["units"] for item in unit["open_items"]),
             *unresolved_inputs(session["assumptions"]),
         ]))
+        document = {"template_id": template.template_id, "analysis": template.analysis, "title": template.draft_title,
+                    "sections": document_sections, "requirements": session["requirements"], "coverage": coverage,
+                    "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
+        if session.get("output_formats") == ["pptx"]:
+            ctx.progress(95, "슬라이드 구성")
+            slides, slide_checks = self._compose_slides(ctx, session, template, document, pack, knowledge, reference_sources)
+            if slides is not None:
+                document["slides"] = slides
+            checks.extend(slide_checks)
         final = transition(session, "completed")
-        final["document"] = {"template_id": template.template_id, "analysis": template.analysis, "title": template.draft_title,
-                             "sections": document_sections, "requirements": session["requirements"], "coverage": coverage,
-                             "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
+        if session.get("output_formats") == ["pptx"] and "slides" not in document:  # 예전 내보내기 경로로 저장했다
+            final["analysis_warnings"] = list(dict.fromkeys([*(final.get("analysis_warnings") or []), SLIDE_COMPOSE_WARNING]))
+        final["document"] = document
         used = [ref for unit in session["units"] for p in unit["paragraphs"] for ref in p["refs"]]
         if references is not None and template.style == "terms":
             used.extend(ref for unit in session["units"] for ref in unit.get("reference_refs", []))
         sources = [{"source_version_id": version} for version in generation_versions(template, session)]
         return GenerationResult(content={**final, "language": "ko", "warnings": warnings}, warnings=warnings, sources=sources, evidence=evidence_for(used, pack, knowledge),
                                 generated_with={"provider": provider[0], "model": provider[1], "connection": provider[2], "prompt_version": "authoring-unit-v1"})
+
+    def _compose_slides(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, document: Mapping[str, Any],
+                        pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
+                        reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
+        """슬라이드 구성(§5.3-A·D·E): 모델 구성 → 서버 검사 → 넘침 맞추기 → 렌더·자동 점검. (document.slides, 점검 항목들).
+        틀로 그리지 못하면 고정 Daon2 테마로, 그것도 못하면 서버 구성(fallback_slides)을 고정 테마로 다시 그리고, 그래도
+        못하면 (None, [])(slides 없이 저장 → 예전 내보내기 경로, 세션 경고 SLIDE_COMPOSE_UNAVAILABLE). 취소는 그대로 올린다."""
+        loaded = load_template(ctx.context, session.get("template_choice"), store=self._templates, reader=self._original_reader)
+        content, info = (loaded.content, loaded.info) if loaded is not None else (None, {})
+        counts: dict[str, int] = {}
+        for pattern in info.get("patterns") or []:
+            counts[pattern["type"]] = max(counts.get(pattern["type"], 0), int(pattern.get("count") or 0))
+        evidence = {p.ref: p.text for p in pack.passages}
+        evidence.update({str(k["ref"]): str(k.get("text") or "") for k in knowledge})
+        profile = slide_style(session.get("style_profile"), reference_sources, session.get("style_source_version_id"))
+        slides = self._plan_slides(ctx, document, profile, counts, evidence)
+
+        asked: list[bool] = []
+
+        def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
+            if asked:  # 그 칸만 한 번(고정 테마로 다시 그릴 때도 다시 묻지 않는다)
+                return None
+            asked.append(True)
+            try:
+                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except (StudioError, ValueError, KeyError, TypeError):
+                return None  # 줄이지 못하면 나누기·더 큰 유형으로 맞춘다
+
+        removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        body = [document.get("title") or ""] + [text for section in document.get("sections") or []
+                                                for text in [section.get("title") or ""]
+                                                + [p.get("text") or "" for p in section.get("paragraphs") or []]]
+        banned = old_text_banned(removed, body, list(evidence.values()))  # 본문·근거에도 있는 문구는 옛 글자가 아니다
+        latest = [slides]  # 틀로 그리다 실패하면 그때까지 줄이고 맞춘 슬라이드로 다시 그린다
+        options = {"shorten": shorten, "banned_texts": banned, "title": template.draft_title, "closing_note": NOTICES[template.style],
+                   "cancel_check": ctx.cancel_check, "keep": lambda fitted: latest.append(fitted)}
+        # 틀(있으면) → 고정 Daon2 테마(그때까지 줄이고 맞춘 슬라이드, §5.3-G) → 고정 테마에 서버 구성 순으로 그린다.
+        attempts = (["template"] if content is not None else []) + ["fixed", "server"]
+        fitted: list[dict[str, Any]] | None = None
+        issues: list[dict[str, Any]] = []
+        for attempt in attempts:
+            if attempt != "template":
+                loaded = None
+            try:
+                planned = slides if attempt == "template" else latest[-1] if attempt == "fixed" else fallback_slides(document)
+                fitted, issues = fit_and_check(planned, content if attempt == "template" else None, **options)
+                break
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001 — 다음 방법으로 그린다(작성 전체를 실패시키지 않는다)
+                _LOG.warning("AUTHORING_PPTX_RENDER_FAILED attempt=%s", attempt)
+        if fitted is None:
+            return None, []
+        checks = [slide_check(fitted, issues)]
+        if loaded is not None:
+            checks.append(cleanup_check(info))
+        return fitted, checks
+
+    def _plan_slides(self, ctx: GenerationContext, document: Mapping[str, Any], profile: Mapping[str, Any] | None,
+                     counts: Mapping[str, int], evidence: Mapping[str, str]) -> list[dict[str, Any]]:
+        """모델 구성을 검사해 고친다. 위반이 있으면 한 번 다시 묻고, 그래도 있으면 서버 규칙으로 고친 결과. 모델 실패는 서버 구성."""
+        def ask(violations: Sequence[str] = ()) -> Mapping[str, Any]:
+            ctx.cancel_check()
+            prompt = slide_plan_prompt(document, style_profile=profile, pattern_types=list(counts), pattern_counts=counts,
+                                       violations=violations)
+            return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+
+        try:
+            slides, violations = validate_plan(ask(), document, evidence)
+        except (StudioError, ValueError, KeyError, TypeError):
+            return fallback_slides(document)
+        if violations:
+            try:
+                again, _ = validate_plan(ask(violations), document, evidence)
+            except (StudioError, ValueError, KeyError, TypeError):
+                again = []
+            slides = again or slides
+        return slides or fallback_slides(document)
 
     @staticmethod
     def _compare_terms(session: Mapping[str, Any], sections: list[dict[str, Any]], references: ContextPack) -> dict[str, Any]:

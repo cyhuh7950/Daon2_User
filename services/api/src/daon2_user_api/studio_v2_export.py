@@ -591,8 +591,36 @@ def _docx_renderer(stem, output):  # type: ignore[no-untyped-def]
     return _bundle(stem, "docx", build_docx(to_elements(output), title, language=str(_content(output).get("language", "ko"))))
 
 
-def _authored_pptx_renderer(stem, output):  # type: ignore[no-untyped-def]
-    from .authoring.export import authored_slides
+def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[no-untyped-def]
+    from .authoring.export import authored_slides, document_of
+    saved = document_of(output).get("slides")
+    if isinstance(saved, list) and saved:
+        # 작업 7이 저장한 시각 슬라이드 구성(§5.3-G): 정한 템플릿(없으면 고정 테마)에 그대로 그린다.
+        from .authoring.pptx_render import render_deck
+        title = str(document_of(output).get("title") or output.get("title") or stem)
+        from .studio_v2_generation import StudioCancelled
+
+        from .authoring.pptx_template_source import TEMPLATE_MISSING_NOTE, points_to_template
+        wanted = points_to_template((output.get("revision") or {}).get("content", {}).get("template_choice"))
+
+        def draw(template):  # type: ignore[no-untyped-def]
+            # 정한 틀을 읽지 못해(지워짐·원본 없음·그리기 실패) 고정 테마로 그리면 마지막 노트 끝에 알린다(§5.3-G).
+            note = CLOSING_NOTE + "\n" + TEMPLATE_MISSING_NOTE if template is None and wanted else CLOSING_NOTE
+            return render_deck(template, saved, title=title, closing_note=note).content
+        try:
+            content = draw(template_bytes)
+        except StudioCancelled:
+            raise
+        except Exception:  # noqa: BLE001 - 읽은 틀로 그리지 못하면 고정 테마로 한 번 더
+            if template_bytes is None:
+                raise StudioError("STUDIO_SERVICE_UNAVAILABLE", 503) from None
+            try:
+                content = draw(None)
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001
+                raise StudioError("STUDIO_SERVICE_UNAVAILABLE", 503) from None
+        return _bundle(stem, "pptx", content)
     slides = authored_slides(output)
     return _bundle(stem, "pptx", build_pptx(slides, str(slides[0]["title"]) if slides else stem, closing_note=CLOSING_NOTE))
 
@@ -664,8 +692,8 @@ def export_asset(stem: str, extension: str, body: bytes) -> StudioV2Export:
     return _bundle(stem, extension, body)
 
 
-def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True) -> StudioV2Export:
-    """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전)."""
+def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True, template_bytes: bytes | None = None) -> StudioV2Export:
+    """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전). template_bytes는 작성 문서 PPTX의 정한 틀."""
     if not output.get("revision"):
         raise StudioError("RESOURCE_UNAVAILABLE", 404)
     stem = safe_stem(str(output.get("title", "")))
@@ -676,4 +704,6 @@ def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: b
         raise StudioError("EXPORT_FORMAT_UNSUPPORTED", 400)
     if key in _OPTION_RENDERERS:
         return renderer(stem, output, include_sources=include_sources)
+    if key == ("pptx", "authored_document"):
+        return renderer(stem, output, template_bytes=template_bytes)
     return renderer(stem, output)

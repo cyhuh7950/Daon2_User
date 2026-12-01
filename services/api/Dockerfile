@@ -1,6 +1,6 @@
 FROM python:3.14-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng \
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum \
     && rm -rf /var/lib/apt/lists/*
 COPY services/api/src ./src
 COPY scripts/import-provider-credentials.py ./scripts/import-provider-credentials.py

@@ -219,6 +219,28 @@ class StoreTests(unittest.TestCase):
         self.objects = FakeObjectStorage()
         self.store = PostgresDocumentTemplateStore(self.db, self.objects)
 
+    def test_upload_org_stores_info(self):
+        from test_pptx_patterns import add_cards, add_text, save
+
+        prs = Presentation()
+        add_cards(prs)
+        add_text(prs)
+        uploaded = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="패턴 덱", content=save(prs))
+        self.assertEqual(uploaded.info["pattern_version"], 1)
+        self.assertEqual(uploaded.info["patterns"], [{"slide": 1, "type": "cards", "count": 1}])
+        self.assertEqual(self.store.get("tenant-a", "ws-a", uploaded.id).info, uploaded.info)
+        docx = self.store.upload_org("tenant-a", "admin", fmt="docx", name="워드", content=_docx())
+        self.assertIn("styles", docx.info)
+        self.assertNotIn("pattern_version", docx.info)
+
+    def test_upload_org_info_failure_stores_empty(self):
+        from unittest import mock
+
+        with mock.patch("daon2_user_api.document_template_store.make_template", side_effect=RuntimeError("깨짐")):
+            uploaded = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="덱", content=_pptx())
+        self.assertEqual(uploaded.info, {})
+        self.assertEqual(len(self.store.read_bytes("tenant-a", "ws-a", uploaded.id)), uploaded.byte_size)  # 원본 그대로 저장
+
     def test_one_org_default_per_format(self):
         first = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="첫째", content=_pptx("1"))
         self.assertTrue(first.is_org_default)  # 그 형식 첫 템플릿은 기본
@@ -306,11 +328,30 @@ class StoreTests(unittest.TestCase):
         self.store.delete("tenant-a", "admin", None, org.id)
         self.assertIsNone(self.store.org_default("tenant-a", "docx"))
         self.assertIsNone(self.store.get("tenant-a", "ws-a", org.id))
-        row = self.db.raw.execute("SELECT is_org_default, deleted_at FROM document_templates WHERE template_id=?", (org.id,)).fetchone()
-        self.assertEqual(row[0], 0)
-        self.assertIsNotNone(row[1])
         again = self.store.upload_org("tenant-a", "admin", fmt="docx", name="새 워드", content=_docx())
         self.assertTrue(again.is_org_default)  # 지운 뒤 다시 올리면 첫 템플릿처럼 기본
+
+    def test_delete_removes_row_and_object(self):
+        org = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="덱", content=_pptx())
+        key = self.db.raw.execute("SELECT object_key FROM document_templates WHERE template_id=?", (org.id,)).fetchone()[0]
+        self.assertIn(key, self.objects.objects)
+        self.store.delete("tenant-a", "admin", None, org.id)
+        # 행 자체가 없고(deleted_at 표시가 아님) 그 키의 객체가 지워졌다
+        self.assertEqual(self.db.raw.execute("SELECT count(*) FROM document_templates WHERE template_id=?", (org.id,)).fetchone()[0], 0)
+        self.assertIn(key, self.objects.deleted)
+        self.assertNotIn(key, self.objects.objects)
+        with self.assertRaises(AuthoringError) as again:
+            self.store.delete("tenant-a", "admin", None, org.id)
+        self.assertEqual(again.exception.status, 404)
+
+    def test_delete_object_failure_does_not_fail_after_commit(self):
+        org = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="덱", content=_pptx())
+
+        def boom(key):
+            raise OSError("down")
+        self.objects.delete = boom  # type: ignore[method-assign]
+        self.store.delete("tenant-a", "admin", None, org.id)  # 커밋 뒤 최선 노력이라 실패하지 않는다
+        self.assertEqual(self.db.raw.execute("SELECT count(*) FROM document_templates").fetchone()[0], 0)
 
     def test_org_template_upload_runs_package_check(self):
         with self.assertRaises(SourceRejected) as raised:
@@ -323,7 +364,7 @@ class StoreTests(unittest.TestCase):
 
     def test_rename_and_promote(self):
         ws = self.store.save_generated(_context(), fmt="pptx", name="원래", source_version_id="sv-1",
-                                       source_sha256="f" * 64, result=_result())
+                                       source_sha256="f" * 64, result=(result := _result()))
         renamed = self.store.rename("tenant-a", "actor-1", "ws-a", ws.id, "바뀐 이름")
         self.assertEqual(renamed.name, "바뀐 이름")
         with self.assertRaises(AuthoringError):
@@ -332,7 +373,7 @@ class StoreTests(unittest.TestCase):
         self.assertNotEqual(promoted.id, ws.id)
         self.assertEqual((promoted.scope, promoted.is_org_default, promoted.name), ("org", True, "바뀐 이름"))
         self.assertEqual(self.store.org_default("tenant-a", "pptx").id, promoted.id)
-        self.assertEqual(self.store.read_bytes("tenant-a", "ws-z", promoted.id), _result().content)
+        self.assertEqual(self.store.read_bytes("tenant-a", "ws-z", promoted.id), result.content)  # 저장 시각이 바뀌는 다시 만들기와 비교하지 않는다
         self.assertEqual(len(self.objects.finals()), 2)  # 새 객체로 복사
         self.assertIsInstance(promoted, DocumentTemplate)
 

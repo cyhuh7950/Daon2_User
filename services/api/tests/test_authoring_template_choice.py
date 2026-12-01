@@ -40,13 +40,16 @@ class FakeTemplateStore:
     def __init__(self) -> None:
         self.rows: dict[str, tuple[str, str, DocumentTemplate]] = {}  # id → (tenant, workspace, template)
         self.saved = 0
+        self.deletes: list[tuple] = []
 
     def add(self, tenant: str, workspace: str, item: DocumentTemplate) -> DocumentTemplate:
         self.rows[item.id] = (tenant, workspace, item)
         return item
 
-    def delete(self, template_id: str) -> None:
-        self.rows.pop(template_id)
+    def delete(self, *args) -> None:
+        """시험에서는 delete(template_id), 저장소 모양은 delete(tenant_id, actor_id, workspace_id, template_id)."""
+        self.deletes.append(args)
+        self.rows.pop(args[-1])
 
     def org_default(self, tenant_id, fmt):
         return next((t for tenant, _, t in self.rows.values() if tenant == tenant_id and t.scope == "org" and t.format == fmt
@@ -106,7 +109,10 @@ def made(monkeypatch):
 
     def fake_make(content, fmt):
         calls.append((content, fmt))
-        return TemplateResult(content=b"template-" + fmt.encode(), format=fmt, info={"removed_texts": [], "kept_pictures": 0})
+        info = {"removed_texts": [], "kept_pictures": 0}
+        if fmt == "pptx":  # make_template은 PPTX 정보에 패턴 판 번호를 넣는다
+            info.update({"pattern_version": 1, "patterns": []})
+        return TemplateResult(content=b"template-" + fmt.encode(), format=fmt, info=info)
 
     monkeypatch.setattr(TC, "make_template", fake_make)
     return calls
@@ -545,7 +551,8 @@ def test_readable_notebook_template_kept_without_download(build, made):
     _notebook_choice(env)
     content = generate(env)
     assert content["template_choice"]["origin"] == "notebook"
-    assert reader.checks == [("tpl-v1", "pptx")] and reader.reads == []
+    # 템플릿 준비 단계는 받지 않고 확인만 한다. 받는 것은 슬라이드 구성 단계가 그릴 때 한 번(③ 작업 7).
+    assert reader.checks == [("tpl-v1", "pptx")] and reader.reads == [("tpl-v1", "pptx")]
     assert "TEMPLATE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
 
 
@@ -576,3 +583,69 @@ def test_template_step_checks_cancel_and_keeps_resume_progress(build, made):
     content = generate(second)
     assert content["template_choice"]["origin"] == "saved"
     assert "템플릿 준비" not in second.notes
+
+
+# -- 패턴 없는 예전 템플릿(③ 개정) --------------------------------------------
+
+CONTEXT = SimpleNamespace(tenant_id="tenant-test", workspace_id="ws-test", actor_id="actor-test")
+
+
+def old_generated(template_id: str, fmt: str = "pptx", info: dict | None = None) -> DocumentTemplate:
+    return DocumentTemplate(id=template_id, scope="workspace", format=fmt, name="예전 기반 템플릿", origin="generated",
+                            source_version_id="slides-v1", source_sha256=LEARNING_DIGEST, sha256="d" * 64, byte_size=10,
+                            info=dict(info or {}), is_org_default=False, created_at=None)
+
+
+def test_saved_template_without_pattern_version_is_rebuilt(build, made):
+    store, reader = FakeTemplateStore(), FakeOriginalReader()
+    store.add("tenant-test", "ws-test", old_generated("dt-old"))
+    env = build(store, reader)
+    output = to_review(env)
+    assert env.client.get(output).json()["data"]["template_choice"]["template_id"] == "dt-old"
+    assert confirm(env, output).status_code == 202
+    content = generate(env)
+    assert made == [(LEARNING_ORIGINAL, "pptx")]
+    assert content["template_choice"] == {"origin": "saved", "format": "pptx", "template_id": "dt-gen1", "source_version_id": "slides-v1",
+                                          "name": "예전 기반 템플릿"}
+    assert store.get("tenant-test", "ws-test", "dt-gen1").info["pattern_version"] == 1
+    assert store.deletes == [("tenant-test", "actor-test", "ws-test", "dt-old")]
+    assert "TEMPLATE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
+    # 다시 만든 템플릿은 다음 작성에서 그대로 쓴다
+    again = build(store, reader)
+    assert confirm(again, to_review(again)).status_code == 202
+    assert generate(again)["template_choice"]["template_id"] == "dt-gen1"
+    assert len(made) == 1
+
+
+def test_generate_choice_rebuilds_old_pptx_and_keeps_docx(made):
+    session = {"style_source_version_id": "slides-v1"}
+    for fmt, rebuilt in (("pptx", True), ("docx", False)):
+        store, reader = FakeTemplateStore(), FakeOriginalReader()
+        store.add("tenant-test", "ws-test", old_generated("dt-old", fmt))
+        choice = {"origin": "generate", "format": fmt, "template_id": None, "source_version_id": "slides-v1", "name": "보고서 기반 템플릿"}
+        new, warn = TC.prepare(CONTEXT, {**session, "template_choice": choice}, store=store, reader=reader)
+        assert warn is False
+        assert new["template_id"] == ("dt-gen1" if rebuilt else "dt-old")
+        assert store.deletes == ([("tenant-test", "actor-test", "ws-test", "dt-old")] if rebuilt else [])
+    assert made == [(LEARNING_ORIGINAL, "pptx")]
+
+
+def test_rebuild_ignores_delete_failure_and_keeps_current_pattern_template(made):
+    class StuckDelete(FakeTemplateStore):
+        def delete(self, *args):
+            self.deletes.append(args)
+            raise AuthoringError("TEMPLATE_UNAVAILABLE", 503)
+
+    store, reader = StuckDelete(), FakeOriginalReader()
+    store.add("tenant-test", "ws-test", old_generated("dt-current", info={"pattern_version": 1, "patterns": []}))
+    choice = {"origin": "saved", "format": "pptx", "template_id": "dt-current", "source_version_id": "slides-v1", "name": "예전 기반 템플릿"}
+    session = {"style_source_version_id": "slides-v1", "template_choice": choice}
+    assert TC.prepare(CONTEXT, session, store=store, reader=reader) == (None, False)  # 패턴 판이면 그대로
+    assert made == [] and store.deletes == []
+    store.rows.clear()
+    store.add("tenant-test", "ws-test", old_generated("dt-old", info={"pattern_version": 0}))
+    session["template_choice"] = {**choice, "template_id": "dt-old"}
+    new, warn = TC.prepare(CONTEXT, session, store=store, reader=reader)
+    assert warn is False and new["origin"] == "saved"
+    assert store.deletes == [("tenant-test", "actor-test", "ws-test", "dt-old")]  # 지우기 실패는 경고 없이 넘어감
+    assert len(made) == 1

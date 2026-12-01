@@ -1,0 +1,935 @@
+"""내장 시각 구성 틀(WO-N11 ③ 작업 5, 설계 §5.3-B2·G).
+
+학습 패턴이 맞지 않을 때 슬라이드 하나를 구성 유형(`VISUALS`)대로 python-pptx 도형으로 그린다. 순수 함수, DB 없음.
+디자인 규칙은 OfficeCLI v1.0.163 skills/officecli-pptx/SKILL.md(Apache-2.0)의 "Design Principles"·"Deck-level
+recipes"에서 아이디어만 참고해 새로 썼다(코드 옮김 없음).
+
+- 좌표: 가장자리 여백 `MARGIN`(1.27cm), 블록 간격 `GAP`(0.76cm) 하나. 칸 폭 = (쓸 폭 − (N−1)×간격) / N. 칸 안쪽 폭이
+  본문으로 `MIN_CHARS`자(단계·타임라인은 `FLOW_MIN_CHARS`자)보다 좁으면 글자를 줄이지 않고 배치를 바꾼다
+  (4:3 카드 4장 → 2×2, 단계 6개 → 두 줄 가로·세로). 칸 배치는 마지막 줄을 비우지 않는다(3장은 3열 또는 세로 한 열).
+- 글자 크기: 본문 18~22pt, 제목은 본문의 2배(36~44pt), 항목 제목 본문+2pt, 숫자 강조 60~72pt, 라벨 14~16pt.
+  본문 22pt부터 줄여 가며 내용이 본문 영역에 들어가는 가장 큰 크기를 고른다(18pt에서도 넘치면 18pt로 두고, 넘침은
+  작업 7이 글자 예산·나누기로 막는다). 글꼴은 테마 `+mj`·`+mn`만.
+- 배치: 칸·줄 높이는 내용 높이(같은 줄 카드는 같은 높이)이고, 블록 묶음을 본문 영역 안에서 세로 가운데에 둔다.
+  차트만 영역 높이를 채운다. 그리기 함수는 `_Ctx.dry`면 도형을 만들지 않고 쓸 높이만 계산한다(크기 고르기용).
+- 색: 테마 accent1~6·dk·lt 값(`theme`). 채움·배경 위 글자는 `text_color_on`: 흰색과 dk1·dk2 중 어두운 색 가운데
+  WCAG 대비가 큰 쪽. `dark`(렌더러가 실제 배경에 그 함수를 적용해 흰색이 이김)면 배경 위 글자가 `FFFFFF`.
+- 덱 모티프: 강조색(accent1) 번호 원(`ellipse`)을 agenda·icon_rows·steps·timeline·section에 같게 쓴다. 단계·타임라인은
+  번호 원을 화살표 커넥터(`tailEnd type="triangle"`)로 잇는다(두 줄·두 열로 나누면 줄·열 안에서만 잇고 번호가 순서를
+  보인다). 제목 밑 장식 줄·왼쪽 색 띠·이모지는 쓰지 않는다.
+- 제목은 글 상자로 그린다(자리표시자는 모두 지운다). 제목 높이는 `text_fit.measure_height`로 재고 세 줄·슬라이드 높이
+  30%를 넘지 않는다. 틀 있는 덱(`template_title`)은 패턴 슬라이드와 같은 틀 제목 모양을 쓴다(`draw` 설명).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import ceil
+from typing import Any, Callable
+
+from lxml import etree
+from pptx.chart.data import CategoryChartData
+from pptx.dml.color import RGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.util import Pt
+
+from .pptx_geometry import luminance, resolve_font_pt, resolve_frame, theme_fonts
+from .text_fit import _is_wide, measure_height
+
+VISUALS = ("cover", "agenda", "section", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi",
+           "table", "chart", "requirements", "text")
+MARGIN = 457200
+GAP = 274320
+CIRCLE = 548640  # 본문 18pt일 때 번호 원 지름 1.52cm(본문 크기에 비례)
+PAD = 182880  # 칸 안쪽 여백
+MIN_CHARS = 9  # 칸 안쪽 한 줄에 본문 한글이 이만큼은 들어가야 한다
+FLOW_MIN_CHARS = 8  # 단계·타임라인 칸(원 아래 글)
+BODY_PT = 18
+TITLE_43, TITLE_169 = 36, 40  # 덱 단위 제목 크기(4:3·16:9, 그 사이 폭은 비례)
+TEXT_PT = 28  # text(핵심 메시지) 예외 크기
+TEXT_WIDTH = 0.8  # text 줄바꿈 폭(본문 영역 폭 비율)
+COVER_PT, SECTION_PT = 44, 40
+TABLE_MIN_CHARS = 3  # 표 열 최소 폭(본문 한글 글자 수)
+TABLE_MIN_RATIO = 0.12  # 표 열 최소 폭(표 폭 비율)
+# 고정 Daon2 테마(studio_v2_ooxml._THEME과 같은 값). 템플릿 테마에 없는 색도 이 값으로 채운다.
+DEFAULT_THEME = {"dk1": "000000", "lt1": "FFFFFF", "dk2": "1F2A44", "lt2": "EEF1F6", "accent1": "3B6FD8",
+                 "accent2": "D9534F", "accent3": "3FA37A", "accent4": "8E5BD1", "accent5": "E0A100",
+                 "accent6": "2AA3B8"}
+
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_EMU_PT = 12700
+_INSET_LR, _INSET_TB = 91440, 45720
+_FIXED_PH = frozenset(("dt", "ftr", "sldNum", "hdr"))
+_CHARTS = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED, "line": XL_CHART_TYPE.LINE, "pie": XL_CHART_TYPE.PIE}
+_TITLE_LINES = 3
+
+
+# ---------------------------------------------------------------- 레이아웃 고르기
+
+def _ph_types(layout: Any) -> list[str]:
+    out = []
+    for ph in layout._element.iter(f"{{{_P}}}ph"):
+        kind = ph.get("type") or "body"
+        if kind not in _FIXED_PH:
+            out.append(kind)
+    return out
+
+
+def pick_layout(prs: Any, visual: str) -> Any:
+    """`cover`는 ctrTitle 레이아웃, `section`은 Section Header(이름·type `secHead`), 그 밖(또는 맞는 레이아웃이 없으면)은
+    빈 레이아웃 → 제목만 → 자리표시자(날짜·바닥글·번호 제외)가 가장 적은 레이아웃(같으면 앞)."""
+    layouts = [layout for master in prs.slide_masters for layout in master.slide_layouts]
+    if visual == "cover":
+        found = next((layout for layout in layouts if "ctrTitle" in _ph_types(layout)), None)
+        if found is not None:
+            return found
+    if visual == "section":
+        found = next((layout for layout in layouts if is_section_layout(layout)), None)
+        if found is not None:
+            return found
+    for wanted in ("blank", "titleOnly"):
+        found = next((layout for layout in layouts if layout._element.get("type") == wanted), None)
+        if found is not None:
+            return found
+    empty = next((layout for layout in layouts if not _ph_types(layout)), None)
+    if empty is not None:
+        return empty
+    return min(layouts, key=lambda layout: len(_ph_types(layout)))
+
+
+def is_section_layout(layout: Any) -> bool:
+    return layout._element.get("type") == "secHead" or "section header" in (layout.name or "").lower()
+
+
+def has_cover_title(layout: Any) -> bool:
+    return "ctrTitle" in _ph_types(layout)
+
+
+def remove_placeholders(slide: Any, keep: tuple[Any, ...] = ()) -> None:
+    """keep에 없는 자리표시자를 모두 지운다."""
+    kept = {id(shape._element) for shape in keep}
+    for shape in list(slide.placeholders):
+        if id(shape._element) not in kept:
+            shape._element.getparent().remove(shape._element)
+
+
+# ---------------------------------------------------------------- 그리기 바탕
+
+@dataclass
+class _Ctx:
+    slide: Any
+    w: int
+    h: int
+    theme: dict[str, str]
+    dark: bool
+    major: tuple[str, str | None]
+    minor: tuple[str, str | None]
+    body: int = BODY_PT
+    dry: bool = False  # 참이면 도형을 만들지 않고 높이만 계산한다
+    rank: int = 0  # 배치 선호 순위(단계·타임라인: 0 한 줄 가로, 1 두 줄 가로, 2 한 열 세로, 3 두 열 세로)
+
+    # 본문 크기에 따라 정해지는 크기
+    @property
+    def item(self) -> int:
+        return self.body + 2
+
+    title_size: float | None = None  # 틀 제목 글자 크기(틀 있는 덱). 없으면 덱 단위 크기
+
+    @property
+    def title_pt(self) -> float:
+        return self.title_size or deck_title_pt(self.w)
+
+    @property
+    def circle(self) -> int:
+        return round(CIRCLE * self.item / (BODY_PT + 2))
+
+    @property
+    def kpi_pt(self) -> int:
+        return 60 + 3 * (self.body - BODY_PT)
+
+    @property
+    def label_pt(self) -> int:
+        return 14 + (self.body - BODY_PT) // 2
+
+    def color(self, name: str) -> str:
+        return (self.theme.get(name) or DEFAULT_THEME[name]).upper()
+
+    def ink(self, fill: str) -> str:
+        """채움 위 글자 색(`text_color_on`)."""
+        return text_color_on(fill, self.theme)
+
+    def bg_ink(self) -> str:
+        """배경 위 글자 색. dark는 렌더러가 실제 배경에 `text_color_on`을 적용한 결과(흰색이 이김)다."""
+        return "FFFFFF" if self.dark else self.ink(self.color("lt1"))
+
+    def accent_on(self, fill: str) -> str:
+        """채움 위 강조 글자: accent1의 대비가 3:1 이상이면 accent1, 아니면 일반 글자 색."""
+        accent = self.color("accent1")
+        return accent if contrast(accent, fill) >= 3 else self.ink(fill)
+
+    @property
+    def surface(self) -> str:
+        """카드 채움(lt2)."""
+        return self.color("lt2")
+
+    def measure(self, text: str, pt: float, width: int, *, major: bool = False) -> int:
+        """글 상자(기본 여백 포함) 높이. 빈 글자는 한 줄."""
+        latin, ea = self.major if major else self.minor
+        inner = max(width - 2 * _INSET_LR, 1)
+        height = measure_height(text or " ", font_name=latin, size_pt=pt, width_emu=inner, ea_font_name=ea)
+        return max(height, round(pt * 1.32 * _EMU_PT)) + 2 * _INSET_TB
+
+
+def contrast(a: str, b: str) -> float:
+    """WCAG 대비(1~21)."""
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def text_color_on(fill: str, theme: dict[str, str]) -> str:
+    """바탕(fill) 위 글자 색: 흰색(FFFFFF)과 어두운 글자색(테마 dk1·dk2 중 어두운 것) 중 WCAG 대비가 큰 쪽(같으면
+    어두운 색). 내장 틀의 채움·배경 글자와 틀 레이아웃 표지·장 구분 글자가 모두 이 함수로 고른다."""
+    dark = min(((theme.get(name) or DEFAULT_THEME[name]).upper() for name in ("dk1", "dk2")), key=luminance)
+    return "FFFFFF" if contrast("FFFFFF", fill) > contrast(dark, fill) else dark
+
+
+def _dry_run(ctx: _Ctx, fn: Callable[[], int]) -> int:
+    saved, ctx.dry = ctx.dry, True
+    try:
+        return fn()
+    finally:
+        ctx.dry = saved
+
+
+def _strip_style(shape: Any) -> None:
+    """테마 도형 서식(그림자·선 등)을 쓰지 않고 채움·선을 직접 정한다."""
+    style = shape._element.find(f"{{{_P}}}style")
+    if style is not None:
+        shape._element.remove(style)
+
+
+def _set_run(run: Any, pt: float, color: str, *, bold: bool, major: bool) -> None:
+    rpr = run._r.get_or_add_rPr()
+    rpr.set("lang", "ko-KR")
+    rpr.set("sz", str(int(pt * 100)))
+    rpr.set("b", "1" if bold else "0")
+    for child in list(rpr):
+        rpr.remove(child)
+    fill = etree.SubElement(rpr, f"{{{_A}}}solidFill")
+    etree.SubElement(fill, f"{{{_A}}}srgbClr", val=color)
+    face = "mj" if major else "mn"
+    etree.SubElement(rpr, f"{{{_A}}}latin", typeface=f"+{face}-lt")
+    etree.SubElement(rpr, f"{{{_A}}}ea", typeface=f"+{face}-ea")
+
+
+def _write(frame: Any, text: str, pt: float, color: str, *, bold: bool = False, major: bool = False,
+           align: Any = PP_ALIGN.LEFT, anchor: Any = MSO_ANCHOR.TOP) -> None:
+    frame.word_wrap = True
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    frame.vertical_anchor = anchor
+    lines = (text or "").replace("\r\n", "\n").replace("\v", "\n").split("\n")
+    for index, line in enumerate(lines):
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        paragraph.alignment = align
+        run = paragraph.add_run()
+        run.text = line
+        _set_run(run, pt, color, bold=bold, major=major)
+
+
+def _text(ctx: _Ctx, x: int, y: int, w: int, h: int, text: str, pt: float, color: str, **kw: Any) -> None:
+    if ctx.dry:
+        return
+    box = ctx.slide.shapes.add_textbox(x, y, w, max(h, 1))
+    _write(box.text_frame, text, pt, color, **kw)
+
+
+def _box(ctx: _Ctx, kind: Any, x: int, y: int, w: int, h: int, fill: str) -> Any:
+    if ctx.dry:
+        return None
+    shape = ctx.slide.shapes.add_shape(kind, x, y, w, h)
+    _strip_style(shape)
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor.from_string(fill)
+    shape.line.fill.background()
+    if kind == MSO_SHAPE.ROUNDED_RECTANGLE:
+        shape.adjustments[0] = 0.06
+    return shape
+
+
+def _circle(ctx: _Ctx, x: int, y: int, number: str, diameter: int | None = None, pt: float | None = None) -> None:
+    """덱 모티프: 강조색 번호 원."""
+    fill = ctx.color("accent1")
+    diameter = diameter or ctx.circle
+    shape = _box(ctx, MSO_SHAPE.OVAL, x, y, diameter, diameter, fill)
+    if shape is None:
+        return
+    frame = shape.text_frame
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    _write(frame, number, pt or ctx.item, ctx.ink(fill), bold=True, major=True, align=PP_ALIGN.CENTER,
+           anchor=MSO_ANCHOR.MIDDLE)
+
+
+def _arrow(ctx: _Ctx, x1: int, y1: int, x2: int, y2: int) -> None:
+    if ctx.dry:
+        return
+    connector = ctx.slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, x1, y1, x2, y2)
+    _strip_style(connector)
+    connector.line.color.rgb = RGBColor.from_string(ctx.color("accent1"))
+    connector.line.width = Pt(2)
+    etree.SubElement(connector.line._get_or_add_ln(), f"{{{_A}}}tailEnd", type="triangle")
+
+
+def _title_height(ctx: _Ctx, text: str) -> int:
+    width = ctx.w - 2 * MARGIN
+    cap = round(ctx.title_pt * 1.32 * _TITLE_LINES * _EMU_PT) + 2 * _INSET_TB
+    return min(ctx.measure(text, ctx.title_pt, width, major=True), cap, int(ctx.h * 0.3))
+
+
+def deck_title_pt(width: int) -> int:
+    """덱 단위 제목 크기: 4:3(9,144,000) 36pt, 16:9(12,192,000) 40pt, 그 사이는 폭에 비례(범위 밖은 끝값)."""
+    ratio = (width - 9144000) / (12192000 - 9144000)
+    return round(TITLE_43 + (TITLE_169 - TITLE_43) * min(max(ratio, 0.0), 1.0))
+
+
+def _min_inner(chars: int, pt: float) -> int:
+    return round(chars * pt * _EMU_PT)
+
+
+def _columns(n: int, width: int, min_cell: int) -> int:
+    """칸 폭이 min_cell 이상이 되는 가장 많은 열 수. 마지막 줄이 비지 않는 열 수(n 또는 n의 약수)만 고른다
+    (3개는 3열 또는 1열, 4개는 4열·2×2·1열). 어느 것도 안 되면 1열."""
+    n = max(n, 1)
+    for c in range(n, 0, -1):
+        if n % c == 0 and (width - (c - 1) * GAP) // c >= min_cell:
+            return c
+    return 1
+
+
+def _items(spec: dict) -> list[dict]:
+    out = []
+    for item in spec.get("items") or []:
+        if not isinstance(item, dict):
+            item = {"text": item}
+        out.append({"title": str(item.get("title") or "").strip(), "text": str(item.get("text") or "").strip(),
+                    "value": str(item.get("value") or "").strip()})
+    return out
+
+
+def _label(item: dict) -> str:
+    return item["title"] or item["text"]
+
+
+def _stack_need(ctx: _Ctx, item: dict, width: int) -> int:
+    """항목 제목(본문+2pt, 굵게) 위 설명(본문) 높이. 제목만 있으면 제목, 설명만 있으면 설명."""
+    height = 0
+    if item["title"]:
+        height += ctx.measure(item["title"], ctx.item, width, major=True)
+    if item["text"] or not item["title"]:
+        height += ctx.measure(item["text"], ctx.body, width)
+    return height
+
+
+def _stack(ctx: _Ctx, x: int, y: int, width: int, item: dict, *, title_color: str, text_color: str) -> None:
+    if item["title"]:
+        title_h = ctx.measure(item["title"], ctx.item, width, major=True)
+        _text(ctx, x, y, width, title_h, item["title"], ctx.item, title_color, bold=True, major=True)
+        y += title_h
+    if item["text"]:
+        _text(ctx, x, y, width, ctx.measure(item["text"], ctx.body, width), item["text"], ctx.body, text_color)
+
+
+def _first_line_offset(ctx: _Ctx, width: int) -> int:
+    """번호 원 오른쪽 글의 첫 줄 가운데를 원 가운데에 맞추는 내림 폭."""
+    return max(0, (ctx.circle - ctx.measure("가", ctx.item, width, major=True)) // 2)
+
+
+# ---------------------------------------------------------------- 표지·장 구분(슬라이드 전체)
+
+def _paint_background(ctx: _Ctx, fill: str) -> None:
+    """슬라이드 배경(p:bg 단색)을 칠한다. 전체 크기 상자와 달리 마스터 도형(로고 등)이 그 위에 그대로 보인다."""
+    if ctx.dry:
+        return
+    background = ctx.slide.background.fill
+    background.solid()
+    background.fore_color.rgb = RGBColor.from_string(fill)
+
+
+def _cover(ctx: _Ctx, spec: dict) -> None:
+    """dk2 슬라이드 배경 + 흰 큰 제목 + 작성 주체·날짜."""
+    fill = ctx.color("dk2")
+    _paint_background(ctx, fill)
+    ink = ctx.ink(fill)
+    width = ctx.w - 2 * MARGIN
+    headline = str(spec.get("headline") or "")
+    title_h = min(ctx.measure(headline, COVER_PT, width, major=True), int(ctx.h * 0.4))
+    top = max(MARGIN, int(ctx.h * 0.36) - title_h // 2)
+    _text(ctx, MARGIN, top, width, title_h, headline, COVER_PT, ink, bold=True, major=True)
+    items = _items(spec)
+    subtitle = items[0]["text"] or items[0]["title"] if items else ""
+    if subtitle:
+        sub_h = min(ctx.measure(subtitle, ctx.item, width), ctx.h - MARGIN - (top + title_h + GAP))
+        _text(ctx, MARGIN, top + title_h + GAP, width, sub_h, subtitle, ctx.item, ink)
+
+
+def _section(ctx: _Ctx, spec: dict) -> None:
+    """dk2 슬라이드 배경 + 강조색 번호 원(장 번호) + 흰 장 제목."""
+    fill = ctx.color("dk2")
+    _paint_background(ctx, fill)
+    ink = ctx.ink(fill)
+    diameter = 2 * CIRCLE
+    number = str(spec.get("number") or "").strip()
+    x = MARGIN
+    if number:
+        _circle(ctx, MARGIN, (ctx.h - diameter) // 2, number, diameter, SECTION_PT)
+        x = MARGIN + diameter + GAP
+    width = ctx.w - MARGIN - x
+    headline = str(spec.get("headline") or "")
+    title_h = min(ctx.measure(headline, SECTION_PT, width, major=True), int(ctx.h * 0.4))
+    items = _items(spec)
+    sub = items[0]["text"] or items[0]["title"] if items else ""
+    sub_h = ctx.measure(sub, ctx.item, width) if sub else 0
+    top = max(MARGIN, (ctx.h - title_h - (sub_h + GAP if sub else 0)) // 2)
+    _text(ctx, x, top, width, title_h, headline, SECTION_PT, ink, bold=True, major=True)
+    if sub:
+        _text(ctx, x, top + title_h + GAP, width, min(sub_h, ctx.h - MARGIN - top - title_h - GAP), sub,
+              ctx.item, ink)
+
+
+# ---------------------------------------------------------------- 본문 블록(제목 아래, 쓴 높이를 돌려준다)
+
+def _agenda(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    """번호 원 + 항목. 5개부터 두 열(열 순서로 읽음)."""
+    items = _items(spec)
+    n = len(items)
+    cols = 1 if n <= 4 else 2
+    per = ceil(n / cols) if n else 1
+    cw = (w - (cols - 1) * GAP) // cols
+    d = ctx.circle
+    tw = cw - d - GAP
+    rh = max([d] + [ctx.measure(_label(item), ctx.body, tw) for item in items])
+    for index, item in enumerate(items):
+        col, row = divmod(index, per)
+        cx, cy = x + col * (cw + GAP), y + row * (rh + GAP)
+        _circle(ctx, cx, cy + (rh - d) // 2, str(index + 1))
+        _text(ctx, cx + d + GAP, cy, tw, rh, _label(item), ctx.body, ctx.bg_ink(), anchor=MSO_ANCHOR.MIDDLE)
+    return per * rh + (per - 1) * GAP
+
+
+def _card_need(ctx: _Ctx, items: list[dict], width: int) -> int:
+    """가장 긴 항목의 제목·설명 높이 + 안쪽 여백."""
+    return max((_stack_need(ctx, item, width - 2 * PAD) for item in items), default=0) + 2 * PAD
+
+
+def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int | None = None) -> int:
+    items = _items(spec)
+    n = max(len(items), 1)
+    cols = cols or _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
+    if cols == 1 and n > 1:  # 세로 한 열은 마지막 수단: 글자를 18pt까지 줄여 여러 열이 되는 크기를 먼저 고른다
+        ctx.rank = max(ctx.rank, 1)
+    rows = ceil(n / cols)
+    cw = (w - (cols - 1) * GAP) // cols
+    ch = _card_need(ctx, items, cw)
+    fill = ctx.surface
+    for index, item in enumerate(items):
+        cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
+        _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
+        _stack(ctx, cx + PAD, cy + PAD, cw - 2 * PAD, item, title_color=ctx.accent_on(fill), text_color=ctx.ink(fill))
+    return rows * ch + (rows - 1) * GAP
+
+
+def _grid4(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    return _cards(ctx, spec, x, y, w, h, cols=2)
+
+
+def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *, cols: int, arrows: bool,
+                 start: int = 1) -> int:
+    """번호 원 + 오른쪽 제목·설명 줄. cols열(열 순서), arrows면 같은 열 안 원을 아래로 잇는다."""
+    n = max(len(items), 1)
+    per = ceil(n / cols)
+    colw = (w - (cols - 1) * GAP) // cols
+    d = ctx.circle
+    tw = colw - d - GAP
+    offset = _first_line_offset(ctx, tw)
+    rh = max([d] + [offset + _stack_need(ctx, item, tw) for item in items])
+    ink = ctx.bg_ink()
+    for index, item in enumerate(items):
+        col, row = divmod(index, per)
+        cx, ry = x + col * (colw + GAP), y + row * (rh + GAP)
+        _circle(ctx, cx, ry, str(start + index))
+        if arrows and row:
+            _arrow(ctx, cx + d // 2, ry - GAP - rh + d, cx + d // 2, ry)
+        _stack(ctx, cx + d + GAP, ry + offset, tw, item, title_color=ink, text_color=ink)
+    return per * rh + (per - 1) * GAP
+
+
+def _icon_rows(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    """번호 원 + 제목·설명 줄 3~4개."""
+    return _circle_rows(ctx, _items(spec), x, y, w, h, cols=1, arrows=False)
+
+
+def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: int, label_above: bool) -> int:
+    """가로 흐름: rows줄에 나눠 번호 원을 같은 줄 안에서 화살표로 잇고, 원 아래(타임라인은 시기를 원 위)에 글."""
+    n = max(len(items), 1)
+    per = ceil(n / rows)
+    cw = (w - (per - 1) * GAP) // per
+    d = ctx.circle
+    ink = ctx.bg_ink()
+    label_color = ctx.accent_on(ctx.color("lt1")) if not ctx.dark else ink
+    label_h = max((ctx.measure(item["title"], ctx.item, cw, major=True) for item in items if item["title"]),
+                  default=0) if label_above else 0
+    if label_above:
+        text_h = max((ctx.measure(item["text"], ctx.body, cw) for item in items if item["text"]), default=0)
+    else:
+        text_h = max((_stack_need(ctx, item, cw) for item in items), default=0)
+    band = (label_h + GAP if label_h else 0) + d + GAP + text_h
+    for index, item in enumerate(items):
+        row, col = divmod(index, per)
+        cx, top = x + col * (cw + GAP), y + row * (band + GAP)
+        circle_y = top + (label_h + GAP if label_h else 0)
+        _circle(ctx, cx, circle_y, str(index + 1))
+        if col:
+            _arrow(ctx, cx - GAP - cw + d, circle_y + d // 2, cx, circle_y + d // 2)
+        body_y = circle_y + d + GAP
+        if label_above:
+            if item["title"]:
+                _text(ctx, cx, top, cw, label_h, item["title"], ctx.item, label_color, bold=True, major=True)
+            if item["text"]:
+                _text(ctx, cx, body_y, cw, text_h, item["text"], ctx.body, ink)
+        else:
+            _stack(ctx, cx, body_y, cw, item, title_color=ink, text_color=ink)
+    rows_used = ceil(n / per)
+    return rows_used * band + (rows_used - 1) * GAP
+
+
+def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above: bool) -> int:
+    """단계·타임라인. 배치 후보를 차례로 보고 본문 영역에 들어가는 첫 배치를 쓴다(없으면 가장 낮은 배치):
+    한 줄 가로 → 두 줄 가로(원 아래 칸이 본문 `FLOW_MIN_CHARS`자 이상일 때만) → 한 열 세로 → 두 열 세로."""
+    items = _items(spec)
+    n = max(len(items), 1)
+    min_cell = _min_inner(FLOW_MIN_CHARS, ctx.body) + 2 * _INSET_LR
+    candidates: list[tuple[int, Callable[[], int]]] = []
+    for rank, rows in ((0, 1), (1, 2)):
+        per = ceil(n / rows)
+        if rows <= n and (w - (per - 1) * GAP) // per >= min_cell:
+            candidates.append((rank, lambda rows=rows: _flow_rows(ctx, items, x, y, w, rows=rows,
+                                                                  label_above=label_above)))
+    for rank, cols in ((2, 1), (3, 2)):
+        candidates.append((rank, lambda cols=cols: _circle_rows(ctx, items, x, y, w, h, cols=cols, arrows=True)))
+    heights = [_dry_run(ctx, fn) for _, fn in candidates]
+    fitting = [i for i, height in enumerate(heights) if height <= h]
+    chosen = fitting[0] if fitting else min(range(len(heights)), key=lambda i: heights[i])
+    ctx.rank = candidates[chosen][0]
+    return candidates[chosen][1]()
+
+
+def _steps(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    return _flow(ctx, spec, x, y, w, h, label_above=False)
+
+
+def _timeline(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    return _flow(ctx, spec, x, y, w, h, label_above=True)
+
+
+def _compare(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    """두 칸: 칸마다 강조색 머리(항목 제목) + 설명. 칸 높이는 긴 쪽 내용."""
+    items = _items(spec)[:2]
+    n = max(len(items), 1)
+    colw = (w - (n - 1) * GAP) // n
+    inner = colw - 2 * PAD
+    head_fill, body_fill = ctx.color("accent1"), ctx.surface
+    head_h = max((ctx.measure(item["title"], ctx.item, inner, major=True) for item in items if item["title"]),
+                 default=0)
+    body_h = max((ctx.measure(item["text"] if head_h else _label(item), ctx.body, inner) for item in items),
+                 default=0)
+    head_band = head_h + 2 * PAD if head_h else 0
+    ch = head_band + body_h + 2 * PAD
+    for index, item in enumerate(items):
+        cx = x + index * (colw + GAP)
+        _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, y, colw, ch, body_fill)
+        if head_h:
+            _box(ctx, MSO_SHAPE.RECTANGLE, cx, y, colw, head_band, head_fill)
+            _text(ctx, cx + PAD, y + PAD, inner, head_h, item["title"], ctx.item, ctx.ink(head_fill),
+                  bold=True, major=True)
+        text = item["text"] if head_h else _label(item)
+        _text(ctx, cx + PAD, y + head_band + PAD, inner, body_h, text, ctx.body, ctx.ink(body_fill))
+    return ch
+
+
+def _kpi_heights(ctx: _Ctx, item: dict, inner: int) -> tuple[int, int, int]:
+    """값·라벨·설명 높이."""
+    value_h = ctx.measure(item["value"], ctx.kpi_pt, inner, major=True) if item["value"] else 0
+    label = item["title"] if item["value"] else ""
+    text = item["text"] if item["value"] else _label(item)
+    return (value_h, ctx.measure(label, ctx.label_pt, inner) if label else 0,
+            ctx.measure(text, ctx.body, inner) if text else 0)
+
+
+def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    """숫자 카드 1~4개: 값 60~72pt(강조색) + 라벨 14~16pt(+ 설명)."""
+    items = _items(spec)
+    n = max(len(items), 1)
+    cols = _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
+    rows = ceil(n / cols)
+    cw = (w - (cols - 1) * GAP) // cols
+    iw = cw - 2 * PAD
+    ch = max((sum(_kpi_heights(ctx, item, iw)) for item in items), default=0) + 4 * PAD
+    fill = ctx.surface
+    for index, item in enumerate(items):
+        cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
+        _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
+        value_h, label_h, text_h = _kpi_heights(ctx, item, iw)
+        top = cy + (ch - value_h - label_h - text_h) // 2
+        if item["value"]:
+            _text(ctx, cx + PAD, top, iw, value_h, item["value"], ctx.kpi_pt, ctx.accent_on(fill), bold=True,
+                  major=True, align=PP_ALIGN.CENTER)
+        if label_h:
+            _text(ctx, cx + PAD, top + value_h, iw, label_h, item["title"], ctx.label_pt, ctx.ink(fill),
+                  align=PP_ALIGN.CENTER)
+        if text_h:
+            text = item["text"] if item["value"] else _label(item)
+            _text(ctx, cx + PAD, top + value_h + label_h, iw, text_h, text, ctx.body, ctx.ink(fill),
+                  align=PP_ALIGN.CENTER)
+    return rows * ch + (rows - 1) * GAP
+
+
+def _table_data(spec: dict, *, requirements: bool = False) -> tuple[list[str], list[list[str]]] | None:
+    table = spec.get("table")
+    if isinstance(table, dict) and table.get("columns"):
+        columns = [str(c) for c in table["columns"]]
+        rows = [[str(cell) for cell in row][:len(columns)] + [""] * (len(columns) - len(row))
+                for row in table.get("rows") or []]
+        return columns, rows
+    items = _items(spec)
+    if not items:
+        return None
+    if requirements:
+        return ["요구사항", "대응"], [[item["title"], item["text"]] for item in items]
+    return ["항목", "내용"], [[item["title"], item["text"]] for item in items]
+
+
+def _units(text: str) -> float:
+    """글자 폭 어림(한글·한자 1, 그 밖 0.55)."""
+    return sum(1.0 if _is_wide(ch) else 0.55 for ch in text)
+
+
+def column_widths(columns: list[str], rows: list[list[str]], width: int, body_pt: float = BODY_PT) -> list[int]:
+    """열마다 가장 긴 칸(머리 포함, 30자 상한)의 글자 폭 비율로 나눈다. 열 최소 폭은 표 폭의 12%와 본문
+    `TABLE_MIN_CHARS`자 중 큰 값(열이 많아 최소 폭 합이 표 폭을 넘으면 똑같이 나눈다)."""
+    count = len(columns)
+    weights = [max(min(max(_units(row[c]) for row in [columns] + rows), 30.0), 1.0) for c in range(count)]
+    floor = max(width * TABLE_MIN_RATIO, _min_inner(TABLE_MIN_CHARS, body_pt) + 2 * _INSET_LR)
+    if floor * count >= width:
+        return [width // count] * (count - 1) + [width - width // count * (count - 1)]
+    fixed: dict[int, float] = {}
+    while True:
+        free = [c for c in range(count) if c not in fixed]
+        rest = width - sum(fixed.values())
+        total = sum(weights[c] for c in free)
+        shares = {c: rest * weights[c] / total for c in free}
+        low = [c for c in free if shares[c] < floor]
+        if not low:
+            break
+        for c in low:
+            fixed[c] = floor
+    raw = [fixed.get(c, shares.get(c, floor)) for c in range(count)]
+    out = [round(value) for value in raw[:-1]]
+    return out + [width - sum(out)]
+
+
+def _draw_table(ctx: _Ctx, data: tuple[list[str], list[list[str]]], x: int, y: int, w: int, h: int) -> int:
+    """머리 행 강조색 채움 + 줄마다 lt1·lt2 번갈아. 열 폭은 글자 길이 비율. 행 높이는 그 행의 가장 긴 칸 + 위아래
+    여백(PAD)이고, 영역이 남으면 행마다 그 칸 높이의 2배까지 늘린다(영역을 넘지 않게)."""
+    columns, rows = data
+    widths = column_widths(columns, rows, w, ctx.body)
+    needs = [max(ctx.measure(value, ctx.body, widths[c], major=r == 0) for c, value in enumerate(values)) + PAD
+             for r, values in enumerate([columns] + rows)]
+    spare = max(h - sum(needs), 0)
+    room = sum(needs)  # 각 행이 늘 수 있는 최대(자기 높이만큼)
+    grow = min(spare / room, 1.0) if room else 0.0
+    heights = [round(need * (1 + grow)) for need in needs]
+    total = sum(heights)
+    if ctx.dry:
+        return total
+    frame = ctx.slide.shapes.add_table(len(heights), len(columns), x, y, w, total)
+    table = frame.table
+    table.horz_banding = False
+    for column, width in zip(table.columns, widths):
+        column.width = width
+    for row, height in zip(table.rows, heights):
+        row.height = height
+    head, light, band = ctx.color("accent1"), ctx.color("lt1"), ctx.surface
+    for r, values in enumerate([columns] + rows):
+        fill = head if r == 0 else (light if r % 2 else band)
+        for c, value in enumerate(values):
+            cell = table.cell(r, c)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor.from_string(fill)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            _write(cell.text_frame, value, ctx.body, ctx.ink(fill), bold=r == 0, major=r == 0,
+                   anchor=MSO_ANCHOR.MIDDLE)
+    return total
+
+
+def _table(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    data = _table_data(spec)
+    return _draw_table(ctx, data, x, y, w, h) if data else _text_slide(ctx, spec, x, y, w, h)
+
+
+def _requirements(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    data = _table_data(spec, requirements=True)
+    return _draw_table(ctx, data, x, y, w, h) if data else _text_slide(ctx, spec, x, y, w, h)
+
+
+def _chart_ok(spec: dict) -> bool:
+    chart = spec.get("chart")
+    return isinstance(chart, dict) and chart.get("kind") in _CHARTS and bool(chart.get("series"))
+
+
+def _chart(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    """막대·선·원 차트(테마 색, 영역 높이를 채움). 설명 항목이 있으면 오른쪽 1/3 칸(내용 높이, 차트와 세로 가운데)."""
+    if not _chart_ok(spec):
+        return _cards(ctx, spec, x, y, w, h)
+    items = [item for item in _items(spec) if _label(item)]
+    chart_w = w if not items else (w - GAP) * 2 // 3
+    if items:
+        cx, cw = x + chart_w + GAP, w - chart_w - GAP
+        ch = min(_card_need(ctx, items[:1], cw), h)
+        cy = y + (h - ch) // 2
+        fill = ctx.surface
+        _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
+        _stack(ctx, cx + PAD, cy + PAD, cw - 2 * PAD, items[0], title_color=ctx.accent_on(fill),
+               text_color=ctx.ink(fill))
+    if ctx.dry:
+        return h
+    chart_spec = spec["chart"]
+    data = CategoryChartData()
+    data.categories = [str(c) for c in chart_spec.get("categories") or []]
+    for series in chart_spec["series"][:3]:
+        data.add_series(str(series.get("name") or ""), [float(v) for v in series.get("values") or []])
+    kind = chart_spec["kind"]
+    chart = ctx.slide.shapes.add_chart(_CHARTS[kind], x, y, chart_w, h, data).chart
+    chart.font.size = Pt(ctx.label_pt)
+    chart.font.name = "+mn-lt"
+    chart.font.color.rgb = RGBColor.from_string(ctx.bg_ink())
+    accents = [ctx.color(f"accent{i}") for i in range(1, 7)]
+    plot = chart.plots[0]
+    if kind == "pie":
+        for index, point in enumerate(plot.series[0].points):
+            point.format.fill.solid()
+            point.format.fill.fore_color.rgb = RGBColor.from_string(accents[index % 6])
+    for index, series in enumerate(plot.series):
+        if kind == "line":
+            series.format.line.color.rgb = RGBColor.from_string(accents[index])
+            series.format.line.width = Pt(2.5)
+            series.smooth = False
+        elif kind == "bar":
+            series.format.fill.solid()
+            series.format.fill.fore_color.rgb = RGBColor.from_string(accents[index])
+    if kind != "line":
+        plot.has_data_labels = True
+        plot.data_labels.font.size = Pt(ctx.label_pt)
+    chart.has_legend = kind == "pie" or len(plot.series) > 1
+    if chart.has_legend:
+        chart.legend.position = XL_LEGEND_POSITION.BOTTOM
+        chart.legend.include_in_layout = False
+    return h
+
+
+def _text_slide(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    """핵심 메시지(예외): 28pt, 본문 영역 폭의 80% 안에서 줄바꿈해 가운데. 제목 2배 규칙의 예외다."""
+    text = "\n".join(item["text"] or item["title"] for item in _items(spec) if _label(item))
+    if not text:
+        return 0
+    width = round(w * TEXT_WIDTH)
+    height = ctx.measure(text, TEXT_PT, width)
+    _text(ctx, x + (w - width) // 2, y, width, height, text, TEXT_PT, ctx.bg_ink(), align=PP_ALIGN.CENTER)
+    return height
+
+
+_FULL = {"cover": _cover, "section": _section}
+_BLOCKS: dict[str, Callable[..., int]] = {
+    "agenda": _agenda, "cards": _cards, "icon_rows": _icon_rows, "steps": _steps, "timeline": _timeline,
+    "compare": _compare, "grid": _grid4, "kpi": _kpi, "table": _table, "chart": _chart,
+    "requirements": _requirements, "text": _text_slide}
+
+
+def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
+         template_title: bool = False) -> bool:
+    """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
+    `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
+    제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
+    크기를 고르고 블록을 세로 가운데에 둔다. 어떤 크기·배치로도 들어가지 않으면 가장 낮은 배치로 그리되 아래 여백선을
+    넘는 도형을 영역 끝에서 자르고(글자는 그대로, 작업 7이 나눈다) False를 돌려준다. 들어가면 True.
+
+    template_title(틀 있는 덱, 표지·장 구분 제외): 패턴 슬라이드와 제목 모양을 맞춘다. 고른 레이아웃에 제목 자리표시자가
+    있으면 그것을 남겨 헤드라인을 넣고(위치·크기·글꼴은 틀), 없으면 틀 마스터 제목 자리표시자의 위치·크기·정렬·글자
+    크기로 글 상자를 그린다. 헤드라인이 그 높이를 넘으면 위치·폭은 그대로 두고 높이만 늘린다(세 줄·슬라이드 30%까지).
+    본문 영역은 그 제목 아래부터다."""
+    visual = str(slide_spec.get("visual") or "")
+    title = _template_title(slide) if template_title and visual not in _FULL else None
+    remove_placeholders(slide, (title.placeholder,) if title is not None and title.placeholder is not None else ())
+    prs = slide.part.package.presentation_part.presentation
+    fonts = theme_fonts(prs)
+    ctx = _Ctx(slide, int(size[0]), int(size[1]), {**DEFAULT_THEME, **theme}, dark,
+               (fonts.major_latin or fonts.major_ea, fonts.major_ea or None),
+               (fonts.minor_latin or fonts.minor_ea, fonts.minor_ea or None))
+    if visual in _FULL:
+        _FULL[visual](ctx, slide_spec)
+        return True
+    block = _BLOCKS.get(visual, _text_slide)
+    headline = str(slide_spec.get("headline") or "")
+    width = ctx.w - 2 * MARGIN
+    title_h = 0
+    if title is not None:
+        ctx.title_size = title.pt
+        title_h = _template_title_height(ctx, title, headline)
+        if title.y + title_h > ctx.h // 2:  # 제목이 아래쪽에 있는 틀은 그 아래로 본문 영역을 잡을 수 없다(덱 제목으로)
+            if title.placeholder is not None:
+                remove_placeholders(slide)
+            title, ctx.title_size = None, None
+
+    def area() -> tuple[int, int]:
+        top = (title.y + title_h if title is not None else MARGIN + _title_height(ctx, headline)) + GAP
+        return top, max(ctx.h - MARGIN - top, ctx.circle)
+
+    # (배치 순위, 큰 글자) 순으로 들어가는 크기를 고른다. 단계·타임라인은 글자를 키우려고 줄을 나누지 않는다.
+    trials = []
+    # 본문 상한은 덱 단위 제목 크기의 절반(틀 제목 크기를 따르면 4:3 틀 덱에서 22pt까지 커져 칸 배치가 무너진다).
+    for body in range(max(deck_title_pt(ctx.w) // 2, BODY_PT), BODY_PT - 1, -1):
+        ctx.body, ctx.rank = body, 0
+        top, avail = area()
+        need = _dry_run(ctx, lambda: block(ctx, slide_spec, MARGIN, top, width, avail))
+        trials.append((need > avail, ctx.rank, -body, need))
+    fits = any(not t[0] for t in trials)
+    _, _, body, need = min(trials) if fits else trials[-1]
+    ctx.body = -body
+    top, avail = area()
+    if title is None:
+        _text(ctx, MARGIN, MARGIN, width, _title_height(ctx, headline), headline, ctx.title_pt, ctx.bg_ink(),
+              bold=True, major=True)
+    else:
+        _put_template_title(ctx, title, headline, title_h)
+    before = len(slide.shapes)
+    block(ctx, slide_spec, MARGIN, top + max(0, (avail - need) // 2), width, avail)
+    if not fits:
+        _clip(list(slide.shapes)[before:], top, ctx.h - MARGIN)
+    return fits
+
+
+# ---------------------------------------------------------------- 틀 제목(틀 있는 덱)
+
+_ALIGN = {"l": PP_ALIGN.LEFT, "ctr": PP_ALIGN.CENTER, "r": PP_ALIGN.RIGHT, "just": PP_ALIGN.JUSTIFY,
+          "dist": PP_ALIGN.DISTRIBUTE}
+_ANCHOR = {"t": MSO_ANCHOR.TOP, "ctr": MSO_ANCHOR.MIDDLE, "b": MSO_ANCHOR.BOTTOM}
+
+
+@dataclass
+class _Title:
+    x: int
+    y: int
+    w: int
+    h: int
+    pt: float
+    align: str = "l"
+    bold: bool = False
+    anchor: str = "t"
+    insets: tuple[int, int, int, int] = (_INSET_LR, _INSET_TB, _INSET_LR, _INSET_TB)
+    placeholder: Any = None  # 남겨 쓸 슬라이드 제목 자리표시자(고른 레이아웃에 있을 때)
+
+
+def _is_title_ph(ph: Any) -> bool:
+    return ph is not None and ph.get("type") in ("title", "ctrTitle")
+
+
+def _template_title(slide: Any) -> _Title | None:
+    """고른 레이아웃의 제목 자리표시자(슬라이드에 생긴 것), 없으면 마스터 제목 자리표시자의 모양."""
+    for shape in slide.placeholders:
+        if not _is_title_ph(shape._element.find(f".//{{{_P}}}ph")):
+            continue
+        frame = resolve_frame(shape)
+        if frame is not None and frame.w > 0 and frame.h > 0:
+            return _Title(frame.x, frame.y, frame.w, frame.h, resolve_font_pt(shape),
+                          insets=(frame.inset_l, frame.inset_t, frame.inset_r, frame.inset_b), placeholder=shape)
+    master = slide.slide_layout.slide_master._element
+    for sp in master.iter(f"{{{_P}}}sp"):
+        if not _is_title_ph(sp.find(f"{{{_P}}}nvSpPr/{{{_P}}}nvPr/{{{_P}}}ph")):
+            continue
+        off = sp.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}off")
+        ext = sp.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}ext")
+        if off is None or ext is None or not int(ext.get("cx") or 0) or not int(ext.get("cy") or 0):
+            return None
+        levels = [sp.find(f"{{{_P}}}txBody/{{{_A}}}lstStyle/{{{_A}}}lvl1pPr"),
+                  master.find(f"{{{_P}}}txStyles/{{{_P}}}titleStyle/{{{_A}}}lvl1pPr")]
+        levels = [level for level in levels if level is not None]
+        props = [prop for prop in (level.find(f"{{{_A}}}defRPr") for level in levels) if prop is not None]
+        size = next((int(prop.get("sz")) for prop in props if (prop.get("sz") or "").isdigit()), 4400)
+        align = next((level.get("algn") for level in levels if level.get("algn")), "l")
+        bold = next((prop.get("b") in ("1", "true") for prop in props if prop.get("b") is not None), False)
+        body = sp.find(f"{{{_P}}}txBody/{{{_A}}}bodyPr")
+
+        def inset(name: str, default: int) -> int:
+            value = body.get(name) if body is not None else None
+            return int(value) if value and value.lstrip("-").isdigit() else default
+        anchor = (body.get("anchor") if body is not None else None) or "t"
+        return _Title(int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy")), size / 100,
+                      align, bold, anchor,
+                      (inset("lIns", _INSET_LR), inset("tIns", _INSET_TB), inset("rIns", _INSET_LR),
+                       inset("bIns", _INSET_TB)))
+    return None
+
+
+def _template_title_height(ctx: _Ctx, title: _Title, headline: str) -> int:
+    """틀 제목 높이. 헤드라인이 더 길면 세 줄·슬라이드 높이 30%까지 늘린다(줄이지는 않는다)."""
+    latin, ea = ctx.major
+    inner = max(title.w - title.insets[0] - title.insets[2], 1)
+    need = measure_height(headline or " ", font_name=latin, size_pt=title.pt, width_emu=inner, ea_font_name=ea)
+    need += title.insets[1] + title.insets[3]
+    cap = min(round(title.pt * 1.32 * _TITLE_LINES * _EMU_PT) + title.insets[1] + title.insets[3], int(ctx.h * 0.3))
+    return max(title.h, min(need, cap))
+
+
+def _put_template_title(ctx: _Ctx, title: _Title, headline: str, height: int) -> None:
+    if title.placeholder is not None:
+        shape = title.placeholder
+        if height != title.h:  # 늘린 높이를 이 슬라이드에만 적는다(위치·폭은 틀 그대로)
+            shape.left, shape.top, shape.width, shape.height = title.x, title.y, title.w, height
+        shape.text_frame.text = headline.replace("\r\n", "\n").replace("\v", "\n")
+        if ctx.dark:  # 흰색 대비가 더 큰 배경이면 흰색(틀 레이아웃 표지·장 구분과 같은 규칙)
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        return
+    box = ctx.slide.shapes.add_textbox(title.x, title.y, title.w, height)
+    frame = box.text_frame
+    frame.margin_left, frame.margin_top, frame.margin_right, frame.margin_bottom = title.insets
+    _write(frame, headline, title.pt, ctx.bg_ink(), bold=title.bold, major=True,
+           align=_ALIGN.get(title.align, PP_ALIGN.LEFT), anchor=_ANCHOR.get(title.anchor, MSO_ANCHOR.TOP))
+
+
+def _clip(shapes: list[Any], top: int, limit: int) -> None:
+    """넘친 블록을 본문 영역(top~limit) 안으로 세로로 줄인다(글자 크기는 그대로, 글 상자가 잘린다).
+    도형 위치를 top 기준으로 같은 비율로 당기고, 글 상자·선·표 높이도 그 비율로 줄인다. 번호 원·카드 같은 도형은
+    크기를 지키되 아래 끝이 limit을 넘지 않게 올린다. 표는 행 높이를 같은 비율로 줄인다."""
+    bottom = max((shape.top + shape.height for shape in shapes), default=limit)
+    if bottom <= limit:
+        return
+    ratio = (limit - top) / max(bottom - top, 1)
+    for shape in shapes:
+        new_top = top + int((shape.top - top) * ratio)
+        element = shape._element
+        textbox = element.find(f"{{{_P}}}nvSpPr/{{{_P}}}cNvSpPr[@txBox='1']") is not None
+        line = etree.QName(element).localname == "cxnSp"
+        if getattr(shape, "has_table", False):
+            rows = list(shape.table.rows)
+            heights = [max(int(row.height * ratio), 1) for row in rows]
+            for row, height in zip(rows, heights):
+                row.height = height
+            new_height = sum(heights)
+        elif textbox or line:
+            new_height = max(int(shape.height * ratio), 1)
+        else:
+            new_height = min(shape.height, limit - top)
+            new_top = min(new_top, limit - new_height)
+        shape.top, shape.height = new_top, min(new_height, limit - new_top)
