@@ -4,7 +4,8 @@
 src/officecli/Handlers/Pptx/PowerPointHandler.ShapeProperties.cs `CheckTextOverflow`(넘침) (Apache-2.0),
 바꾼 점: 상속 위치를 먼저 풂(xfrm 없는 자리표시자는 레이아웃·마스터 위치, 글자 크기·색·글꼴도 상속 계층에서).
 넘침은 글자 폭을 글꼴 메트릭으로 재는 text_fit을 쓰고(원본은 글자당 추정 폭) 문단마다 자기 크기로 센다. 저대비는 scheme 색과
-상속된 글자 색까지 풀고(원본은 srgb만), 채움이 없으면 아래에 깔린 도형·슬라이드 배경을 채움으로 본다. 밝기는 원본과 같은 지각 밝기(0.299R+0.587G+0.114B)다. 같은 줄 반복 요소 간격·정렬, 자리표시자 토큰, 옛 글자, 슬라이드 순서는 우리가 더한 점검이다.
+상속된 글자 색까지 풀고(원본은 srgb만), 채움이 없으면 아래에 깔린 도형·슬라이드 배경을 채움으로 본다. 판정은 원본의 지각 밝기 문턱 대신 렌더러(`text_color_on`)와
+같은 WCAG 대비다(큰 글자 18pt 이상·굵은 14pt 이상 3:1, 그 밖 4.5:1). 같은 줄 반복 요소 간격·정렬, 자리표시자 토큰, 옛 글자, 슬라이드 순서는 우리가 더한 점검이다.
 원본 NOTICE·LICENSE는 third_party/officecli/에 있다.
 
 코드: overflow, off_slide, occluded, low_contrast, uneven_gap, misaligned, placeholder_token, old_text, order.
@@ -21,6 +22,7 @@ from pptx import Presentation
 
 from .pptx_geometry import (Frame, body_pr_chain, resolve_font_name, resolve_font_pt, resolve_frame, text_property_layers,
                             theme_colors, theme_fonts)
+from .pptx_layouts import contrast
 from .text_fit import _OVERFLOW_TOLERANCE, measure_height
 
 CODES = ('overflow', 'off_slide', 'occluded', 'low_contrast', 'uneven_gap', 'misaligned', 'placeholder_token',
@@ -34,8 +36,9 @@ _EMU_PT = 12700
 
 _OFF_TOLERANCE = 180000  # 0.5cm
 _OCCLUDE_RATIO = 0.20
-_DARK_FILL = 0.30
-_LIGHT_TEXT = 0.80
+_LARGE_RATIO = 3.0  # WCAG AA 큰 글자
+_NORMAL_RATIO = 4.5  # WCAG AA 그 밖 글자
+_OPAQUE_ALPHA = 0.80  # 채움 불투명도가 이보다 낮으면 비치는 채움으로 본다
 _GAP_TOLERANCE = 36000  # 0.1cm
 _SAME_LINE = 180000  # 위쪽(왼쪽)이 이 안이면 같은 줄로 본다
 _SIZE_TOLERANCE = 0.10
@@ -59,10 +62,15 @@ def _local(el) -> str:
     return etree.QName(el.tag).localname
 
 
-def luminance(rgb: str) -> float:
-    """OfficeCLI 밝기(지각 밝기 0~1): 0.299·R + 0.587·G + 0.114·B. 저대비 문턱(채움 0.30·글자 0.80)이 이 값 기준이다."""
-    r, g, b = (int(rgb[i:i + 2], 16) for i in (0, 2, 4))
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+def _large_text(shape, para_index: int, run) -> bool:
+    """WCAG 큰 글자: 18pt 이상, 또는 굵은 14pt 이상. 크기·굵기는 런 → 물려받은 계층 순."""
+    rpr = run.find(f'{{{_A}}}rPr')
+    sz = rpr.get('sz') if rpr is not None else None
+    pt = int(sz) / 100.0 if sz and sz.isdigit() else resolve_font_pt(shape, para_index)
+    bold = rpr.get('b') if rpr is not None else None
+    if bold is None:
+        bold = next((layer.get('b') for layer in text_property_layers(shape, para_index) if layer.get('b') is not None), '0')
+    return pt >= 18 or (bold in ('1', 'true') and pt >= 14)
 
 
 def _cm(emu: float) -> str:
@@ -136,7 +144,7 @@ def _color(el, theme: dict[str, str], clr_map: dict[str, str]) -> tuple[str | No
         name = _local(child)
         if name == 'alpha':
             try:
-                translucent = translucent or int(child.get('val', '100000')) < _LIGHT_TEXT * 100000
+                translucent = translucent or int(child.get('val', '100000')) < _OPAQUE_ALPHA * 100000
             except ValueError:
                 pass
         else:
@@ -442,13 +450,13 @@ def _check_slide(slide, prs, theme, clr_map, fonts, size) -> list[dict]:
                 issues.append(('occluded', f"글 상자 '{item.name}'의 글이 도형 '{other.name}'에 가려집니다"))
                 break
 
-    # 저대비: 채움 밝기 30% 미만 위에 글자 밝기 80% 미만
+    # 저대비: 글자와 바탕의 WCAG 대비가 기준 미만(큰 글자 3:1, 그 밖 4.5:1). 렌더러의 글자 색 고르기(text_color_on)와 같은 대비.
     slide_bg = _background(slide, theme, clr_map)
     for i, item in enumerate(items):
         if item.kind != 'sp' or not _shape_text(item).strip():
             continue
         back = _backdrop(i, items, fills, slide_bg)
-        if back is None or luminance(back) >= _DARK_FILL:
+        if back is None:
             continue
         found = False
         for p_index, para in enumerate(_x(item.el, './p:txBody/a:p')):
@@ -456,9 +464,13 @@ def _check_slide(slide, prs, theme, clr_map, fonts, size) -> list[dict]:
                 if not ''.join(_x(run, './a:t/text()')).strip():
                     continue
                 text_hex = _run_color(item.shape, p_index, run, theme, clr_map)
-                if text_hex and luminance(text_hex) < _LIGHT_TEXT:
-                    issues.append(('low_contrast', f"글 상자 '{item.name}'의 글자(#{text_hex})가 어두운 바탕(#{back}) "
-                                                   f'위에서 잘 보이지 않습니다. 흰색에 가까운 색을 쓰세요'))
+                if not text_hex:
+                    continue
+                need = _LARGE_RATIO if _large_text(item.shape, p_index, run) else _NORMAL_RATIO
+                ratio = contrast(text_hex, back)
+                if ratio < need:
+                    issues.append(('low_contrast', f"글 상자 '{item.name}'의 글자(#{text_hex})와 바탕(#{back})의 대비가 "
+                                                   f'{ratio:.1f}:1로 기준 {need:g}:1보다 낮아 잘 보이지 않습니다'))
                     found = True
                     break
             if found:

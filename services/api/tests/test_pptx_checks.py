@@ -301,3 +301,34 @@ def test_picture_covering_text_is_occluded() -> None:
     textbox(slide, 2, 2, 8, 2, "그림에 가려질 글")
     slide.shapes.add_picture(_io.BytesIO(_png()), Cm(1.5), Cm(1.5), Cm(9), Cm(3))
     assert codes(save(prs)) == [(1, "occluded")]
+
+
+def _card_text(fill: str, color: str, pt: int = 18, bold: bool = False):  # type: ignore[no-untyped-def]
+    prs, (slide,) = new_deck()
+    card = rect(slide, 2, 2, 12, 3, fill=fill)
+    card.text_frame.text = "바탕 위 글자"
+    run = card.text_frame.paragraphs[0].runs[0]
+    run.font.size = Pt(pt)
+    run.font.bold = bold
+    run.font.color.rgb = RGBColor.from_string(color)
+    return save(prs)
+
+
+def test_low_contrast_uses_wcag_ratio_like_renderer() -> None:
+    """점검은 렌더러(text_color_on)와 같은 WCAG 대비: 큰 글자(18pt 이상·굵은 14pt 이상) 3:1, 그 밖 4.5:1."""
+    from daon2_user_api.authoring.pptx_layouts import DEFAULT_THEME, contrast, text_color_on
+
+    # 순수 빨강 바탕: 렌더러는 검정을 고른다(대비 5.25:1). 지각 밝기 문턱으로는 거짓 경보였다.
+    assert text_color_on("FF0000", DEFAULT_THEME) == "000000"
+    assert codes(_card_text("FF0000", "000000")) == []
+    # 중간 파랑(3A5A8C) 바탕 흰 글자(약 7:1)는 괜찮고, 검정 글자(약 3:1)는 작은 글자에서 저대비
+    assert codes(_card_text("3A5A8C", "FFFFFF", 12)) == []
+    assert codes(_card_text("3A5A8C", "000000", 12)) == [(1, "low_contrast")]
+    # 밝은 바탕의 옅은 회색 글자도 잡는다(대비 약 2.3:1)
+    assert contrast("AAAAAA", "FFFFFF") < 3
+    assert codes(_card_text("FFFFFF", "AAAAAA")) == [(1, "low_contrast")]
+    # 3:1~4.5:1(888888 on FFFFFF ≈ 3.5:1): 18pt는 통과, 12pt는 저대비, 굵은 14pt는 통과
+    assert 3 <= contrast("888888", "FFFFFF") < 4.5
+    assert codes(_card_text("FFFFFF", "888888", 18)) == []
+    assert codes(_card_text("FFFFFF", "888888", 12)) == [(1, "low_contrast")]
+    assert codes(_card_text("FFFFFF", "888888", 14, bold=True)) == []
