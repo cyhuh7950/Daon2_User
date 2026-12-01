@@ -27,7 +27,7 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .pptx_template_source import load_template
-from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, over_target, validate_plan
+from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -110,6 +110,8 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 _LOG = logging.getLogger(__name__)
 SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
 SLIDE_COUNT_WARNING = "SLIDE_COUNT_OVER_TARGET"  # 다시 물은 뒤에도 내용 슬라이드가 목표 장 수의 1.5배를 넘는다
+SLIDE_FALLBACK_WARNING = "SLIDE_PLAN_FALLBACK"  # 모델 구성을 쓸 수 없어 서버 구성(fallback_slides)으로 만들었다
+SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 묻기 1회 + 호출 실패 다시 부르기 1회)
 
 
 class KnowledgeCollector:
@@ -890,8 +892,27 @@ class AuthoringPipeline:
         evidence.update({str(k["ref"]): str(k.get("text") or "") for k in knowledge})
         profile = slide_style(session.get("style_profile"), reference_sources, session.get("style_source_version_id"))
         target = slide_target(session)
-        slides = self._plan_slides(ctx, document, profile, counts, evidence, target)
-        slide_warnings = [SLIDE_COUNT_WARNING] if over_target(slides, target) else []  # 다시 물은 뒤의 구성 기준
+        chapters = {str(s.get("key")): str(s.get("title") or "") for s in (session.get("plan") or {}).get("sections") or []
+                    if isinstance(s, Mapping)}
+
+        def server_slides() -> list[dict[str, Any]]:
+            return fallback_slides(document, chapters=chapters, request_text=str(session.get("request_text") or ""), target=target,
+                                   sources=list(evidence.values()))
+
+        slide_warnings: list[str] = []
+
+        def fell_back(reason: str) -> None:
+            """서버 구성을 쓰면 세션 경고와 로그(원인 코드)를 남긴다."""
+            _LOG.warning("AUTHORING_SLIDE_PLAN_FALLBACK reason=%s", reason)
+            if SLIDE_FALLBACK_WARNING not in slide_warnings:
+                slide_warnings.append(SLIDE_FALLBACK_WARNING)
+
+        slides, reason = self._plan_slides(ctx, document, profile, counts, evidence, target, document_pages(session))
+        if slides is None:
+            fell_back(reason or "unusable")
+            slides = server_slides()
+        if over_target(slides, target):  # 다시 물은 뒤의 구성 기준
+            slide_warnings.append(SLIDE_COUNT_WARNING)
 
         asked: list[bool] = []
 
@@ -920,8 +941,10 @@ class AuthoringPipeline:
             if attempt != "template":
                 loaded = None
             try:
-                planned = slides if attempt == "template" else latest[-1] if attempt == "fixed" else fallback_slides(document)
+                planned = slides if attempt == "template" else latest[-1] if attempt == "fixed" else server_slides()
                 fitted, issues = fit_and_check(planned, content if attempt == "template" else None, **options)
+                if attempt == "server":
+                    fell_back("render_failed")
                 break
             except StudioCancelled:
                 raise
@@ -936,26 +959,56 @@ class AuthoringPipeline:
 
     def _plan_slides(self, ctx: GenerationContext, document: Mapping[str, Any], profile: Mapping[str, Any] | None,
                      counts: Mapping[str, int], evidence: Mapping[str, str],
-                     target: tuple[int, int] | None = None) -> list[dict[str, Any]]:
-        """모델 구성을 검사해 고친다. 위반이 있으면 한 번 다시 묻고, 그래도 있으면 서버 규칙으로 고친 결과. 모델 실패는 서버 구성.
-        target은 슬라이드 수 목표(요청 글의 "N~M장" 또는 target_pages)."""
-        def ask(violations: Sequence[str] = ()) -> Mapping[str, Any]:
-            ctx.cancel_check()
-            prompt = slide_plan_prompt(document, style_profile=profile, pattern_types=list(counts), pattern_counts=counts,
-                                       violations=violations, target=target)
-            return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+                     target: tuple[int, int] | None = None,
+                     pages: int | None = None) -> tuple[list[dict[str, Any]] | None, str | None]:
+        """모델 구성을 검사해 고친다. (슬라이드, None) 또는 서버 구성을 써야 하면 (None, 원인 코드 call_failed|unusable).
+        위반이 있거나 쓸 만한 내용 슬라이드가 모자라면(`usable_plan`) 위반 목록과 함께 한 번 다시 묻는다. 호출 실패(StudioError)는
+        한 번만 다시 부른다. 모델 호출은 모두 `SLIDE_PLAN_CALLS`회까지. 다시 물은 결과 → 처음 결과 중 쓸 만한 것을 쓴다.
+        응답 모양 이상(ValueError·KeyError·TypeError)은 호출 실패가 아니라 쓸 수 없는 응답으로 본다(다시 묻기 → 서버 구성).
+        target은 요청 글의 슬라이드 수 목표, pages는 문서 쪽수 목표(프롬프트 참고용)."""
+        calls: list[str] = []  # "ok" | "failed"
 
-        try:
-            slides, violations = validate_plan(ask(), document, evidence, target=target)
-        except (StudioError, ValueError, KeyError, TypeError):
-            return fallback_slides(document)
-        if violations:
+        def ask(violations: Sequence[str] = ()) -> Mapping[str, Any] | None:
+            while len(calls) < SLIDE_PLAN_CALLS:
+                ctx.cancel_check()
+                prompt = slide_plan_prompt(document, style_profile=profile, pattern_types=list(counts), pattern_counts=counts,
+                                           violations=violations, target=target, pages=pages)
+                try:
+                    data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+                except (ValueError, KeyError, TypeError):
+                    calls.append("ok")
+                    return {}  # 쓸 수 없는 응답(validate_plan이 "슬라이드가 없습니다")
+                except StudioError:
+                    retried = "failed" in calls
+                    calls.append("failed")
+                    if retried:
+                        return None
+                    continue
+                calls.append("ok")
+                return data
+            return None
+
+        def check(data: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], list[str]] | None:
+            if data is None:
+                return None
             try:
-                again, _ = validate_plan(ask(violations), document, evidence, target=target)
-            except (StudioError, ValueError, KeyError, TypeError):
-                again = []
-            slides = again or slides
-        return slides or fallback_slides(document)
+                return validate_plan(data, document, evidence, target=target)
+            except (ValueError, KeyError, TypeError):
+                return [], ["슬라이드 구성 응답을 읽을 수 없습니다"]
+
+        first = check(ask())
+        if first is None:
+            return None, "call_failed"
+        slides, violations = first
+        if not violations and usable_plan(slides, target):
+            return slides, None
+        if not usable_plan(slides, target):
+            violations = [*violations, too_few_violation(slides, target)]
+        again = check(ask(violations))
+        for candidate in (again[0] if again else [], slides):
+            if candidate and usable_plan(candidate, target):
+                return candidate, None
+        return None, "call_failed" if again is None else "unusable"
 
     @staticmethod
     def _compare_terms(session: Mapping[str, Any], sections: list[dict[str, Any]], references: ContextPack) -> dict[str, Any]:

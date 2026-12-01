@@ -38,7 +38,7 @@ def test_slide_plan_prompt_shape() -> None:
     prompt = slide_plan_prompt(DOC, style_profile={"stats": {"bullets_per_slide": 3.5, "bullet_chars": 22.0},
                                                    "guide_lines": ["~다로 끝낸다"]},
                                pattern_types=["cards", "kpi"], pattern_counts={"cards": 5, "kpi": 2})
-    assert prompt.prompt_version == "authoring-slide-plan-v2" and prompt.schema_name == "authoring_slide_plan"
+    assert prompt.prompt_version == "authoring-slide-plan-v3" and prompt.schema_name == "authoring_slide_plan"
     assert prompt.max_output_tokens == 6000
     assert "3장 넘게" in prompt.system and "새 사실" in prompt.system and "헤드라인" in prompt.system
     assert "[S1] 민원 처리 시간을 30% 줄였다." in prompt.user and "<document>" in prompt.user and "cards 5장" in prompt.user and "3.5" in prompt.user
@@ -65,7 +65,7 @@ def test_validate_plan_drops_unknown_refs_and_adds_cover() -> None:
     slides, violations = validate_plan({"slides": [{**cards("세 가지가 바뀝니다"), "refs": ["S1", "S9", "[S1]"]}]}, DOC, EVIDENCE)
     assert slides[0]["visual"] == "cover" and slides[0]["headline"] == DOC["title"]
     assert slides[1]["refs"] == ["S1"]
-    assert any("S9" in v for v in violations) and any("표지" in v for v in violations)
+    assert not any("S9" in v for v in violations) and any("표지" in v for v in violations)  # 남은 번호가 있으면 위반 아님(E1)
 
 
 def test_validate_plan_limits_consecutive_visuals() -> None:
@@ -515,7 +515,7 @@ def test_slide_target_from_request_text_or_target_pages() -> None:
 
     assert slide_target({"request_text": "제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요.", "target_pages": 20}) == (5, 6)
     assert slide_target({"request_text": "8장으로 만들어 주세요"}) == (8, 8)
-    assert slide_target({"request_text": "제3장 내용을 반영해 주세요", "target_pages": 10}) == (10, 10)
+    assert slide_target({"request_text": "제3장 내용을 반영해 주세요", "target_pages": 10}) is None  # 쪽수는 슬라이드 수가 아님
     assert slide_target({"request_text": "짧게", "target_pages": None}) is None
 
 
@@ -603,14 +603,14 @@ def test_meta_headline_needs_slide_structure_object() -> None:
 
 
 def test_slide_target_ignores_non_count_mentions() -> None:
-    """검토 지적(D6): 장 번호·사진 장수·"N장 넘게"는 목표가 아니다(세션 target_pages를 쓴다)."""
+    """검토 지적(D6): 장 번호·사진 장수·"N장 넘게"는 목표가 아니다(2차 검토: 쪽수 target_pages도 슬라이드 수로 쓰지 않는다)."""
     from daon2_user_api.authoring.slide_plan import slide_target
 
     for text in ("제 3장 내용을 반영해 주세요", "현장 사진 3장을 넣어 주세요", "같은 구성을 3장 넘게 쓰지 말고 만들어 주세요"):
-        assert slide_target({"request_text": text, "target_pages": 20}) == (20, 20), text
+        assert slide_target({"request_text": text, "target_pages": 20}) is None, text
     assert slide_target({"request_text": "7장 정도로 만들어 주세요"}) == (7, 7)
     assert slide_target({"request_text": "슬라이드 6장"}) == (6, 6)
-    assert slide_target({"request_text": "제 2~3장을 반영", "target_pages": 9}) == (9, 9)
+    assert slide_target({"request_text": "제 2~3장을 반영", "target_pages": 9}) is None
 
 
 def test_pending_marker_mixed_with_content_keeps_content() -> None:
@@ -648,3 +648,247 @@ def test_preferred_patterns_are_soft_and_over_target_helper() -> None:
                       {**cards(f"{i}번째 결론으로 처리 시간을 줄입니다"), "visual": "icon_rows"} for i in range(10)]
     slides, _ = validate_plan({"slides": plan}, DOC, EVIDENCE)
     assert over_target(slides, (5, 6)) and not over_target(slides[:10], (5, 6)) and not over_target(slides, None)
+
+
+# ---------------------------------------------------------------- 실서버 재시험 결함(2차): 망가진 모델 응답·서버 구성
+# 고정 자료는 재시험 원 응답(n113_raw0·raw1)과 작성 문서(n113_session)에서 필요한 부분만 줄여 옮겼다(합성 내용).
+
+N113_EVIDENCE = {"S1": "다온시 행정 정보 시스템 고도화 사업 제안요청서", "S2": "사업 기간은 12개월이며 처리 시간을 30% 줄인다.",
+                 "S3": "장애 발생 시 30분 안에 복구하고 이용자 만족도 4.5점 이상을 유지한다.",
+                 "S4": "수행 방법론 40점, 수행 인력 30점, 품질 관리 계획 20점, 가격 10점으로 평가한다."}
+# n113_raw0: 표지에 표, kpi·timeline·requirements 항목이 빈 응답, 근거 번호를 괄호·쉼표로 묶어 씀
+BROKEN_PLAN = {"slides": [
+    {"visual": "cover", "headline": "노후 행정 정보 시스템의 12개월 클라우드 전환 제안", "items": [],
+     "table": {"columns": ["항목", "배점", "수행 방안", "근거"],
+               "rows": [["수행 방법론", "40점", "중단 없는 단계적 전환 설계와 장애 복구 절차 표준화", "[S4]"],
+                        ["수행 인력", "30점", "착수 후 2주 내 투입과 클라우드 전환 전문 인력 배치", "[S4, S3]"],
+                        ["품질 관리 계획", "20점", "월 1회 성능·보안 점검 보고와 이용자 만족도 4.5점 유지", "[S4, S3]"]]},
+     "chart": None, "notes": "평가 항목 네 가지에 맞춰 수행 방안을 설명합니다.", "refs": ["[S4]", "[S4, S3]", "[S3]"]},
+    {"visual": "kpi", "headline": "중단 없는 전환과 30분 복구로 운영 연속성을 확보합니다", "items": [], "table": None, "chart": None,
+     "notes": "장애 발생 시 30분 안에 복구합니다.", "refs": ["[S2]", "[S2, S3]"]},
+    {"visual": "timeline", "headline": "12개월 동안 전환 흐름을 단계적으로 맞춰갑니다", "items": [], "table": None, "chart": None,
+     "notes": "", "refs": ["[S3]"]},
+    {"visual": "requirements", "headline": "요구사항을 전환 단계별 수행으로 대응하여 충족합니다", "items": [], "table": None,
+     "chart": None, "notes": "", "refs": ["[S1, S3]"]}]}
+
+
+def test_validate_plan_splits_grouped_refs() -> None:
+    """E1: "[S4]"·"[S4, S3]"·"S4·S3"를 낱개 번호로 나눠 받고, 알 수 없는 번호와 번호 아닌 글이 섞인 묶음만 버린다.
+    남은 번호가 하나도 없을 때만 위반(n113_raw1의 "S3 영업의 본질은…" 포함)."""
+    slide = {**cards("중단 없는 전환으로 처리 시간을 줄입니다"),
+             "refs": ["[S4]", "[S4, S3]", "S4·S3", "S2, S3 영업의 본질은 신뢰가 누적되는 과정이다.", "[S9]"]}
+    slides, violations = validate_plan({"slides": [COVER, slide]}, DOC, N113_EVIDENCE)
+    assert slides[1]["refs"] == ["S4", "S3", "S2"]
+    assert not any("근거 번호" in v for v in violations), violations
+    _, violations = validate_plan({"slides": [COVER, {**slide, "refs": ["[S8, S9]", "영업의 본질"]}]}, DOC, N113_EVIDENCE)
+    assert any("근거 번호" in v for v in violations)
+
+
+def test_validate_plan_drops_empty_content_slides_and_moves_cover_table() -> None:
+    """E2: 항목이 비고 표·차트도 없는 내용 슬라이드는 위반이고, 노트를 글 슬라이드로 바꾸지 않고 뺀다.
+    표지에 온 표는 떼어 표지 바로 뒤 table 슬라이드로 만든다(근거 번호도 함께)."""
+    slides, violations = validate_plan(BROKEN_PLAN, DOC, N113_EVIDENCE, target=(5, 6))
+    assert any("kpi 항목 수 0개" in v for v in violations)
+    assert any("표지" in v and "표" in v for v in violations)
+    assert not any("근거 번호" in v for v in violations), violations
+    assert [s["visual"] for s in slides] == ["cover", "table"]
+    assert slides[0]["table"] is None and slides[1]["table"]["rows"][0][0] == "수행 방법론"
+    assert slides[1]["refs"] == ["S4", "S3"]
+    assert all(s["visual"] != "text" for s in slides)  # 노트("장애 발생 시 30분…")를 글 슬라이드로 만들지 않는다
+
+
+def test_usable_plan_threshold() -> None:
+    """E2: 쓸 만한 내용 슬라이드가 목표 하한의 절반(목표 없으면 3장) 미만이면 쓰지 않는다."""
+    from daon2_user_api.authoring.slide_plan import usable_plan
+
+    slides, _ = validate_plan(BROKEN_PLAN, DOC, N113_EVIDENCE, target=(5, 6))
+    assert not usable_plan(slides, (5, 6))
+    good, _ = validate_plan({"slides": [COVER, cards("가 결론입니다"), {**cards("나 결론입니다"), "visual": "icon_rows"},
+                                        cards("다 결론입니다")]}, DOC, EVIDENCE)
+    assert usable_plan(good, (5, 6)) and usable_plan(good, None)
+    assert not usable_plan(good[:3], (5, 6)) and not usable_plan(good[:3], None)
+    assert usable_plan(good[:2], (1, 2)) and not usable_plan([], None)
+
+
+def test_slide_plan_prompt_says_items_must_not_be_empty() -> None:
+    """E2: 스키마 items 설명과 시스템 문구에 cover·section 외에는 항목을 비우지 말라는 지시."""
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[])
+    items = prompt.json_schema["properties"]["slides"]["items"]["properties"]["items"]
+    assert "비우지 말 것" in items["description"]
+    assert "cover·section 외에는" in prompt.system and "비우지" in prompt.system
+    assert prompt.prompt_version == "authoring-slide-plan-v3"
+
+
+def _n113_doc() -> dict:
+    """n113_session 작성 문서 축소판: 장(plan section) 6개에 소목차(…__uN), 같은 첫 문장이 여러 소목차에 되풀이된다."""
+    same = "본 사업은 노후한 행정 정보 시스템을 클라우드 기반으로 전환하여 처리 시간을 30% 줄이는 것을 목표로 한다."
+
+    def sec(key, title, *texts):
+        return {"key": key, "title": title, "paragraphs": [{"text": t, "refs": ["S2", "S3"]} for t in texts]}
+    sections = [
+        sec("understanding__u1", "발주처 목적 및 배경", same + " 기존 시스템을 중단 없이 단계적으로 전환해야 한다."),
+        sec("understanding__u2", "사업 범위 및 요구사항 요약", "사업 기간은 12개월입니다. 장애 발생 시 30분 안에 복구해야 합니다.",
+            "평가 항목은 네 가지로 구성되어 있습니다."),
+        sec("understanding__u3", "단계적 무중단 전환 필요성", same + " 이에 따라 전환 과정에서 서비스 연속성을 유지해야 한다."),
+        sec("overview__u1", "핵심 제안 내용", same + " 장애 발생 시 30분 안에 복구할 수 있어야 한다."),
+        sec("overview__u2", "클라우드 전환 차별화 전략", "핵심 차별점은 중단 없는 단계적 전환과 장애 복구 30분 대응을 동시에 충족하는 데 있습니다."),
+        sec("overview__u3", "제안사 프로필 요약", "다온 컨소시엄은 공공 행정 시스템 구축 실적을 다수 보유하고 있습니다."),
+        sec("approach__u1", "요구사항별 수행 방법", "SFR-001 요구사항을 충족하기 위해 기존 시스템을 중단 없이 단계적으로 전환한다.",
+            "SFR-002 요구사항에 따라 복구 절차와 책임 체계를 사전에 정의한다."),
+        sec("approach__u2", "단계별 수행 계획과 산출물", "초기화·전환·정착 단계로 구분하여 수행한다."),
+        sec("approach__u3", "품질 관리 및 장애 복구 체계", "월 1회 성능·보안 점검 결과를 보고합니다.", "이용자 만족도를 4.5점 이상으로 유지합니다.",
+            "착수 후 2주 내 인력을 투입합니다."),
+        sec("schedule__u1", "사업 기간 및 마일스톤", "착수 후 2주 안에 수행 인력을 투입하여 초기 운영을 신속하게 시작한다."),
+        sec("schedule__u2", "단계별 상세 일정", "본 사업 기간은 12개월입니다.", "초기화 단계에서는 전환 범위와 확인 사항을 기록합니다.",
+            "전환 단계에서는 기존 시스템을 중단 없이 단계적으로 전환합니다.", "정착 단계에서는 전환 결과를 문서화합니다."),
+        sec("team__u1", "수행 조직 구성", "수행 조직은 착수 후 2주 안에 수행 인력이 모두 투입되도록 구성한다."),
+        sec("team__u2", "역할 및 투입 인력", "수행 조직과 인력에 배정된 배점은 전체 평가에서 가장 큰 비중을 차지한다."),
+        {"key": "price__u1", "title": "사업비 산정 방식", "paragraphs": [{"text": "사업비와 세부 산정 조건: [작성 필요]", "refs": []}]},
+        sec("price__u2", "평가 항목별 비용 연계", "평가 항목별 배점은 수행 방법론 40점, 수행 인력 30점, 품질 관리 계획 20점, 가격 10점이다.",
+            "사용자 만족도는 4.5점 이상으로 유지하는 것을 목표로 한다.")]
+    coverage = [{"requirement_id": f"SFR-00{i}", "text": text, "status": "covered", "section_key": "understanding__u1"}
+                for i, text in enumerate(["기존 시스템을 중단 없이 단계적으로 전환해야 한다.", "장애 발생 시 30분 안에 복구할 수 있어야 한다.",
+                                          "월 1회 성능·보안 점검 결과를 보고해야 한다.", "이용자 만족도를 4.5점 이상으로 유지해야 한다.",
+                                          "착수 후 2주 안에 수행 인력을 투입해야 한다."], 1)]
+    return {"title": "RFP 대응 제안서 초안", "sections": sections, "coverage": coverage, "requirements": [],
+            "notice": "AI 초안입니다. 제출 전 검토하세요."}
+
+
+N113_CHAPTERS = {"understanding": "사업 이해", "overview": "제안 개요", "approach": "수행 방안", "schedule": "추진 일정",
+                 "team": "수행 조직", "price": "사업비"}
+N113_REQUEST = "다온시 행정 정보 시스템 고도화 사업 제안서를 PPTX로 짧게(5~6장 분량) 만들어 주세요. 제안사는 다온 컨소시엄입니다."
+CARD_VISUALS = {"cards", "icon_rows", "grid", "compare"}
+
+
+def test_fallback_slides_build_visual_deck_from_chapters() -> None:
+    """E4: 서버 구성은 장마다 소목차 제목·첫 문장으로 cards를 만들고(같은 문장 되풀이 없음), 표지는 요청 글 사업명,
+    요구사항 대응표는 requirements, 글 슬라이드는 0~1장, 내용 슬라이드는 목표 장수 이하."""
+    from daon2_user_api.authoring.slide_plan import _content_count, fallback_slides
+
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text=N113_REQUEST, target=(5, 6),
+                             sources=list(N113_EVIDENCE.values()))
+    visuals = [s["visual"] for s in slides]
+    assert visuals[0] == "cover" and slides[0]["headline"] == "다온시 행정 정보 시스템 고도화 사업"
+    assert slides[0]["items"][0]["text"] == "RFP 대응 제안서 초안"
+    assert visuals.count("text") <= 1
+    assert sum(v in CARD_VISUALS for v in visuals) >= 3
+    assert _content_count(slides) <= 6
+    assert "requirements" in visuals
+    requirements = slides[visuals.index("requirements")]
+    assert requirements["table"]["rows"][0][0] == "SFR-001" and len(requirements["table"]["rows"]) == 5
+    cards_slides = [s for s in slides if s["visual"] in CARD_VISUALS]
+    assert all(item["title"] for s in cards_slides for item in s["items"])  # 소목차 제목
+    texts = [item["text"] for s in cards_slides for item in s["items"]]
+    assert len(texts) == len(set(texts))  # 소목차마다 같은 첫 문장을 되풀이하지 않는다
+    assert all(len(item["title"]) <= SLIDE_TYPES[s["visual"]]["title"] and len(item["text"]) <= SLIDE_TYPES[s["visual"]]["text"]
+               for s in cards_slides for item in s["items"])
+    visible = [s["headline"] for s in slides] + [v for s in slides for i in s["items"] for v in (i["title"], i["text"])]
+    assert not any("작성 필요" in text for text in visible)
+    assert "[작성 필요]" in slides[-1]["notes"]
+    run, previous = 0, None
+    for slide in slides:  # 같은 유형 연속 3장 제한
+        run = run + 1 if slide["visual"] == previous else 1
+        previous = slide["visual"]
+        assert run <= 3
+
+
+def test_fallback_slides_without_target_or_chapters() -> None:
+    """E4: 목표·장 제목이 없어도 글 나열이 아니다. 소목차 하나뿐인 장은 그 장 문단 첫 문장들로 cards."""
+    from daon2_user_api.authoring.slide_plan import fallback_slides
+
+    slides = fallback_slides(_n113_doc())
+    visuals = [s["visual"] for s in slides]
+    assert visuals.count("text") <= 1 and sum(v in CARD_VISUALS for v in visuals) >= 3
+    assert slides[0]["headline"] != "" and slides[0]["visual"] == "cover"
+    single = fallback_slides({"title": "제안서", "sections": [{"key": "a", "title": "1. 사업 이해", "paragraphs": [
+        {"text": "민원 처리 시간을 30% 줄였다. 덧붙인 문장이다.", "refs": ["S1"]}, {"text": "세 단계로 전환한다.", "refs": []}]}],
+        "coverage": [], "requirements": []})
+    assert [s["visual"] for s in single] == ["cover", "cards"]
+    assert [i["text"] for i in single[1]["items"]] == ["민원 처리 시간을 30% 줄였다.", "세 단계로 전환한다."]
+    assert single[1]["refs"] == ["S1"]
+
+
+# ---------------------------------------------------------------- 2차 결함 수정 검토 지적
+
+def test_business_name_only_from_title_or_evidence() -> None:
+    """검토 1: 요청 글 군말("이번 요청은"·"첨부한 RFP를 보고")·"신사업"을 사업명으로 뽑지 않는다. 문서 제목·근거 원문에 그대로 있는
+    묶음만, 없으면 첫 장 제목."""
+    from daon2_user_api.authoring.slide_plan import _business_name, fallback_slides
+
+    sources = ["다온시 행정 정보 시스템 고도화 사업 제안요청서", "공공 클라우드 전환 사업 범위"]
+    assert _business_name("이번 요청은 다온시 행정 정보 시스템 고도화 사업 제안서를 만들어 주세요", sources) \
+        == "다온시 행정 정보 시스템 고도화 사업"
+    assert _business_name("첨부한 RFP를 보고 공공 클라우드 전환 사업 제안서 작성", sources) == "공공 클라우드 전환 사업"
+    assert _business_name("첨부한 RFP를 보고 공공 클라우드 전환 사업 제안서 작성", ["다른 자료"]) == ""
+    assert _business_name("신사업 제안서를 만들어 주세요", ["신사업 추진"]) == ""
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="신사업 제안서를 만들어 주세요", sources=sources)
+    assert slides[0]["headline"] == "사업 이해"
+
+
+def test_fallback_refs_keep_picked_sentence_refs_after_merge() -> None:
+    """검토 2: 서버 구성 근거 번호는 고른 문장의 근거를 먼저(항목마다 돌아가며), 장을 묶어도 오른쪽 장 문장 근거가 남는다."""
+    from daon2_user_api.authoring.slide_plan import fallback_slides
+
+    def sec(key, title, text, refs):
+        return {"key": key, "title": title, "paragraphs": [{"text": text, "refs": refs}]}
+    doc = {"title": "제안서", "coverage": [], "requirements": [], "sections": [
+        sec("a__u1", "전환 방식", "기존 시스템을 단계적으로 전환합니다.", ["S1", "S2", "S3", "S4"]),
+        sec("a__u2", "복구 체계", "장애가 나면 30분 안에 복구합니다.", ["S5", "S6", "S7"]),
+        sec("b__u1", "법령 준수", "관련 법령의 보안 기준을 지킵니다.", ["L1"]),
+        sec("b__u2", "외부 사례", "다른 기관의 전환 사례를 참고합니다.", ["K1"])]}
+    slides = fallback_slides(doc, target=(1, 1))
+    content = [s for s in slides if s["visual"] not in ("cover", "agenda")]
+    assert len(content) == 1 and len(content[0]["items"]) == 4
+    refs = content[0]["refs"]
+    assert {"L1", "K1"} <= set(refs) and len(refs) <= 6
+    assert refs[:4] == ["S1", "S5", "L1", "K1"]
+
+
+def test_chart_turned_cards_keeps_categories() -> None:
+    """검토 3: chart가 숫자 근거 부족·범주 초과로 cards가 되어도 범주를 항목으로 옮겨 내용이 사라지지 않는다(설명은 범주와
+    값이 함께 있는 근거 문장, 없으면 비움)."""
+    chart = {"visual": "chart", "headline": "처리 시간이 크게 줄었습니다", "items": [], "refs": ["S1"], "table": None, "notes": "",
+             "chart": {"kind": "bar", "categories": ["처리 시간", "정확도", "만족도"],
+                       "series": [{"name": "개선", "values": [30, 98, 4]}]}}
+    slides, violations = validate_plan({"slides": [COVER, chart]}, DOC, EVIDENCE)
+    assert any("98" in v for v in violations) and not any("비어" in v for v in violations)
+    assert slides[1]["visual"] == "cards"
+    assert [i["title"] for i in slides[1]["items"]] == ["처리 시간", "정확도", "만족도"]
+    assert slides[1]["items"][0]["text"] == "기존 사업에서 민원 처리 시간을 30% 줄였다." and slides[1]["items"][1]["text"] == ""
+    many = {**chart, "chart": {"kind": "bar", "categories": [f"범주 {i}" for i in range(9)],
+                               "series": [{"name": "값", "values": [30] * 9}]}}
+    slides, violations = validate_plan({"slides": [COVER, many]}, DOC, EVIDENCE)
+    assert any("범주" in v for v in violations) and not any("비어" in v for v in violations)
+    assert sum(len(s["items"]) for s in slides[1:]) == 9
+
+
+def test_slide_plan_prompt_uses_pages_only_as_reference() -> None:
+    """검토 5: 문서 쪽수(target_pages)는 슬라이드 수 목표가 아니라 참고로만 준다. 쓸 만함 하한은 요청 글 장 수가 없으면 3장."""
+    from daon2_user_api.authoring.slide_plan import usable_plan
+
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[], pages=30)
+    assert "문서 분량] 30쪽" in prompt.user and "슬라이드 수 목표" not in prompt.user
+    prompt = slide_plan_prompt(DOC, style_profile=None, pattern_types=[], target=(5, 6), pages=30)
+    assert "슬라이드 수 목표" in prompt.user and "30쪽" not in prompt.user
+    good, _ = validate_plan({"slides": [COVER] + [cards(f"{i} 결론입니다") for i in range(3)]}, DOC, EVIDENCE)
+    assert usable_plan(good, None)
+
+
+def test_refs_split_by_number_pattern() -> None:
+    """검토 6: "[S4][S3]"·"S4 S3"·"S1: 2"·글 하나로 온 refs도 번호 패턴으로 나눠 받는다."""
+    from daon2_user_api.authoring.slide_plan import _refs
+
+    assert _refs(["[S4][S3]", "S4 S3", "S1: 2", "K2", "[L1]"]) == ["S4", "S3", "S1", "K2", "L1"]
+    assert _refs("S2, S3") == ["S2", "S3"]
+    assert _refs(["S3 영업의 본질은 신뢰가 누적되는 과정이다."]) == []
+
+
+def test_business_name_rejects_demonstrative() -> None:
+    """재검토: "본 사업"·"해당 사업"·"이 사업"·"동 사업"(지시어 + 사업)은 사업명이 아니다 → 첫 장 제목."""
+    from daon2_user_api.authoring.slide_plan import _business_name, fallback_slides
+
+    for word in ("본", "해당", "이", "동"):
+        assert _business_name(f"{word} 사업 제안서를 만들어 주세요", [f"{word} 사업은 처리 시간을 줄인다."]) == "", word
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="본 사업 제안서를 PPTX로 만들어 주세요",
+                             sources=["본 사업은 노후한 시스템을 전환한다."])
+    assert slides[0]["headline"] == "사업 이해"
