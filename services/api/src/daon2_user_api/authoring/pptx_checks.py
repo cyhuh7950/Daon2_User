@@ -50,6 +50,7 @@ _CLR_MAP = {'bg1': 'lt1', 'tx1': 'dk1', 'bg2': 'lt2', 'tx2': 'dk2'}
 _PRESET_TEXT_RECT = {'diamond': (0.50, 0.50), 'ellipse': (0.7071, 0.7071), 'triangle': (0.50, 0.50),
                      'rtTriangle': (0.50, 0.3333), 'pentagon': (0.60, 0.6667), 'hexagon': (0.7071, 0.7071),
                      'octagon': (0.7071, 0.7071), 'cloud': (0.60, 0.55), 'teardrop': (0.7071, 0.7071)}
+_ARROW_TEXT_RECT = frozenset(('chevron', 'homePlate'))  # 글 영역 폭이 모양 비율에 따라 달라 따로 계산(_arrow_text_width)
 
 _TOKEN = re.compile(r'\{\{|xxxx|lorem|\(\s*\)|\[\s*\]|\[(?:작성|확인) 필요\]', re.IGNORECASE)  # 미결 표시도
 
@@ -334,7 +335,26 @@ def _text_area(item: _Item) -> Frame | None:
     factor = _PRESET_TEXT_RECT.get(str(prst[0])) if prst else None
     if factor:
         f = replace(f, w=round(f.w * factor[0]), h=round(f.h * factor[1]))
+    elif prst and str(prst[0]) in _ARROW_TEXT_RECT:
+        f = replace(f, w=_arrow_text_width(item.el, str(prst[0]), f.w, f.h))
     return f
+
+
+def _arrow_text_width(el, prst: str, w: int, h: int) -> int:
+    """갈매기형·오각 화살표의 글 영역 폭(OOXML 모양 정의). x1 = 짧은 변 × adj / 100000(adj 기본 50000, 폭/짧은 변 한도).
+    chevron: il = x1, ir = 폭 − x1(뾰족한 양 끝을 뺀다). homePlate: ir = (폭 − x1 + 폭) / 2."""
+    ss = min(w, h)
+    adj = 50000
+    value = _x(el, './p:spPr/a:prstGeom/a:avLst/a:gd[@name="adj"]/@fmla')
+    if value and str(value[0]).startswith('val '):
+        try:
+            adj = int(str(value[0])[4:])
+        except ValueError:
+            pass
+    x1 = ss * max(0, min(adj, 100000 * w // max(ss, 1))) / 100000
+    if prst == 'chevron':
+        return max(round(w - 2 * x1), 0) if w > 2 * x1 else w
+    return round(w - x1 / 2)
 
 
 def _check_overflow(item: _Item, prs, fonts) -> str | None:

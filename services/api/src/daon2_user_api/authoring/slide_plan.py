@@ -683,10 +683,14 @@ def _measure(slides: list[dict[str, Any]], template: bytes | None) -> tuple[dict
 
 def _to_builtin(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]], used: Sequence[str]) -> bool:
     """헤드라인이 넘친 패턴·틀 레이아웃 슬라이드에 내장 틀 표시(`"render": "builtin"`)를 단다. 단 것이 있으면 True.
-    내장 틀은 같은 틀 제목 위치·글자 크기에서 높이를 늘려 쓴다(글자는 자르지 않는다, Ruling 18)."""
+    내장 틀은 같은 틀 제목 위치·글자 크기에서 높이를 늘려 쓴다(글자는 자르지 않는다, Ruling 18).
+    본문 칸이 넘친 패턴 슬라이드도 같은 유형으로 나눌 수 없으면(`_split`이 None) 더 큰 유형으로 바꾸기 전에 같은 유형
+    내장 틀로 그린다(패턴 칸이 제목·설명 두 문단보다 작을 때 단계·격자 구성을 잃지 않게)."""
     changed = False
     for index, slots in found.items():
-        if "headline" in slots and index < len(used) and used[index].split(":", 1)[0] in ("pattern", "layout"):
+        kind = used[index].split(":", 1)[0] if index < len(used) else ""
+        body = bool(set(slots) - {"headline"})
+        if ("headline" in slots and kind in ("pattern", "layout")) or (body and kind == "pattern" and _split(slides[index]) is None):
             slides[index]["render"] = BUILTIN
             changed = True
     return changed

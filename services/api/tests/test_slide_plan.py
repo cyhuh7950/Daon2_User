@@ -536,3 +536,21 @@ def test_validate_plan_flags_too_many_content_slides_for_target() -> None:
     assert not any("목표" in v for v in violations)
     _, violations = validate_plan({"slides": plan}, DOC, EVIDENCE)
     assert not any("목표" in v for v in violations)
+
+
+def test_fit_plan_keeps_steps_with_builtin_when_pattern_slot_too_small() -> None:
+    """D3 시각 확인에서 찾음: 갈매기형 단계 패턴 칸에 제목·설명 두 문단이 넘치면, 나눌 수 없는 단계(4개 → 2+2는 범위 밖)를
+    cards로 바꾸지 않고 같은 유형 내장 틀(번호 원 + 화살표)로 그린다."""
+    from test_pptx_patterns import add_steps
+
+    prs = Presentation()
+    add_steps(prs)
+    template = make_template(save(prs), "pptx").content
+    steps = {"visual": "steps", "headline": "네 단계로 옮깁니다", "table": None, "chart": None, "notes": "", "refs": [],
+             "continued": False, "items": [{"title": t, "text": x, "value": None} for t, x in (
+                 ("병행 설계", "신규 환경을 병행 운영으로 설계"), ("기능 식별", "이관 대상을 묶음 단위로 식별"),
+                 ("정합성 검증", "단계마다 검증 후 전환"), ("안정 운영", "전환 직후 장애 감시"))]}
+    slides, remaining = fit_plan([steps], template)
+    assert remaining == []
+    assert [s["visual"] for s in slides] == ["steps"] and slides[0].get("render") == "builtin"
+    assert [i["text"] for i in slides[0]["items"]] == [i["text"] for i in steps["items"]]
