@@ -128,3 +128,23 @@ def test_render_is_deterministic() -> None:
             assert {info.date_time for info in inner.infolist()} == {_FIXED}
             inner_core = inner.read("docProps/core.xml").decode()
             assert re.findall(r"<dcterms:(?:created|modified)[^>]*>([^<]*)<", inner_core) == ["2000-01-01T00:00:00Z"] * 2
+
+
+def test_render_reports_overflow_and_same_title_size() -> None:
+    from test_pptx_layouts import LONG_ITEMS, THREE_LINE, _sizes
+
+    overflowing = {**spec("steps"), "headline": THREE_LINE, "items": LONG_ITEMS}
+    slides = [spec("cover"), spec("cards"), overflowing, spec("table"), spec("text")]
+    result = render_deck(template_with(add_cards), slides, title="t", closing_note="")  # 4:3 템플릿
+    assert result.overflow == [3]
+    fixed = render_deck(None, [spec(v) for v in ("agenda", "cards", "steps", "kpi", "table", "chart", "text")],
+                        title="t", closing_note="")
+    assert fixed.overflow == []
+    for content, expected in ((result.content, 36.0), (fixed.content, 40.0)):
+        prs = Presentation(io.BytesIO(content))
+        titles = set()
+        for slide in prs.slides:
+            tops = [s for s in slide.shapes if s.has_text_frame and s.top == 457200 and s.left == 457200]
+            if tops and not slide.placeholders:
+                titles.add(_sizes(tops[0]._element)[0])
+        assert titles == {expected}

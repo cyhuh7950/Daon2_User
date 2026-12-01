@@ -14,7 +14,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -45,6 +45,7 @@ _DEFAULT_CLR_MAP = {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
 class RenderResult:
     content: bytes
     used: list[str]  # i번째 슬라이드에 쓴 것: "pattern:<유형>"·"builtin:<유형>"·"layout:<유형>"
+    overflow: list[int] = field(default_factory=list)  # 내장 틀이 본문 영역에 다 넣지 못한 슬라이드 번호(1부터)
 
 
 def render_deck(template: bytes | None, slides: list[dict], *, title: str, closing_note: str) -> RenderResult:
@@ -53,6 +54,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
     theme = {**DEFAULT_THEME, **theme_colors(prs)}
     size = (int(prs.slide_width or WIDE[0]), int(prs.slide_height or WIDE[1]))
     used: list[str] = []
+    overflow: list[int] = []
     section = 0
     for index, spec in enumerate(slides):
         visual = str(spec.get("visual") or "")
@@ -69,8 +71,10 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 _fill_layout(slide, spec, "body")
                 kind = "layout"
             else:
-                draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
-                     theme=theme, dark=_background_dark(slide, theme), size=size)
+                fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
+                            theme=theme, dark=_background_dark(slide, theme), size=size)
+                if not fits:
+                    overflow.append(index + 1)
                 kind = "builtin"
         used.append(f"{kind}:{visual}")
         _write_notes(slide, spec, closing_note if index == len(slides) - 1 else "")
@@ -83,7 +87,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
     core.revision = 1
     buffer = io.BytesIO()
     prs.save(buffer)
-    return RenderResult(_normalize_zip(buffer.getvalue()), used)
+    return RenderResult(_normalize_zip(buffer.getvalue()), used, overflow)
 
 
 def _from_pattern(prs: Any, patterns: list[Any], spec: dict, visual: str) -> tuple[Any | None, str]:

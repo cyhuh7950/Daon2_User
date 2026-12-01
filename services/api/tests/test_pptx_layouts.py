@@ -305,7 +305,13 @@ def test_body_block_is_balanced_and_body_18_to_24(visual: str, size: tuple[int, 
     sizes = [pt for shape in block for pt in _sizes(shape._element)]
     body = [pt for pt in sizes if 18 <= pt < 60 or pt < 14]
     title_pt = _sizes(title._element)[0]
-    assert 36 <= title_pt <= 44
+    assert title_pt == (40 if size == WIDE else 36)  # 덱 단위 제목 크기
+    if visual == "text":  # 핵심 메시지 예외: 28pt, 본문 영역 폭 80% 안, 가운데
+        (box,) = block
+        assert set(sizes) == {28.0}
+        assert box.width <= 0.8 * (size[0] - 2 * MARGIN) + 1
+        assert abs((box.left + box.width / 2) - size[0] / 2) <= 1
+        return
     if visual == "kpi":  # 숫자 강조 60~72pt + 라벨 14~16pt뿐
         assert all(60 <= pt <= 72 or 14 <= pt <= 16 for pt in sizes), sizes
         return
@@ -392,3 +398,53 @@ def test_chart_note_fits_content_and_centers_on_chart() -> None:
     note = next(s for s in slide.shapes if _prst(s._element) == "roundRect")
     assert note.height < chart.height / 2
     assert abs((note.top + note.height / 2) - (chart.top + chart.height / 2)) <= 1
+
+
+# ---------------------------------------------------------------- 재검토 반영: 넘침 신호·여백 자르기·덱 단위 제목
+
+LONG_ITEMS = [{"title": f"{n}단계 준비 작업", "text": "현황을 조사하고 전환 범위를 정한 뒤 담당자와 일정을 확정합니다",
+               "value": None} for n in range(1, 7)]
+
+
+@pytest.mark.parametrize("size", [NARROW, WIDE], ids=["4:3", "16:9"])
+@pytest.mark.parametrize("visual", BLOCK_TYPES)
+@pytest.mark.parametrize("long_items", [False, True], ids=["std", "long"])
+def test_every_shape_stays_inside_margins_or_reports_overflow(visual: str, size: tuple[int, int],
+                                                               long_items: bool) -> None:
+    data = {**spec(visual), "headline": THREE_LINE}
+    if long_items and visual in ("steps", "timeline", "icon_rows", "cards", "agenda"):
+        data["items"] = LONG_ITEMS[:4] if visual in ("cards", "icon_rows") else LONG_ITEMS
+    prs, slide = blank_slide(size)
+    fits = draw(slide, data, theme=dict(DEFAULT_THEME), dark=False, size=size)
+    assert isinstance(fits, bool)
+    for shape in slide.shapes:  # 들어가든 못 들어가든(못 들어가면 잘라서) 모든 도형이 여백 안
+        assert shape.left >= MARGIN and shape.top >= MARGIN, (visual, shape.name)
+        assert shape.left + shape.width <= size[0] - MARGIN, (visual, shape.name)
+        assert shape.top + shape.height <= size[1] - MARGIN, (visual, shape.name, shape.top + shape.height)
+    if fits:
+        _assert_no_overlap(slide)
+
+
+def test_three_line_headline_long_steps_report_overflow() -> None:
+    """메인 재현(edge3): 4:3·세 줄 헤드라인·긴 설명 6단계는 어떤 배치로도 안 들어간다 → False, 그래도 여백 안."""
+    prs, slide = blank_slide(NARROW)
+    fits = draw(slide, {**spec("steps"), "headline": THREE_LINE, "items": LONG_ITEMS}, theme=dict(DEFAULT_THEME),
+                dark=False, size=NARROW)
+    assert fits is False
+    assert all(s.top + s.height <= NARROW[1] - MARGIN for s in slide.shapes)
+    texts = " ".join(s.text_frame.text for s in slide.shapes if s.has_text_frame)
+    assert all(item["text"] in texts for item in LONG_ITEMS)  # 글자는 그대로(작업 7이 나눈다)
+    prs, slide = blank_slide(NARROW)
+    assert draw(slide, spec("steps"), theme=dict(DEFAULT_THEME), dark=False, size=NARROW) is True
+
+
+def test_deck_title_size_is_fixed_by_slide_width() -> None:
+    from daon2_user_api.authoring.pptx_layouts import deck_title_pt
+
+    assert (deck_title_pt(NARROW[0]), deck_title_pt(WIDE[0]), deck_title_pt(10668000)) == (36, 40, 38)
+    for size in (NARROW, WIDE):
+        sizes = set()
+        for visual in BLOCK_TYPES:
+            slide = drawn(visual, size)
+            sizes.add(_sizes(_title_shape(slide, SPECS[visual]["headline"])._element)[0])
+        assert sizes == {deck_title_pt(size[0])}

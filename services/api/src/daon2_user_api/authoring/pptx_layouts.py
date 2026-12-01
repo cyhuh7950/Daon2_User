@@ -45,7 +45,10 @@ CIRCLE = 548640  # 본문 18pt일 때 번호 원 지름 1.52cm(본문 크기에 
 PAD = 182880  # 칸 안쪽 여백
 MIN_CHARS = 9  # 칸 안쪽 한 줄에 본문 한글이 이만큼은 들어가야 한다
 FLOW_MIN_CHARS = 8  # 단계·타임라인 칸(원 아래 글)
-BODY_PT, BODY_MAX = 18, 22
+BODY_PT = 18
+TITLE_43, TITLE_169 = 36, 40  # 덱 단위 제목 크기(4:3·16:9, 그 사이 폭은 비례)
+TEXT_PT = 28  # text(핵심 메시지) 예외 크기
+TEXT_WIDTH = 0.8  # text 줄바꿈 폭(본문 영역 폭 비율)
 COVER_PT, SECTION_PT = 44, 40
 TABLE_MIN_CHARS = 3  # 표 열 최소 폭(본문 한글 글자 수)
 TABLE_MIN_RATIO = 0.12  # 표 열 최소 폭(표 폭 비율)
@@ -135,7 +138,7 @@ class _Ctx:
 
     @property
     def title_pt(self) -> int:
-        return 2 * self.body
+        return deck_title_pt(self.w)
 
     @property
     def circle(self) -> int:
@@ -271,6 +274,12 @@ def _title_height(ctx: _Ctx, text: str) -> int:
     width = ctx.w - 2 * MARGIN
     cap = round(ctx.title_pt * 1.32 * _TITLE_LINES * _EMU_PT) + 2 * _INSET_TB
     return min(ctx.measure(text, ctx.title_pt, width, major=True), cap, int(ctx.h * 0.3))
+
+
+def deck_title_pt(width: int) -> int:
+    """덱 단위 제목 크기: 4:3(9,144,000) 36pt, 16:9(12,192,000) 40pt, 그 사이는 폭에 비례(범위 밖은 끝값)."""
+    ratio = (width - 9144000) / (12192000 - 9144000)
+    return round(TITLE_43 + (TITLE_169 - TITLE_43) * min(max(ratio, 0.0), 1.0))
 
 
 def _min_inner(chars: int, pt: float) -> int:
@@ -708,12 +717,13 @@ def _chart(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 
 def _text_slide(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """예외용 짧은 문단(인용)."""
+    """핵심 메시지(예외): 28pt, 본문 영역 폭의 80% 안에서 줄바꿈해 가운데. 제목 2배 규칙의 예외다."""
     text = "\n".join(item["text"] or item["title"] for item in _items(spec) if _label(item))
     if not text:
         return 0
-    height = ctx.measure(text, ctx.body, w)
-    _text(ctx, x, y, w, height, text, ctx.body, ctx.bg_ink())
+    width = round(w * TEXT_WIDTH)
+    height = ctx.measure(text, TEXT_PT, width)
+    _text(ctx, x + (w - width) // 2, y, width, height, text, TEXT_PT, ctx.bg_ink(), align=PP_ALIGN.CENTER)
     return height
 
 
@@ -724,10 +734,12 @@ _BLOCKS: dict[str, Callable[..., int]] = {
     "requirements": _requirements, "text": _text_slide}
 
 
-def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int]) -> None:
+def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int]) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
-    본문 22pt부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰 크기를 고르고 블록을 세로 가운데에 둔다."""
+    제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
+    크기를 고르고 블록을 세로 가운데에 둔다. 어떤 크기·배치로도 들어가지 않으면 가장 낮은 배치로 그리되 아래 여백선을
+    넘는 도형을 영역 끝에서 자르고(글자는 그대로, 작업 7이 나눈다) False를 돌려준다. 들어가면 True."""
     remove_placeholders(slide)
     prs = slide.part.package.presentation_part.presentation
     fonts = theme_fonts(prs)
@@ -737,7 +749,7 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
     visual = str(slide_spec.get("visual") or "")
     if visual in _FULL:
         _FULL[visual](ctx, slide_spec)
-        return
+        return True
     block = _BLOCKS.get(visual, _text_slide)
     headline = str(slide_spec.get("headline") or "")
     width = ctx.w - 2 * MARGIN
@@ -748,14 +760,46 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
 
     # (배치 순위, 큰 글자) 순으로 들어가는 크기를 고른다. 단계·타임라인은 글자를 키우려고 줄을 나누지 않는다.
     trials = []
-    for body in range(BODY_MAX, BODY_PT - 1, -1):
+    for body in range(max(ctx.title_pt // 2, BODY_PT), BODY_PT - 1, -1):
         ctx.body, ctx.rank = body, 0
         top, avail = area()
         need = _dry_run(ctx, lambda: block(ctx, slide_spec, MARGIN, top, width, avail))
         trials.append((need > avail, ctx.rank, -body, need))
-    _, _, body, need = min(trials) if any(not t[0] for t in trials) else trials[-1]
+    fits = any(not t[0] for t in trials)
+    _, _, body, need = min(trials) if fits else trials[-1]
     ctx.body = -body
     top, avail = area()
     _text(ctx, MARGIN, MARGIN, width, _title_height(ctx, headline), headline, ctx.title_pt, ctx.bg_ink(),
           bold=True, major=True)
+    before = len(slide.shapes)
     block(ctx, slide_spec, MARGIN, top + max(0, (avail - need) // 2), width, avail)
+    if not fits:
+        _clip(list(slide.shapes)[before:], top, ctx.h - MARGIN)
+    return fits
+
+
+def _clip(shapes: list[Any], top: int, limit: int) -> None:
+    """넘친 블록을 본문 영역(top~limit) 안으로 세로로 줄인다(글자 크기는 그대로, 글 상자가 잘린다).
+    도형 위치를 top 기준으로 같은 비율로 당기고, 글 상자·선·표 높이도 그 비율로 줄인다. 번호 원·카드 같은 도형은
+    크기를 지키되 아래 끝이 limit을 넘지 않게 올린다. 표는 행 높이를 같은 비율로 줄인다."""
+    bottom = max((shape.top + shape.height for shape in shapes), default=limit)
+    if bottom <= limit:
+        return
+    ratio = (limit - top) / max(bottom - top, 1)
+    for shape in shapes:
+        new_top = top + int((shape.top - top) * ratio)
+        element = shape._element
+        textbox = element.find(f"{{{_P}}}nvSpPr/{{{_P}}}cNvSpPr[@txBox='1']") is not None
+        line = etree.QName(element).localname == "cxnSp"
+        if getattr(shape, "has_table", False):
+            rows = list(shape.table.rows)
+            heights = [max(int(row.height * ratio), 1) for row in rows]
+            for row, height in zip(rows, heights):
+                row.height = height
+            new_height = sum(heights)
+        elif textbox or line:
+            new_height = max(int(shape.height * ratio), 1)
+        else:
+            new_height = min(shape.height, limit - top)
+            new_top = min(new_top, limit - new_height)
+        shape.top, shape.height = new_top, min(new_height, limit - new_top)
