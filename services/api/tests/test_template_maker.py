@@ -1,0 +1,376 @@
+"""학습 문서로 내용 없는 템플릿 만들기(WO-N11 ③-0 작업 1)."""
+from __future__ import annotations
+
+import io
+import re
+import unittest
+import zipfile
+
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm
+from lxml import etree
+from PIL import Image
+from pptx import Presentation
+from pptx.enum.shapes import PP_PLACEHOLDER
+from pptx.oxml.shapes.picture import CT_Picture
+from pptx.util import Inches
+
+from daon2_user_api.authoring.template_maker import (
+    TemplateResult,
+    make_template,
+    template_info_bytes,
+)
+from daon2_user_api.source_ingest import SourceRejected
+
+PPTX_TEMPLATE_MAIN = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
+DOCX_TEMPLATE_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+PPTX_MAIN = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+DOCX_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+RT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def png_bytes() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def save_pptx(prs) -> bytes:  # type: ignore[no-untyped-def]
+    buffer = io.BytesIO()
+    prs.save(buffer)
+    return buffer.getvalue()
+
+
+def save_docx(doc) -> bytes:  # type: ignore[no-untyped-def]
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+def rewrite_zip(content: bytes, *, add: dict[str, bytes | str] | None = None,
+                edit: dict[str, object] | None = None) -> bytes:
+    """zip 항목을 더하거나(add) 바꾼다(edit: 이름 → 원래 바이트를 받아 새 바이트를 돌려주는 함수)."""
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            data = source.read(info)
+            if edit and info.filename in edit:
+                data = edit[info.filename](data)  # type: ignore[operator]
+            target.writestr(info.filename, data)
+        for name, data in (add or {}).items():
+            target.writestr(name, data)
+    return buffer.getvalue()
+
+
+def add_override(part_name: str, content_type: str):  # type: ignore[no-untyped-def]
+    def apply(raw: bytes) -> bytes:
+        root = etree.fromstring(raw)
+        element = etree.SubElement(root, f"{{{TYPES_NS}}}Override")
+        element.set("PartName", part_name)
+        element.set("ContentType", content_type)
+        return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    return apply
+
+
+def add_rel(rel_id: str, rel_type: str, target: str):  # type: ignore[no-untyped-def]
+    def apply(raw: bytes) -> bytes:
+        root = etree.fromstring(raw)
+        element = etree.SubElement(root, f"{{{REL_NS}}}Relationship")
+        element.set("Id", rel_id)
+        element.set("Type", rel_type)
+        element.set("Target", target)
+        return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    return apply
+
+
+def chain(*functions):  # type: ignore[no-untyped-def]
+    def apply(raw: bytes) -> bytes:
+        for function in functions:
+            raw = function(raw)
+        return raw
+    return apply
+
+
+def set_main_type(content: bytes, part_name: str, content_type: str) -> bytes:
+    def apply(raw: bytes) -> bytes:
+        root = etree.fromstring(raw)
+        for element in root:
+            if element.get("PartName") == part_name:
+                element.set("ContentType", content_type)
+        return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    return rewrite_zip(content, edit={"[Content_Types].xml": apply})
+
+
+def xml_parts(content: bytes) -> dict[str, str]:
+    archive = zipfile.ZipFile(io.BytesIO(content))
+    return {name: archive.read(name).decode("utf-8", "replace") for name in archive.namelist()
+            if name.endswith(".xml") or name.endswith(".rels")}
+
+
+def content_type_of(content: bytes, part_name: str) -> str | None:
+    root = etree.fromstring(zipfile.ZipFile(io.BytesIO(content)).read("[Content_Types].xml"))
+    for element in root:
+        if element.get("PartName") == part_name:
+            return element.get("ContentType")
+    return None
+
+
+def pptx_deck_with_notes_comments_props() -> tuple[bytes, int]:
+    prs = Presentation()
+    for index in range(3):
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = f"한빛 슬라이드 {index}"
+        slide.notes_slide.notes_text_frame.text = f"한빛 발표자 노트 {index}"
+    prs.core_properties.title = "한빛 제안서"
+    prs.core_properties.author = "홍길동"
+    prs.core_properties.keywords = "한빛, 제안"
+    prs.core_properties.comments = "한빛 설명"
+    prs.core_properties.last_modified_by = "홍길동"
+    layout_count = len(prs.slide_layouts)
+    content = save_pptx(prs)
+    comment = (
+        f'<p:cmLst xmlns:p="{P_NS}"><p:cm authorId="0" dt="2024-01-01T00:00:00.000" idx="1">'
+        '<p:pos x="10" y="10"/><p:text>한빛 메모</p:text></p:cm></p:cmLst>'
+    )
+    authors = (
+        f'<p:cmAuthorLst xmlns:p="{P_NS}"><p:cmAuthor id="0" name="홍길동" initials="HG" '
+        'lastIdx="1" clrIdx="0"/></p:cmAuthorLst>'
+    )
+    custom = (
+        '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
+        'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">'
+        '<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="고객">'
+        '<vt:lpwstr>한빛공사</vt:lpwstr></property></Properties>'
+    )
+    content = rewrite_zip(
+        content,
+        add={"ppt/comments/comment1.xml": comment, "ppt/commentAuthors.xml": authors,
+             "docProps/custom.xml": custom},
+        edit={
+            "[Content_Types].xml": chain(
+                add_override("/ppt/comments/comment1.xml",
+                             "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"),
+                add_override("/ppt/commentAuthors.xml",
+                             "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml"),
+                add_override("/docProps/custom.xml",
+                             "application/vnd.openxmlformats-officedocument.custom-properties+xml"),
+            ),
+            "ppt/slides/_rels/slide1.xml.rels": add_rel("rId90", f"{RT}/comments", "../comments/comment1.xml"),
+            "ppt/_rels/presentation.xml.rels": add_rel("rId90", f"{RT}/commentAuthors", "commentAuthors.xml"),
+            "_rels/.rels": add_rel("rId90", f"{RT}/custom-properties", "docProps/custom.xml"),
+        },
+    )
+    return content, layout_count
+
+
+def pptx_master_fixture() -> bytes:
+    prs = Presentation()
+    master = prs.slide_master
+    # 마스터에 자리표시자가 아닌 글 상자(옛 사업명)를 넣는다: 슬라이드에서 만든 글 상자 XML을 옮긴다.
+    scratch = prs.slides.add_slide(prs.slide_layouts[6])
+    box = scratch.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1))
+    box.text_frame.text = "한빛공사 제안"
+    from copy import deepcopy
+    master.shapes._spTree.append(deepcopy(box._element))
+    # 마스터 로고 그림
+    _image_part, rel_id = master.part.get_or_add_image_part(io.BytesIO(png_bytes()))
+    picture = CT_Picture.new_pic(900, "Logo", "", rel_id, Inches(8), Inches(0.2), Inches(1), Inches(1))
+    master.shapes._spTree.append(picture)
+    # 레이아웃 바닥글 자리표시자의 고정 글자
+    layout = prs.slide_layouts[0]
+    footer = next(shape for shape in layout.placeholders
+                  if shape.placeholder_format.type == PP_PLACEHOLDER.FOOTER)
+    footer.text_frame.text = "2024 한빛"
+    prs.core_properties.title = "한빛 제안서"
+    return save_pptx(prs)
+
+
+def docx_body_fixture() -> bytes:
+    doc = Document()
+    section = doc.sections[0]
+    for side in ("left_margin", "right_margin", "top_margin", "bottom_margin"):
+        setattr(section, side, Cm(2))
+    doc.add_paragraph("사업 개요", style="Heading 1")
+    doc.add_paragraph("본문 문단입니다.")
+    doc.add_paragraph("첫째 항목", style="List Number")
+    doc.add_paragraph("둘째 항목", style="List Number")
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "표 칸"
+    return save_docx(doc)
+
+
+def docx_header_fixture() -> bytes:
+    doc = Document()
+    doc.add_paragraph("한빛공사 본문", style="Heading 1")
+    header = doc.sections[0].header
+    paragraph = header.paragraphs[0]
+    paragraph.add_run("한빛공사 사업")
+    paragraph.add_run().add_picture(io.BytesIO(png_bytes()), width=Cm(1))
+    footer_paragraph = doc.sections[0].footer.paragraphs[0]
+    for kind, text in (("begin", None), (None, " PAGE "), ("separate", None), (None, "1"), ("end", None)):
+        run = footer_paragraph.add_run()
+        if kind:
+            element = OxmlElement("w:fldChar")
+            element.set(qn("w:fldCharType"), kind)
+            run._r.append(element)
+        elif text == " PAGE ":
+            element = OxmlElement("w:instrText")
+            element.set(qn("xml:space"), "preserve")
+            element.text = text
+            run._r.append(element)
+        else:
+            run.text = text
+    doc.core_properties.title = "한빛 사업 계획"
+    doc.core_properties.author = "홍길동"
+    return save_docx(doc)
+
+
+def margins(content: bytes) -> tuple[int, int, int, int]:
+    section = Document(io.BytesIO(content)).sections[0]
+    return (section.left_margin, section.right_margin, section.top_margin, section.bottom_margin)
+
+
+class PptxTemplateTests(unittest.TestCase):
+    def test_pptx_template_drops_slides_notes_comments_and_props(self) -> None:
+        content, layout_count = pptx_deck_with_notes_comments_props()
+        result = make_template(content, "pptx")
+        self.assertIsInstance(result, TemplateResult)
+        self.assertEqual(result.format, "pptx")
+        prs = Presentation(io.BytesIO(result.content))
+        self.assertEqual(len(prs.slides), 0)
+        self.assertEqual(prs.core_properties.title, "")
+        self.assertEqual(prs.core_properties.author, "")
+        self.assertEqual(prs.core_properties.keywords, "")
+        self.assertEqual(prs.core_properties.comments, "")
+        self.assertEqual(prs.core_properties.last_modified_by, "")
+        self.assertEqual(len(prs.slide_layouts), layout_count)
+        names = zipfile.ZipFile(io.BytesIO(result.content)).namelist()
+        self.assertFalse([name for name in names if name.startswith("ppt/notesSlides/")])
+        self.assertFalse([name for name in names if name.startswith("ppt/slides/")])
+        self.assertFalse([name for name in names if name.startswith("ppt/comments")])
+        self.assertNotIn("ppt/commentAuthors.xml", names)
+        self.assertNotIn("docProps/custom.xml", names)
+
+    def test_pptx_master_fixed_text_removed_pictures_kept(self) -> None:
+        content = pptx_master_fixture()
+        before = xml_parts(content)
+        result = make_template(content, "pptx")
+        after = xml_parts(result.content)
+        design = {name: text for name, text in after.items()
+                  if name.startswith(("ppt/slideMasters/", "ppt/slideLayouts/"))}
+        joined = "".join(design.values())
+        self.assertNotIn("한빛공사 제안", joined)
+        self.assertNotIn("2024 한빛", joined)
+
+        def picture_count(parts: dict[str, str]) -> int:
+            return sum(len(re.findall(r"<p:pic\b", text)) for name, text in parts.items()
+                       if name.startswith(("ppt/slideMasters/", "ppt/slideLayouts/")) and name.endswith(".xml"))
+
+        self.assertEqual(picture_count(after), picture_count(before))
+        self.assertIn("한빛공사 제안", result.info["removed_texts"])
+        self.assertIn("2024 한빛", result.info["removed_texts"])
+        self.assertGreaterEqual(result.info["kept_pictures"], 1)
+
+    def test_pptx_layout_usage_recorded(self) -> None:
+        prs = Presentation()
+        layout_a, layout_b = prs.slide_layouts[0], prs.slide_layouts[1]
+        prs.slides.add_slide(layout_a)
+        prs.slides.add_slide(layout_b)
+        prs.slides.add_slide(layout_a)
+        result = make_template(save_pptx(prs), "pptx")
+        layouts = result.info["layouts"]
+        self.assertIn({"name": layout_a.name, "used": 2}, layouts)
+        self.assertIn({"name": layout_b.name, "used": 1}, layouts)
+        self.assertEqual(len(layouts), len(prs.slide_layouts))
+
+
+class DocxTemplateTests(unittest.TestCase):
+    def test_docx_template_keeps_section_styles_numbering(self) -> None:
+        content = docx_body_fixture()
+        result = make_template(content, "docx")
+        self.assertEqual(result.format, "docx")
+        doc = Document(io.BytesIO(result.content))
+        body = doc.element.body
+        self.assertEqual([child.tag for child in body], [qn("w:sectPr")])
+        self.assertFalse(body.findall(".//" + qn("w:p")))
+        self.assertFalse(body.findall(".//" + qn("w:tbl")))
+        self.assertIn("Heading1", [style.style_id for style in doc.styles])
+        names = zipfile.ZipFile(io.BytesIO(result.content)).namelist()
+        self.assertIn("word/numbering.xml", names)
+        self.assertEqual(margins(result.content), margins(content))
+        heading = [style for style in result.info["styles"] if style["style_id"] == "Heading1"]
+        self.assertEqual(len(heading), 1)
+        self.assertGreaterEqual(heading[0]["used"], 1)
+        self.assertEqual(set(heading[0]), {"style_id", "name", "used"})
+
+    def test_docx_header_text_removed_logo_and_page_field_kept(self) -> None:
+        result = make_template(docx_header_fixture(), "docx")
+        doc = Document(io.BytesIO(result.content))
+        header = doc.sections[0].header._element
+        texts = [node.text for node in header.iter(qn("w:t")) if node.text]
+        self.assertEqual(texts, [])
+        self.assertTrue(list(header.iter(qn("w:drawing"))))
+        footer = doc.sections[0].footer._element
+        instructions = "".join(node.text or "" for node in footer.iter(qn("w:instrText")))
+        self.assertIn("PAGE", instructions)
+        self.assertIn("한빛공사 사업", result.info["removed_texts"])
+        self.assertGreaterEqual(result.info["kept_pictures"], 1)
+        self.assertEqual(doc.core_properties.title, "")
+        self.assertEqual(doc.core_properties.author, "")
+
+
+class CommonTemplateTests(unittest.TestCase):
+    def test_generated_templates_contain_no_old_text(self) -> None:
+        for content, fmt in ((pptx_master_fixture(), "pptx"), (docx_header_fixture(), "docx"),
+                             (pptx_deck_with_notes_comments_props()[0], "pptx")):
+            with self.subTest(fmt=fmt):
+                result = make_template(content, fmt)
+                joined = "".join(xml_parts(result.content).values())
+                self.assertEqual(joined.count("한빛"), 0)
+
+    def test_potx_dotx_input_accepted(self) -> None:
+        potx = set_main_type(pptx_master_fixture(), "/ppt/presentation.xml", PPTX_TEMPLATE_MAIN)
+        result = make_template(potx, "pptx")
+        self.assertEqual(content_type_of(result.content, "/ppt/presentation.xml"), PPTX_MAIN)
+        Presentation(io.BytesIO(result.content))
+        dotx = set_main_type(docx_header_fixture(), "/word/document.xml", DOCX_TEMPLATE_MAIN)
+        result = make_template(dotx, "docx")
+        self.assertEqual(content_type_of(result.content, "/word/document.xml"), DOCX_MAIN)
+        Document(io.BytesIO(result.content))
+
+    def test_macro_input_rejected(self) -> None:
+        for content, fmt, name in ((save_pptx(Presentation()), "pptx", "ppt/vbaProject.bin"),
+                                   (save_docx(Document()), "docx", "word/vbaProject.bin")):
+            with self.subTest(fmt=fmt):
+                with self.assertRaises(SourceRejected) as ctx:
+                    make_template(rewrite_zip(content, add={name: b"\x00macro"}), fmt)
+                self.assertEqual(str(ctx.exception), "MACRO_NOT_ALLOWED")
+
+    def test_info_size_capped(self) -> None:
+        doc = Document()
+        header = doc.sections[0].header
+        header.add_paragraph("가" * 300)
+        for index in range(200):
+            header.add_paragraph(f"옛 문구 {index}")
+        result = make_template(save_docx(doc), "docx")
+        removed = result.info["removed_texts"]
+        self.assertEqual(len(removed), 50)
+        self.assertEqual(len(set(removed)), 50)
+        self.assertTrue(all(len(text) <= 120 for text in removed))
+        self.assertIn("가" * 120, removed)
+        self.assertLessEqual(template_info_bytes(result.info), 8192)
+
+    def test_unknown_format_rejected(self) -> None:
+        with self.assertRaises(SourceRejected) as ctx:
+            make_template(save_docx(Document()), "pdf")
+        self.assertEqual(str(ctx.exception), "UNSUPPORTED_FORMAT")
+
+
+if __name__ == "__main__":
+    unittest.main()
