@@ -955,3 +955,17 @@ def test_load_template_saved_docx_keeps_style_usage_for_style_map() -> None:
     result = load_template(CONTEXT, {"origin": "saved", "format": "docx", "template_id": "dt-s"},
                            store=Store(made.content, made.info), reader=None)
     assert style_map(Document(io.BytesIO(result.content)), info=result.info).h1 == chapter.style_id
+
+
+def test_business_name_sources_include_passage_headings() -> None:
+    """④ 품질 1: 사업명 대조 범위에 근거 조각 제목(heading)·더 준 원문(RFP 첫 부분)도 넣는다 — 같은 함수 하나(PPTX·DOCX 공용)."""
+    from daon2_user_api.authoring.slide_plan import _business_name, name_sources
+
+    passages = [SimpleNamespace(heading="다온시 민원 통합 시스템 고도화 사업 제안요청서", text="시스템 고도화 사업의 범위를 정한다."),
+                SimpleNamespace(heading=None, text="사업 기간은 12개월이다.")]
+    request = "다온시 민원 통합 시스템 고도화 사업 제안서를 워드(DOCX)로 만들어 주세요."
+    assert _business_name(request, ["RFP 대응 제안서 초안", *(p.text for p in passages)]) == "시스템 고도화 사업"  # 예전 대조 범위
+    sources = name_sources("RFP 대응 제안서 초안", passages)
+    assert _business_name(request, sources) == "다온시 민원 통합 시스템 고도화 사업"
+    heads = name_sources("RFP 대응 제안서 초안", [], ["다온시 민원 통합\n시스템 고도화 사업 제안요청서"])
+    assert _business_name(request, heads) == "다온시 민원 통합 시스템 고도화 사업"

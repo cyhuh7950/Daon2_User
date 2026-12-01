@@ -28,11 +28,11 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .docx_checks import check_docx, docx_check
-from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, docx_plan_prompt, fallback_docx_plan, plan_author, \
+from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_values, docx_plan_prompt, fallback_docx_plan, plan_author, \
     render_options, validate_docx_plan
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
-from .slide_plan import _business_name, cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
+from .slide_plan import _business_name, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -120,6 +120,7 @@ SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 �
 DOCX_COMPOSE_WARNING = "DOCX_COMPOSE_UNAVAILABLE"  # 문서를 그리지 못해 docx_render 없이 저장(예전 내보내기 경로)
 DOCX_FALLBACK_WARNING = "DOCX_PLAN_FALLBACK"  # 모델 문서 구성을 쓸 수 없어 서버 요약(fallback_docx_plan)으로 만들었다
 DOCX_PLAN_CALLS = SLIDE_PLAN_CALLS  # 문서 구성 모델 호출 상한(③과 같음)
+NAME_SOURCE_CHARS = 4_000  # 사업명 대조에 더 읽는 RFP 원문 첫 부분(글자)
 _KST = timezone(timedelta(hours=9))
 
 
@@ -915,9 +916,11 @@ class AuthoringPipeline:
         chapters = {str(s.get("key")): str(s.get("title") or "") for s in (session.get("plan") or {}).get("sections") or []
                     if isinstance(s, Mapping)}
 
+        names = self._name_sources(ctx, session, template, document, pack, knowledge)
+
         def server_slides() -> list[dict[str, Any]]:
             return fallback_slides(document, chapters=chapters, request_text=str(session.get("request_text") or ""), target=target,
-                                   sources=list(evidence.values()))
+                                   sources=names)
 
         slide_warnings: list[str] = []
 
@@ -1035,7 +1038,7 @@ class AuthoringPipeline:
                       reference_sources: Sequence[SourceText],
                       evidence_rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
         """문서 구성(§5.4-A·D·E): 모델 구성 → 서버 검사 → `render_document` → `check_docx`. (문서에 더할 값, 점검 항목, 세션 경고).
-        더할 값: `docx_plan`(약관·계약서는 없음), `docx_cover`(표지 부제·작성 주체·날짜, 내보내기가 같은 값으로 다시 그린다),
+        더할 값: `docx_plan`(약관·계약서는 없음), `docx_cover`(표지 제목·부제·작성 주체·날짜, `cover_values`, 내보내기가 같은 값으로 다시 그린다),
         `docx_render` = 1, 정한 틀 대신 고정 서식으로 점검했으면 `docx_fixed_format` = True(내보내기도 같은 고정 서식).
         틀로 그리지 못하면 고정 서식으로, 그것도 못하면 ({}, [], [DOCX_COMPOSE_UNAVAILABLE])(예전 경로).
         취소는 그대로 올린다."""
@@ -1062,16 +1065,17 @@ class AuthoringPipeline:
                 plan = complete_plan(plan, chapters)
                 author = plan_author(data, proposer)
         today = _today()
-        cover = {"subtitle": _business_name(str(session.get("request_text") or ""),
-                                            [str(document.get("title") or ""), *evidence.values()]),
-                 "author": author, "date": f"{today.year}년 {today.month}월 {today.day}일"}
+        business = _business_name(str(session.get("request_text") or ""),
+                                  self._name_sources(ctx, session, template, document, pack, knowledge))
+        cover = cover_values(template.style, str(document.get("title") or ""), business, author,
+                             f"{today.year}년 {today.month}월 {today.day}일")
         # 내보내기의 근거 목록(부록 B)과 같게: 출처 이름(소스 파일 이름·외부 근거 이름)을 붙인다(순서는 render_options).
         names = {p.ref: p.filename for p in pack.passages}
         rendered_evidence = [{**row, "source_name": names.get(str(row.get("ref_id"))) or (row.get("external_ref") or {}).get("name")}
                              for row in evidence_rows]
 
         removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
-        body = [str(document.get("title") or ""), cover["subtitle"], cover["author"]]
+        body = [str(document.get("title") or ""), cover["title"], cover["subtitle"] or "", cover["author"]]
         for section in document.get("sections") or []:
             body += [str(section.get("title") or "")] + [str(p.get("text") or "") for p in section.get("paragraphs") or []]
         for item in (plan or {}).get("chapters") or []:  # 문서 구성의 요약·블록 글도 이번 작성의 글자다
@@ -1106,6 +1110,24 @@ class AuthoringPipeline:
                 stored[FIXED_FORMAT_KEY] = True  # 정한 틀 대신 고정 서식으로 점검했다 → 내보내기도 고정 서식(render_template)
             return stored, checks, warnings
         return {}, [], [DOCX_COMPOSE_WARNING]
+
+    def _name_sources(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
+                      document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]]) -> list[str]:
+        """사업명 대조 범위(③ 표지·④ 표지 공용, `name_sources`): 문서 제목, 근거 조각의 제목·글, 승인 지식 글, RFP 원문 첫
+        부분(`NAME_SOURCE_CHARS`자). 근거 묶음이 예산으로 잘려 원문 첫 제목 줄이 빠져도 사업명 전체를 찾게 한다.
+        원문을 읽지 못하면 그 부분만 빼고 대조한다(작성을 실패시키지 않는다)."""
+        heads: list[str] = []
+        primary = (session.get("inputs") or {}).get(template.source_input) if template.source_input else None
+        if isinstance(primary, Mapping):
+            try:
+                heads = [section.text for source in self._reader.read(ctx.context, source_versions(primary),
+                                                                       max_chars_per_source=NAME_SOURCE_CHARS)
+                         for section in source.sections]
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001 — 사업명 대조 범위만 줄어든다
+                _LOG.warning("AUTHORING_BUSINESS_NAME_SOURCE_UNAVAILABLE")
+        return name_sources(document.get("title"), pack.passages, [*(str(k.get("text") or "") for k in knowledge), *heads])
 
     def _plan_docx(self, ctx: GenerationContext, document: Mapping[str, Any], chapters: list[dict[str, Any]],
                    profile: Mapping[str, Any] | None, evidence: Mapping[str, str],

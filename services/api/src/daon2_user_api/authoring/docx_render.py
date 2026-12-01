@@ -520,7 +520,7 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
 
     template: 정리된 학습 DOCX 틀(없으면 고정 서식). plan: `document.docx_plan`({"chapters": [...]}, 없으면 요약·블록 없음).
     info: 템플릿 정보(스타일 사용 수·`heading_format`), chapters: 장 키 → 장 제목(작성 계획 plan.sections),
-    cover: 표지 {"subtitle", "author", "date"}(값 없는 줄은 뺌), evidence: 근거 목록(부록 B)."""
+    cover: 표지 {"title", "subtitle", "author", "date"}(title 없으면 문서 제목, 값 없는 줄은 뺌), evidence: 근거 목록(부록 B)."""
     doc_data = result_document(document)
     title = str(doc_data.get("title") or "")
     fixed = not template
@@ -528,7 +528,8 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
     faithful = style in FAITHFUL_STYLES
     builder = _Builder(doc, info=info, fixed=fixed, faithful=faithful)
     cover = cover or {}
-    builder.cover(title, _text(cover.get("subtitle")), _text(cover.get("author")), _text(cover.get("date")))
+    # 표지 제목: 저장한 표지 값(`docx_cover.title`, ④ 품질 1), 예전에 저장된 값(title 없음)은 문서 제목.
+    builder.cover(_text(cover.get("title")) or title, _text(cover.get("subtitle")), _text(cover.get("author")), _text(cover.get("date")))
 
     grouped = _chapters(list(doc_data.get("sections") or []), chapters or {})
     appendix = authored_appendix(doc_data, list(evidence or []))

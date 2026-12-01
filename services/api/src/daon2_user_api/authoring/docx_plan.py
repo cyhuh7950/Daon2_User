@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from ..studio_text_generation import StudioPrompt
-from .docx_render import _chapters
+from .docx_render import FAITHFUL_STYLES, _chapters
 from .export import NOTICE
 from .slide_plan import _FULL_STOP, _NUMBER, _PENDING, _TABLE_SCHEMA, DOCUMENT_CHARS, MAX_RUN, SLIDE_TYPES, _numbers, \
     _profile_block, _refs, _s, _unescaped, _unsupported_numbers
@@ -81,6 +81,15 @@ def render_options(session: Mapping[str, Any], document: Mapping[str, Any], cove
     return {"style": str(document.get("style") or "proposal"), "notice": str(document.get("notice") or NOTICE),
             "chapters": chapter_titles(chapters_of(session, document)), "cover": dict(cover or {}),
             "evidence": sorted(evidence, key=lambda row: str(row.get("ref_id")))}
+
+
+def cover_values(style: str, title: str, business: str, author: str, date: str) -> dict[str, Any]:
+    """저장할 표지 값 `docx_cover`(작성 단계·내보내기가 `render_options`로 같은 값을 그린다). 제안서(약관·계약서가 아닌 문서)는
+    사업명을 찾으면 제목 = "<사업명> 제안서"·부제 None(줄째 지움, 사업명 중복 방지), 못 찾으면 제목 = 문서 제목·부제 빈 값.
+    약관·계약서는 지금처럼 제목 = 문서 제목·부제 = 사업명. 예전에 저장된 값(title 없음)은 렌더러가 문서 제목을 쓴다."""
+    if style not in FAITHFUL_STYLES and business:
+        return {"title": f"{business} 제안서", "subtitle": None, "author": author, "date": date}
+    return {"title": title, "subtitle": business, "author": author, "date": date}
 
 
 FIXED_FORMAT_KEY = "docx_fixed_format"
