@@ -881,3 +881,14 @@ def test_refs_split_by_number_pattern() -> None:
     assert _refs(["[S4][S3]", "S4 S3", "S1: 2", "K2", "[L1]"]) == ["S4", "S3", "S1", "K2", "L1"]
     assert _refs("S2, S3") == ["S2", "S3"]
     assert _refs(["S3 영업의 본질은 신뢰가 누적되는 과정이다."]) == []
+
+
+def test_business_name_rejects_demonstrative() -> None:
+    """재검토: "본 사업"·"해당 사업"·"이 사업"·"동 사업"(지시어 + 사업)은 사업명이 아니다 → 첫 장 제목."""
+    from daon2_user_api.authoring.slide_plan import _business_name, fallback_slides
+
+    for word in ("본", "해당", "이", "동"):
+        assert _business_name(f"{word} 사업 제안서를 만들어 주세요", [f"{word} 사업은 처리 시간을 줄인다."]) == "", word
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="본 사업 제안서를 PPTX로 만들어 주세요",
+                             sources=["본 사업은 노후한 시스템을 전환한다."])
+    assert slides[0]["headline"] == "사업 이해"

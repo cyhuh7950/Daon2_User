@@ -14,7 +14,7 @@
   문단 글자에 그대로 있어야 한다(없으면 `cards`로 바꾸고 값은 버린다).
 - 헤드라인: 슬라이드가 하는 일을 설명하는 지시문("~를 묶는다"·"~를 정리합니다" 등, `_META_HEADLINE`)은 위반으로 다시
   묻는다(서버가 결론을 지어낼 수 없으므로 고치지는 않는다).
-- 슬라이드 수 목표(`slide_target`): 요청 글의 "N장"·"N~M장", 없으면 세션 target_pages. 내용 슬라이드(표지·목차·장 구분·
+- 슬라이드 수 목표(`slide_target`): 요청 글의 "N장"·"N~M장"(없으면 목표 없음, 세션 target_pages는 문서 쪽수라 프롬프트에 참고로만 준다). 내용 슬라이드(표지·목차·장 구분·
   "(계속)" 제외)가 목표 위 끝의 1.5배를 넘으면 위반으로 다시 묻는다(나누기로 늘어난 장은 세지 않는다).
 - 연속 반복: 같은 visual을 3장 넘게 연달아 쓰지 않는다. "(계속)" 슬라이드(`continued`)는 앞 슬라이드의 이어짐이라 세지 않고,
   요구사항 대응표(`requirements`)는 한 표를 나눈 것이라 세지 않는다.
@@ -1033,6 +1033,7 @@ _PENDING_ONLY = re.compile(r"[^.?!。]*:\s*(?:\[(?:작성|확인) 필요\]\s*)+"
 _BUSINESS = re.compile(r"(?<=\s)사업(?:의)?\s*(?:제안|발표)")  # 띄어 쓴 "… 사업 제안서"(신사업은 아님)
 _NAME_WORD = re.compile(r"[^\s,.()「」『』\"'“”‘’]+")
 BUSINESS_WORDS = 8  # 사업명 앞 낱말 상한
+_DEMONSTRATIVES = frozenset(("본", "해당", "이", "동", "그", "당", "상기", "위"))  # "본 사업" 같은 지시어 + 사업은 사업명이 아니다
 FALLBACK_ITEMS = 4  # 서버 구성에서 장을 묶을 때 한 장 cards 항목 상한
 FALLBACK_TEXT = 60  # 서버 구성 항목 설명: 바꿀 수 있는 유형(icon_rows·grid 60자)에도 맞는 문장을 먼저 고른다
 FALLBACK_NOTES = 800
@@ -1125,6 +1126,8 @@ def _business_name(request_text: str, sources: Sequence[str]) -> str:
             if not _NAME_WORD.fullmatch(words[-count]):
                 break
             name = " ".join(words[-count:] + ["사업"])
+            if count == 1 and words[-1] in _DEMONSTRATIVES:
+                continue  # "본 사업"·"해당 사업"은 사업명이 아니다(앞 낱말을 더 붙인 묶음만 본다)
             if name in pool and len(name) <= HEADLINE_MAX:
                 best = name
         if best:
