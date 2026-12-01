@@ -26,7 +26,10 @@ from pptx.util import Emu
 from ..studio_v2_ooxml import _THEME as DAON2_THEME_XML
 from .pptx_clone import clone_slide
 from .pptx_fill import fill_pattern
-from .pptx_geometry import luminance, theme_colors
+from pptx.dml.color import RGBColor
+
+from .pptx_checks import luminance as perceived_brightness
+from .pptx_geometry import theme_colors
 from .pptx_layouts import DARK, DEFAULT_THEME, draw, has_cover_title, is_section_layout, pick_layout, \
     remove_placeholders
 from .pptx_patterns import pattern_type_of
@@ -65,10 +68,10 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
             layout = pick_layout(prs, visual)
             slide = prs.slides.add_slide(layout)
             if visual == "cover" and has_cover_title(layout):
-                _fill_layout(slide, spec, "subTitle")
+                _fill_layout(slide, spec, "subTitle", dark=_background_dark(slide, theme))
                 kind = "layout"
             elif visual == "section" and is_section_layout(layout):
-                _fill_layout(slide, spec, "body")
+                _fill_layout(slide, spec, "body", dark=_background_dark(slide, theme))
                 kind = "layout"
             else:
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
@@ -102,8 +105,9 @@ def _from_pattern(prs: Any, patterns: list[Any], spec: dict, visual: str) -> tup
     return None, ""
 
 
-def _fill_layout(slide: Any, spec: dict, sub_type: str) -> None:
-    """틀 레이아웃의 제목에 headline, 부제(표지 subTitle·장 구분 body)에 items[0].text. 쓰지 않은 자리표시자는 지운다."""
+def _fill_layout(slide: Any, spec: dict, sub_type: str, *, dark: bool) -> None:
+    """틀 레이아웃의 제목에 headline, 부제(표지 subTitle·장 구분 body)에 items[0].text. 쓰지 않은 자리표시자는 지운다.
+    바탕이 어두우면(dark) 넣은 글자 색을 흰색(FFFFFF)으로 명시한다(틀 글자 색이 검정이면 저대비가 되므로)."""
     items = [item for item in spec.get("items") or [] if isinstance(item, dict)]
     sub = str(items[0].get("text") or "").strip() if items else ""
     keep: list[Any] = []
@@ -118,6 +122,11 @@ def _fill_layout(slide: Any, spec: dict, sub_type: str) -> None:
             keep.append(shape)
             sub_done = True
     remove_placeholders(slide, tuple(keep))
+    if dark:
+        for shape in keep:
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
 
 def _ph_kind(shape: Any) -> str:
@@ -166,7 +175,8 @@ def _resolve(color: Any, theme: dict[str, str], clr_map: dict[str, str]) -> str 
 
 
 def _background_dark(slide: Any, theme: dict[str, str]) -> bool:
-    """슬라이드·레이아웃·마스터 순으로 처음 만나는 배경(단색·그라데이션 첫 색·bgRef 색)의 밝기가 30% 미만인가.
+    """슬라이드·레이아웃·마스터 순으로 처음 만나는 배경(단색·그라데이션 첫 색·bgRef 색)의 지각 밝기(작업 6
+    pptx_checks와 같은 0.299R+0.587G+0.114B)가 30% 미만인가.
     그림 배경처럼 색을 알 수 없으면 밝은 배경으로 본다."""
     master = slide.slide_layout.slide_master
     clr_map = dict(_DEFAULT_CLR_MAP)
@@ -182,7 +192,7 @@ def _background_dark(slide: Any, theme: dict[str, str]) -> bool:
         if not colors or background.find(f".//{{{_A}}}blipFill") is not None:
             return False
         rgb = _resolve(colors[0], theme, clr_map)
-        return bool(rgb and re.fullmatch(r"[0-9A-Fa-f]{6}", rgb) and luminance(rgb) < DARK)
+        return bool(rgb and re.fullmatch(r"[0-9A-Fa-f]{6}", rgb) and perceived_brightness(rgb) < DARK)
     return False
 
 

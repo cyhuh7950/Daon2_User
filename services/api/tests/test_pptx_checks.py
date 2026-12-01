@@ -216,9 +216,18 @@ def test_rendered_deck_on_dark_master_has_no_issues() -> None:
     fill = prs.slide_masters[0].background.fill
     fill.solid()
     fill.fore_color.rgb = RGBColor(0x12, 0x18, 0x30)
-    # 표지·장 구분은 틀 레이아웃의 제목 자리표시자를 쓰므로 어두운 마스터에서 글자색이 검정 그대로다(점검이 잡는다, 작업 7에서 고침).
-    visuals = ["agenda", "cards", "steps", "kpi", "table", "text"]
+    # 표지·장 구분은 틀 레이아웃(ctrTitle·Section Header) 자리표시자를 쓴다. 어두운 바탕이면 렌더러가 글자를 흰색으로 둔다.
+    # 기본 틀 표지 제목(44pt)은 긴 헤드라인이 넘치므로(점검이 잡는 것이 맞다) 위 시험처럼 틀 제목 크기를 28pt로 줄여 쓴다.
+    for node in prs.slide_masters[0]._element.iter(f"{{{_A}}}defRPr"):
+        if node.get("sz") == "4400":
+            node.set("sz", "2800")
+    for layout in prs.slide_layouts:
+        for node in layout._element.iter(f"{{{_A}}}defRPr", f"{{{_A}}}rPr"):
+            if node.get("sz") in ("4400", "6000"):
+                node.set("sz", "2800")
+    visuals = ["cover", "agenda", "section", "cards", "steps", "kpi", "table", "text"]
     result = render_deck(save(prs), [spec(visual) for visual in visuals], title="제안서", closing_note="")
+    assert result.used[0] == "layout:cover" and result.used[2] == "layout:section"
     assert result.overflow == []
     assert check_deck(result.content, banned_texts=[], visuals=visuals) == []
 
