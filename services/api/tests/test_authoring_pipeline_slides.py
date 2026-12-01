@@ -1,0 +1,150 @@
+"""WO-N11 ③ 작업 7: 작성 작업자의 슬라이드 구성 단계(가짜 LLM·가짜 템플릿 저장소, 라우트 → 작업자)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+from pptx import Presentation
+
+import test_authoring_template_choice as harness
+from daon2_user_api.authoring.pptx_layouts import VISUALS
+from daon2_user_api.studio_workspace import StudioError
+from test_authoring_template_choice import FakeOriginalReader, FakeTemplateStore, build, confirm, template, to_review  # noqa: F401
+from test_notebook_source_authoring import FixtureModel
+from test_pptx_patterns import TOKEN, add_cards, add_kpi, save
+
+CONTENT_VISUALS = set(VISUALS) - {"cover", "agenda", "section"}
+# 기본 틀 제목(44pt, 패턴 제목 칸 한 줄 약 14자)보다 긴 헤드라인 — fit_plan이 줄이기를 한 번 부른다.
+PLAN = {"slides": [
+    {"visual": "cover", "headline": "시범 운영 단계별 인수 체계 도입 제안서", "items": [{"title": "", "text": "다온 · 2026", "value": None}],
+     "table": None, "chart": None, "notes": "", "refs": []},
+    {"visual": "cards", "headline": "단계별 인수 목록으로 시범 운영의 누락을 막습니다",
+     "items": [{"title": "인수 목록", "text": "단계마다 인수할 항목을 목록으로 둔다", "value": None},
+               {"title": "단계 확인", "text": "각 단계에서 목록을 확인한다", "value": None},
+               {"title": "시범 운영", "text": "시범 운영에서 먼저 쓴다", "value": None}],
+     "table": None, "chart": None, "notes": "인수 목록 설명", "refs": []},
+    {"visual": "steps", "headline": "세 단계로 인수합니다",
+     "items": [{"title": "준비", "text": "목록 작성", "value": None}, {"title": "확인", "text": "단계별 확인", "value": None},
+               {"title": "인수", "text": "인수 완료", "value": None}],
+     "table": None, "chart": None, "notes": "", "refs": []},
+    {"visual": "text", "headline": "핵심은 단계별 확인입니다", "items": [{"title": "", "text": "시범 운영에서는 단계별 인수 목록을 사용한다.", "value": None}],
+     "table": None, "chart": None, "notes": "", "refs": []},
+]}
+
+
+class SlideModel(FixtureModel):
+    fail_plan = False
+
+    def generate(self, context, prompt, cancel_check=None):
+        if prompt.schema_name == "authoring_slide_plan":
+            self.prompts.append(prompt)
+            if self.fail_plan:
+                raise StudioError("STUDIO_VALIDATION_FAILED", 502)
+            return _reply(PLAN)
+        if prompt.schema_name == "authoring_slide_shorten":
+            self.prompts.append(prompt)
+            items = json.loads(prompt.user)
+            return _reply({"items": [{"id": item["id"], "text": item["text"][:item["max_chars"]].strip()} for item in items]})
+        return super().generate(context, prompt, cancel_check)
+
+
+def _reply(data):
+    from types import SimpleNamespace
+    return SimpleNamespace(data=data, provider_code="FIXTURE", model_id="fixture", connection_short_code="FIXTURE")
+
+
+class DeckStore(FakeTemplateStore):
+    def __init__(self, content: bytes) -> None:
+        super().__init__()
+        self.content = content
+
+    def read_bytes(self, tenant_id, workspace_id, template_id):
+        assert self.get(tenant_id, workspace_id, template_id) is not None
+        return self.content
+
+
+def org_deck() -> bytes:
+    """기본 틀(제목 44pt 그대로)에 옛 글자가 든 카드·숫자 슬라이드."""
+    prs = Presentation()
+    add_cards(prs)
+    add_kpi(prs)
+    return save(prs)
+
+
+@pytest.fixture
+def slide_env(build, monkeypatch):  # noqa: F811
+    models = []
+
+    class Recorded(SlideModel):
+        def __init__(self):
+            super().__init__()
+            models.append(self)
+
+    monkeypatch.setattr(harness, "FixtureModel", Recorded)
+
+    def make(references=("slides-v1",), *, store=None):
+        store = store or DeckStore(org_deck())
+        store.add("tenant-test", "org-templates", template("dt-org", default=True))
+        env = build(store, FakeOriginalReader())
+        env.model = models[-1]
+        output = to_review(env, references)
+        assert confirm(env, output).status_code == 202
+        return env
+
+    return make
+
+
+def generate(env):
+    env.worker._process(env.repo.jobs.pop())
+    return env.repo.content
+
+
+def names(env):
+    return [prompt.schema_name for prompt in env.model.prompts]
+
+
+def test_pipeline_pptx_stores_slides_and_checks(slide_env):
+    env = slide_env()
+    content = generate(env)
+    assert content["state"] == "completed" and content["output_formats"] == ["pptx"]
+    assert "슬라이드 구성" in env.notes
+    document = content["document"]
+    slides = document["slides"]
+    assert names(env).count("authoring_slide_plan") == 1 and names(env).count("authoring_slide_shorten") == 1
+    assert slides[0]["visual"] == "cover"
+    for slide in slides:
+        assert set(slide) == {"visual", "headline", "items", "table", "chart", "notes", "refs", "continued"}
+        assert slide["visual"] in VISUALS  # 글머리표 유형은 없다
+    assert [s["visual"] for s in slides if s["visual"] in CONTENT_VISUALS] == ["cards", "steps", "text"]
+    checks = {check["id"]: check for check in document["checks"]}
+    slide_check = checks["slide_check"]
+    assert slide_check["title"] == "슬라이드 점검" and slide_check["status"] == "done"
+    assert slide_check["items"] == [], slide_check["items"]  # 44pt 틀 제목도 fit_plan이 맞춘 뒤 점검 0건
+    assert slide_check["summary"] == {"slides": len(slides), "issues": 0}
+    cleanup = checks["template_cleanup"]
+    assert cleanup["title"] == "틀에서 지운 문구" and cleanup["status"] == "done"
+    assert set(cleanup["summary"]) == {"removed_texts", "removed_pictures", "kept_small_pictures"}
+    assert any(TOKEN in text for text in cleanup["items"])
+    assert all(TOKEN not in slide["headline"] for slide in slides)
+
+
+def test_pipeline_docx_has_no_slides(slide_env):
+    env = slide_env(("proposal-v1",))
+    content = generate(env)
+    assert content["state"] == "completed" and content["output_formats"] == ["docx"]
+    assert "slides" not in content["document"]
+    assert not {"slide_check", "template_cleanup"} & {check["id"] for check in content["document"]["checks"]}
+    assert "authoring_slide_plan" not in names(env) and "슬라이드 구성" not in env.notes
+
+
+def test_slide_plan_model_failure_falls_back_to_visual_slides(slide_env, monkeypatch):
+    monkeypatch.setattr(SlideModel, "fail_plan", True)
+    env = slide_env()
+    content = generate(env)
+    assert content["state"] == "completed"
+    slides = content["document"]["slides"]
+    assert names(env).count("authoring_slide_plan") == 1  # 모델 실패(StudioError)는 다시 묻지 않는다
+    assert slides[0]["visual"] == "cover"
+    assert {s["visual"] for s in slides[1:]} <= {"cards", "text", "table"}
+    assert any(item["text"] == "시범 운영에서는 단계별 인수 목록을 사용한다." for s in slides[1:] for item in s["items"])
+    assert {check["id"] for check in content["document"]["checks"]} >= {"slide_check", "template_cleanup"}

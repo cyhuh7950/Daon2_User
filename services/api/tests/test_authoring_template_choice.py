@@ -551,7 +551,8 @@ def test_readable_notebook_template_kept_without_download(build, made):
     _notebook_choice(env)
     content = generate(env)
     assert content["template_choice"]["origin"] == "notebook"
-    assert reader.checks == [("tpl-v1", "pptx")] and reader.reads == []
+    # 템플릿 준비 단계는 받지 않고 확인만 한다. 받는 것은 슬라이드 구성 단계가 그릴 때 한 번(③ 작업 7).
+    assert reader.checks == [("tpl-v1", "pptx")] and reader.reads == [("tpl-v1", "pptx")]
     assert "TEMPLATE_UNAVAILABLE" not in (content.get("analysis_warnings") or [])
 
 

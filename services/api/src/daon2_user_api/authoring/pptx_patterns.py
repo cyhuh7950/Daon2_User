@@ -581,5 +581,5 @@ def slots_of(slide: Any) -> list[Slot]:
 
 
 def item_count(slide: Any) -> int:
-    """반복 묶음 수(표는 0). 같은 유형 대표를 고를 때 모양이 다른지 본다."""
-    return len(_analyze(slide).members)
+    """반복 묶음 수(표는 0). 같은 유형 대표를 고를 때 모양이 다른지 본다. 패턴 슬라이드면 표지의 유형으로 센다."""
+    return len(_analyze(slide, pattern_type_of(slide)).members)

@@ -28,7 +28,7 @@ from lxml import etree
 
 from ..office_package import check_office_package
 from ..source_ingest import SourceRejected
-from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count
+from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count, pattern_type_of
 
 INFO_MAX_BYTES = 8192
 REMOVED_TEXTS_MAX = 50
@@ -447,8 +447,9 @@ class _Kept:
 
 
 def _classify(slide: Any) -> str | None:
+    """이미 비운 패턴 슬라이드(표지 `daon:pattern:<유형>`)는 다시 분류하지 않고 표지의 유형을 쓴다(쓸 때마다 다시 정리)."""
     try:
-        return classify_slide(slide)
+        return pattern_type_of(slide) or classify_slide(slide)
     except Exception:  # noqa: BLE001 — 해석할 수 없는 슬라이드는 패턴으로 쓰지 않는다(템플릿 만들기는 계속)
         return None
 
