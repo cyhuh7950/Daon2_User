@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -18,6 +19,22 @@ from .studio_workspace import StudioContext, StudioError
 MAX_SECTION_CHARS = 3000
 _OFFICE_SUFFIX = {"pptx_slide": ".pptx", "docx_part": ".docx"}
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
+
+
+_OFFICE_LABELS = {"pptx_slide": ("slide", "슬라이드"), "docx_part": ("part", "부분")}
+
+
+def locator_label(kind: object, value: object) -> str:
+    """사람이 읽는 위치 글. 오피스 로케이터는 '슬라이드 3'·'부분 3', 그 밖은 '종류 값' 그대로."""
+    label = _OFFICE_LABELS.get(kind) if isinstance(kind, str) else None
+    if label is not None and isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and list(parsed) == [label[0]] and type(parsed[label[0]]) is int:
+            return f"{label[1]} {parsed[label[0]]}"
+    return f"{kind or ''} {value or ''}".strip()
 
 
 @dataclass(frozen=True, slots=True)
