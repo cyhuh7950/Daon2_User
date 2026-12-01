@@ -29,7 +29,7 @@ _OPAQUE_ID = re.compile(r"^[0-9a-f]{32}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _CONTENT_TYPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+\-/]{0,254}$")
 _BUCKET = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
-_ALLOWED_AREAS = frozenset(("source", "output"))
+_ALLOWED_AREAS = frozenset(("source", "output", "template"))
 _ALLOWED_JOB_KINDS = frozenset(("object.promote",))
 _ALLOWED_PAYLOAD_KEYS = frozenset(("schema_version", "object_id"))
 
