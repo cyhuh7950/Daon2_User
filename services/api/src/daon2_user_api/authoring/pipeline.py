@@ -28,7 +28,7 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .docx_checks import check_docx, docx_check
-from .docx_plan import chapter_titles, chapters_of, complete_plan, docx_plan_prompt, fallback_docx_plan, plan_author, validate_docx_plan
+from .docx_plan import chapters_of, complete_plan, docx_plan_prompt, fallback_docx_plan, plan_author, render_options, validate_docx_plan
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
 from .slide_plan import _business_name, cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
@@ -1063,10 +1063,10 @@ class AuthoringPipeline:
         cover = {"subtitle": _business_name(str(session.get("request_text") or ""),
                                             [str(document.get("title") or ""), *evidence.values()]),
                  "author": author, "date": f"{today.year}년 {today.month}월 {today.day}일"}
-        # 내보내기의 근거 목록(부록 B)과 같게: 출처 이름(소스 파일 이름·외부 근거 이름)을 붙이고 번호 순으로.
+        # 내보내기의 근거 목록(부록 B)과 같게: 출처 이름(소스 파일 이름·외부 근거 이름)을 붙인다(순서는 render_options).
         names = {p.ref: p.filename for p in pack.passages}
-        rendered_evidence = sorted(({**row, "source_name": names.get(str(row.get("ref_id"))) or (row.get("external_ref") or {}).get("name")}
-                                    for row in evidence_rows), key=lambda row: str(row.get("ref_id")))
+        rendered_evidence = [{**row, "source_name": names.get(str(row.get("ref_id"))) or (row.get("external_ref") or {}).get("name")}
+                             for row in evidence_rows]
 
         removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
         body = [str(document.get("title") or ""), cover["subtitle"], cover["author"]]
@@ -1080,8 +1080,7 @@ class AuthoringPipeline:
                     body += [cell for row in [block["table"]["columns"], *block["table"]["rows"]] for cell in row]
         banned = old_text_banned(removed, body, list(evidence.values()))
 
-        options = {"style": template.style, "notice": NOTICES[template.style], "chapters": chapter_titles(chapters),
-                   "cover": cover, "evidence": rendered_evidence}
+        options = render_options(session, document, cover, rendered_evidence)  # 내보내기(studio_v2_export)와 같은 인자
         for attempt in (["template"] if loaded is not None else []) + ["fixed"]:
             try:
                 if attempt == "template":

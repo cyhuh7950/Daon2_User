@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 
 from ..studio_text_generation import StudioPrompt
 from .docx_render import _chapters
+from .export import NOTICE
 from .slide_plan import _FULL_STOP, _NUMBER, _PENDING, _TABLE_SCHEMA, DOCUMENT_CHARS, MAX_RUN, SLIDE_TYPES, _numbers, \
     _profile_block, _refs, _s, _unescaped, _unsupported_numbers
 from .style_profile import _clean
@@ -70,6 +71,16 @@ def chapters_of(session: Mapping[str, Any], document: Mapping[str, Any]) -> list
 def chapter_titles(chapters: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     """렌더러(`render_document(chapters=…)`)에 넘길 장 키 → 장 제목."""
     return {str(c["key"]): str(c["title"]) for c in chapters}
+
+
+def render_options(session: Mapping[str, Any], document: Mapping[str, Any], cover: Mapping[str, Any] | None,
+                   evidence: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """`render_document`의 공통 인자(style·notice·chapters·cover·evidence). 작성 단계(점검)와 내보내기가 이 함수 하나로
+    인자를 만들어 같은 파일을 그린다. session은 작성 세션 또는 완료 리비전 내용(둘 다 `plan.sections`가 있다).
+    근거는 번호 글자 순(부록 B, 저장소 `ORDER BY ref_id`와 같게)."""
+    return {"style": str(document.get("style") or "proposal"), "notice": str(document.get("notice") or NOTICE),
+            "chapters": chapter_titles(chapters_of(session, document)), "cover": dict(cover or {}),
+            "evidence": sorted(evidence, key=lambda row: str(row.get("ref_id")))}
 
 
 # ---------------------------------------------------------------- 서버 요약(대체)

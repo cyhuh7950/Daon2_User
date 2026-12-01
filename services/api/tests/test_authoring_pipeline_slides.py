@@ -491,7 +491,8 @@ def test_pipeline_terms_docx_style_faithful(docx_env, monkeypatch):
 
     real = AuthoringPipeline._compose_docx  # 작성까지는 범용 문서 그대로, 문서 구성 단계에만 약관 문서로 넘긴다
     monkeypatch.setattr(AuthoringPipeline, "_compose_docx",
-                        lambda self, ctx, session, template, *rest: real(self, ctx, session, replace(template, style="terms"), *rest))
+                        lambda self, ctx, session, template, document, *rest: real(
+                            self, ctx, session, replace(template, style="terms"), {**document, "style": "terms"}, *rest))
     env = docx_env()
     content = generate(env)
     assert content["state"] == "completed"
@@ -562,6 +563,30 @@ def test_pipeline_docx_without_template_uses_fixed_style(docx_env):
     assert content["template_choice"]["origin"] == "none"
     assert content["document"]["docx_render"] == 1 and content["document"]["docx_plan"]["chapters"]
     assert "template_cleanup" not in {check["id"] for check in content["document"]["checks"]}
+
+
+def test_docx_export_matches_checked_render(docx_env, monkeypatch):
+    """작업 7: 내보내기는 작성 단계가 그리고 점검한 파일과 같은 바이트를 만든다(같은 render 인자, 결정성)."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.studio_v2_export import export_v2
+
+    real = pipeline_module.render_document
+    for with_template in (True, False):
+        seen = []
+
+        def spy(template, document, plan, **options):
+            result = real(template, document, plan, **options)
+            seen.append((template, options, result.content))
+            return result
+
+        monkeypatch.setattr(pipeline_module, "render_document", spy)
+        content = generate(docx_env(with_template=with_template))
+        template, options, checked = seen[-1]
+        assert (template is not None) == with_template and options["evidence"]
+        output = {"output_id": "o1", "type_id": "authored_document", "title": "제안서", "evidence": list(reversed(options["evidence"])),
+                  "revision": {"revision_no": 1, "content": json.loads(json.dumps(content, ensure_ascii=False))}}
+        exported = export_v2("docx", output, template_bytes=template, template_info=options["info"])
+        assert exported.content == checked, with_template
 
 
 def test_pipeline_pptx_unchanged(slide_env, monkeypatch):

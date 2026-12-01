@@ -625,6 +625,43 @@ def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[
     return _bundle(stem, "pptx", build_pptx(slides, str(slides[0]["title"]) if slides else stem, closing_note=CLOSING_NOTE))
 
 
+def _authored_docx_renderer(stem, output, template_bytes=None, template_info=None):  # type: ignore[no-untyped-def]
+    """작성 문서 DOCX(§5.4): 작성 단계가 저장한 문서 구성(docx_plan·docx_cover)을 정한 틀(없으면 고정 서식)에 다시 그린다.
+    render 인자는 작성 단계와 같은 `render_options`로 만들어 점검한 파일과 같은 바이트가 나온다. docx_render가 없는 예전 문서는
+    지금 경로(build_docx)."""
+    from .authoring.export import document_of
+    document = document_of(output)
+    if document.get("docx_render") != 1:
+        return _docx_renderer(stem, output)
+    from .authoring import docx_render
+    from .authoring.docx_plan import render_options
+    from .authoring.pptx_template_source import points_to_template
+    from .studio_v2_generation import StudioCancelled
+    content = (output.get("revision") or {}).get("content") or {}
+    wanted = points_to_template(content.get("template_choice"))
+    evidence = [row for row in output.get("evidence") or [] if isinstance(row, Mapping)]
+    options = render_options(content, document, document.get("docx_cover"), evidence)
+
+    def draw(template, info):  # type: ignore[no-untyped-def]
+        # 정한 틀을 읽지 못해(지워짐·원본 없음·그리기 실패) 고정 서식으로 그리면 마지막 문단에 알린다(작성 단계와 같다).
+        return docx_render.render_document(template, document, document.get("docx_plan"), missing_template=template is None and wanted,
+                                           info=info if template is not None else None, **options).content
+    try:
+        body = draw(template_bytes, template_info)
+    except StudioCancelled:
+        raise
+    except Exception:  # noqa: BLE001 - 읽은 틀로 그리지 못하면 고정 서식으로 한 번 더
+        if template_bytes is None:
+            raise StudioError("STUDIO_SERVICE_UNAVAILABLE", 503) from None
+        try:
+            body = draw(None, None)
+        except StudioCancelled:
+            raise
+        except Exception:  # noqa: BLE001
+            raise StudioError("STUDIO_SERVICE_UNAVAILABLE", 503) from None
+    return _bundle(stem, "docx", body)
+
+
 def _slides_pptx_renderer(stem, output):  # type: ignore[no-untyped-def]
     body = _content(output).get("body") or {}
     return _bundle(stem, "pptx", build_pptx(body.get("slides", []), str(body.get("title") or output.get("title", ""))))
@@ -652,6 +689,7 @@ def _infographic_renderer(extension: str):  # type: ignore[no-untyped-def]
 for _extension in ("svg", "png", "pdf"):
     register_renderer(_extension, _infographic_renderer(_extension), type_id="infographic")
 register_renderer("docx", _docx_renderer)
+register_renderer("docx", _authored_docx_renderer, type_id="authored_document")
 register_renderer("pptx", _authored_pptx_renderer, type_id="authored_document")
 register_renderer("pptx", _slides_pptx_renderer, type_id="slides")
 
@@ -692,8 +730,10 @@ def export_asset(stem: str, extension: str, body: bytes) -> StudioV2Export:
     return _bundle(stem, extension, body)
 
 
-def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True, template_bytes: bytes | None = None) -> StudioV2Export:
-    """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전). template_bytes는 작성 문서 PPTX의 정한 틀."""
+def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True, template_bytes: bytes | None = None,
+              template_info: Mapping[str, Any] | None = None) -> StudioV2Export:
+    """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전). template_bytes는 작성 문서 PPTX·DOCX의 정한 틀,
+    template_info는 그 틀 정보(DOCX 스타일 사용 수·제목 서식, 작성 단계와 같은 값)."""
     if not output.get("revision"):
         raise StudioError("RESOURCE_UNAVAILABLE", 404)
     stem = safe_stem(str(output.get("title", "")))
@@ -706,4 +746,6 @@ def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: b
         return renderer(stem, output, include_sources=include_sources)
     if key == ("pptx", "authored_document"):
         return renderer(stem, output, template_bytes=template_bytes)
+    if key == ("docx", "authored_document"):
+        return renderer(stem, output, template_bytes=template_bytes, template_info=template_info)
     return renderer(stem, output)
