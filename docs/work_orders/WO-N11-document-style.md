@@ -163,3 +163,10 @@
 ## 9. 검토 기록
 
 - 2026-12-01 빌더 점검 질문 4개를 어울 판단으로 정리: 학습 문서 정의와 범위(5.0a), PPTX 마스터·레이아웃 옛 문구 처리(5.3 3-1), 출력 형식 하나만(5.1), 표지 작성 주체(5.6). 근거 위치 호환을 필수 조건으로 명시(5.0).
+
+## 10. 구현 기록
+
+- 2026-12-01 ⓪ 실제 PPTX·DOCX 받기: 계획(#181) 작업 1~7을 작업별 검토로 구현하고 브랜치 전체 검토 뒤 병합(#182, e6ce88f3). 압축 묶음 안전 검사(크기·항목 수·압축률, 매크로·암호·외부 관계·DOCTYPE 거부, 내용 기준 XML 판정으로 합계 48MiB·요소 200만 한도), python-pptx·python-docx 해석기(v1 블록 번호 호환), 모델 없이 읽는 오피스 글자층과 슬라이드·부분 근거 위치(`pptx_slide {"slide":N}`·`docx_part {"part":N}`, 색인 조각 1,200자 이하), 문서 작성 기준 문서 읽기.
+- 최종 검토에서 정한 것: 회사 서식 DOCX(`attachedTemplate`)와 연결 차트 PPTX(차트 파트 관계 파일 안의 외부 `oleObject`·`package`)는 기록만 하고 따라가지 않는 외부 관계로 허용, 슬라이드·본문 OLE·외부 그림은 거부. 맥 PPT의 printerSettings plist DOCTYPE은 `.xml` 이름이 아닌 항목에서만 허용.
+- ysna 배포(api·document-worker·studio-worker·studio-v2-worker·web, e6ce88f3, 롤백 태그 rollback-fffe5f0-before-e6ce88f3). 실서버 1차: 합성 40장 PPTX(숨김 20장·병합 표·묶음 도형·노트)와 DOCX(제목 1 다섯 장·번호 목록·병합 표·머리말 그림·바닥글) 업로드 → 준비 완료 → 질문 근거가 `pptx_slide`(15장 표 포함)·`docx_part`(3부분)로 열림. 숨긴 20장은 빠지고 번호는 유지. 작성 기준 문서 읽기(저장 검증 4,000자·작성 전체)와 마지막 장·부분 다시 열기 일치. 매크로·외부 그림·DOCTYPE·암호 파일은 각각 MACRO_NOT_ALLOWED·EXTERNAL_LINK_NOT_ALLOWED·UNSUPPORTED_FORMAT·SOURCE_ENCRYPTED. 합성 노트북 삭제, 관련 행 0.
+- 확인하지 못한 것: 실제 PowerPoint·Word로 저장한 파일(연결 차트 포함), 화면에서 작성 세션을 끝까지 만드는 흐름, 예전 PPTX 근거의 실서버 재열기(단위 시험으로만 확인), 큰 DOCX의 시간·메모리.
