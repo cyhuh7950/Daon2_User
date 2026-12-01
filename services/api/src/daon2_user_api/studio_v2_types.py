@@ -67,7 +67,7 @@ STUDIO_V2_TYPES: Mapping[str, StudioV2Type] = {
                    "length": {"type": "string", "enum": ["short", "normal", "long"]},
                    "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST}),
         _t("memo", ("md", "txt"), requires_llm=False),
-        _t("authored_document", ("docx", "pptx", "pdf"), phase="A1",
+        _t("authored_document", ("docx", "pptx"), phase="A1",  # PDF는 내려받지 않는다(신산님 2026-12-01)
            schema={"template_id": {"type": "string", "maxLength": 64}}),
         _t("web_page", ("html",), schema={"page_request": {"type": "string", "maxLength": 2000}}),
         _t("data_aggregation", ("xlsx", "csv"),

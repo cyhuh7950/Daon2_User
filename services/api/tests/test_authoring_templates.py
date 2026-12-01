@@ -447,27 +447,76 @@ class ExportTests(unittest.TestCase):
 
 
 class ExportFormatRestrictionTests(unittest.TestCase):
-    def test_formats_the_template_does_not_offer_are_rejected_but_pdf_stays_available(self):
+    """WO-N11 ① 작업 3: 작성 문서는 정한 형식(output_formats)만 내려받는다. PDF는 없앴다(신산님 2026-12-01)."""
+
+    DOCUMENT = {"title": "이용약관", "notice": "AI 초안", "style": "terms", "coverage": [], "checks": [], "open_items": [], "assumptions": [],
+                "sections": [{"key": "a", "title": "제1조 (목적)", "paragraphs": [{"text": "이 약관은 서비스 이용 조건을 정한다.", "refs": []}]},
+                             {"key": "b", "title": "제2조 (정의)", "paragraphs": [{"text": "회원이란 가입한 사람을 말한다.", "refs": []}]}]}
+
+    def service(self, formats="unset", choices=None, type_id="authored_document", document=None):
         from daon2_user_api.studio_v2_service import StudioV2Service
-        from daon2_user_api.studio_workspace import StudioError
 
         class Service(StudioV2Service):
-            def __init__(self, choices):
-                self.choices = choices
+            def __init__(self):
+                pass
 
             def get_output(self, context, output_id, revision=None):  # type: ignore[no-untyped-def]
-                content = {"template_id": "x", "document": None}
-                if self.choices is not None:
-                    content["output_choices"] = self.choices
-                return {"output_id": output_id, "type_id": "authored_document", "title": "t", "status": "completed", "evidence": [],
+                content = {"template_id": "x", "document": document}
+                if formats != "unset":
+                    content["output_formats"] = formats
+                if choices is not None:
+                    content["output_choices"] = choices
+                return {"output_id": output_id, "type_id": type_id, "title": "t", "status": "completed", "evidence": [],
                         "revision": {"revision_no": 1, "content": content}}
 
+        return Service()
+
+    def assertRejected(self, service, format_name):
+        from daon2_user_api.studio_workspace import StudioError
         with self.assertRaises(StudioError) as rejected:
-            Service(["docx"]).export(CTX, "sv2-x", "pptx", None)
+            service.export(CTX, "sv2-x", format_name, None)
         self.assertEqual((rejected.exception.code, rejected.exception.status), ("EXPORT_FORMAT_UNSUPPORTED", 400))
-        self.assertTrue(Service(["docx"]).export(CTX, "sv2-x", "docx", None))
-        self.assertTrue(Service(["docx"]).export(CTX, "sv2-x", "pdf", None))
-        self.assertTrue(Service(None).export(CTX, "sv2-x", "pptx", None))  # 제안서 등 기존 세션(선택지 정보 없음)은 그대로
+
+    def test_authored_document_exports_only_chosen_format(self):
+        service = self.service(["pptx"], ["docx", "pptx"], document=self.DOCUMENT)
+        self.assertTrue(service.export(CTX, "sv2-x", "pptx", None))
+        self.assertRejected(service, "docx")
+        self.assertRejected(service, "pdf")
+
+    def test_authored_document_pdf_always_rejected(self):
+        self.assertRejected(self.service(["docx"], ["docx", "pptx"], document=self.DOCUMENT), "pdf")
+        self.assertRejected(self.service("unset", None, document=self.DOCUMENT), "pdf")  # 신산님 2026-12-01 PDF 없앰
+
+    def test_old_document_with_two_formats_exports_both(self):
+        service = self.service(["docx", "pptx"], document=self.DOCUMENT)
+        self.assertTrue(service.export(CTX, "sv2-x", "docx", None))
+        self.assertTrue(service.export(CTX, "sv2-x", "pptx", None))
+
+    def test_old_document_without_output_formats_uses_choices(self):
+        service = self.service("unset", ["docx"], document=self.DOCUMENT)
+        self.assertTrue(service.export(CTX, "sv2-x", "docx", None))
+        self.assertRejected(service, "pptx")
+
+    def test_session_without_format_info_still_exports_docx_and_pptx(self):
+        service = self.service("unset", None, document=self.DOCUMENT)  # 제안서 등 기존 세션(형식 정보 없음)은 그대로
+        self.assertTrue(service.export(CTX, "sv2-x", "docx", None))
+        self.assertTrue(service.export(CTX, "sv2-x", "pptx", None))
+
+    def test_terms_document_exports_pptx(self):
+        import io
+        from pptx import Presentation
+
+        exported = self.service(["pptx"], document=self.DOCUMENT).export(CTX, "sv2-x", "pptx", None)
+        presentation = Presentation(io.BytesIO(exported.content))
+        text = chr(10).join(shape.text_frame.text for slide in presentation.slides for shape in slide.shapes if shape.has_text_frame)
+        self.assertIn("제1조 (목적)", text)
+        self.assertIn("제2조 (정의)", text)
+
+    def test_other_types_keep_pdf_export(self):
+        from daon2_user_api.studio_v2_types import STUDIO_V2_TYPES
+        self.assertNotIn("pdf", STUDIO_V2_TYPES["authored_document"].export_formats)
+        for type_id in ("slides", "quiz"):
+            self.assertIn("pdf", STUDIO_V2_TYPES[type_id].export_formats)
 
 
 STYLE_QUESTION = "양식으로 삼을 기존 문서를 선택해 주세요."
