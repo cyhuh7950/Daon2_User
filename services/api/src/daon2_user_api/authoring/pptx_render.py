@@ -6,6 +6,7 @@
 내장 틀(`pptx_layouts.draw`)로 그린다. 표지·장 구분은 틀의 ctrTitle·Section Header 레이아웃이 있으면 그것을 쓴다.
 템플릿이 없으면 고정 Daon2 테마(`studio_v2_ooxml._THEME`과 같은 색·글꼴)의 16:9 빈 덱에 내장 틀로 그린다.
 
+- 슬라이드 선택 키 `"render": "builtin"`(작업 7 fit_plan이 넣음)이면 패턴·틀 레이아웃을 쓰지 않고 내장 틀로 그린다.
 - 발표자 노트: notes 문장 + 줄바꿈 + "근거: [1] [3]"(refs). 마지막 슬라이드 노트 끝에 closing_note.
 - 끝에 패턴 원본 슬라이드를 모두 지운다(목록·관계에서 빼면 파트도 저장되지 않는다).
 - 결정적: 문서 속성 날짜는 2000-01-01T00:00:00Z, zip 항목 시각도 고정(차트에 든 xlsx 안까지).
@@ -35,6 +36,7 @@ from .pptx_layouts import DEFAULT_THEME, draw, has_cover_title, is_section_layou
 from .pptx_patterns import pattern_layout, pattern_type_of
 
 WIDE = (12192000, 6858000)
+BUILTIN = "builtin"  # document.slides 한 장의 선택 키 "render" 값: 패턴·틀 레이아웃 대신 내장 틀로 그린다
 FIXED_TIME = datetime(2000, 1, 1, 0, 0, 0)
 _ZIP_TIME = (2000, 1, 1, 0, 0, 0)
 _W3C_TIME = "2000-01-01T00:00:00Z"
@@ -63,11 +65,19 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
         visual = str(spec.get("visual") or "")
         if visual == "section":
             section += 1
-        slide, kind = _from_pattern(prs, patterns, spec, visual)
+        builtin = spec.get("render") == BUILTIN  # 패턴·틀 레이아웃 헤드라인이 넘쳐 내장 틀로 그리라는 표시(작업 7)
+        slide, kind = (None, "") if builtin else _from_pattern(prs, patterns, spec, visual)
         if slide is None:
             layout = pick_layout(prs, visual)
             slide = prs.slides.add_slide(layout)
-            if visual == "cover" and has_cover_title(layout):
+            if builtin:
+                fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
+                            theme=theme, dark=_background_dark(slide, theme), size=size,
+                            template_title=template is not None)
+                if not fits:
+                    overflow.append(index + 1)
+                kind = "builtin"
+            elif visual == "cover" and has_cover_title(layout):
                 _fill_layout(slide, spec, "subTitle", dark=_background_dark(slide, theme))
                 kind = "layout"
             elif visual == "section" and is_section_layout(layout):

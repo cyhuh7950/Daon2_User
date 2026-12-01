@@ -285,3 +285,40 @@ def test_shortened_text_is_unescaped() -> None:
     slide = {**cards(headline), "table": None, "chart": None, "notes": "", "continued": False}
     slides, _ = fit_plan([slide], None, shorten=lambda prompt: {"items": [{"id": "0:headline", "text": "R&amp;D 투자를 늘립니다"}]})
     assert slides[0]["headline"] == "R&D 투자를 늘립니다"
+
+
+def _cards_only() -> bytes:
+    prs = Presentation()
+    add_cards(prs)
+    return save(prs)
+
+
+def test_fit_plan_draws_headline_overflowing_pattern_slide_with_builtin() -> None:
+    """줄인 뒤에도 패턴·틀 레이아웃 슬라이드의 헤드라인이 넘치면 그 슬라이드만 내장 틀로 그리게 표시하고 다시 맞춘다.
+    글자는 자르지 않는다. 내장 틀에서도 넘치면 남은 넘침으로 보고한다."""
+    from daon2_user_api.authoring.pptx_render import render_deck
+
+    template = make_template(_cards_only(), "pptx").content
+    base = {"table": None, "chart": None, "notes": "", "continued": False}
+    two_lines = "세 가지 강점으로 사업 위험을 줄입니다"  # 틀 제목(44pt 한 줄 높이)에 두 줄(14자까지 들어감)
+    cover = {**COVER, **base, "headline": "다온 행정 정보 시스템 구축 사업 제안서 발표 자료 최종본입니다", "items": []}
+    slide = {**cards(two_lines), **base}
+    before = render_deck(template, [cover, slide], title="", closing_note="")
+    assert before.used == ["layout:cover", "pattern:cards"]
+    slides, remaining = fit_plan([cover, slide], template, shorten=lambda prompt: None)
+    assert remaining == []
+    assert slides[1]["headline"] == two_lines and slides[1]["render"] == "builtin"
+    assert slides[0]["render"] == "builtin"
+    assert render_deck(template, slides, title="", closing_note="").used == ["builtin:cover", "builtin:cards"]
+    # 내장 틀에서도 넘치는 헤드라인은 원문 그대로 두고 넘침으로 남긴다.
+    huge = {**cards("세 단계로 전환해 민원 처리 시간을 크게 줄이고 운영 부담도 낮춥니다 " * 3), **base}
+    slides, remaining = fit_plan([huge], template, shorten=lambda prompt: None)
+    assert slides[0]["render"] == "builtin" and slides[0]["headline"] == huge["headline"]
+    assert remaining == [(1, "headline")]
+
+
+def test_fit_plan_leaves_fitting_slides_unmarked() -> None:
+    template = make_template(_cards_only(), "pptx").content
+    slide = {**cards("세 가지 강점"), "table": None, "chart": None, "notes": "", "continued": False}
+    slides, remaining = fit_plan([slide], template)
+    assert remaining == [] and "render" not in slides[0]

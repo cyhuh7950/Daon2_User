@@ -35,7 +35,7 @@ from .pptx_checks import check_deck
 from .style_profile import _clean
 from .pptx_geometry import theme_fonts
 from .pptx_layouts import VISUALS
-from .pptx_render import RenderResult, render_deck
+from .pptx_render import BUILTIN, RenderResult, render_deck
 from .style_profile import ENDING_NAMES, style_stats
 
 HEADLINE_MAX = 40
@@ -536,6 +536,11 @@ def _shape_text(element: Any) -> str:
 def measure(slides: list[dict[str, Any]], template: bytes | None) -> dict[int, dict[str, int | None]]:
     """덱을 그려 넘친 칸을 찾는다(자동 점검 중 넘침 점검만). {슬라이드 위치(0부터): {칸: 그 글 상자의 용량(글자 수) 또는 None}}.
     넘친 글 상자의 글자를 슬라이드 필드와 맞추지 못하면 칸 "body"."""
+    return _measure(slides, template)[0]
+
+
+def _measure(slides: list[dict[str, Any]], template: bytes | None) -> tuple[dict[int, dict[str, int | None]], list[str]]:
+    """(measure 결과, 슬라이드마다 그린 방식 `RenderResult.used`)."""
     result: RenderResult = render_deck(template, slides, title="", closing_note="")
     found: dict[int, dict[str, int | None]] = {}
     prs = Presentation(io.BytesIO(result.content))
@@ -559,7 +564,18 @@ def measure(slides: list[dict[str, Any]], template: bytes | None) -> dict[int, d
     for index, slots in found.items():
         if "body" in slots:  # 본문 영역을 넘쳐 잘린 블록의 글 상자 넘침은 자른 결과라 칸으로 보지 않는다(제목은 자르지 않음)
             found[index] = {slot: value for slot, value in slots.items() if slot in ("body", "headline")}
-    return found
+    return found, result.used
+
+
+def _to_builtin(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]], used: Sequence[str]) -> bool:
+    """헤드라인이 넘친 패턴·틀 레이아웃 슬라이드에 내장 틀 표시(`"render": "builtin"`)를 단다. 단 것이 있으면 True.
+    내장 틀은 같은 틀 제목 위치·글자 크기에서 높이를 늘려 쓴다(글자는 자르지 않는다, Ruling 18)."""
+    changed = False
+    for index, slots in found.items():
+        if "headline" in slots and index < len(used) and used[index].split(":", 1)[0] in ("pattern", "layout"):
+            slides[index]["render"] = BUILTIN
+            changed = True
+    return changed
 
 
 def _field(slide: Mapping[str, Any], slot: str) -> str:
@@ -664,14 +680,16 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
              keep: Callable[[list[dict[str, Any]]], None] | None = None) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
     """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만."""
     slides = copy.deepcopy(list(slides))
-    found = measure(slides, template)
+    found, used = _measure(slides, template)
     if found and shorten is not None:
         requests = _shorten_requests(slides, found)
         if requests:
             _apply_shortened(slides, requests, shorten(shorten_prompt(requests)))
             if keep is not None:  # 뒤에서 실패해도 줄인 글은 남긴다(고정 테마로 다시 그릴 때 씀)
                 keep(copy.deepcopy(slides))
-            found = measure(slides, template)
+            found, used = _measure(slides, template)
+    if _to_builtin(slides, found, used):  # 줄인 뒤에도 헤드라인이 넘친 패턴·틀 레이아웃 슬라이드는 내장 틀로
+        found, used = _measure(slides, template)
     for _ in range(FIT_ROUNDS):
         if not found:
             break

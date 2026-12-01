@@ -75,6 +75,7 @@ def test_service_export_loads_chosen_template(monkeypatch) -> None:  # type: ign
     output["revision"]["content"]["template_choice"] = {"format": "pptx", "origin": "saved", "template_id": "t1"}
     output["revision"]["content"]["output_formats"] = ["pptx"]
     spy = {}
+    template = _recolored(template_with(add_cards))  # 한 번 만든 바이트(다시 만들면 저장 시각이 달라질 수 있다)
     import daon2_user_api.studio_v2_service as service_module
     real = service_module.export_v2
 
@@ -89,7 +90,7 @@ def test_service_export_loads_chosen_template(monkeypatch) -> None:  # type: ign
     def fake_load(context, choice, *, store, reader, action=None):  # type: ignore[no-untyped-def]
         seen["choice"] = choice
         seen["action"] = action
-        return SimpleNamespace(content=_recolored(template_with(add_cards)))
+        return SimpleNamespace(content=template)
 
     monkeypatch.setattr("daon2_user_api.authoring.pptx_template_source.load_template", fake_load)
     result = service.export(SimpleNamespace(tenant_id="t", workspace_id="w"), "o1", "pptx", None)
@@ -97,7 +98,7 @@ def test_service_export_loads_chosen_template(monkeypatch) -> None:  # type: ign
     assert result.content[:2] == b"PK"
     from daon2_user_api.authorization import Action
     assert seen["action"] == Action.VIEW
-    assert spy["template_bytes"] == _recolored(template_with(add_cards))
+    assert spy["template_bytes"] == template
 
 
 def test_authored_pptx_render_failure_with_template_falls_back_to_fixed_theme(monkeypatch) -> None:  # type: ignore[no-untyped-def]
