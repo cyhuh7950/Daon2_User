@@ -88,6 +88,15 @@ class StyleProfileTests(unittest.TestCase):
         self.assertEqual(got[:5], lines[:5])
         self.assertNotIn("2024", " ".join(got))
 
+    def test_outline_does_not_treat_quantities_as_numbering(self):
+        nl = chr(10)
+        noise = ["24 시간 운영 체계", "30 명 투입", "12.5 % 증가", "99.9 % 가용성", "10.5억 원"]
+        self.assertEqual(outline([section(nl.join(noise))], []), [])
+        heading = outline([section("본문", heading="24 시간 운영 체계")], [])
+        self.assertEqual(heading, ["○ 시간 운영 체계"])
+        keep = ["1.1 추진 배경", "2.3.1 세부", "1-1. 개요", "Ⅱ-1. 전략", "제 1 장 개요", "1. 개요", "1.1 개요"]
+        self.assertEqual(outline([section(nl.join(keep))], []), keep)
+
     def test_ending_ignores_citation_and_colon(self):
         for text in ("보고합니다:", "보고합니다.[S1]", "보고합니다. [S1]", "보고합니까?", "보고합니다.[K2]"):
             self.assertEqual(sentence_ending(text), "nida", text)
