@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 from daon2_user_api.authoring.docx_patterns import (
@@ -82,14 +83,31 @@ def _restart_numbering(doc: Any, copies: list[Any]) -> None:
                 node.set(_w("val"), mapping[node.get(_w("val"))])
 
 
+_SIDE_RELS = ("/header", "/footer", "/footnotes", "/endnotes", "/comments")
+
+
+def _side_roots(doc: Any) -> list[Any]:
+    """머리말·꼬리말·각주·미주·메모 파트의 루트 요소(그림 docPr id·북마크 id는 문서 전체에서 유일해야 한다)."""
+    roots: list[Any] = []
+    for rel in doc.part.rels.values():
+        if rel.is_external or not rel.reltype.endswith(_SIDE_RELS):
+            continue
+        element = getattr(rel.target_part, "element", None)
+        if element is not None:
+            roots.append(element)
+    return roots
+
+
 def clone_block(doc: Any, elements: list[Any], anchor: Any) -> list[Any]:
     """블록 요소를 깊게 복사해 anchor 앞에 차례로 넣고 복제본 목록을 돌려준다.
 
     그림 docPr id·북마크 id를 문서에서 유일하게, 목록 번호는 새 w:num으로 다시 시작, 그림 관계(r:embed)는 같은 파트를 공유한다.
     복제본의 패턴 북마크는 지운다(표지 역할 북마크는 `daon_fill_cover_<역할>`로 이름만 바꿔 남김)."""
     body = doc.element.body
-    next_doc_pr = _max_int(node.get("id") for node in body.iter(_WP + "docPr")) + 1
-    next_mark = _max_int(node.get(_w("id")) for node in body.iter(_w("bookmarkStart"), _w("bookmarkEnd"))) + 1
+    roots = [body] + _side_roots(doc)
+    next_doc_pr = _max_int(node.get("id") for root in roots for node in root.iter(_WP + "docPr")) + 1
+    next_mark = _max_int(node.get(_w("id")) for root in roots
+                         for node in root.iter(_w("bookmarkStart"), _w("bookmarkEnd"))) + 1
     copies = [copy.deepcopy(element) for element in elements]
     for element in copies:
         anchor.addprevious(element)
@@ -155,7 +173,7 @@ def _set_run_text(run: Any, text: str) -> Any:
 def _fill_paragraph(paragraph: Any, text: str, filled: set[Any]) -> None:
     """문단의 첫 글자 런(w:t가 있는 첫 런)에 글자를 넣고 나머지 런의 글자는 비운다. 런이 없으면 문단 부호 서식을 본뜬 런을 만든다."""
     runs = _own_runs(paragraph)
-    first = next((run for run in runs if run.find(_w("t")) is not None), None)
+    first = next((run for run in runs if run.find(_w("t")) is not None), runs[0] if runs else None)
     if first is None:
         first = paragraph.makeelement(_w("r"), {})
         mark = paragraph.find(f"{_w('pPr')}/{_w('rPr')}")
@@ -188,12 +206,31 @@ def _remove_paragraph(paragraph: Any, elements: list[Any]) -> bool:
     parent = paragraph.getparent()
     if parent is None or not _removable(paragraph):
         return False
-    if parent.tag == _w("tc") and len(parent.findall(_w("p"))) <= 1:
-        return False  # 칸에는 문단이 하나 이상 있어야 한다
+    if parent.tag in (_w("tc"), _w("txbxContent")) and len(parent.findall(_w("p"))) <= 1:
+        return False  # 칸·글 상자에는 문단이 하나 이상 있어야 한다
     parent.remove(paragraph)
     if paragraph in elements:
         elements.remove(paragraph)
     return True
+
+
+_HEADING_ID = re.compile(r"^(heading|제목)\d$|^title$")
+
+
+def _is_heading(paragraph: Any) -> bool:
+    """제목 스타일(스타일 id가 heading N·제목 N·title)이거나 outline 수준이 있는 문단."""
+    properties = paragraph.find(_w("pPr"))
+    if properties is None:
+        return False
+    if properties.find(_w("outlineLvl")) is not None:
+        return True
+    style = properties.find(_w("pStyle"))
+    return style is not None and bool(_HEADING_ID.match((style.get(_w("val")) or "").replace(" ", "").lower()))
+
+
+def _title_paragraph(candidates: list[Any]) -> Any:
+    """제목을 넣을 문단: 제목 스타일 문단이 있으면 그것, 없으면 첫 글 문단."""
+    return next((p for p in candidates if _is_heading(p)), candidates[0])
 
 
 def _fill_box(elements: list[Any], text: str) -> bool:
@@ -203,9 +240,10 @@ def _fill_box(elements: list[Any], text: str) -> bool:
         _clear_rest(elements, set())
         return False
     filled: set[Any] = set()
-    _fill_paragraph(candidates[0], text, filled)
+    title = _title_paragraph(candidates)
+    _fill_paragraph(title, text, filled)
     for extra in [p for element in elements for p in element.iter(_w("p"))
-                  if p is not candidates[0] and _owner(p, _w("p")) is None]:
+                  if p is not title and _owner(p, _w("p")) is None]:
         _remove_paragraph(extra, elements)
     _clear_rest(elements, filled)
     return True
@@ -229,8 +267,9 @@ def fill_divider(elements: list[Any], title: str, subtitle: str | None) -> bool:
         _clear_rest(elements, set())
         return False
     filled: set[Any] = set()
-    _fill_paragraph(candidates[0], title, filled)
-    rest = candidates[1:]
+    head = _title_paragraph(candidates)
+    _fill_paragraph(head, title, filled)
+    rest = [p for p in candidates if p is not head]
     if subtitle and rest:
         _fill_paragraph(rest[0], subtitle, filled)
         rest = rest[1:]
@@ -362,15 +401,17 @@ def _shape_cells(row: Any, count: int) -> None:
         row.append(copy.deepcopy(template))
 
 
-def fill_table(elements: list[Any], columns: list[str], rows: list[list[str]]) -> bool:
+def fill_table(elements: list[Any], columns: list[str], rows: list[list[str]], *, max_width: int | None = None) -> bool:
     """머리 행·본문 행 서식을 복제해 행·열을 맞추고 글을 채운다. 열 폭은 글자 길이 비례(최소 폭 보장), 표 폭 합 유지.
-    표 모양이 아니거나 병합 칸·머리 행 뒤 본문 행이 없으면 False(글자만 비움)."""
+    max_width(twips)가 주어지면 열 폭 합을 그 안으로 줄인다. 표 모양이 아니거나 병합 칸·머리 행 뒤 본문 행이 없으면 False(글자만 비움)."""
     tbl = elements[0] if elements and elements[0].tag == _w("tbl") else None
     trs = list(tbl.iterchildren(_w("tr"))) if tbl is not None else []
     if tbl is None or len(trs) < 2 or not columns or not _simple_grid(tbl):
         _clear_rest(elements, set())
         return False
     total = _grid_total(tbl)
+    if max_width:
+        total = min(total, max_width)
     header, body_rows = trs[0], trs[1:]
     for row in trs:
         tbl.remove(row)
@@ -387,6 +428,25 @@ def fill_table(elements: list[Any], columns: list[str], rows: list[list[str]]) -
     _set_widths(tbl, widths)
     _clear_rest(elements, filled)
     return True
+
+
+def _append_label(paragraph: Any, label: str, filled: set[Any]) -> None:
+    """칸 문단이 하나뿐일 때 숫자 뒤에 줄바꿈과 설명 런을 덧붙인다(숫자 런 서식 복제, 글자 크기는 문단 스타일 크기로)."""
+    runs = [run for run in _own_runs(paragraph) if run.find(_w("t")) is not None]
+    if not runs:
+        return
+    source = runs[0]
+    line = source.makeelement(_w("r"), {})
+    line.append(line.makeelement(_w("br"), {}))
+    text_run = copy.deepcopy(source)
+    properties = text_run.find(_w("rPr"))
+    if properties is not None:
+        for tag in ("sz", "szCs"):
+            for node in properties.findall(_w(tag)):
+                properties.remove(node)
+    filled.add(_set_run_text(text_run, label))
+    runs[-1].addnext(line)
+    line.addnext(text_run)
 
 
 def fill_kpi_row(elements: list[Any], items: list[dict]) -> bool:
@@ -418,6 +478,8 @@ def fill_kpi_row(elements: list[Any], items: list[dict]) -> bool:
             paragraphs = [paragraph]
         _fill_paragraph(paragraphs[0], str(item.get("value", "")), filled)
         label = str(item.get("label") or "")
+        if len(paragraphs) == 1 and label:
+            _append_label(paragraphs[0], label, filled)
         if len(paragraphs) > 1:
             if label:
                 _fill_paragraph(paragraphs[1], label, filled)

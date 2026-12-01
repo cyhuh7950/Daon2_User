@@ -4,9 +4,9 @@ from __future__ import annotations
 import io
 
 from docx import Document
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
-from test_docx_patterns import blocks_by_type, learning_docx, save
+from test_docx_patterns import TEXT_BOX, blocks_by_type, learning_docx, png_bytes, save
 
 from daon2_user_api.authoring.docx_fill import (
     clone_block,
@@ -198,3 +198,99 @@ def test_fill_unexpected_shape_returns_false_and_clears():
     assert not [t for t in texts(copies) if t]
     para = clone_block(doc, found["cover"][0][:1], anchor_of(body))
     assert fill_kpi_row(para, [{"value": "1", "label": "a"}, {"value": "2", "label": "b"}]) is False
+
+
+# ---------------------------------------------------------------- 수정 1회차
+
+def test_clone_ids_unique_with_header_logo():
+    doc, body, found = template_doc()
+    header = doc.sections[0].header
+    header.is_linked_to_previous = False
+    header.paragraphs[0].add_run().add_picture(io.BytesIO(png_bytes()))
+    ids = list(header._element.iter(WP + "docPr"))
+    assert ids
+    ids[0].set("id", "63")  # 본문 최댓값 바로 뒤 번호와 겹치게 한다
+    holder = header.paragraphs[0]._p
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), "70")
+    start.set(qn("w:name"), "head_mark")
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), "70")
+    holder.append(start)
+    holder.append(end)
+    anchor = anchor_of(body)
+    for _ in range(3):
+        clone_block(doc, found["cover"][0], anchor)
+        clone_block(doc, found["kpi_row"][0], anchor)
+    again = reopen(doc)
+    ids_all = [e.get("id") for e in again.element.body.iter(WP + "docPr")]
+    ids_all += [e.get("id") for e in again.sections[0].header._element.iter(WP + "docPr")]
+    assert len(ids_all) == len(set(ids_all))
+    mark_ids = [e.get(qn("w:id")) for e in again.element.body.iter(qn("w:bookmarkStart"))]
+    mark_ids += [e.get(qn("w:id")) for e in again.sections[0].header._element.iter(qn("w:bookmarkStart"))]
+    assert len(mark_ids) == len(set(mark_ids))
+
+
+def test_fill_cover_role_in_text_box_not_removed():
+    doc = Document()
+    paragraph = doc.add_paragraph()
+    paragraph._p.append(parse_xml(TEXT_BOX))
+    boxes = list(paragraph._p.iter(qn("w:txbxContent")))
+    assert len(boxes) == 2
+    inner = boxes[0].find(qn("w:p"))
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), "5")
+    start.set(qn("w:name"), "daon_pattern_cover_author")
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), "5")
+    inner.insert(0, start)
+    inner.append(end)
+    elements = [paragraph._p]
+    fill_cover(elements, title="t", subtitle=None, author=None, date="d")
+    assert all(box.find(qn("w:p")) is not None for box in paragraph._p.iter(qn("w:txbxContent")))
+    assert not [t for t in texts(elements) if t]
+    again = reopen(doc)
+    assert all(box.find(qn("w:p")) is not None for box in again.element.body.iter(qn("w:txbxContent")))
+
+
+def test_fill_kpi_single_paragraph_cell_keeps_label():
+    doc, body, found = template_doc()
+    copies = clone_block(doc, found["kpi_row"][0], anchor_of(body))
+    for cell in copies[0].iter(qn("w:tc")):
+        for extra in cell.findall(qn("w:p"))[1:]:
+            cell.remove(extra)
+    assert fill_kpi_row(copies, [{"value": "10억", "label": "예산"}, {"value": "5%", "label": "절감"}]) is True
+    assert [t for t in texts(copies) if t] == ["10억", "예산", "5%", "절감"]
+    cell = copies[0].find(qn("w:tr")).find(qn("w:tc"))
+    paragraph = cell.find(qn("w:p"))
+    assert len(cell.findall(qn("w:p"))) == 1
+    runs = [r for r in paragraph.findall(qn("w:r")) if r.find(qn("w:t")) is not None and r.find(qn("w:t")).text]
+    assert len(runs) == 2
+    assert runs[0].find(f"{qn('w:rPr')}/{qn('w:sz')}").get(qn("w:val")) == "48"
+    assert runs[1].find(f"{qn('w:rPr')}/{qn('w:sz')}") is None  # 설명은 본문 크기
+    assert list(paragraph.iter(qn("w:br")))
+    reopen(doc)
+
+
+def test_fill_table_max_width():
+    doc, body, found = template_doc()
+    copies = clone_block(doc, found["table"][0], anchor_of(body))
+    assert fill_table(copies, ["가", "나", "다"], [["1", "2", "3"]], max_width=4000) is True
+    grid = [int(g.get(qn("w:w"))) for g in copies[0].find(qn("w:tblGrid"))]
+    assert 0 < sum(grid) <= 4000
+    cells = copies[0].find(qn("w:tr")).findall(qn("w:tc"))
+    assert sum(int(c.find(f"{qn('w:tcPr')}/{qn('w:tcW')}").get(qn("w:w"))) for c in cells) <= 4000
+
+
+def test_fill_title_prefers_heading_paragraph():
+    doc = Document()
+    blank = doc.add_paragraph()
+    blank.add_run("")
+    heading = doc.add_paragraph("", style="Heading 1")
+    heading.add_run("")
+    sub = doc.add_paragraph()
+    sub.add_run("")
+    elements = [blank._p, heading._p, sub._p]
+    assert fill_divider(elements, "제목", "부제") is True
+    assert "".join(t.text or "" for t in heading._p.iter(qn("w:t"))) == "제목"
+    assert "".join(t.text or "" for t in blank._p.iter(qn("w:t"))) == "부제"
