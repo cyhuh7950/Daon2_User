@@ -230,6 +230,8 @@ export const STUDIO_ERRORS = Object.freeze({
   AGGREGATION_TOO_LARGE: "결과가 너무 큽니다. 조건을 좁혀 다시 생성해 주세요",
   AGGREGATION_TOO_MANY_GROUPS: "묶음이 너무 많습니다. 묶는 열을 줄이거나 조건을 좁혀 다시 생성해 주세요.",
   AGGREGATION_FILTER_VALUE_NOT_FOUND: "필터 값이 표에 없습니다",
+  // 문서 템플릿 저장소를 읽지 못함(WO-N11 ③-0): 확인 단계 확정 503
+  TEMPLATE_UNAVAILABLE: "문서 템플릿을 지금 쓸 수 없습니다. 잠시 뒤 다시 시도해 주세요.",
 });
 
 export function msg(key, params = {}) {

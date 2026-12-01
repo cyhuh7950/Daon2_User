@@ -740,3 +740,56 @@ test("준비된 소스가 템플릿 파일뿐이면 다른 소스 질문에 빈 
     assert.ok(text(view).includes("노트북에 템플릿 파일(.potx·.dotx)만 있습니다."));
   } finally { await view.close(); }
 });
+
+// 쓸 템플릿(WO-N11 ③-0): 서버가 정한 template_choice와 같은 형식의 선택 목록(template_options)
+const CHOICE_REVIEW = { ...FMT_REVIEW, output_formats: ["pptx"], format_decision: { reason: "pptx", needs_choice: false, chosen: false },
+  reference_files: [{ source_version_id: "sv-p1", format: "pptx" }], style_source_version_id: "sv-p1",
+  template_choice: { origin: "saved", format: "pptx", template_id: `dt-${"a".repeat(32)}`, source_version_id: "sv-p1", name: "보고서 기반 템플릿" },
+  template_options: [
+    { template_id: `dt-${"b".repeat(32)}`, name: "회사 서식", origin: "org" },
+    { template_id: `dt-${"a".repeat(32)}`, name: "보고서 기반 템플릿", origin: "saved" },
+    { template_id: "none", name: "고정 서식", origin: "none" },
+  ] };
+
+test("확인 단계 사용할 템플릿: 이름과 출처를 보이고, 같은 형식 목록에서 바꾸면 확정에 templateId가 간다", async () => {
+  const studio = fakeStudio([CHOICE_REVIEW]);
+  const view = await mount(studio, { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("사용할 템플릿: 보고서 기반 템플릿 (학습 문서로 만든 템플릿)"), text(view));
+    const select = findElements(view.container, (n) => n.tagName === "SELECT").at(-1);
+    assert.deepEqual(findElements(select, (n) => n.tagName === "OPTION").map((n) => n.textContent),
+      ["회사 서식 (조직 템플릿)", "보고서 기반 템플릿 (학습 문서로 만든 템플릿)", "고정 서식 (고정 서식)"]);
+    assert.equal(reactProps(select).value, `dt-${"a".repeat(32)}`);
+    await view.act(async () => reactProps(select).onChange({ target: { value: `dt-${"b".repeat(32)}` } }));
+    assert.ok(text(view).includes("사용할 템플릿: 회사 서식 (조직 템플릿)"));
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.equal(input.templateId, `dt-${"b".repeat(32)}`);
+    assert.deepEqual(input.outputFormats, ["pptx"]);
+  } finally { await view.close(); }
+});
+
+test("확인 단계 사용할 템플릿: 바꾸지 않으면 templateId를 보내지 않고, 다른 형식을 고르면 표시하지 않는다", async () => {
+  const studio = fakeStudio([CHOICE_REVIEW]);
+  const view = await mount(studio, { outputId: OID, sources: FMT_SOURCES });
+  try {
+    await view.flush();
+    await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
+    assert.equal(text(view).includes("사용할 템플릿:"), false);
+    await view.act(async () => reactProps(radio(view, "PPTX")).onChange());
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.equal("templateId" in input, false);
+  } finally { await view.close(); }
+});
+
+test("템플릿을 쓰지 못한 경고는 실제로 쓴 템플릿 이름으로 보인다", async () => {
+  const done = { ...base, state: "completed", document: DOCUMENT, analysis_warnings: ["TEMPLATE_UNAVAILABLE"],
+    template_choice: { origin: "none", format: "docx", template_id: null, source_version_id: null, name: "고정 서식" } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("문서 템플릿을 쓰지 못해 고정 서식으로 만들었습니다."), text(view));
+  } finally { await view.close(); }
+});

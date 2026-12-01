@@ -28,7 +28,8 @@ class StudioV2ContractTests(unittest.TestCase):
             actual = set()
             for route in app.routes:
                 path = getattr(route, "path", "")
-                if "/notebooks/{notebook_id}/studio" in path:
+                # 문서 템플릿 경로(WO-N11 ③-0)도 이 계약에 둔다(작성 기능의 일부).
+                if "/notebooks/{notebook_id}/studio" in path or "/document-templates" in path:
                     for method in getattr(route, "methods", ()):
                         if method not in {"HEAD", "OPTIONS"}:
                             actual.add((method.lower(), path))

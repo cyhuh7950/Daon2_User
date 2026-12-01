@@ -5298,6 +5298,9 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 # 확인 단계의 쓸 템플릿은 표만 읽는다. 원본 저장소가 없으면 내려받기·만들기만 안 된다(생성 때 고정 서식).
                 from .document_template_store import PostgresDocumentTemplateStore
                 document_template_store = PostgresDocumentTemplateStore(dependencies.cloud_store, dependencies.object_storage)
+            # 문서 템플릿 경로(③-0). 저장소가 없으면 권한 확인 뒤 503 TEMPLATE_UNAVAILABLE.
+            from .document_template_routes import register_document_template_routes
+            register_document_template_routes(app, dependencies, document_template_store)
             authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider), document_template_store)
             if org_template_store is not None:
                 register_authoring_template_routes(app, dependencies, org_template_store)

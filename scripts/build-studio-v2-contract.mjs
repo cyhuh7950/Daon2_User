@@ -23,6 +23,8 @@ export const ERROR_CODES = [
   "STUDIO_SOURCE_UNAVAILABLE", "TABLE_TOO_LARGE", "TABLE_TIMEOUT", "TABLE_SHEET_NOT_FOUND", "TABLE_HEADER_INVALID",
   "TABLE_FORMAT_UNSUPPORTED", "TABLE_ENCODING_UNSUPPORTED", "AGGREGATION_FILTER_VALUE_NOT_FOUND", "AGGREGATION_UNSUPPORTED",
   "AGGREGATION_TOO_LARGE", "AGGREGATION_TOO_MANY_GROUPS",
+  // WO-N11 ③-0 문서 템플릿 저장소를 읽지 못함(확인 단계 확정 503).
+  "TEMPLATE_UNAVAILABLE",
 ];
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
 const exact = (properties, required = Object.keys(properties)) => ({ type: "object", additionalProperties: false, required, properties });
@@ -158,7 +160,9 @@ Object.assign(schemas, {
   StudioV2AuthoringAnswersRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, answers: { type: "array", maxItems: 10,
     description: "소스 답변은 key와 source_version_ids를 보낸다. rfp_document는 제안요청서, reference_proposals는 기존 제안서, base_terms는 기준 약관 한 건이다. 기존 knowledge_ref 답변은 해당 템플릿·세션에서 계속 지원한다." }, skip_remaining: { type: "boolean" } }, ["expected_revision", "answers"]),
   StudioV2AuthoringReviewRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, requirements: { type: "array" }, plan_sections: { type: "array" },
-    output_formats: { type: "array" }, confirm: { type: "boolean" } }, ["expected_revision"]),
+    output_formats: { type: "array" }, confirm: { type: "boolean" },
+    // 틀 학습 문서와 쓸 템플릿 선택지(WO-N11 ③-0: "notebook:<판>"·"dt-…"·"generate:<판>"·"none")
+    style_source_version_id: id, template_id: { type: "string", minLength: 1, maxLength: 300, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$" } }, ["expected_revision"]),
   StudioV2AuthoringReceipt: { type: "object", required: ["output_id", "revision_no"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" } } },
 });
 
@@ -271,6 +275,56 @@ const paths = {
   [`${S}/outputs/{output_id}/source`]: { post: op("createStudioV2MemoSource", out, { "201": okJson("StudioV2MemoSourceReceiptEnvelope", "Created"), ...memoErrors }, json("StudioV2EmptyRequest")) },
   [`${S}/outputs/{output_id}/source/reflect`]: { post: op("reflectStudioV2MemoSource", out, { "200": okJson("StudioV2MemoSourceReflectReceiptEnvelope"), ...memoErrors }, json("StudioV2EmptyRequest")) },
 };
+
+// 문서 템플릿(WO-N11 ③-0): 조직 템플릿(시스템 관리자만, 아니면 403)과 작업공간 목록·내려받기(보기)·이름 바꾸기·지우기(편집).
+// 올리기 본문은 파일 바이트(헤더 Content-Type·X-Template-Filename, 형식은 확장자), 최대 25MiB. 오류 코드는 StudioV2Error와 따로 둔다.
+const DOCUMENT_TEMPLATE_ERRORS = ["INVALID_REQUEST", "AUTHENTICATION_REQUIRED", "FORBIDDEN", "TEMPLATE_UNKNOWN", "TEMPLATE_UNAVAILABLE", "DOCUMENT_TEMPLATE_INVALID",
+  "REQUEST_TOO_LARGE", "UNSUPPORTED_FORMAT", "MIME_MISMATCH", "CORRUPTED_SOURCE", "SOURCE_ENCRYPTED", "LIMIT_EXCEEDED", "MACRO_NOT_ALLOWED", "EXTERNAL_LINK_NOT_ALLOWED"];
+const TEMPLATE_ID = { type: "string", pattern: "^dt-[0-9a-f]{32}$" };
+const OFFICE_TYPES = ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
+const OFFICE_TEMPLATE_TYPES = ["application/vnd.openxmlformats-officedocument.presentationml.template", "application/vnd.openxmlformats-officedocument.wordprocessingml.template"];
+schemas.DocumentTemplateError = exact({ error: exact({ code: { type: "string", enum: DOCUMENT_TEMPLATE_ERRORS }, trace_id: { type: "string" }, retryable: { type: "boolean" } }, ["code"]) }, ["error"]);
+schemas.DocumentTemplate = exact({
+  template_id: TEMPLATE_ID, scope: { type: "string", enum: ["org", "workspace"] }, format: { type: "string", enum: ["pptx", "docx"] },
+  name: { type: "string", minLength: 1, maxLength: 300 }, origin: { type: "string", enum: ["upload", "generated"] },
+  is_org_default: { type: "boolean" }, byte_size: { type: "integer", minimum: 1 }, created_at: { type: "string" },
+});
+schemas.DocumentTemplateList = exact({ templates: { type: "array", items: ref("DocumentTemplate") } });
+schemas.DocumentTemplateDeleted = exact({ template_id: TEMPLATE_ID, deleted: { type: "boolean", const: true } });
+schemas.DocumentTemplateRenameRequest = exact({ name: { type: "string", minLength: 1, maxLength: 80 } });
+for (const name of ["DocumentTemplate", "DocumentTemplateList", "DocumentTemplateDeleted"]) {
+  schemas[`${name}Envelope`] = exact({ data: ref(name), meta: exact({ trace_id: { type: "string" } }) });
+}
+parameters.TemplateId = { name: "template_id", in: "path", required: true, schema: TEMPLATE_ID };
+parameters.TemplateFilename = { name: "X-Template-Filename", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 1024 } };
+const templateError = (description) => ({ description, content: { "application/json": { schema: ref("DocumentTemplateError") } } });
+const templateOp = (operationId, parameters, responses, requestBody) => ({ operationId, parameters, ...(requestBody ? { requestBody } : {}), responses: { ...responses,
+  "400": templateError("Invalid request"), "401": templateError("Authentication required"), "403": templateError("System admin or workspace permission required"),
+  "404": templateError("Template unknown (TEMPLATE_UNKNOWN)"), "503": templateError("Template storage unavailable (TEMPLATE_UNAVAILABLE)") } });
+const templateJson = (name, description = "OK") => ({ description, content: { "application/json": { schema: ref(name) } } });
+const binaryOf = (types, extra = {}) => Object.fromEntries(types.map((type) => [type, { schema: { type: "string", format: "binary", ...extra } }]));
+const T = "/api/v1/workspaces/{id}/document-templates";
+Object.assign(paths, {
+  "/api/v1/admin/document-templates": {
+    get: templateOp("listOrgDocumentTemplates", [], { "200": templateJson("DocumentTemplateListEnvelope") }),
+    post: templateOp("uploadOrgDocumentTemplate", [P("TemplateFilename")], {
+      "201": templateJson("DocumentTemplateEnvelope", "Created"), "413": templateError("Larger than 25 MiB"),
+      "422": templateError("Unsupported or unsafe file (UNSUPPORTED_FORMAT, MIME_MISMATCH, MACRO_NOT_ALLOWED, ...)"),
+    }, { required: true, content: binaryOf([...OFFICE_TYPES, ...OFFICE_TEMPLATE_TYPES], { maxLength: 26214400 }) }),
+  },
+  "/api/v1/admin/document-templates/{template_id}": { delete: templateOp("deleteOrgDocumentTemplate", [P("TemplateId")], { "200": templateJson("DocumentTemplateDeletedEnvelope") }) },
+  "/api/v1/admin/document-templates/{template_id}/default": { post: templateOp("setOrgDefaultDocumentTemplate", [P("TemplateId")], { "200": templateJson("DocumentTemplateEnvelope") }) },
+  [T]: { get: templateOp("listWorkspaceDocumentTemplates", [P("WorkspaceId")], { "200": templateJson("DocumentTemplateListEnvelope") }) },
+  [`${T}/{template_id}`]: {
+    patch: templateOp("renameDocumentTemplate", [P("WorkspaceId"), P("TemplateId")], { "200": templateJson("DocumentTemplateEnvelope"), "422": templateError("Name must be 1-80 characters") },
+      { required: true, content: { "application/json": { schema: ref("DocumentTemplateRenameRequest") } } }),
+    delete: templateOp("deleteWorkspaceDocumentTemplate", [P("WorkspaceId"), P("TemplateId")], { "200": templateJson("DocumentTemplateDeletedEnvelope") }),
+  },
+  [`${T}/{template_id}/content`]: { get: templateOp("downloadDocumentTemplate", [P("WorkspaceId"), P("TemplateId")], {
+    "200": { description: "Template file named <name>.pptx|.docx", headers: { "Content-Disposition": { schema: { type: "string" } } }, content: binaryOf(OFFICE_TYPES) },
+  }) },
+  [`${T}/{template_id}/promote`]: { post: templateOp("promoteDocumentTemplate", [P("WorkspaceId"), P("TemplateId")], { "200": templateJson("DocumentTemplateEnvelope") }) },
+});
 
 export function buildContract() {
   return {
