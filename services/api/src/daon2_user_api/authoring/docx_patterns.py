@@ -11,8 +11,10 @@
 - cover: 쪽 경계가 하나 이상 있을 때 첫 경계 전까지(요소 40개 이하, 글자나 그림이 있을 때).
 - divider: 앞뒤가 쪽 경계인 쪽이 문단만이고, 글자 있는 문단이 1~3개, 첫째가 제목 1(스타일 이름·outline 0, 또는 본문 1.5배
   이상 글꼴)이고 모두 60자 이하.
-- title_band: 1×1 표 안 글자 줄 1~2개, 줄마다 40자 이하, 본문보다 큰 글꼴이나 굵게.
+- title_band: 1×1 표 안 글자 줄 1~2개, 줄마다 40자 이하, 모든 줄이 본문보다 큰 글꼴이나 굵게.
 - callout: title_band가 아닌 1×1 표(글자 있음), 또는 같은 직접 `w:pBdr`(두 변 이상)·`w:shd`(흰색·auto 아닌 채움)를 가진 연속 문단.
+  상한: 중첩 표 없음, 글자 줄 6개 이하, 글자 300자 이하(넘으면 패턴 아님 — 한글 변환 문서의 본문 전체 틀 표 등).
+- 본문 단계 내용 컨트롤(w:sdt, Word 기본 표지·목차)은 한 단위: 안의 첫 문단 쪽 앞 나누기, 마지막 문단 쪽 나누기·구역 설정이 경계.
 - kpi_row: 한 행 2~4칸 표에서 칸마다 큰 숫자(본문 1.5배 이상) 문단 + 칸 글자 60자 이하.
 - table: 2행·2열 이상이고 머리 행(`w:tblHeader`, 첫 행 음영·굵게가 둘째 행과 다름, 또는 표 스타일 firstRow 조건 서식)이 있는 표.
 """
@@ -38,6 +40,8 @@ _COVER_MAX = 40
 _DIVIDER_CHARS = 60
 _BAND_CHARS = 40
 _KPI_CELL_CHARS = 60
+_CALLOUT_LINES = 6
+_CALLOUT_CHARS = 300
 _AUTHOR_CHARS = 40
 _BIG_RATIO = 1.5
 _DATE = re.compile(r"\d{4}[.년\-/]\s*\d{1,2}")
@@ -209,28 +213,51 @@ def _body_pt(children: list[Any], styles: _Styles) -> float:
 
 # ---------------------------------------------------------------- 블록 찾기
 
+def _paragraph_breaks(paragraph: Any) -> tuple[bool, bool]:
+    """문단이 만드는 쪽 경계: (문단 앞, 문단 뒤)."""
+    before = after = False
+    properties = paragraph.find(_w("pPr"))
+    if properties is not None:
+        flag = properties.find(_w("pageBreakBefore"))
+        before = flag is not None and _on(flag)
+        after = properties.find(_w("sectPr")) is not None
+    after_break = None
+    for node in paragraph.iter(_w("br"), _w("t")):
+        if _owner(node, _w("p")) is not paragraph or _in_fallback(node):
+            continue
+        if node.tag == _w("br") and node.get(_w("type")) == "page":
+            after_break = False
+        elif node.tag == _w("t") and after_break is False and (node.text or "").strip():
+            after_break = True
+    if after_break is True:
+        before = True
+    elif after_break is False:
+        after = True
+    return before, after
+
+
+def _sdt_paragraphs(sdt: Any) -> list[Any]:
+    content = sdt.find(_w("sdtContent"))
+    return [] if content is None else list(content.iterchildren(_w("p")))
+
+
 def _boundaries(children: list[Any], limit: int) -> list[int]:
+    """쪽 경계 위치. 본문 단계 내용 컨트롤(Word 기본 표지·목차 w:sdt)은 한 단위로 보고, 안의 첫 문단의
+    쪽 앞 나누기와 마지막 문단의 쪽 나누기·구역 설정으로 경계를 정한다."""
     found: set[int] = set()
     for index, child in enumerate(children[:limit]):
-        if child.tag != _w("p"):
+        if child.tag == _w("p"):
+            before, after = _paragraph_breaks(child)
+        elif child.tag == _w("sdt"):
+            paragraphs = _sdt_paragraphs(child)
+            before = bool(paragraphs) and _paragraph_breaks(paragraphs[0])[0]
+            after = bool(paragraphs) and _paragraph_breaks(paragraphs[-1])[1]
+        else:
             continue
-        properties = child.find(_w("pPr"))
-        if properties is not None:
-            flag = properties.find(_w("pageBreakBefore"))
-            if flag is not None and _on(flag):
-                found.add(index)
-            if properties.find(_w("sectPr")) is not None:
-                found.add(index + 1)
-        after_break = None
-        for node in child.iter(_w("br"), _w("t")):
-            if _owner(node, _w("p")) is not child or _in_fallback(node):
-                continue
-            if node.tag == _w("br") and node.get(_w("type")) == "page":
-                after_break = False
-            elif node.tag == _w("t") and after_break is False and (node.text or "").strip():
-                after_break = True
-        if after_break is not None:
-            found.add(index if after_break else index + 1)
+        if before:
+            found.add(index)
+        if after:
+            found.add(index + 1)
     return sorted(position for position in found if 0 < position <= limit)
 
 
@@ -319,6 +346,12 @@ def _is_big_number(paragraph: Any, styles: _Styles, body_pt: float) -> bool:
             and _paragraph_pt(paragraph, styles) >= body_pt * _BIG_RATIO)
 
 
+def _callout_sized(lines: list[Any]) -> bool:
+    """요약 상자 크기 상한: 글자 줄 6개 이하, 글자 300자 이하(넘으면 틀·본문 묶음으로 보고 패턴에서 뺀다)."""
+    return (len(lines) <= _CALLOUT_LINES
+            and sum(len(own_text(line).strip()) for line in lines) <= _CALLOUT_CHARS)
+
+
 def _classify_table(tbl: Any, styles: _Styles, body_pt: float) -> str | None:
     rows = list(tbl.iterchildren(_w("tr")))
     if not rows:
@@ -329,12 +362,13 @@ def _classify_table(tbl: Any, styles: _Styles, body_pt: float) -> str | None:
         lines = _cell_lines(cell)
         if not lines and not _has_content([cell]):
             return None
-        nested = any(True for _ in cell.iter(_w("tbl")))
-        if (not nested and 1 <= len(lines) <= 2
+        if any(True for _ in cell.iter(_w("tbl"))):
+            return None  # 중첩 표가 든 틀 표(한글 변환 문서의 본문 전체 틀 등)는 패턴이 아니다
+        if (1 <= len(lines) <= 2
                 and all(len(own_text(line).strip()) <= _BAND_CHARS for line in lines)
-                and any(_paragraph_pt(line, styles) > body_pt or _paragraph_bold(line, styles) for line in lines)):
+                and all(_paragraph_pt(line, styles) > body_pt or _paragraph_bold(line, styles) for line in lines)):
             return "title_band"
-        return "callout"
+        return "callout" if _callout_sized(lines) else None
     if len(rows) == 1 and 2 <= len(cells) <= 4:
         if all(any(_is_big_number(line, styles, body_pt) for line in _cell_lines(cell))
                and len("".join(own_text(line) for line in _cell_lines(cell))) <= _KPI_CELL_CHARS
@@ -401,7 +435,8 @@ def find_blocks(body: Any, *, styles: Any = None) -> list[Block]:
         while (stop < limit and stop not in taken and children[stop].tag == _w("p")
                and _box_signature(children[stop]) == signature):
             stop += 1
-        if any(own_text(children[position]).strip() for position in range(index, stop)):
+        group = [children[position] for position in range(index, stop) if own_text(children[position]).strip()]
+        if group and _callout_sized(group):
             blocks.append(Block(index, stop, "callout"))
         index = stop
     return sorted(blocks, key=lambda block: block.start)

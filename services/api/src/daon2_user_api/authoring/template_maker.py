@@ -25,7 +25,9 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import logging
 import posixpath
+import re
 import zipfile
 from urllib.parse import unquote
 from dataclasses import dataclass
@@ -46,6 +48,8 @@ from .docx_patterns import (
     shape_key,
 )
 from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count, pattern_type_of
+
+_LOG = logging.getLogger(__name__)
 
 INFO_MAX_BYTES = 8192
 REMOVED_TEXTS_MAX = 50
@@ -776,6 +780,7 @@ def _keep_docx_patterns(doc: Any, removed: _Removed) -> tuple[_DocxStats, list[d
     try:
         blocks = find_blocks(body, styles=styles)
     except Exception:  # noqa: BLE001 — 해석할 수 없는 본문은 패턴 없이 템플릿을 만든다(템플릿 만들기는 계속)
+        _LOG.warning("AUTHORING_DOCX_PATTERN_FIND_FAILED")
         blocks = []
     children = list(body)
     found: dict[str, int] = {}
@@ -921,7 +926,12 @@ def _clean_docx_pattern(elements: list[Any], kind: str, removed: _Removed, stats
             if mark.get(_w("id")) not in ours and mark.getparent() is not None:
                 mark.getparent().remove(mark)  # 옛 북마크(이름에 옛 글자)
         # 표 제목·설명, 내용 컨트롤 이름·태그에도 옛 글자가 있을 수 있다.
-        _remove_all(element, {"tblCaption", "tblDescription", "alias", "tag", "permStart", "permEnd"})
+        # 내용 컨트롤 목록 항목(표시 글·값)과 마지막 값, 그림 하이퍼링크(지우면 외부 주소 관계도 정리 단계에서 빠짐).
+        _remove_all(element, {"tblCaption", "tblDescription", "alias", "tag", "permStart", "permEnd",
+                              "listItem", "hlinkClick", "hlinkHover", "hlinkMouseOver"})
+        for control in element.iter(_w("dropDownList"), _w("comboBox")):
+            control.attrib.pop(_w("lastValue"), None)
+        _unwrap_smart_tags(element)
         for drawing in list(element.iter(_w("drawing"))):
             if not _attached(drawing, element):
                 continue
@@ -949,7 +959,10 @@ def _clean_docx_pattern(elements: list[Any], kind: str, removed: _Removed, stats
             if node.tag == _w("object") or any(_local(child.tag) == "group" for child in node.iter()):
                 _drop_run(node)  # OLE 개체, VML 도형 묶음
             elif any(_local(child.tag) == "imagedata" for child in node.iter()):
-                if cover:
+                # VML 그림도 DrawingML과 같은 2.5cm 규칙(크기를 모르면 큰 것으로 본다)
+                if not _vml_large(node):
+                    stats.kept_small += 1
+                elif cover:
                     stats.kept_cover += 1
                 else:
                     _drop_run(node)
@@ -961,6 +974,42 @@ def _clean_docx_pattern(elements: list[Any], kind: str, removed: _Removed, stats
                 removed.add(node.get("string"))
                 node.set("string", "")
         _neutral_picture_names(element)
+
+
+_CSS_EMU = {"pt": 12700, "in": 914400, "cm": 360000, "mm": 36000, "px": 9525, "pc": 152400}
+_CSS_LENGTH = re.compile(r"^\s*(width|height)\s*:\s*([0-9.]+)\s*(pt|in|cm|mm|px|pc)\s*$", re.IGNORECASE)
+
+
+def _vml_large(pict: Any) -> bool:
+    """VML 그림(v:imagedata를 가진 도형 style의 width·height)이 2.5cm × 2.5cm보다 큰지. 크기를 모르면 크다고 본다."""
+    for image in pict.iter(f"{{{_V}}}imagedata"):
+        shape = image.getparent()
+        sizes: dict[str, float] = {}
+        for item in (shape.get("style") or "").split(";"):
+            match = _CSS_LENGTH.match(item)
+            if match:
+                try:
+                    sizes[match.group(1).lower()] = float(match.group(2)) * _CSS_EMU[match.group(3).lower()]
+                except ValueError:
+                    continue
+        if len(sizes) < 2 or sizes["width"] > ICON_MAX_EMU or sizes["height"] > ICON_MAX_EMU:
+            return True
+    return False
+
+
+def _unwrap_smart_tags(root: Any) -> None:
+    """스마트 태그(w:smartTag, 속성 w:smartTagPr에 옛 글자)는 속성을 지우고 감싼 것만 벗겨 내용을 남긴다."""
+    for tag in list(root.iter(_w("smartTag"))):
+        parent = tag.getparent()
+        if parent is None:
+            continue
+        index = parent.index(tag)
+        for child in list(tag):
+            if child.tag == _w("smartTagPr"):
+                continue
+            parent.insert(index, child)
+            index += 1
+        parent.remove(tag)
 
 
 def _start_new_page(paragraph: Any) -> None:

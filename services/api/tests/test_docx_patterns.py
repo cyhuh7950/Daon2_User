@@ -359,3 +359,162 @@ def test_reclean_keeps_bookmarked_patterns():
     assert second.info["docx_pattern_version"] == 1
     assert second.info["kept_cover_pictures"] == 1
     assert [pattern["type"] for pattern in second.info["patterns"]] == list(DOCX_PATTERN_TYPES)
+
+
+# ---------------------------------------------------------------- 검토 수정(1차)
+
+def body_kinds(content: bytes) -> list[str]:
+    doc, body = body_of(content)
+    return [block.kind for block in find_blocks(body, styles=doc.styles.element)]
+
+
+def wrap_in_sdt(doc, paragraphs, gallery: str):  # type: ignore[no-untyped-def]
+    """본문 단계 내용 컨트롤(docPartGallery)로 문단들을 감싸 그 자리에 둔다."""
+    sdt = parse_xml(f'<w:sdt {NSDECL}><w:sdtPr><w:alias w:val="한빛 표지"/><w:docPartObj>'
+                    f'<w:docPartGallery w:val="{gallery}"/><w:docPartUnique/></w:docPartObj></w:sdtPr>'
+                    '<w:sdtContent/></w:sdt>')
+    paragraphs[0]._p.addprevious(sdt)
+    content = sdt.find(qn("w:sdtContent"))
+    for paragraph in paragraphs:
+        content.append(paragraph._p)
+    return sdt
+
+
+def test_word_cover_page_sdt_found():
+    doc = Document()
+    title = text_para(doc, "한빛 차세대 제안서", 56, bold=True)
+    date = text_para(doc, "2024. 5. 3.", 24)
+    end = doc.add_paragraph()
+    end.add_run().add_break(WD_BREAK.PAGE)
+    wrap_in_sdt(doc, [title, date, end], "Cover Pages")
+    toc_title = text_para(doc, "목차")
+    toc_end = doc.add_paragraph()
+    toc_end.add_run().add_break(WD_BREAK.PAGE)
+    wrap_in_sdt(doc, [toc_title, toc_end], "Table of Contents")
+    doc.add_paragraph("Ⅰ. 개요", style="Heading 1")
+    text_para(doc, "개요 설명")
+    doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    for index in range(3):
+        text_para(doc, f"본문 {index} 한빛 설명")
+    content = save(doc)
+    doc2, body = body_of(content)
+    blocks = find_blocks(body, styles=doc2.styles.element)
+    # 표지 = sdt 하나, 목차 sdt 뒤 쪽 나누기도 경계 → 장 구분이 그 뒤에서 잡힌다
+    assert [(block.kind, block.start, block.end) for block in blocks][:2] == [("cover", 0, 1), ("divider", 2, 5)]
+    result = make_template(content, "docx")
+    _, body = body_of(result.content)
+    cover = blocks_by_type(body)["cover"][0]
+    assert [element.tag for element in cover] == [qn("w:sdt")]
+    assert set(cover_roles(cover)) == {"title", "date"}
+    assert leaked(result.content, "한빛") == []
+
+
+def test_bold_heading_with_plain_sentence_is_callout():
+    doc = Document()
+    for index in range(3):
+        text_para(doc, f"본문 문단 {index}입니다. 길게 설명합니다.")
+    box = doc.add_table(rows=1, cols=1)
+    shade(box.cell(0, 0), "F2F2F2")
+    cell_text(box.cell(0, 0), "핵심 요약", bold=True)
+    cell_text(box.cell(0, 0), "운영 비용 30% 절감")
+    assert body_kinds(save(doc)) == ["callout"]
+
+
+def test_large_frame_table_not_callout():
+    doc = Document()
+    for index in range(3):
+        text_para(doc, f"본문 문단 {index}입니다.")
+    frame = doc.add_table(rows=1, cols=1)  # 한글 변환 문서의 본문 전체 틀 표
+    for index in range(10):
+        cell_text(frame.cell(0, 0), f"틀 안 긴 본문 문단 {index} 입니다. 설명을 이어 갑니다.")
+    frame.cell(0, 0).add_table(rows=3, cols=3)
+    long_box = doc.add_table(rows=1, cols=1)  # 중첩 표는 없지만 글자 줄이 너무 많음
+    for index in range(7):
+        cell_text(long_box.cell(0, 0), f"문장 {index}")
+    big_text = doc.add_table(rows=1, cols=1)  # 줄은 적지만 글자가 300자 넘음
+    cell_text(big_text.cell(0, 0), "가" * 310)
+    assert body_kinds(save(doc)) == []
+
+
+HLINK = ('<a:{tag} {ns} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+         'r:id="{rid}"/>')
+
+
+def test_old_text_in_list_items_picture_links_and_smart_tags_removed():
+    doc = Document()
+    text_para(doc, "표지 제목", 56, bold=True)
+    picture = doc.add_paragraph().add_run().add_picture(io.BytesIO(png_bytes()), width=Cm(10))
+    link_id = doc.part.relate_to("https://www.old-hanbit.example/", DRT.HYPERLINK, is_external=True)
+    doc_pr = picture._inline.find(qn("wp:docPr"))
+    for tag in ("hlinkClick", "hlinkHover"):
+        doc_pr.append(parse_xml(HLINK.format(tag=tag, ns=NSDECL, rid=link_id)))
+    doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    for index in range(3):
+        text_para(doc, f"본문 {index}")
+    box = doc.add_table(rows=1, cols=1)
+    shade(box.cell(0, 0), "F2F2F2")
+    cell_text(box.cell(0, 0), "이 사업은 요약 상자 문장을 길게 설명합니다. 마흔 자를 넘도록 더 길게 씁니다.")
+    paragraph = box.cell(0, 0).paragraphs[0]._p
+    paragraph.append(parse_xml(
+        f'<w:sdt {NSDECL}><w:sdtPr><w:dropDownList w:lastValue="한빛값"><w:listItem w:displayText="한빛드롭" '
+        'w:value="한빛값"/></w:dropDownList></w:sdtPr><w:sdtContent><w:r><w:t>선택</w:t></w:r></w:sdtContent></w:sdt>'))
+    paragraph.append(parse_xml(
+        f'<w:sdt {NSDECL}><w:sdtPr><w:comboBox><w:listItem w:displayText="한빛콤보" w:value="한빛콤보값"/>'
+        '</w:comboBox></w:sdtPr><w:sdtContent><w:r><w:t>고름</w:t></w:r></w:sdtContent></w:sdt>'))
+    paragraph.append(parse_xml(
+        f'<w:smartTag {NSDECL} w:uri="urn:x" w:element="place"><w:smartTagPr><w:attr w:name="n" w:val="한빛태그"/>'
+        '</w:smartTagPr><w:r><w:t>장소</w:t></w:r></w:smartTag>'))
+    result = make_template(save(doc), "docx")
+    _, body = body_of(result.content)
+    assert set(blocks_by_type(body)) == {"cover", "callout"}
+    assert not list(body.iter(qn("w:smartTag")))
+    assert list(body.iter(qn("w:sdt")))  # 내용 컨트롤 자체는 남기고 목록 항목만 지움
+    assert not list(body.iter(qn("w:listItem")))
+    assert not list(body.iter(qn("a:hlinkClick"))) and not list(body.iter(qn("a:hlinkHover")))
+    assert result.info["kept_cover_pictures"] == 1
+    assert leaked(result.content, "한빛") == []
+    assert leaked(result.content, "hanbit") == []
+
+
+def vml_picture(doc, style: str):  # type: ignore[no-untyped-def]
+    """VML 그림(w:pict/v:shape/v:imagedata) 런. 크기는 v:shape style로."""
+    image_id, _ = doc.part.get_or_add_image(io.BytesIO(png_bytes()))
+    return parse_xml(
+        f'<w:r {NSDECL} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:pict>'
+        f'<v:shape style="{style}"><v:imagedata r:id="{image_id}"/></v:shape></w:pict></w:r>')
+
+
+def test_vml_picture_follows_size_rule():
+    doc = Document()
+    for index in range(3):
+        text_para(doc, f"본문 문단 {index}입니다.")
+    box = doc.add_table(rows=1, cols=1)
+    shade(box.cell(0, 0), "F2F2F2")
+    cell_text(box.cell(0, 0), "요약 상자 문장이 들어 있는 상자로 마흔 자를 넘는 긴 문장을 둡니다. 더 깁니다.")
+    paragraph = box.cell(0, 0).add_paragraph()._p
+    paragraph.append(vml_picture(doc, "width:20pt;height:20pt"))   # 작은 아이콘 → 남김
+    paragraph.append(vml_picture(doc, "width:300pt;height:200pt"))  # 큰 그림 → 뺌
+    paragraph.append(vml_picture(doc, "position:absolute"))          # 크기 모름 → 뺌
+    result = make_template(save(doc), "docx")
+    _, body = body_of(result.content)
+    callout = blocks_by_type(body)["callout"][0]
+    styles = [shape.get("style") for element in callout
+              for shape in element.iter("{urn:schemas-microsoft-com:vml}shape")]
+    assert styles == ["width:20pt;height:20pt"]
+    assert result.info["kept_small_pictures"] == 1
+    assert result.info["removed_pictures"] == 2
+
+
+def test_find_failure_logged(monkeypatch, caplog):
+    import logging
+
+    from daon2_user_api.authoring import template_maker
+
+    def broken(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise ValueError("bad body")
+
+    monkeypatch.setattr(template_maker, "find_blocks", broken)
+    with caplog.at_level(logging.WARNING):
+        result = make_template(learning_docx(), "docx")
+    assert "AUTHORING_DOCX_PATTERN_FIND_FAILED" in caplog.text
+    assert result.info["patterns"] == []
