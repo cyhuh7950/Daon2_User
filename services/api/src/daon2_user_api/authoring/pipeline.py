@@ -891,8 +891,9 @@ class AuthoringPipeline:
                 return None  # 줄이지 못하면 나누기·더 큰 유형으로 맞춘다
 
         banned = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        latest = [slides]  # 틀로 그리다 실패하면 그때까지 줄이고 맞춘 슬라이드로 다시 그린다
         options = {"shorten": shorten, "banned_texts": banned, "title": template.draft_title, "closing_note": NOTICES[template.style],
-                   "cancel_check": ctx.cancel_check}
+                   "cancel_check": ctx.cancel_check, "keep": lambda fitted: latest.append(fitted)}
         try:
             fitted, issues = fit_and_check(slides, content, **options)
         except StudioCancelled:
@@ -902,7 +903,7 @@ class AuthoringPipeline:
                 raise
             _LOG.warning("AUTHORING_PPTX_TEMPLATE_RENDER_FAILED")
             loaded = None
-            fitted, issues = fit_and_check(slides, None, **options)
+            fitted, issues = fit_and_check(latest[-1], None, **options)
         checks = [slide_check(fitted, issues)]
         if loaded is not None:
             checks.append(cleanup_check(info))

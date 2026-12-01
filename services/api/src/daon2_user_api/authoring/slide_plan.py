@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import io
 import json
 import math
@@ -167,6 +168,17 @@ def _chart(raw: Any) -> dict[str, Any] | None:
 
 def _ref(value: Any) -> str:
     return _s(value).strip("[]").strip()
+
+
+def _unescaped(value: Any) -> Any:
+    """모델 응답의 글자를 한 번만 html.unescape 한다(프롬프트 데이터를 이스케이프해 보내므로 "R&amp;D"를 베낄 수 있다)."""
+    if isinstance(value, str):
+        return html.unescape(value)
+    if isinstance(value, Mapping):
+        return {key: _unescaped(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unescaped(item) for item in value]
+    return value
 
 
 def slide_shape(raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -380,7 +392,7 @@ def validate_plan(data: Mapping[str, Any], document: Mapping[str, Any],
         if not isinstance(item, Mapping):
             violations.append(f"{number}번 슬라이드: 모양이 맞지 않습니다")
             continue
-        slide = slide_shape(item)
+        slide = slide_shape(_unescaped(item))  # 숫자 근거 검사도 해제한 글자로
         unknown = [ref for ref in slide["refs"] if ref not in evidence_texts]
         if unknown:
             violations.append(f"{number}번 슬라이드: 근거 번호 {', '.join(unknown)}를 찾을 수 없습니다")
@@ -596,7 +608,7 @@ def _apply_shortened(slides: list[dict[str, Any]], requests: list[dict[str, Any]
         if not isinstance(row, Mapping) or row.get("id") not in wanted:
             continue
         request = wanted[row["id"]]
-        text = _s(row.get("text"))
+        text = _s(_unescaped(row.get("text")))  # 새 숫자 검사도 해제한 글자로
         if not text or len(text) >= len(request["text"]) or not _numbers(text) <= _numbers(request["text"]):
             continue
         index, slot = request["id"].split(":", 1)
@@ -648,8 +660,8 @@ def _relieve(slide: dict[str, Any], slots: Mapping[str, int | None]) -> list[dic
     return _split(slide) or _upgrade(slide)
 
 
-def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *,
-             shorten: Shorten | None = None) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
+def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None = None,
+             keep: Callable[[list[dict[str, Any]]], None] | None = None) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
     """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만."""
     slides = copy.deepcopy(list(slides))
     found = measure(slides, template)
@@ -657,6 +669,8 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *,
         requests = _shorten_requests(slides, found)
         if requests:
             _apply_shortened(slides, requests, shorten(shorten_prompt(requests)))
+            if keep is not None:  # 뒤에서 실패해도 줄인 글은 남긴다(고정 테마로 다시 그릴 때 씀)
+                keep(copy.deepcopy(slides))
             found = measure(slides, template)
     for _ in range(FIT_ROUNDS):
         if not found:
@@ -729,10 +743,13 @@ def render_checked(template: bytes | None, slides: list[dict[str, Any]], *, bann
 
 def fit_and_check(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None, banned_texts: list[str],
                   title: str, closing_note: str,
-                  cancel_check: Callable[[], None] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                  cancel_check: Callable[[], None] | None = None,
+                  keep: Callable[[list[dict[str, Any]]], None] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """fit_plan → 렌더·자동 점검 → 넘침이 남으면 나누기·더 큰 유형으로 고쳐 다시 점검(최대 2회, 줄이기 모델은 처음 한 번만).
     (슬라이드, 남은 점검 항목)."""
-    slides, _ = fit_plan(slides, template, shorten=shorten)
+    slides, _ = fit_plan(slides, template, shorten=shorten, keep=keep)
+    if keep is not None:
+        keep(copy.deepcopy(slides))
     issues: list[dict[str, Any]] = []
     for attempt in range(MAX_REPAIRS + 1):
         if cancel_check is not None:

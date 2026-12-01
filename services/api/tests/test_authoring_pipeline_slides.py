@@ -148,3 +148,24 @@ def test_slide_plan_model_failure_falls_back_to_visual_slides(slide_env, monkeyp
     assert {s["visual"] for s in slides[1:]} <= {"cards", "text", "table"}
     assert any(item["text"] == "시범 운영에서는 단계별 인수 목록을 사용한다." for s in slides[1:] for item in s["items"])
     assert {check["id"] for check in content["document"]["checks"]} >= {"slide_check", "template_cleanup"}
+
+
+def test_fixed_theme_retry_keeps_fitted_slides(slide_env, monkeypatch):
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    real = pipeline_module.fit_and_check
+    received = []
+
+    def flaky(slides, template, **options):
+        if template is not None:  # 틀로 그리다 줄인 뒤 실패
+            options["keep"]([{**slides[0], "headline": "줄인 표지"}] + slides[1:])
+            raise RuntimeError("template render failed")
+        received.append(slides)
+        return real(slides, template, **options)
+
+    monkeypatch.setattr(pipeline_module, "fit_and_check", flaky)
+    env = slide_env()
+    content = generate(env)
+    assert received and received[0][0]["headline"] == "줄인 표지"  # 줄인 결과로 다시 그린다
+    assert content["document"]["slides"][0]["headline"] == "줄인 표지"
+    assert "template_cleanup" not in {check["id"] for check in content["document"]["checks"]}  # 틀을 쓰지 않음

@@ -263,3 +263,25 @@ def test_fit_plan_turns_unsplittable_compare_into_bigger_text_slides() -> None:
     assert remaining == []
     assert {s["visual"] for s in slides} == {"text"}  # compare(2칸)는 나눌 수 없어 더 큰 유형(text)으로, 다시 문장 단위로 나눈다
     assert slides[0]["items"][0]["text"].startswith("지금: ") and all(s["continued"] for s in slides[1:])
+
+
+def test_model_text_is_unescaped_once() -> None:
+    doc = {**DOC, "sections": [{"key": "a", "title": "투자", "paragraphs": [{"text": "R&D 투자를 30% 늘린다.", "refs": []}]}]}
+    user = slide_plan_prompt(doc, style_profile=None, pattern_types=[]).user
+    copied = next(line for line in user.splitlines() if "투자를" in line).removeprefix("- ")  # 모델이 프롬프트 글을 베낀 경우
+    assert copied == "R&amp;D 투자를 30% 늘린다."
+    plan = {"slides": [COVER, {"visual": "kpi", "headline": "R&amp;D 투자를 늘립니다", "refs": [], "notes": "&lt;표&gt; 참고",
+                               "items": [{"title": "R&amp;D", "text": copied, "value": "30&#37;"}]},
+                       {**cards("이중 &amp;amp; 해제 금지"), "table": None}]}
+    slides, violations = validate_plan(plan, doc, {})
+    assert slides[1]["headline"] == "R&D 투자를 늘립니다" and slides[1]["items"][0]["text"] == "R&D 투자를 30% 늘린다."
+    assert slides[1]["visual"] == "kpi" and slides[1]["items"][0]["value"] == "30%"  # 숫자 검사는 해제한 글자로
+    assert slides[1]["notes"] == "<표> 참고" and slides[2]["headline"] == "이중 &amp; 해제 금지"
+    assert "&amp;" not in str(slides[:2])
+
+
+def test_shortened_text_is_unescaped() -> None:
+    headline = "R&D 투자를 단계적으로 늘려 운영 체계를 바꾸고 민원 처리를 빠르게 하며 부담을 낮춥니다 " * 2
+    slide = {**cards(headline), "table": None, "chart": None, "notes": "", "continued": False}
+    slides, _ = fit_plan([slide], None, shorten=lambda prompt: {"items": [{"id": "0:headline", "text": "R&amp;D 투자를 늘립니다"}]})
+    assert slides[0]["headline"] == "R&D 투자를 늘립니다"
