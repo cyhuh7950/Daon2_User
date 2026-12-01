@@ -931,6 +931,50 @@ def test_docx_reference_reads_real_original_and_reopens_its_locator(monkeypatch)
     assert calls == [("docx-v1", Action.GENERATE), ("docx-v1", Action.VIEW)]
 
 
+def _office_reader(filename, parser):
+    class Connection:
+        def execute(self, sql, args):
+            return SimpleNamespace(fetchone=lambda: ("source-id", filename, parser), fetchall=lambda: [])
+
+    store = SimpleNamespace(_transaction=lambda _: nullcontext(Connection()))
+    return StudioSourceReader(store, object_storage=None), StudioContext("tenant", "workspace", "actor", "trace", "policy", "notebook")
+
+
+def _office_parser(*pages):
+    text = "\n\n".join(text for _, text in pages)
+    return {"role": "office_text_layer", "text": text, "markdown": text,
+            "pages": [page for page, _ in pages], "page_texts": [{"page": page, "text": text} for page, text in pages]}
+
+
+def test_pptx_reference_reads_full_text_by_slide():
+    long_slide = "긴 슬라이드 " * 800
+    reader, context = _office_reader("기존 제안.pptx", _office_parser((1, "표지 제안"), (3, long_slide.strip())))
+    source, = reader.read(context, ["pptx-v1"], require_body=True)
+    assert [(s.locator_kind, s.locator_value) for s in source.sections] == [("pptx_slide", '{"slide":1}'), ("pptx_slide", '{"slide":3}')]
+    assert source.sections[1].text == long_slide.strip()
+    assert reader.read_section(context, "pptx-v1", "pptx_slide", '{"slide":3}') == ("기존 제안.pptx", long_slide.strip())
+
+
+def test_docx_reference_reads_parts():
+    reader, context = _office_reader("기존 제안서.docx", _office_parser((1, "첫 부분"), (2, "  "), (4, "넷째 부분")))
+    source, = reader.read(context, ["docx-v1"], require_body=True)
+    assert [(s.locator_kind, s.locator_value, s.text) for s in source.sections] == [
+        ("docx_part", '{"part":1}', "첫 부분"), ("docx_part", '{"part":4}', "넷째 부분")]
+    assert reader.read_section(context, "docx-v1", "docx_part", '{"part":4}') == ("기존 제안서.docx", "넷째 부분")
+
+
+def test_old_docx_fallback_still_works(monkeypatch):
+    from daon2_user_api.studio_original_reader import StudioOriginalReader
+
+    sample = docx_bytes("<w:p><w:r><w:t>옛 결과의 본문</w:t></w:r></w:p>")
+    monkeypatch.setattr(StudioOriginalReader, "read_docx", lambda self, context, version, *, action, connection: sample)
+    reader, context = _office_reader("기존 제안서.docx", {"role": "validation_only", "page_texts": []})
+    reader._storage = object()
+    source, = reader.read(context, ["docx-v1"], require_body=True)
+    assert [(s.locator_kind, s.text) for s in source.sections] == [("docx_block", "옛 결과의 본문")]
+    assert reader.read_section(context, "docx-v1", "docx_block", source.sections[0].locator_value) == ("기존 제안서.docx", "옛 결과의 본문")
+
+
 def test_terms_diff_excludes_unseen_clauses_and_tracks_changed_numbers():
     parts = (SourceSection("terms-v1", None, "page", "1", None, "표준계약에서 연체 이율은 연 5.5퍼센트로 정한다."),
              SourceSection("terms-v1", None, "page", "2", None, "구두 배서는 별도 심사를 받는다."))

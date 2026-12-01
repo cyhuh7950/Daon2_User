@@ -23,7 +23,7 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
 class SourceSection:
     source_version_id: str
     evidence_span_id: str | None
-    locator_kind: str      # 'page' | 'section' | 'docx_block'
+    locator_kind: str      # 'page' | 'section' | 'docx_block' | 'pptx_slide' | 'docx_part'
     locator_value: str
     heading: str | None
     text: str
@@ -57,7 +57,7 @@ def _chunks(text: str, limit: int = MAX_SECTION_CHARS) -> list[str]:
 
 
 def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_chars: int,
-                   spans_by_page: Mapping[int, str] | None = None) -> tuple[list[SourceSection], bool]:
+                   spans_by_page: Mapping[int, str] | None = None, office_kind: str | None = None) -> tuple[list[SourceSection], bool]:
     """parser_validation → 섹션 목록. PDF 등 쪽 단위 본문은 page 로케이터, 그 밖은 section 순번."""
     sections: list[SourceSection] = []
     total = 0
@@ -74,6 +74,16 @@ def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_
         return True
 
     pages = parser.get("page_texts")
+    if office_kind and parser.get("role") == "office_text_layer" and isinstance(pages, (list, tuple)):
+        # 오피스 글자층: 슬라이드·부분 하나가 한 섹션(전체 글자). 조각으로 나누지 않아 근거 보기와 같은 단위로 다시 연다.
+        from .office_text_understanding import encode_office_locator
+        for item in pages:
+            number, text = (item.get("page"), item.get("text")) if isinstance(item, Mapping) else (None, None)
+            if type(number) is not int or not isinstance(text, str) or not text.strip():
+                continue
+            if not add(office_kind, encode_office_locator(office_kind, number), None, text.strip()):
+                break
+        return sections, truncated
     if isinstance(pages, (list, tuple)) and any(isinstance(p, str) and p.strip() for p in pages):
         for number, page in enumerate(pages, 1):
             if not isinstance(page, str):
@@ -137,7 +147,10 @@ class StudioSourceReader:
                     if isinstance(page, int) and page not in spans:
                         spans[page] = str(span_id)
                 parser = row[2] if isinstance(row[2], dict) else {}
-                sections, truncated = split_sections(version_id, parser, max_chars=max_chars_per_source, spans_by_page=spans)
+                name = str(row[1]).lower()
+                office_kind = "pptx_slide" if name.endswith(".pptx") else "docx_part" if name.endswith(".docx") else None
+                sections, truncated = split_sections(version_id, parser, max_chars=max_chars_per_source, spans_by_page=spans,
+                                                     office_kind=office_kind)
                 if require_body and not sections and str(row[1]).lower().endswith(".docx"):
                     sections, truncated = self._docx_sections(context, version_id, max_chars_per_source, action, connection)
                 if require_body and not sections:
