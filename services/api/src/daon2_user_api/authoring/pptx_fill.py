@@ -5,8 +5,9 @@
 - 글자: 슬롯마다 첫 문단 첫 런에 넣고 그 슬롯의 나머지 런·문단은 지운다(런 서식 유지). 헤드라인은 title, 항목의
   value는 value, title은 item_title, text는 item_text. 묶음에 item_title 슬롯이 없으면 item_text에 title(없으면 text).
   label 슬롯은 항목에 value가 있을 때(kpi) 그 항목의 title. 같은 묶음에 같은 역할 슬롯이 여럿이면 읽는 순서 첫 슬롯만 쓴다.
-- 항목이 묶음보다 적으면 뒤쪽 묶음(항목 상자·그 안 글 상자·장식, 그 묶음 앞 연결선)을 지우고, 남은 묶음을 원래 첫 묶음
-  왼쪽(위)과 마지막 묶음 오른쪽(아래) 사이에 같은 간격으로 펼친다(묶음 크기 유지, 하나면 가운데). 2×2 격자는 옮기지 않는다.
+- 항목이 묶음보다 적으면 뒤쪽 묶음(항목 상자·그 안 글 상자·장식, 그 묶음 앞 연결선)을 지우고, 남은 묶음을 원래 간격과
+  크기 그대로 원래 범위(첫 묶음 왼쪽(위)~마지막 묶음 오른쪽(아래))의 가운데로 함께 옮긴다(가운데 큰 구멍이 생기지 않게).
+  2×2 격자는 옮기지 않는다.
 - 항목이 묶음보다 많거나, 지워야 할 묶음이 다른 묶음과 한 도형(묶음 도형)에 들어 있으면 슬라이드를 건드리지 않고 False.
 - 표 패턴(묶음 없음)은 `slide_spec["table"]`(`columns`, `rows`)로 패턴 표 칸을 채운다. 열 수가 같고 행 수(머리 행 포함)가
   패턴 표 행 수 이하일 때만 칸마다 첫 런에 넣고 남는 행을 지운다(표 높이도 줄인다). 아니면 False.
@@ -322,24 +323,16 @@ def _drop_and_respace(plan: _Plan, keep: int, count: int) -> None:
     if plan.direction is None or keep == 0:
         return
     lo, hi = _axis(plan)
+    # 남은 묶음은 원래 간격 그대로 두고, 원래 범위(첫 묶음 시작~마지막 묶음 끝)의 가운데로 함께 옮긴다.
     start, end = plan.extents[0][lo], plan.extents[count - 1][hi]
-    sizes = [plan.extents[g][hi] - plan.extents[g][lo] for g in range(keep)]
-    if keep == 1:
-        starts = [start + (end - start - sizes[0]) / 2]
-    else:
-        gap = (end - start - sum(sizes)) / (keep - 1)
-        starts = [start]
-        for size in sizes[:-1]:
-            starts.append(starts[-1] + size + gap)
-    deltas = [starts[g] - plan.extents[g][lo] for g in range(keep)]
+    kept_start, kept_end = plan.extents[0][lo], plan.extents[keep - 1][hi]
+    delta = (start + end) / 2 - (kept_start + kept_end) / 2
     for key, group in plan.owners.items():
         if group < keep:
-            _move(plan.shapes[key], deltas[group], plan.direction)
+            _move(plan.shapes[key], delta, plan.direction)
     for key, j in plan.links.items():
         if j < keep:
-            old = (plan.extents[j - 1][hi] + plan.extents[j][lo]) / 2
-            new = (starts[j - 1] + sizes[j - 1] + starts[j]) / 2
-            _move(plan.shapes[key], new - old, plan.direction)
+            _move(plan.shapes[key], delta, plan.direction)
 
 
 def _move(shape: Any, delta: float, direction: str) -> None:

@@ -140,14 +140,18 @@ def test_render_reports_overflow_and_same_title_size() -> None:
     fixed = render_deck(None, [spec(v) for v in ("agenda", "cards", "steps", "kpi", "table", "chart", "text")],
                         title="t", closing_note="")
     assert fixed.overflow == []
-    for content, expected in ((result.content, 36.0), (fixed.content, 40.0)):
-        prs = Presentation(io.BytesIO(content))
-        titles = set()
-        for slide in prs.slides:
-            tops = [s for s in slide.shapes if s.has_text_frame and s.top == 457200 and s.left == 457200]
-            if tops and not slide.placeholders:
-                titles.add(_sizes(tops[0]._element)[0])
-        assert titles == {expected}
+    prs = Presentation(io.BytesIO(fixed.content))
+    titles = set()
+    for slide in prs.slides:
+        tops = [s for s in slide.shapes if s.has_text_frame and s.top == 457200 and s.left == 457200]
+        if tops and not slide.placeholders:
+            titles.add(_sizes(tops[0]._element)[0])
+    assert titles == {40.0}  # 고정 테마: 덱 단위 제목(16:9 40pt)
+    # 틀 있는 덱: 내용 슬라이드 제목은 모두 틀 마스터 제목 모양(위치·폭·글자 크기·정렬, 긴 제목은 높이만 늘어남)
+    prs = Presentation(io.BytesIO(result.content))
+    looks = {_title_look(_title_shape(slide, item["headline"]))[:3] + _title_look(_title_shape(slide, item["headline"]))[4:]
+             for slide, item in list(zip(prs.slides, slides))[1:]}
+    assert looks == {(457200, 274638, 8229600, 44.0, "ctr")}
 
 
 def _deck_on(rgb: str, *, title_slide: bool = True) -> bytes:
@@ -180,3 +184,112 @@ def test_title_text_color_follows_background_contrast() -> None:
         builtin = render_deck(_deck_on(background, title_slide=False), [spec("cover")], title="t", closing_note="")
         assert builtin.used == ["builtin:cover"]
         assert _title_color(opened(builtin).slides[0], SPECS["cover"]["headline"]) == "FFFFFF"  # dk2 배경판 위
+
+
+def _cards_of(count: int):  # type: ignore[no-untyped-def]
+    """카드 count개 패턴 슬라이드를 덧붙이는 빌더(카드 폭은 개수에 따라 다르다)."""
+    from pptx.enum.shapes import MSO_SHAPE
+    from test_pptx_patterns import TOKEN, _shape, _slide, _text
+
+    def build(prs):  # type: ignore[no-untyped-def]
+        slide = _slide(prs, f"카드 {count}")
+        width = (9.0 - 0.3 * (count - 1)) / count
+        for index in range(count):
+            x = 0.5 + index * (width + 0.3)
+            _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, 2.0, width, 3.5)
+            _text(slide, x + 0.2, 2.2, width - 0.4, 0.6, f"{TOKEN} 카드 제목 {index}", 20)
+            _text(slide, x + 0.2, 3.0, width - 0.4, 2.0, f"{TOKEN} 카드 설명 {index}", 14)
+    return build
+
+
+def _card_widths(slide) -> list[int]:  # type: ignore[no-untyped-def]
+    from pptx.enum.shapes import MSO_SHAPE
+
+    return [s.width for s in slide.shapes if s.shape_type == 1 and s.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE]
+
+
+def test_render_picks_pattern_with_matching_group_count() -> None:
+    """같은 유형 패턴이 여럿이면 항목 수와 묶음 수가 같은 것 → 묶음이 더 많은 것 중 가장 가까운 것 → 내장 틀."""
+    from pptx.util import Inches
+
+    template = template_with(_cards_of(4), _cards_of(3))  # 앞에 4묶음, 뒤에 3묶음
+    items = SPECS["cards"]["items"]
+    three = {**spec("cards"), "items": items[:3]}
+    two = {**spec("cards"), "items": items[:2]}
+    four = {**spec("cards"), "items": items[:4]}
+    result = render_deck(template, [three, two, four], title="t", closing_note="")
+    assert result.used == ["pattern:cards"] * 3
+    prs = opened(result)
+    width3 = Inches((9.0 - 0.6) / 3)
+    width4 = Inches((9.0 - 0.9) / 4)
+    assert _card_widths(prs.slides[0]) == [width3] * 3  # 정확히 같은 3묶음(앞의 4묶음이 아님)
+    assert _card_widths(prs.slides[1]) == [width3] * 2  # 더 많은 것 중 가장 가까운 3묶음
+    assert _card_widths(prs.slides[2]) == [width4] * 4
+    five = {**spec("cards"), "items": (items * 2)[:5]}
+    assert render_deck(template, [five], title="t", closing_note="").used == ["builtin:cards"]
+
+
+def _title_shape(slide, headline: str):  # type: ignore[no-untyped-def]
+    return next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == headline)
+
+
+def _title_look(shape) -> tuple[int, int, int, int, float, str]:  # type: ignore[no-untyped-def]
+    """(x, y, w, h, 글자 pt, 정렬) — 자리표시자는 레이아웃·마스터에서 물려받은 값까지 푼다."""
+    from daon2_user_api.authoring.pptx_geometry import resolve_font_pt, resolve_frame
+
+    frame = resolve_frame(shape)
+    paragraph = shape.text_frame.paragraphs[0]._p
+    ppr = paragraph.find(f"{{{_A}}}pPr")
+    align = ppr.get("algn") if ppr is not None else None
+    if align is None and shape.is_placeholder:
+        master = shape.part.slide.slide_layout.slide_master._element
+        style = master.find(f"{{{_P}}}txStyles/{{{_P}}}titleStyle/{{{_A}}}lvl1pPr")
+        align = style.get("algn") if style is not None else None
+    return frame.x, frame.y, frame.w, frame.h, resolve_font_pt(shape), align or "l"
+
+
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def test_builtin_title_matches_template_title_in_mixed_deck() -> None:
+    """틀 있는 덱: 패턴 슬라이드(틀 제목 자리표시자)와 내장 틀 슬라이드의 제목 위치·크기·정렬·글자 크기가 같다."""
+    template = template_with(add_cards)
+    slides = [{**THREE_CARDS, "headline": "세 가지 강점"}, {**spec("steps"), "headline": "여섯 단계 전환"},
+              {**spec("kpi"), "headline": "숫자로 본 성과"}]  # 한 줄 헤드라인(긴 헤드라인은 내장 틀만 높이를 늘린다)
+    result = render_deck(template, slides, title="t", closing_note="")
+    assert result.used == ["pattern:cards", "builtin:steps", "builtin:kpi"]
+    prs = opened(result)
+    looks = [_title_look(_title_shape(slide, item["headline"])) for slide, item in zip(prs.slides, slides)]
+    assert looks[0] == looks[1] == looks[2]
+    assert looks[0][4] == 44.0 and looks[0][5] == "ctr"  # python-pptx 기본 마스터 제목(44pt 가운데)
+    # 본문 도형은 제목 아래에서 시작한다.
+    x, y, w, h, _, _ = looks[1]
+    title = _title_shape(prs.slides[1], slides[1]["headline"])
+    others = [s for s in prs.slides[1].shapes if s is not title and s.shape_id != title.shape_id]
+    assert others and min(s.top for s in others) >= y + h
+
+
+def test_builtin_keeps_layout_title_placeholder() -> None:
+    """고른 레이아웃에 제목 자리표시자가 있으면 그것을 남겨 헤드라인을 넣는다(위치·크기·글꼴은 틀)."""
+    prs = Presentation()
+    prs.slide_layouts.remove(prs.slide_layouts.get_by_name("Blank"))  # 제목만 레이아웃이 골린다
+    result = render_deck(save(prs), [spec("cards")], title="t", closing_note="")
+    assert result.used == ["builtin:cards"]
+    slide = opened(result).slides[0]
+    title = slide.shapes.title
+    assert title is not None and title.text_frame.text == SPECS["cards"]["headline"]
+    assert len(slide.placeholders) == 1
+    _, y, _, h, pt, _ = _title_look(title)
+    assert pt == 44.0
+    body = [s for s in slide.shapes if not s.is_placeholder]
+    assert body and min(s.top for s in body) >= y + h
+
+
+def test_fixed_theme_title_unchanged() -> None:
+    """고정 Daon2 테마(틀 없음)는 왼쪽 위 덱 제목 글 상자(16:9 40pt)를 그대로 쓴다."""
+    from test_pptx_layouts import _sizes
+
+    slide = opened(render_deck(None, [spec("cards")], title="t", closing_note="")).slides[0]
+    title = _title_shape(slide, SPECS["cards"]["headline"])
+    assert (title.left, title.top) == (457200, 457200) and _sizes(title._element)[0] == 40.0
+    assert not slide.placeholders

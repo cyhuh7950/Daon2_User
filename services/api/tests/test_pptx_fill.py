@@ -82,14 +82,17 @@ def test_fill_sets_text_keeps_format() -> None:
 
 
 def test_fill_removes_extra_groups_and_respaces() -> None:
-    # 3묶음 패턴에 항목 2개 → 묶음 2개, 원래 첫 묶음 왼쪽과 마지막 묶음 오른쪽 사이에 펼친다.
+    # 3묶음 패턴에 항목 2개 → 묶음 2개, 원래 묶음 간격을 유지한 채 원래 범위(첫 묶음 왼쪽~마지막 묶음 오른쪽)의 가운데로 모은다.
     prs, slide = _pattern(_cards_deck(3))
     before = _boxes(slide)
     left, right, width = before[0].left, before[-1].left + before[-1].width, before[0].width
+    original_gap = before[1].left - (before[0].left + before[0].width)
     assert fill_pattern(slide, {"headline": "두 가지", "items": ITEMS[:2]})
     boxes = _boxes(slide)
     assert len(boxes) == 2 and all(box.width == width for box in boxes)
-    assert boxes[0].left == left and boxes[-1].left + boxes[-1].width == right
+    assert abs(boxes[1].left - (boxes[0].left + boxes[0].width) - original_gap) <= 1  # 가운데 큰 구멍이 없다
+    assert abs((boxes[0].left + boxes[-1].left + boxes[-1].width) / 2 - (left + right) / 2) <= 1  # 가운데 정렬
+    assert boxes[0].left > left
     assert len({slot.group for slot in slots_of(slide) if slot.group is not None}) == 2
     # 카드 안 글 상자도 카드와 함께 옮겨진다.
     for box, item in zip(boxes, ITEMS[:2]):
@@ -97,16 +100,17 @@ def test_fill_removes_extra_groups_and_respaces() -> None:
                   and box.left <= shape.left < box.left + box.width and shape.top >= box.top]
         assert inside == [item["title"], item["text"]]
 
-    # 4묶음 패턴에 항목 3개 → 간격이 같다.
+    # 4묶음 패턴에 항목 3개 → 간격이 원래와 같고 가운데.
     prs, slide = _pattern(_cards_deck(4))
     before = _boxes(slide)
+    original_gap = before[1].left - (before[0].left + before[0].width)
+    middle = (before[0].left + before[-1].left + before[-1].width) / 2  # 채우기 전에 읽는다(도형 객체는 XML을 따라감)
     assert fill_pattern(slide, {"headline": "세 가지", "items": ITEMS})
     boxes = _boxes(slide)
     assert len(boxes) == 3
     gaps = [b.left - (a.left + a.width) for a, b in zip(boxes, boxes[1:])]
-    assert abs(gaps[0] - gaps[1]) <= 1 and gaps[0] > 0
-    assert boxes[0].left == before[0].left and abs(boxes[-1].left + boxes[-1].width
-                                                   - (before[-1].left + before[-1].width)) <= 1
+    assert all(abs(gap - original_gap) <= 1 for gap in gaps)
+    assert abs((boxes[0].left + boxes[-1].left + boxes[-1].width) / 2 - middle) <= 1
     reopened = Presentation(io.BytesIO(save(prs)))
     assert len(_boxes(reopened.slides[1])) == 3
 
@@ -158,7 +162,7 @@ def test_fill_clears_unfilled_runs() -> None:
 
 
 def test_fill_kpi_value_and_label() -> None:
-    """kpi: value는 숫자 자리, 항목 title은 value와 짝인 label 자리에 들어간다. 남은 묶음은 양 끝 사이에 펼친다."""
+    """kpi: value는 숫자 자리, 항목 title은 value와 짝인 label 자리에 들어간다. 남은 묶음은 원래 간격으로 가운데에 모은다."""
     from test_pptx_patterns import add_kpi
 
     prs = Presentation()
@@ -170,7 +174,8 @@ def test_fill_kpi_value_and_label() -> None:
     shapes = [shape for shape in slide.shapes if shape.has_text_frame and not shape.is_placeholder]
     pairs = sorted((shape.left, shape.top, shape.text_frame.text) for shape in shapes)
     assert [text for _, _, text in pairs] == ["120억", "매출", "35%", "비용 절감"]
-    assert pairs[0][0] == Inches(0.5) and pairs[2][0] == Inches(6.7)
+    # 원래 간격(0.3in)을 유지한 채 0.5~9.5in 범위의 가운데로: 2.05in·5.15in
+    assert abs(pairs[0][0] - Inches(2.05)) <= 1 and abs(pairs[2][0] - Inches(5.15)) <= 1
 
 
 def test_fill_keeps_tag_footnote_and_logo() -> None:

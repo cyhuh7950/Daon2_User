@@ -1,7 +1,8 @@
 """덱 렌더러(WO-N11 ③ 작업 5, 설계 §5.3-C·G).
 
 `document.slides`를 PPTX로 만든다. 템플릿(`make_template` 결과)이 있으면 슬라이드마다 같은 유형의 패턴 슬라이드(표지
-`daon:pattern:<유형>`, `pattern_type_of`)를 앞에서부터 복제해 채우고(`fill_pattern`), 맞는 패턴이 없거나 모두 실패하면
+`daon:pattern:<유형>`, `pattern_type_of`) 중 묶음 수가 항목 수와 같은 것, 없으면 더 많은 것 중 가장 가까운 것을 복제해
+채우고(`fill_pattern`), 맞는 패턴이 없거나 모두 실패하면
 내장 틀(`pptx_layouts.draw`)로 그린다. 표지·장 구분은 틀의 ctrTitle·Section Header 레이아웃이 있으면 그것을 쓴다.
 템플릿이 없으면 고정 Daon2 테마(`studio_v2_ooxml._THEME`과 같은 색·글꼴)의 16:9 빈 덱에 내장 틀로 그린다.
 
@@ -31,7 +32,7 @@ from pptx.dml.color import RGBColor
 from .pptx_geometry import theme_colors
 from .pptx_layouts import DEFAULT_THEME, draw, has_cover_title, is_section_layout, pick_layout, \
     remove_placeholders, text_color_on
-from .pptx_patterns import pattern_type_of
+from .pptx_patterns import pattern_layout, pattern_type_of
 
 WIDE = (12192000, 6858000)
 FIXED_TIME = datetime(2000, 1, 1, 0, 0, 0)
@@ -74,7 +75,8 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 kind = "layout"
             else:
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
-                            theme=theme, dark=_background_dark(slide, theme), size=size)
+                            theme=theme, dark=_background_dark(slide, theme), size=size,
+                            template_title=template is not None)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -93,15 +95,30 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
 
 
 def _from_pattern(prs: Any, patterns: list[Any], spec: dict, visual: str) -> tuple[Any | None, str]:
-    """같은 유형 패턴을 앞에서부터 복제해 채운다. 실패한 복제본은 지운다."""
-    for original in patterns:
-        if pattern_type_of(original) != visual:
-            continue
+    """같은 유형 패턴 중 묶음 수가 항목 수와 같은 것 → 묶음이 더 많은 것 중 가장 가까운 것 순으로 복제해 채운다.
+    둘 다 없으면 내장 틀(None). 실패한 복제본은 지운다."""
+    for original in _pattern_candidates(patterns, spec, visual):
         clone = clone_slide(prs, original)
         if fill_pattern(clone, spec):
             return clone, "pattern"
         _delete_slide(prs, clone)
     return None, ""
+
+
+def _pattern_candidates(patterns: list[Any], spec: dict, visual: str) -> list[Any]:
+    """항목 수 n에 대해 묶음 수 == n인 패턴(덱 순서), 그다음 묶음 수 > n인 패턴(묶음 수 오름차순)."""
+    wanted = len(spec.get("items") or [])
+    ranked: list[tuple[int, int, Any]] = []
+    for position, original in enumerate(patterns):
+        if pattern_type_of(original) != visual:
+            continue
+        try:
+            groups = len(pattern_layout(original).members)
+        except Exception:  # noqa: BLE001 — 해석할 수 없는 패턴은 고르지 않는다(내장 틀로 그린다)
+            continue
+        if groups >= wanted:
+            ranked.append((groups - wanted, position, original))
+    return [original for _, _, original in sorted(ranked, key=lambda row: (row[0], row[1]))]
 
 
 def _fill_layout(slide: Any, spec: dict, sub_type: str, *, dark: bool) -> None:

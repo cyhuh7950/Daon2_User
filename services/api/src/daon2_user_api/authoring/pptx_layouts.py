@@ -18,7 +18,7 @@ recipes"에서 아이디어만 참고해 새로 썼다(코드 옮김 없음).
   번호 원을 화살표 커넥터(`tailEnd type="triangle"`)로 잇는다(두 줄·두 열로 나누면 줄·열 안에서만 잇고 번호가 순서를
   보인다). 제목 밑 장식 줄·왼쪽 색 띠·이모지는 쓰지 않는다.
 - 제목은 글 상자로 그린다(자리표시자는 모두 지운다). 제목 높이는 `text_fit.measure_height`로 재고 세 줄·슬라이드 높이
-  30%를 넘지 않는다.
+  30%를 넘지 않는다. 틀 있는 덱(`template_title`)은 패턴 슬라이드와 같은 틀 제목 모양을 쓴다(`draw` 설명).
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.util import Pt
 
-from .pptx_geometry import luminance, theme_fonts
+from .pptx_geometry import luminance, resolve_font_pt, resolve_frame, theme_fonts
 from .text_fit import _is_wide, measure_height
 
 VISUALS = ("cover", "agenda", "section", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi",
@@ -135,9 +135,11 @@ class _Ctx:
     def item(self) -> int:
         return self.body + 2
 
+    title_size: float | None = None  # 틀 제목 글자 크기(틀 있는 덱). 없으면 덱 단위 크기
+
     @property
-    def title_pt(self) -> int:
-        return deck_title_pt(self.w)
+    def title_pt(self) -> float:
+        return self.title_size or deck_title_pt(self.w)
 
     @property
     def circle(self) -> int:
@@ -743,33 +745,48 @@ _BLOCKS: dict[str, Callable[..., int]] = {
     "requirements": _requirements, "text": _text_slide}
 
 
-def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int]) -> bool:
+def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
+         template_title: bool = False) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
     크기를 고르고 블록을 세로 가운데에 둔다. 어떤 크기·배치로도 들어가지 않으면 가장 낮은 배치로 그리되 아래 여백선을
-    넘는 도형을 영역 끝에서 자르고(글자는 그대로, 작업 7이 나눈다) False를 돌려준다. 들어가면 True."""
-    remove_placeholders(slide)
+    넘는 도형을 영역 끝에서 자르고(글자는 그대로, 작업 7이 나눈다) False를 돌려준다. 들어가면 True.
+
+    template_title(틀 있는 덱, 표지·장 구분 제외): 패턴 슬라이드와 제목 모양을 맞춘다. 고른 레이아웃에 제목 자리표시자가
+    있으면 그것을 남겨 헤드라인을 넣고(위치·크기·글꼴은 틀), 없으면 틀 마스터 제목 자리표시자의 위치·크기·정렬·글자
+    크기로 글 상자를 그린다. 헤드라인이 그 높이를 넘으면 위치·폭은 그대로 두고 높이만 늘린다(세 줄·슬라이드 30%까지).
+    본문 영역은 그 제목 아래부터다."""
+    visual = str(slide_spec.get("visual") or "")
+    title = _template_title(slide) if template_title and visual not in _FULL else None
+    remove_placeholders(slide, (title.placeholder,) if title is not None and title.placeholder is not None else ())
     prs = slide.part.package.presentation_part.presentation
     fonts = theme_fonts(prs)
     ctx = _Ctx(slide, int(size[0]), int(size[1]), {**DEFAULT_THEME, **theme}, dark,
                (fonts.major_latin or fonts.major_ea, fonts.major_ea or None),
                (fonts.minor_latin or fonts.minor_ea, fonts.minor_ea or None))
-    visual = str(slide_spec.get("visual") or "")
     if visual in _FULL:
         _FULL[visual](ctx, slide_spec)
         return True
     block = _BLOCKS.get(visual, _text_slide)
     headline = str(slide_spec.get("headline") or "")
     width = ctx.w - 2 * MARGIN
+    title_h = 0
+    if title is not None:
+        ctx.title_size = title.pt
+        title_h = _template_title_height(ctx, title, headline)
+        if title.y + title_h > ctx.h // 2:  # 제목이 아래쪽에 있는 틀은 그 아래로 본문 영역을 잡을 수 없다(덱 제목으로)
+            if title.placeholder is not None:
+                remove_placeholders(slide)
+            title, ctx.title_size = None, None
 
     def area() -> tuple[int, int]:
-        top = MARGIN + _title_height(ctx, headline) + GAP
+        top = (title.y + title_h if title is not None else MARGIN + _title_height(ctx, headline)) + GAP
         return top, max(ctx.h - MARGIN - top, ctx.circle)
 
     # (배치 순위, 큰 글자) 순으로 들어가는 크기를 고른다. 단계·타임라인은 글자를 키우려고 줄을 나누지 않는다.
     trials = []
-    for body in range(max(ctx.title_pt // 2, BODY_PT), BODY_PT - 1, -1):
+    for body in range(max(int(ctx.title_pt) // 2, BODY_PT), BODY_PT - 1, -1):
         ctx.body, ctx.rank = body, 0
         top, avail = area()
         need = _dry_run(ctx, lambda: block(ctx, slide_spec, MARGIN, top, width, avail))
@@ -778,13 +795,106 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
     _, _, body, need = min(trials) if fits else trials[-1]
     ctx.body = -body
     top, avail = area()
-    _text(ctx, MARGIN, MARGIN, width, _title_height(ctx, headline), headline, ctx.title_pt, ctx.bg_ink(),
-          bold=True, major=True)
+    if title is None:
+        _text(ctx, MARGIN, MARGIN, width, _title_height(ctx, headline), headline, ctx.title_pt, ctx.bg_ink(),
+              bold=True, major=True)
+    else:
+        _put_template_title(ctx, title, headline, title_h)
     before = len(slide.shapes)
     block(ctx, slide_spec, MARGIN, top + max(0, (avail - need) // 2), width, avail)
     if not fits:
         _clip(list(slide.shapes)[before:], top, ctx.h - MARGIN)
     return fits
+
+
+# ---------------------------------------------------------------- 틀 제목(틀 있는 덱)
+
+_ALIGN = {"l": PP_ALIGN.LEFT, "ctr": PP_ALIGN.CENTER, "r": PP_ALIGN.RIGHT, "just": PP_ALIGN.JUSTIFY,
+          "dist": PP_ALIGN.DISTRIBUTE}
+_ANCHOR = {"t": MSO_ANCHOR.TOP, "ctr": MSO_ANCHOR.MIDDLE, "b": MSO_ANCHOR.BOTTOM}
+
+
+@dataclass
+class _Title:
+    x: int
+    y: int
+    w: int
+    h: int
+    pt: float
+    align: str = "l"
+    bold: bool = False
+    anchor: str = "t"
+    insets: tuple[int, int, int, int] = (_INSET_LR, _INSET_TB, _INSET_LR, _INSET_TB)
+    placeholder: Any = None  # 남겨 쓸 슬라이드 제목 자리표시자(고른 레이아웃에 있을 때)
+
+
+def _is_title_ph(ph: Any) -> bool:
+    return ph is not None and ph.get("type") in ("title", "ctrTitle")
+
+
+def _template_title(slide: Any) -> _Title | None:
+    """고른 레이아웃의 제목 자리표시자(슬라이드에 생긴 것), 없으면 마스터 제목 자리표시자의 모양."""
+    for shape in slide.placeholders:
+        if not _is_title_ph(shape._element.find(f".//{{{_P}}}ph")):
+            continue
+        frame = resolve_frame(shape)
+        if frame is not None and frame.w > 0 and frame.h > 0:
+            return _Title(frame.x, frame.y, frame.w, frame.h, resolve_font_pt(shape),
+                          insets=(frame.inset_l, frame.inset_t, frame.inset_r, frame.inset_b), placeholder=shape)
+    master = slide.slide_layout.slide_master._element
+    for sp in master.iter(f"{{{_P}}}sp"):
+        if not _is_title_ph(sp.find(f"{{{_P}}}nvSpPr/{{{_P}}}nvPr/{{{_P}}}ph")):
+            continue
+        off = sp.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}off")
+        ext = sp.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}ext")
+        if off is None or ext is None or not int(ext.get("cx") or 0) or not int(ext.get("cy") or 0):
+            return None
+        levels = [sp.find(f"{{{_P}}}txBody/{{{_A}}}lstStyle/{{{_A}}}lvl1pPr"),
+                  master.find(f"{{{_P}}}txStyles/{{{_P}}}titleStyle/{{{_A}}}lvl1pPr")]
+        levels = [level for level in levels if level is not None]
+        props = [prop for prop in (level.find(f"{{{_A}}}defRPr") for level in levels) if prop is not None]
+        size = next((int(prop.get("sz")) for prop in props if (prop.get("sz") or "").isdigit()), 4400)
+        align = next((level.get("algn") for level in levels if level.get("algn")), "l")
+        bold = next((prop.get("b") in ("1", "true") for prop in props if prop.get("b") is not None), False)
+        body = sp.find(f"{{{_P}}}txBody/{{{_A}}}bodyPr")
+
+        def inset(name: str, default: int) -> int:
+            value = body.get(name) if body is not None else None
+            return int(value) if value and value.lstrip("-").isdigit() else default
+        anchor = (body.get("anchor") if body is not None else None) or "t"
+        return _Title(int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy")), size / 100,
+                      align, bold, anchor,
+                      (inset("lIns", _INSET_LR), inset("tIns", _INSET_TB), inset("rIns", _INSET_LR),
+                       inset("bIns", _INSET_TB)))
+    return None
+
+
+def _template_title_height(ctx: _Ctx, title: _Title, headline: str) -> int:
+    """틀 제목 높이. 헤드라인이 더 길면 세 줄·슬라이드 높이 30%까지 늘린다(줄이지는 않는다)."""
+    latin, ea = ctx.major
+    inner = max(title.w - title.insets[0] - title.insets[2], 1)
+    need = measure_height(headline or " ", font_name=latin, size_pt=title.pt, width_emu=inner, ea_font_name=ea)
+    need += title.insets[1] + title.insets[3]
+    cap = min(round(title.pt * 1.32 * _TITLE_LINES * _EMU_PT) + title.insets[1] + title.insets[3], int(ctx.h * 0.3))
+    return max(title.h, min(need, cap))
+
+
+def _put_template_title(ctx: _Ctx, title: _Title, headline: str, height: int) -> None:
+    if title.placeholder is not None:
+        shape = title.placeholder
+        if height != title.h:  # 늘린 높이를 이 슬라이드에만 적는다(위치·폭은 틀 그대로)
+            shape.left, shape.top, shape.width, shape.height = title.x, title.y, title.w, height
+        shape.text_frame.text = headline.replace("\r\n", "\n").replace("\v", "\n")
+        if ctx.dark:  # 흰색 대비가 더 큰 배경이면 흰색(틀 레이아웃 표지·장 구분과 같은 규칙)
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        return
+    box = ctx.slide.shapes.add_textbox(title.x, title.y, title.w, height)
+    frame = box.text_frame
+    frame.margin_left, frame.margin_top, frame.margin_right, frame.margin_bottom = title.insets
+    _write(frame, headline, title.pt, ctx.bg_ink(), bold=title.bold, major=True,
+           align=_ALIGN.get(title.align, PP_ALIGN.LEFT), anchor=_ANCHOR.get(title.anchor, MSO_ANCHOR.TOP))
 
 
 def _clip(shapes: list[Any], top: int, limit: int) -> None:
