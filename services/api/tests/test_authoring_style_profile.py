@@ -74,6 +74,13 @@ class StyleProfileTests(unittest.TestCase):
         stats = style_stats(secs, slides=False)
         self.assertEqual(stats["endings"], {"nida": 1.0})
 
+    def test_unpunctuated_lines_count_only_nida_or_da(self):
+        bullets = [section("• 사업 개요"+chr(10)+"• 필요"+chr(10)+"• 매월 보고한다"+chr(10)+"• 품질 관리 방안")]
+        self.assertEqual(style_stats(bullets, slides=False)["endings"], {"da": 1.0})
+        plain = [section("매월 보고한다"+chr(10)+"품질을 확인함")]
+        self.assertEqual(style_stats(plain, slides=False)["endings"], {"da": 1.0})
+        self.assertEqual(mask("2024년", banned_terms(["한빛공사_2024_제안서.pptx"])), "년")
+
     def test_ending_ignores_citation_and_colon(self):
         for text in ("보고합니다:", "보고합니다.[S1]", "보고합니다. [S1]", "보고합니까?", "보고합니다.[K2]"):
             self.assertEqual(sentence_ending(text), "nida", text)

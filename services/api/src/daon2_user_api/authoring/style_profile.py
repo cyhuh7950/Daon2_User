@@ -86,21 +86,15 @@ def split_sentences(text: str) -> list[str]:
 
 
 def _stat_sentences(sections: Sequence[SourceSection]) -> list[str]:
-    """통계 대상 문장. 끝 기호 없는 30자 이하 제목 줄은 뺀다(글머리표 줄은 끝 형태가 있을 때만 센다)."""
+    """통계 대상 문장. 끝 기호(. ? !)가 없는 줄은 ~니다·~다로 끝날 때만 센다(제목·명사형 줄 제외)."""
     out = []
     for section in sections:
-        for raw in section.text.splitlines():
-            bullet = bool(_BULLET.match(raw))
-            for sentence in split_sentences(raw):
-                if len(sentence) < 2:
-                    continue
-                if sentence[-1] not in ".?!。":
-                    if bullet:
-                        if sentence_ending(sentence) == "other":
-                            continue
-                    elif len(sentence) <= 30:
-                        continue
-                out.append(sentence)
+        for sentence in split_sentences(section.text):
+            if len(sentence) < 2:
+                continue
+            if sentence[-1] not in ".?!。" and sentence_ending(sentence) not in ("nida", "da"):
+                continue
+            out.append(sentence)
     return out
 
 
