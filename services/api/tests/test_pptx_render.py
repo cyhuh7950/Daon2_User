@@ -327,3 +327,29 @@ def test_builtin_cover_and_section_fill_background_and_keep_master_logo() -> Non
     fixed = opened(render_deck(None, [spec("cover")], title="t", closing_note="")).slides[0]
     assert not [s for s in fixed.shapes if s.width >= 12192000]
     assert fixed._element.find(f"{{{_P}}}cSld/{{{_P}}}bg") is not None
+
+
+def _card_rows(slide) -> list[int]:  # type: ignore[no-untyped-def]
+    """둥근 사각형 카드의 줄별 개수(위에서부터)."""
+    from pptx.enum.shapes import MSO_SHAPE
+
+    rows: dict[int, int] = {}
+    for s in slide.shapes:
+        if s.shape_type == 1 and s.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE:
+            rows[s.top] = rows.get(s.top, 0) + 1
+    return [rows[top] for top in sorted(rows)]
+
+
+def test_template_deck_builtin_cards_fill_rows_and_body_size_follows_deck() -> None:
+    """4:3 틀 덱(틀 제목 44pt): 본문 크기 상한은 덱 단위 제목/2(18pt)라 cards 3항목은 한 줄 3열, 4항목은 빈 칸 없는 배치."""
+    from test_pptx_layouts import _sizes
+
+    items = SPECS["cards"]["items"]
+    slides = [{**spec("cards"), "headline": "세 가지 강점", "items": items[:3]},
+              {**spec("cards"), "headline": "네 가지 강점", "items": items[:4]}]
+    prs = opened(render_deck(template_with(add_kpi), slides, title="t", closing_note=""))  # cards 패턴 없음 → 내장
+    assert _card_rows(prs.slides[0]) == [3]
+    assert _card_rows(prs.slides[1]) in ([2, 2], [4])
+    body = [_sizes(s._element)[0] for s in prs.slides[0].shapes
+            if s.has_text_frame and s.text_frame.text == items[0]["text"]]
+    assert body == [18.0]  # 4:3 덱 제목 36pt의 절반(틀 제목 44pt를 따르지 않음)

@@ -6,7 +6,7 @@ recipes"에서 아이디어만 참고해 새로 썼다(코드 옮김 없음).
 
 - 좌표: 가장자리 여백 `MARGIN`(1.27cm), 블록 간격 `GAP`(0.76cm) 하나. 칸 폭 = (쓸 폭 − (N−1)×간격) / N. 칸 안쪽 폭이
   본문으로 `MIN_CHARS`자(단계·타임라인은 `FLOW_MIN_CHARS`자)보다 좁으면 글자를 줄이지 않고 배치를 바꾼다
-  (4:3 카드 4장 → 2×2, 단계 6개 → 두 줄 가로·세로).
+  (4:3 카드 4장 → 2×2, 단계 6개 → 두 줄 가로·세로). 칸 배치는 마지막 줄을 비우지 않는다(3장은 3열 또는 세로 한 열).
 - 글자 크기: 본문 18~22pt, 제목은 본문의 2배(36~44pt), 항목 제목 본문+2pt, 숫자 강조 60~72pt, 라벨 14~16pt.
   본문 22pt부터 줄여 가며 내용이 본문 영역에 들어가는 가장 큰 크기를 고른다(18pt에서도 넘치면 18pt로 두고, 넘침은
   작업 7이 글자 예산·나누기로 막는다). 글꼴은 테마 `+mj`·`+mn`만.
@@ -298,14 +298,13 @@ def _min_inner(chars: int, pt: float) -> int:
 
 
 def _columns(n: int, width: int, min_cell: int) -> int:
-    """칸 폭이 min_cell 이상이 되는 가장 많은 열 수를 고르고, 줄마다 고르게 나눈다(4개가 3열이면 2×2)."""
-    cols = 1
-    for c in range(max(n, 1), 0, -1):
-        if (width - (c - 1) * GAP) // c >= min_cell:
-            cols = c
-            break
-    rows = ceil(max(n, 1) / cols)
-    return ceil(max(n, 1) / rows)
+    """칸 폭이 min_cell 이상이 되는 가장 많은 열 수. 마지막 줄이 비지 않는 열 수(n 또는 n의 약수)만 고른다
+    (3개는 3열 또는 1열, 4개는 4열·2×2·1열). 어느 것도 안 되면 1열."""
+    n = max(n, 1)
+    for c in range(n, 0, -1):
+        if n % c == 0 and (width - (c - 1) * GAP) // c >= min_cell:
+            return c
+    return 1
 
 
 def _items(spec: dict) -> list[dict]:
@@ -427,6 +426,8 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
     items = _items(spec)
     n = max(len(items), 1)
     cols = cols or _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
+    if cols == 1 and n > 1:  # 세로 한 열은 마지막 수단: 글자를 18pt까지 줄여 여러 열이 되는 크기를 먼저 고른다
+        ctx.rank = max(ctx.rank, 1)
     rows = ceil(n / cols)
     cw = (w - (cols - 1) * GAP) // cols
     ch = _card_need(ctx, items, cw)
@@ -795,7 +796,8 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
 
     # (배치 순위, 큰 글자) 순으로 들어가는 크기를 고른다. 단계·타임라인은 글자를 키우려고 줄을 나누지 않는다.
     trials = []
-    for body in range(max(int(ctx.title_pt) // 2, BODY_PT), BODY_PT - 1, -1):
+    # 본문 상한은 덱 단위 제목 크기의 절반(틀 제목 크기를 따르면 4:3 틀 덱에서 22pt까지 커져 칸 배치가 무너진다).
+    for body in range(max(deck_title_pt(ctx.w) // 2, BODY_PT), BODY_PT - 1, -1):
         ctx.body, ctx.rank = body, 0
         top, avail = area()
         need = _dry_run(ctx, lambda: block(ctx, slide_spec, MARGIN, top, width, avail))

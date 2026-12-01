@@ -461,3 +461,25 @@ def test_text_color_follows_wcag_contrast() -> None:
     assert text_color_on("EEF1F6", DEFAULT_THEME) == "000000"
     assert text_color_on(DEFAULT_THEME["dk2"], DEFAULT_THEME) == "FFFFFF"
     assert text_color_on(DEFAULT_THEME["accent1"], DEFAULT_THEME) == "FFFFFF"
+
+
+def test_cards_never_leave_last_row_empty() -> None:
+    """카드 배치는 마지막 줄을 비우지 않는다: N열이 안 되면 글자를 18pt까지 줄이고, 그래도 안 되면 세로 한 열."""
+    from pptx.enum.shapes import MSO_SHAPE
+
+    for n in (2, 3, 4):
+        for size in (NARROW, WIDE):
+            slide = drawn_with({**spec("cards"), "items": SPECS["cards"]["items"][:n]}, size)
+            rows: dict[int, int] = {}
+            for s in slide.shapes:
+                if s.shape_type == 1 and s.auto_shape_type == MSO_SHAPE.ROUNDED_RECTANGLE:
+                    rows[s.top] = rows.get(s.top, 0) + 1
+            counts = [rows[t] for t in sorted(rows)]
+            assert len(set(counts)) == 1 and sum(counts) == n, (n, size, counts)
+            assert counts[0] > 1, (n, size, counts)  # 18pt에서 들어가면 세로 한 열로 가지 않는다
+
+
+def drawn_with(item: dict, size: tuple[int, int]):  # type: ignore[no-untyped-def]
+    prs, slide = blank_slide(size)
+    draw(slide, item, theme=dict(DEFAULT_THEME), dark=False, size=size)
+    return slide
