@@ -8,6 +8,10 @@
 - 항목이 묶음보다 적으면 뒤쪽 묶음(항목 상자·그 안 글 상자·장식, 그 묶음 앞 연결선)을 지우고, 남은 묶음을 원래 첫 묶음
   왼쪽(위)과 마지막 묶음 오른쪽(아래) 사이에 같은 간격으로 펼친다(묶음 크기 유지, 하나면 가운데). 2×2 격자는 옮기지 않는다.
 - 항목이 묶음보다 많거나, 지워야 할 묶음이 다른 묶음과 한 도형(묶음 도형)에 들어 있으면 슬라이드를 건드리지 않고 False.
+- 표 패턴(묶음 없음)은 `slide_spec["table"]`(`columns`, `rows`)로 패턴 표 칸을 채운다. 열 수가 같고 행 수(머리 행 포함)가
+  패턴 표 행 수 이하일 때만 칸마다 첫 런에 넣고 남는 행을 지운다(표 높이도 줄인다). 아니면 False.
+- 장식: 묶음 범위 안이거나 묶음 크기의 10% 안으로 맞닿은 작은 도형(번호 원·아이콘). 제목 줄(위 20% 안에서 끝남)과
+  각주 영역(아래 15%에서 시작)의 도형은 장식이 아니다(로고·출처는 남는다).
 - 채우지 않은 글자 런(표 칸 포함, 바닥글·날짜·쪽 번호 자리표시자 제외)은 모두 빈 글자로 만든다.
 - 채우면 슬라이드 이름의 패턴 표지(`daon:pattern:<유형>`)를 지운다(패턴 원본 지우기에서 복제본이 섞이지 않게).
 글자 넘침은 여기서 재지 않는다(작업 7 슬라이드 구성 단계가 같은 슬롯 크기로 미리 줄이거나 나눈다).
@@ -29,7 +33,10 @@ from .pptx_patterns import (_ARROWS, _LINES, _SKIP_PLACEHOLDERS, _TITLE_TYPES, P
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 _LINE_BREAK = re.compile(r"\r\n|[\r\n\v]")
-_DECORATION_MAX = 1.5  # 묶음 축 방향 크기의 1.5배를 넘는 도형(여러 묶음 밑판 등)은 장식이 아니다
+_DECORATION_MAX = 1.5  # 묶음 크기의 1.5배를 넘는 도형(여러 묶음 밑판 등)은 장식이 아니다
+_DECORATION_REACH = 0.10  # 묶음 범위 밖으로 묶음 크기의 10% 안에서 맞닿은 도형까지 장식
+_HEAD_BAND = 0.20  # 이 높이 안에서 끝나는 도형은 제목 줄
+_FOOT_BAND = 0.85  # 이 높이 아래에서 시작하는 도형은 각주 영역
 
 
 @dataclass
@@ -37,6 +44,7 @@ class _Plan:
     """묶음을 지우고 옮길 계획. owners·links는 맨 위 도형 요소 → 묶음 번호(연결선은 뒤쪽 묶음 번호)."""
     extents: list[list[float]]
     direction: str | None  # x·y·None
+    slide_h: int = 0
     shapes: dict[int, Any] = field(default_factory=dict)
     owners: dict[int, int] = field(default_factory=dict)
     links: dict[int, int] = field(default_factory=dict)
@@ -49,6 +57,11 @@ def fill_pattern(slide: Any, slide_spec: dict) -> bool:
     count = len(layout.members)
     if len(items) > count:
         return False
+    table = None
+    if layout.kind == "table":
+        table = _pattern_table(slide, slide_spec.get("table"))
+        if table is None:
+            return False
     plan = None
     if len(items) < count:
         plan = _plan(slide, layout)
@@ -63,6 +76,8 @@ def fill_pattern(slide: Any, slide_spec: dict) -> bool:
         if body is not None:
             _put_text(body, text)
             filled.add(body)
+    if table is not None:
+        _fill_table(table, slide_spec["table"], filled)
     if plan is not None:
         _drop_and_respace(plan, len(items), count)
     _clear_runs(slide._element, filled)
@@ -70,6 +85,44 @@ def fill_pattern(slide: Any, slide_spec: dict) -> bool:
     if common is not None and (common.get("name") or "").startswith(PATTERN_NAME_PREFIX):
         del common.attrib["name"]
     return True
+
+
+# ---------------------------------------------------------------- 표
+
+def _pattern_table(slide: Any, spec: Any) -> Any | None:
+    """패턴의 가장 큰 표 틀(graphicFrame). spec 열 수가 같고 행 수(머리 행 포함)가 표 행 수 이하일 때만."""
+    if not isinstance(spec, dict):
+        return None
+    columns, rows = list(spec.get("columns") or []), list(spec.get("rows") or [])
+    frames = [shape for shape in slide.shapes if getattr(shape, "has_table", False) and shape.has_table]
+    if not frames or not columns:
+        return None
+    frame = max(frames, key=lambda shape: (shape.width or 0) * (shape.height or 0))
+    tbl = frame._element.find(f".//{{{_A}}}tbl")
+    width = len(tbl.findall(f"{{{_A}}}tblGrid/{{{_A}}}gridCol"))
+    if len(columns) != width or 1 + len(rows) > len(tbl.findall(f"{{{_A}}}tr")):
+        return None
+    if any(not isinstance(row, (list, tuple)) or len(row) > width for row in rows):
+        return None
+    return frame
+
+
+def _fill_table(frame: Any, spec: dict, filled: set[Any]) -> None:
+    tbl = frame._element.find(f".//{{{_A}}}tbl")
+    values = [list(spec.get("columns") or [])] + [list(row) for row in spec.get("rows") or []]
+    rows = tbl.findall(f"{{{_A}}}tr")
+    for tr, row in zip(rows, values):
+        for index, tc in enumerate(tr.findall(f"{{{_A}}}tc")):
+            body = tc.find(f"{{{_A}}}txBody")
+            if body is None:
+                continue
+            _put_text(body, _text(row[index]) if index < len(row) else "")
+            filled.add(body)
+    for tr in rows[len(values):]:
+        tbl.remove(tr)
+    height = sum(int(tr.get("h") or 0) for tr in rows[:len(values)])
+    if height:
+        frame.height = height
 
 
 # ---------------------------------------------------------------- 글자
@@ -188,7 +241,7 @@ def _plan(slide: Any, layout: PatternLayout) -> _Plan | None:
         if slot.group is not None:
             e, f = extents[slot.group], slot.frame
             e[:] = [min(e[0], f.x), min(e[1], f.y), max(e[2], f.x + f.w), max(e[3], f.y + f.h)]
-    plan = _Plan(extents, _direction(layout, extents))
+    plan = _Plan(extents, _direction(layout, extents), _slide_height(slide))
     plan.shapes = {id(shape._element): shape for shape in slide.shapes}
     claims = [(member[4], group) for group, member in enumerate(layout.members)]
     claims += [(top, slot.group) for slot, top in zip(layout.slots, layout.tops) if slot.group is not None]
@@ -242,23 +295,20 @@ def _link_slot(plan: _Plan, element: Any, frame: Any) -> int | None:
     return None
 
 
+def _slide_height(slide: Any) -> int:
+    return int(slide.part.package.presentation_part.presentation.slide_height or 6858000)
+
+
 def _decoration_of(plan: _Plan, frame: Any) -> int | None:
-    """중심이 묶음 축 범위 안(교차 방향은 묶음 띠를 띠 크기 절반만큼 넓힌 안)에 있는 묶음 장식(번호 원·아이콘 등)."""
-    cx, cy = frame.x + frame.w / 2, frame.y + frame.h / 2
-    for group, e in enumerate(plan.extents):
-        if plan.direction is None:
-            inside = e[0] <= cx <= e[2] and e[1] <= cy <= e[3]
-            small = frame.w <= _DECORATION_MAX * (e[2] - e[0]) and frame.h <= _DECORATION_MAX * (e[3] - e[1])
-        else:
-            lo, hi = _axis(plan)
-            c_lo, c_hi = (1, 3) if lo == 0 else (0, 2)
-            along, across = (cx, cy) if lo == 0 else (cy, cx)
-            band_lo = min(x[c_lo] for x in plan.extents)
-            band_hi = max(x[c_hi] for x in plan.extents)
-            pad = (band_hi - band_lo) / 2
-            inside = e[lo] <= along <= e[hi] and band_lo - pad <= across <= band_hi + pad
-            small = (frame.w if lo == 0 else frame.h) <= _DECORATION_MAX * (e[hi] - e[lo])
-        if inside and small:
+    """묶음 범위 안이거나 묶음 크기의 10% 안으로 맞닿은 작은 도형(번호 원·아이콘 등)의 묶음. 제목 줄·각주 영역은 뺀다."""
+    if frame.y + frame.h <= _HEAD_BAND * plan.slide_h or frame.y >= _FOOT_BAND * plan.slide_h:
+        return None
+    for group, (x0, y0, x1, y1) in enumerate(plan.extents):
+        reach_x, reach_y = _DECORATION_REACH * (x1 - x0), _DECORATION_REACH * (y1 - y0)
+        touches = (frame.x <= x1 + reach_x and frame.x + frame.w >= x0 - reach_x
+                   and frame.y <= y1 + reach_y and frame.y + frame.h >= y0 - reach_y)
+        small = frame.w <= _DECORATION_MAX * (x1 - x0) and frame.h <= _DECORATION_MAX * (y1 - y0)
+        if touches and small:
             return group
     return None
 

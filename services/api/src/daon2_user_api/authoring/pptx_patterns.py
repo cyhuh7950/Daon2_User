@@ -49,6 +49,8 @@ _NUMBER = re.compile(r"^[+\-~±]?\d[\d,.]*\s*[%％]?\s*[+]?\s*[가-힣A-Za-z]{0,
 _ORDINAL = re.compile(r"^0\d+$")
 _KPI_RATIO = 2.0
 _BODY_DEFAULT_PT = 18.0
+_HEAD_BAND = 0.20  # 머리 띠: 이 높이 안에서 끝나는 글 상자는 가까운 묶음에 넣지 않는다
+_CROSS_MARGIN = 0.10  # 가까운 묶음에 넣을 때 교차 방향 여유(슬라이드 교차 길이 비율)
 _COUNTS = {"cards": (2, 4), "icon_rows": (3, 4), "steps": (3, 6), "timeline": (3, 6), "kpi": (1, 4)}
 
 
@@ -465,9 +467,11 @@ def _member_frame(member: Any) -> tuple[float, float, float, float]:
     return member.x, member.y, member.w, member.h
 
 
-def _assign(leaf: _Leaf, members: list, axis: str) -> int | None:
+def _assign(leaf: _Leaf, members: list, axis: str, slide_w: int, slide_h: int) -> int | None:
     """글 상자가 속한 반복 묶음 번호. 묶음 안(묶음 도형의 자식이거나 중심이 상자 안)이면 그 묶음, 아니면 배치 축으로
-    가장 가까운 묶음(간격의 절반 안, 글 상자가 묶음 여럿에 걸치지 않을 때)."""
+    가장 가까운 묶음(간격의 절반 안, 글 상자가 묶음 여럿에 걸치지 않을 때). 가까운 묶음으로 넣을 때는 각주 영역과
+    머리 띠(슬라이드 위 20% 안에서 끝나는 글 상자)를 빼고, 교차 방향으로 묶음 띠(모든 묶음의 교차 범위)를 슬라이드
+    교차 길이의 10%만큼 넓힌 범위와 겹쳐야 한다(타임라인·숫자 아래 라벨은 들고, 카드 열 위 꼬리표·아래 각주는 빠진다)."""
     for index, member in enumerate(members):
         if member is leaf or (not isinstance(member, _Leaf) and member.element is leaf.top
                               and _local(member.element.tag) == "grpSp"):
@@ -478,10 +482,21 @@ def _assign(leaf: _Leaf, members: list, axis: str) -> int | None:
             return index
     if axis not in ("row", "col", "kpi") or not members:
         return None
-    centers = [(x + w / 2, y + h / 2, w, h) for x, y, w, h in map(_member_frame, members)]
+    if _footnote(leaf, slide_h) or leaf.frame.y + leaf.frame.h <= _HEAD_BAND * slide_h:
+        return None
+    frames = [_member_frame(member) for member in members]
+    centers = [(x + w / 2, y + h / 2, w, h) for x, y, w, h in frames]
     spread_x = max(c[0] for c in centers) - min(c[0] for c in centers)
     spread_y = max(c[1] for c in centers) - min(c[1] for c in centers)
     horizontal = axis == "row" or (axis == "kpi" and spread_x >= spread_y)
+    if horizontal:
+        band = (min(f[1] for f in frames), max(f[1] + f[3] for f in frames))
+        margin, near = _CROSS_MARGIN * slide_h, (leaf.frame.y, leaf.frame.y + leaf.frame.h)
+    else:
+        band = (min(f[0] for f in frames), max(f[0] + f[2] for f in frames))
+        margin, near = _CROSS_MARGIN * slide_w, (leaf.frame.x, leaf.frame.x + leaf.frame.w)
+    if near[1] < band[0] - margin or near[0] > band[1] + margin:
+        return None  # 교차 방향으로 묶음 띠 밖(머리 꼬리표·각주 등)
     pos = (lambda c: c[0]) if horizontal else (lambda c: c[1])
     size = (lambda c: c[2]) if horizontal else (lambda c: c[3])
     leaf_pos = leaf.cx if horizontal else leaf.cy
@@ -519,7 +534,7 @@ def pattern_layout(slide: Any) -> PatternLayout:
     for leaf in leaves:
         # 제목 자리표시자가 없을 때 제목 줄 글 상자(위쪽·폭 넓은 글 상자)는 묶음에 넣지 않는다.
         loose = leaf.is_title or (not has_title and _headline(leaf, slide_w, slide_h))
-        groups[id(leaf)] = None if loose else _assign(leaf, analysis.members, analysis.axis)
+        groups[id(leaf)] = None if loose else _assign(leaf, analysis.members, analysis.axis, slide_w, slide_h)
     roles: dict[int, str] = {}
     for leaf in leaves:
         if leaf.is_title:

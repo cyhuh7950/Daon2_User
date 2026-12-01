@@ -170,3 +170,47 @@ def test_fill_kpi_value_and_label() -> None:
     pairs = sorted((shape.left, shape.top, shape.text_frame.text) for shape in shapes)
     assert [text for _, _, text in pairs] == ["120억", "매출", "35%", "비용 절감"]
     assert pairs[0][0] == Inches(0.5) and pairs[2][0] == Inches(6.7)
+
+
+def test_fill_keeps_tag_footnote_and_logo() -> None:
+    """꼬리표·각주는 묶음 밖이라 비워지기만 하고 남는다. 카드 설명은 제 상자에, 오른쪽 아래 작은 로고는 지우지 않는다."""
+    from test_pptx_patterns import png
+
+    prs = Presentation(io.BytesIO(_cards_deck(3)))
+    slide = prs.slides[0]
+    _text(slide, 0.5, 0.05, 2.0, 0.3, f"{TOKEN} 01 개요", 10)
+    _text(slide, 0.5, 6.9, 2.0, 0.3, f"{TOKEN} 출처", 9)
+    slide.shapes.add_picture(io.BytesIO(png(12, 12)), Inches(8.6), Inches(6.7), Inches(0.6), Inches(0.6))
+    prs, clone = _pattern(save(prs))
+    assert fill_pattern(clone, {"headline": "두 가지", "items": ITEMS[:2]})
+    by_top = {round(shape.top / 914400, 2): shape for shape in clone.shapes if shape.has_text_frame}
+    assert by_top[0.05].text_frame.text == "" and by_top[6.9].text_frame.text == ""  # 남고 비워짐
+    descriptions = sorted((shape.left, shape.text_frame.text) for shape in clone.shapes
+                          if shape.has_text_frame and shape.top == Inches(3.0))
+    assert [text for _, text in descriptions] == [item["text"] for item in ITEMS[:2]]
+    assert sum(1 for shape in clone.shapes if shape.shape_type == 13) == 1  # 로고 남음
+
+
+def test_fill_table_pattern() -> None:
+    """표 패턴: 열 수가 같고 행 수가 표 이하면 칸을 채우고 남는 행을 지운다. 아니면 False(슬라이드 그대로)."""
+    from test_pptx_patterns import add_table
+
+    prs = Presentation()
+    add_table(prs)  # 4행 3열
+    prs, slide = _pattern(save(prs))
+    assert pattern_type_of(slide) == "table"
+    before = save(prs)
+    assert fill_pattern(slide, {"headline": "표", "table": {"columns": ["가", "나"], "rows": [["1", "2"]]}}) is False
+    assert fill_pattern(slide, {"headline": "표", "table": {"columns": ["가", "나", "다"],
+                                                            "rows": [["1", "2", "3"]] * 4}}) is False
+    assert fill_pattern(slide, {"headline": "표"}) is False
+    assert save(prs) == before
+    spec = {"columns": ["구분", "현재", "개선"], "rows": [["속도", "3일", "1일"], ["비용", "100", "70"]]}
+    assert fill_pattern(slide, {"headline": "개선 효과", "table": spec})
+    frame = [shape for shape in slide.shapes if shape.has_table][0]
+    table = frame.table
+    assert len(table.rows) == 3
+    assert [[cell.text for cell in row.cells] for row in table.rows] == [spec["columns"], *spec["rows"]]
+    assert frame.height == sum(row.height for row in table.rows)
+    assert slide.shapes.title.text_frame.text == "개선 효과"
+    assert not any(TOKEN in text for text in _texts(slide))

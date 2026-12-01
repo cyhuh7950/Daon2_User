@@ -249,3 +249,17 @@ def test_slots_of_headline_textbox_is_title() -> None:
     assert len(titles) == 1 and titles[0].group is None and titles[0].font_pt == 32.0
     tag = [slot for slot in slots if slot.font_pt == 12.0]
     assert [(slot.role, slot.group) for slot in tag] == [("label", None)]
+
+
+def test_slots_of_tag_and_footnote_not_in_groups() -> None:
+    """카드 열 위 좁은 꼬리표와 아래 좁은 각주는 묶음 슬롯이 아니다(교차 방향으로 묶음 띠 밖)."""
+    prs = Presentation()
+    slide = add_cards(prs)
+    _text(slide, 0.5, 0.05, 2.0, 0.3, f"{TOKEN} 01 개요", 10)
+    _text(slide, 0.5, 6.9, 2.0, 0.3, f"{TOKEN} 출처", 9)
+    slots = slots_of(slide)
+    loose = [(slot.role, slot.group) for slot in slots if slot.font_pt in (9.0, 10.0)]
+    assert loose == [("label", None), ("label", None)]
+    texts = [slot for slot in slots if slot.role == "item_text"]
+    assert sorted(slot.group for slot in texts) == [0, 1, 2]
+    assert all(slot.frame.y == Inches(3.0) for slot in texts)  # 카드 설명 상자가 제자리 슬롯
