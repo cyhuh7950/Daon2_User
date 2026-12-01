@@ -9,6 +9,8 @@
   어떤 실패든 작성은 멈추지 않는다: "none"으로 두고 경고 `TEMPLATE_UNAVAILABLE`을 남긴다.
 - 같은 학습 문서 판단은 원본 sha256(객체 기록의 digest, StudioOriginalReader가 확인하는 값)으로 한다.
   만든 템플릿 바이트는 실행마다 달라지므로 결과 sha256으로 비교하지 않는다.
+- (③ 개정) 패턴 슬라이드가 없는 예전 PPTX 저장 템플릿(정보에 `pattern_version`이 1이 아님)은 쓰지 않고 학습 문서로
+  다시 만들어 저장한 뒤 예전 것을 지운다(지우기 실패는 넘어간다). DOCX는 그대로 쓴다.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 
 from ..studio_v2_generation import StudioCancelled
-from .template_maker import make_template
+from .template_maker import PATTERN_VERSION, make_template
 
 if TYPE_CHECKING:  # 순환 가져오기를 피한다(저장소가 template_maker·templates를 가져옴)
     from ..document_template_store import DocumentTemplate
@@ -46,6 +48,11 @@ def generated_name(learning_name: str | None) -> str:
     """만든 템플릿 이름: "<학습 문서 파일 이름에서 확장자를 뺀 것> 기반 템플릿"."""
     stem = _stem(learning_name) if isinstance(learning_name, str) and learning_name.strip() else "학습 문서"
     return f"{stem} 기반 템플릿"
+
+
+def _stale(template: "DocumentTemplate | None") -> bool:
+    """패턴 슬라이드가 없는 예전 PPTX 템플릿인지(다시 만들 대상)."""
+    return template is not None and template.format == "pptx" and (template.info or {}).get("pattern_version") != PATTERN_VERSION
 
 
 def _choice(origin: str, fmt: str, template_id: str | None, source_version_id: str | None, name: str) -> dict[str, Any]:
@@ -136,17 +143,27 @@ def _from_learning(context: Any, choice: Mapping[str, Any], session: Mapping[str
     content, file_name = reader.read_named(context, learning, fmt, action=Action.GENERATE)
     digest = hashlib.sha256(content).hexdigest()  # 리더가 객체 기록의 digest와 같음을 확인했다
     template = store.find_generated(context, fmt, digest)
-    if template is None:
-        name = choice["name"] if choice.get("origin") == "generate" and choice.get("name") else generated_name(file_name)
+    old = template if _stale(template) else None
+    if template is None or old is not None:
+        if old is not None:
+            name = old.name
+        else:
+            name = choice["name"] if choice.get("origin") == "generate" and choice.get("name") else generated_name(file_name)
         result = make_template(content, fmt)
         if cancel_check is not None:
             cancel_check()
+        if old is not None:
+            # 같은 학습 문서의 생성 템플릿은 하나뿐(유일 색인)이라 새로 저장하기 전에 예전 것을 지운다.
+            try:
+                store.delete(context.tenant_id, context.actor_id, context.workspace_id, old.id)
+            except Exception:  # noqa: BLE001 — 지우기 실패는 경고 없이 넘어간다(저장은 예전 것을 돌려준다)
+                _LOGGER.info("AUTHORING_TEMPLATE_STALE_DELETE_FAILED")
         template = store.save_generated(context, fmt=fmt, name=name, source_version_id=learning, source_sha256=digest, result=result)
     return _choice("saved", fmt, template.id, learning, template.name)
 
 
-def _exists(context: Any, store: Any, template_id: Any) -> bool:
-    return isinstance(template_id, str) and store.get(context.tenant_id, context.workspace_id, template_id) is not None
+def _visible(context: Any, store: Any, template_id: Any) -> "DocumentTemplate | None":
+    return store.get(context.tenant_id, context.workspace_id, template_id) if isinstance(template_id, str) else None
 
 
 def _notebook_readable(context: Any, reader: Any, choice: Mapping[str, Any]) -> bool:
@@ -188,8 +205,16 @@ def prepare(context: Any, session: Mapping[str, Any], *, store: Any, reader: Any
             if _notebook_readable(context, reader, choice):
                 return None, False
             warn = True  # 다음 순서: 조직 기본 → 학습 문서로 만든 템플릿 → 고정 서식
-        elif origin in ("org", "saved") and _exists(context, store, choice.get("template_id")):
-            return None, False
+        elif origin in ("org", "saved"):
+            current = _visible(context, store, choice.get("template_id"))
+            learning = session.get("style_source_version_id")
+            if (current is not None and origin == "saved" and _stale(current) and current.origin == "generated"
+                    and learning and current.source_version_id == learning):
+                # 이 학습 문서로 만든 예전(패턴 없는) 템플릿: 다시 만든다
+                return _from_learning(context, choice, session, store=store, reader=reader, progress=progress,
+                                      cancel_check=cancel_check), False
+            if current is not None:
+                return None, False
         if origin in ("notebook", "org"):
             default = store.org_default(context.tenant_id, fmt)
             if default is not None:

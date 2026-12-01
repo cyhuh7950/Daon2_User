@@ -406,7 +406,8 @@ class PptxTemplateTests(unittest.TestCase):
         self.assertIsInstance(result, TemplateResult)
         self.assertEqual(result.format, "pptx")
         prs = Presentation(io.BytesIO(result.content))
-        self.assertEqual(len(prs.slides), 0)
+        self.assertEqual(len(prs.slides), 0)  # 패턴이 아닌 슬라이드(제목+본문)는 0장(③ 개정)
+        self.assertEqual(result.info["patterns"], [])
         self.assertEqual(prs.core_properties.title, "")
         self.assertEqual(prs.core_properties.author, "")
         self.assertEqual(prs.core_properties.keywords, "")
@@ -451,6 +452,94 @@ class PptxTemplateTests(unittest.TestCase):
         self.assertIn({"name": layout_a.name, "used": 2}, layouts)
         self.assertIn({"name": layout_b.name, "used": 1}, layouts)
         self.assertEqual(len(layouts), len(prs.slide_layouts))
+
+
+def _slide_parts(content: bytes) -> dict[str, str]:
+    return {name: text for name, text in xml_parts(content).items()
+            if name.startswith("ppt/slides/slide") and name.endswith(".xml")}
+
+
+def _pattern_deck_with_comment() -> bytes:
+    """패턴 덱의 첫 슬라이드(카드)에 메모를 단다(남기는 슬라이드의 메모가 지워지는지 본다)."""
+    from test_pptx_patterns import pattern_deck
+
+    comment = (
+        f'<p:cmLst xmlns:p="{P_NS}"><p:cm authorId="0" dt="2024-01-01T00:00:00.000" idx="1">'
+        '<p:pos x="10" y="10"/><p:text>한빛 메모</p:text></p:cm></p:cmLst>'
+    )
+    return rewrite_zip(
+        pattern_deck(),
+        add={"ppt/comments/comment1.xml": comment},
+        edit={
+            "[Content_Types].xml": add_override(
+                "/ppt/comments/comment1.xml", "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"),
+            "ppt/slides/_rels/slide1.xml.rels": add_rel("rId90", f"{RT}/comments", "../comments/comment1.xml"),
+        },
+    )
+
+
+class PptxPatternTemplateTests(unittest.TestCase):
+    def test_make_template_keeps_patterns_without_text(self) -> None:
+        from daon2_user_api.authoring.pptx_patterns import classify_slide
+
+        result = make_template(_pattern_deck_with_comment(), "pptx")
+        prs = Presentation(io.BytesIO(result.content))
+        # 카드·단계·격자·숫자·표 5유형마다 1장. 제목+본문·사진만·차트만은 남지 않는다.
+        self.assertEqual(len(prs.slides), 5)
+        self.assertEqual([classify_slide(slide) for slide in prs.slides], ["cards", "steps", "grid", "kpi", "table"])
+        slides = _slide_parts(result.content)
+        self.assertEqual(len(slides), 5)
+        for name, text in slides.items():
+            self.assertEqual(re.findall(r"<a:t>([^<]+)</a:t>", text), [], name)
+        self.assertGreater(sum(text.count("<a:r>") for text in slides.values()), 0)  # 런(서식)은 남긴다
+        members = all_members(result.content)
+        self.assertFalse([name for name in members if name.startswith(("ppt/notesSlides/", "ppt/comments"))])
+        self.assertFalse([name for name in members if "chart" in name.lower() or "embeddings" in name])
+        self.assertNotIn("chart", members["[Content_Types].xml"].decode())
+        self.assertNotIn("notesSlide", "".join(members[name].decode() for name in members if name.endswith(".rels")))
+        # 큰 그림(5in×3in)은 빼고 작은 그림(0.6in)은 남긴다.
+        pictures = [shape for slide in prs.slides for shape in slide.shapes if shape.shape_type == 13]
+        self.assertEqual([(p.width, p.height) for p in pictures], [(Inches(0.6), Inches(0.6))])
+        self.assertEqual(len([name for name in members if name.startswith("ppt/media/")]), 1)
+        self.assertEqual(result.info["removed_pictures"], 1)
+        self.assertEqual(leaked(result.content, "한빛"), [])
+        self.assertIn("한빛 카드 제목 0", result.info["removed_texts"])
+
+    def test_info_has_pattern_version_and_types(self) -> None:
+        result = make_template(_pattern_deck_with_comment(), "pptx")
+        self.assertEqual(result.info["pattern_version"], 1)
+        self.assertEqual(result.info["patterns"], [
+            {"slide": 1, "type": "cards", "count": 1}, {"slide": 2, "type": "steps", "count": 1},
+            {"slide": 3, "type": "grid", "count": 1}, {"slide": 4, "type": "kpi", "count": 1},
+            {"slide": 5, "type": "table", "count": 1}])
+        self.assertLessEqual(template_info_bytes(result.info), 8192)
+
+    def test_pattern_representative_by_layout_usage_then_order(self) -> None:
+        from test_pptx_patterns import add_cards, save
+
+        prs = Presentation()
+        add_cards(prs)  # 제목만 레이아웃(5): 카드 4장 중 1장
+        for _ in range(3):
+            slide = prs.slides.add_slide(prs.slide_layouts[6])  # 빈 레이아웃: 카드 3장 + 글 슬라이드 2장
+            for x in (0.5, 3.6, 6.7):
+                slide.shapes.add_textbox(Inches(x), Inches(2), Inches(2.8), Inches(3)).text_frame.text = "한빛"
+        for _ in range(2):
+            prs.slides.add_slide(prs.slide_layouts[6])
+        result = make_template(save(prs), "pptx")
+        kept = Presentation(io.BytesIO(result.content))
+        self.assertEqual(len(kept.slides), 1)  # 같은 모양(항목 3개)이면 대표 1장
+        self.assertEqual(kept.slides[0].slide_layout.name, prs.slide_layouts[6].name)
+        self.assertEqual(result.info["patterns"], [{"slide": 1, "type": "cards", "count": 4}])
+
+    def test_info_keeps_patterns_when_shrinking(self) -> None:
+        from daon2_user_api.authoring.template_maker import _fit_info
+
+        info = {"layouts": [{"name": "레" * 100, "used": 1}] * 60, "removed_texts": ["가" * 120] * 50,
+                "patterns": [{"slide": 1, "type": "cards", "count": 3}], "pattern_version": 1}
+        fitted = _fit_info(info)
+        self.assertLessEqual(template_info_bytes(fitted), 8192)
+        self.assertEqual(fitted["patterns"], [{"slide": 1, "type": "cards", "count": 3}])
+        self.assertEqual(fitted["removed_texts"], [])
 
 
 class DocxTemplateTests(unittest.TestCase):

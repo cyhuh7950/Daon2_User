@@ -229,6 +229,28 @@ class StoreTests(unittest.TestCase):
         self.objects = FakeObjectStorage()
         self.store = PostgresDocumentTemplateStore(self.db, self.objects)
 
+    def test_upload_org_stores_info(self):
+        from test_pptx_patterns import add_cards, add_text, save
+
+        prs = Presentation()
+        add_cards(prs)
+        add_text(prs)
+        uploaded = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="패턴 덱", content=save(prs))
+        self.assertEqual(uploaded.info["pattern_version"], 1)
+        self.assertEqual(uploaded.info["patterns"], [{"slide": 1, "type": "cards", "count": 1}])
+        self.assertEqual(self.store.get("tenant-a", "ws-a", uploaded.id).info, uploaded.info)
+        docx = self.store.upload_org("tenant-a", "admin", fmt="docx", name="워드", content=_docx())
+        self.assertIn("styles", docx.info)
+        self.assertNotIn("pattern_version", docx.info)
+
+    def test_upload_org_info_failure_stores_empty(self):
+        from unittest import mock
+
+        with mock.patch("daon2_user_api.document_template_store.make_template", side_effect=RuntimeError("깨짐")):
+            uploaded = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="덱", content=_pptx())
+        self.assertEqual(uploaded.info, {})
+        self.assertEqual(len(self.store.read_bytes("tenant-a", "ws-a", uploaded.id)), uploaded.byte_size)  # 원본 그대로 저장
+
     def test_one_org_default_per_format(self):
         first = self.store.upload_org("tenant-a", "admin", fmt="pptx", name="첫째", content=_pptx("1"))
         self.assertTrue(first.is_org_default)  # 그 형식 첫 템플릿은 기본

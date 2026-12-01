@@ -4,7 +4,8 @@
 - 학습 문서로 만든 템플릿은 (작업공간·형식·원본 sha256)마다 하나. 동시 저장은 유일 색인으로 하나만 남기고
   늦게 온 쪽은 방금 올린 객체를 지운 뒤 기존 것을 돌려준다.
 - 파일 바이트는 객체 저장소에 두고 sha256·크기를 표에 적는다. 읽을 때 어긋나면 `TEMPLATE_UNAVAILABLE`.
-- 제공된 템플릿은 원본 그대로 저장한다(옛 글자 지우기는 쓸 때 `make_template`으로 한다).
+- 제공된 템플릿은 원본 그대로 저장한다(옛 글자 지우기는 쓸 때 `make_template`으로 한다). 조직 템플릿 정보(info_json)는
+  올릴 때 `make_template` 정보로 만든다(③ 개정, 실패하면 빈 정보).
 - 권한 판단(시스템 관리자·작업공간 보기/편집)과 감사 기록은 경로 층이 맡는다. 여기서는 테넌트·작업공간 범위만 지킨다.
 """
 
@@ -19,7 +20,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from .authoring.template_maker import TemplateResult
+from .authoring.template_maker import TemplateResult, make_template
 from .authoring.templates import AuthoringError
 from .cloud_storage import CloudAccessContext, CloudDatabaseError
 from .object_queue import ObjectKeyPolicy, ObjectQueueError, ObjectStoragePort
@@ -118,6 +119,15 @@ def _is_template_package(content: bytes, fmt: str) -> bool:
     return True
 
 
+def _upload_info(content: bytes, fmt: str) -> dict:
+    """올린 조직 템플릿의 정보(레이아웃·스타일 빈도, 패턴 슬라이드). 파일은 원본 그대로 저장하고 정보만 만든다.
+    만들기에 실패하면 빈 정보(쓸 때 다시 만든다)."""
+    try:
+        return dict(make_template(content, fmt).info)
+    except Exception:  # noqa: BLE001 — 정보는 부가 기능이라 올리기를 막지 않는다
+        return {}
+
+
 class PostgresDocumentTemplateStore:
     def __init__(self, cloud_store: Any, object_storage: ObjectStoragePort) -> None:
         self._store = cloud_store
@@ -181,6 +191,7 @@ class PostgresDocumentTemplateStore:
         if len(content) > min(TEMPLATE_MAX_BYTES, OFFICE_MAX_BYTES):
             raise SourceRejected("LIMIT_EXCEEDED")
         is_template = _is_template_package(content, fmt)
+        info = _upload_info(content, fmt)
         scope = self._org(tenant_id, actor_id, _WRITE)
         key, digest = self._put(scope, content, _CONTENT_TYPES[(fmt, is_template)])
         template_id = "dt-" + secrets.token_hex(16)
@@ -189,7 +200,7 @@ class PostgresDocumentTemplateStore:
                 connection.execute(
                     "INSERT INTO document_templates(tenant_id,workspace_id,template_id,scope,format,name,origin,object_key,"
                     "sha256,byte_size,info_json,is_org_default,created_by) VALUES (%s,%s,%s,'org',%s,%s,'upload',%s,%s,%s,%s,false,%s)",
-                    (tenant_id, ORG_WORKSPACE, template_id, fmt, clean_name, key, digest, len(content), Jsonb({}), actor_id))
+                    (tenant_id, ORG_WORKSPACE, template_id, fmt, clean_name, key, digest, len(content), Jsonb(info), actor_id))
         except CloudDatabaseError:
             self._discard(key)
             raise _unavailable() from None
