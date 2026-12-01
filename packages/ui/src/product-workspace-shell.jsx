@@ -383,7 +383,7 @@ const SOURCE_ERROR_HINTS = Object.freeze({
   SOURCE_ENCRYPTED: "암호가 걸린 문서는 처리할 수 없습니다. 암호를 해제한 파일을 다시 올려 주세요.",
   MACRO_NOT_ALLOWED: "매크로가 든 문서는 받지 않습니다. 매크로 없는 .pptx·.docx로 저장해 다시 올려 주세요.",
   EXTERNAL_LINK_NOT_ALLOWED: "외부 파일에 연결된 그림·개체가 있는 문서는 받지 않습니다. 외부 그림·개체 연결을 끊거나 문서에 포함해 저장한 뒤 다시 올려 주세요.",
-  LIMIT_EXCEEDED: "파일 크기나 장 수가 처리할 수 있는 한도를 넘습니다. 파일을 나누거나 줄여서 올려 주세요.",
+  LIMIT_EXCEEDED: "파일 크기·장 수·내용 양이 처리할 수 있는 한도를 넘었습니다. 파일을 나누거나 줄여서 올려 주세요.",
   UNSUPPORTED_FORMAT: "지원하지 않는 파일 형식입니다. 지원하는 형식으로 저장해 다시 올려 주세요.",
 });
 const FAILED_SOURCE_STATES = new Set(["failed", "waiting_model"]);

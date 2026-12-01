@@ -12,8 +12,10 @@ from .source_ingest import SourceRejected
 
 OFFICE_MAX_BYTES = 25 * 1024 * 1024
 OFFICE_MAX_UNCOMPRESSED = 256 * 1024 * 1024
-# 라이브러리가 lxml 트리로 모두 해석하는 XML 항목의 압축 해제 합계. 그림 등 매체는 세지 않는다.
+# 라이브러리가 lxml 트리로 해석할 수 있는 XML 항목(내용이 <로 시작)의 압축 해제 합계와 `<` 바이트 수(요소 수 상한).
+# lxml 메모리는 요소 수에 비례하므로 두 한도를 함께 둔다. 그림 등 매체는 세지 않는다.
 OFFICE_MAX_XML_UNCOMPRESSED = 48 * 1024 * 1024
+OFFICE_MAX_XML_ELEMENTS = 2_000_000
 OFFICE_MAX_MEMBERS = 4000
 OFFICE_MAX_RATIO = 100
 
@@ -43,6 +45,18 @@ _CHART_EXTERNAL_DATA_TYPES = frozenset((
     "http://purl.oclc.org/ooxml/officeDocument/relationships/package",
 ))
 _CHART_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
+# 알려진 매체·바이너리 시작 바이트. 이 항목은 XML로 세지 않는다(라이브러리가 XML로 해석하면 어차피 실패한다).
+_MEDIA_SIGNATURES = (
+    b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM", b"II*\x00", b"MM\x00*",
+    b"\x01\x00\x00\x00",  # EMF
+    b"\xd7\xcd\xc6\x9a", b"\x01\x00\x09\x00", b"\x02\x00\x09\x00",  # WMF
+    b"II\xbc",  # WDP/JXR
+    b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"RIFF",  # MP3·WAV
+    _OLE_MAGIC, b"PK\x03\x04",  # OLE(.bin)·포함 패키지
+    b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf",  # 글꼴
+)
+# XML 판정 전에 건너뛰는 앞 바이트: 공백, BOM(UTF-8·UTF-16·UTF-32), UTF-16·32의 NUL.
+_XML_LEAD = b" \t\r\n\x00\xef\xbb\xbf\xfe\xff"
 _REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
@@ -94,6 +108,32 @@ def _check_relationships(data: bytes, *, chart: bool = False) -> None:
         raise SourceRejected("EXTERNAL_LINK_NOT_ALLOWED")
 
 
+def _is_media(name: str, head: bytes) -> bool:
+    if name.lower().endswith(".odttf"):
+        # 난독화한 포함 글꼴은 시작 바이트가 정해져 있지 않다.
+        return True
+    return head.startswith(_MEDIA_SIGNATURES) or head[4:8] == b"ftyp"  # MP4·M4A
+
+
+def _library_content_types(raw: bytes, kind: str):  # type: ignore[no-untyped-def]
+    """[Content_Types].xml을 실제로 열 라이브러리의 표·판정 그대로 읽는다(우리 판정이 라이브러리와 어긋나지 않게)."""
+    if kind == "pptx":
+        from pptx.opc.package import _ContentTypeMap
+        from pptx.opc.packuri import PackURI
+        table = _ContentTypeMap.from_xml(raw)
+    else:
+        from docx.opc.packuri import PackURI
+        from docx.opc.pkgreader import _ContentTypeMap
+        table = _ContentTypeMap.from_xml(raw)
+
+    def content_type(name: str) -> str | None:
+        try:
+            return table[PackURI("/" + name)]
+        except KeyError:
+            return None
+    return content_type
+
+
 def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
     """안전하면 열린 ZipFile을 돌려주고, 아니면 SourceRejected를 던진다."""
     main_part = _MAIN_PARTS.get(kind)
@@ -109,7 +149,7 @@ def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
     except _ZIP_ERRORS:
         raise SourceRejected("CORRUPTED_SOURCE") from None
     try:
-        _check_open_package(archive, content, main_part)
+        _check_open_package(archive, content, main_part, kind)
     except SourceRejected:
         archive.close()
         raise
@@ -123,18 +163,15 @@ _TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _WHITESPACE = " \t\r\n"
 
 
-def _check_content_types(archive: zipfile.ZipFile) -> tuple[dict[str, str], dict[str, str]]:
-    """[Content_Types].xml의 중복 Override·Default(대소문자 무시)를 거부하고 (Default, Override) 표를 돌려준다.
+def _check_content_types(archive: zipfile.ZipFile) -> bytes | None:
+    """[Content_Types].xml의 중복 Override·Default(대소문자·선행 슬래시 무시, 라이브러리보다 엄격)를 거부하고 원문을 돌려준다.
 
-    표의 키는 소문자 확장자·선행 슬래시 없는 소문자 파트 이름, 값은 콘텐츠 형식이다.
-    DOCTYPE 검사 대상은 여기서 정하지 않는다(항목 이름으로 판정).
+    DOCTYPE 검사 대상은 여기서 정하지 않는다(항목 내용·이름으로 판정).
     """
-    defaults: dict[str, str] = {}
-    overrides: dict[str, str] = {}
     try:
         info = archive.getinfo(_CONTENT_TYPES)
     except KeyError:
-        return defaults, overrides
+        return None
     if info.file_size > _COLLECT_MAX:
         raise SourceRejected("LIMIT_EXCEEDED")
     raw = archive.read(info)
@@ -157,24 +194,7 @@ def _check_content_types(archive: zipfile.ZipFile) -> tuple[dict[str, str], dict
             # 라이브러리는 대소문자를 구분하지 않고 마지막 항목을 쓰므로 중복은 거부한다.
             raise SourceRejected("UNSUPPORTED_FORMAT")
         seen.add(key)
-        (defaults if key[0] == "default" else overrides)[key[1]] = (element.get("ContentType") or "").strip().lower()
-    return defaults, overrides
-
-
-def _content_type_of(name: str, defaults: dict[str, str], overrides: dict[str, str]) -> str:
-    lower = name.lower()
-    if lower in overrides:
-        return overrides[lower]
-    return defaults.get(lower.rsplit(".", 1)[1], "") if "." in lower.rsplit("/", 1)[-1] else ""
-
-
-def _xml_parsed(name: str, content_type: str) -> bool:
-    """라이브러리가 XML로 해석할 수 있는 항목: 이름이 .xml·.rels·[Content_Types].xml이거나 XML 콘텐츠 형식(그림 제외)."""
-    if _doctype_scanned(name):
-        return True
-    if content_type.startswith("image/"):
-        return False
-    return content_type.endswith("+xml") or content_type in {"application/xml", "text/xml"}
+    return raw
 
 
 def _rels_name(part: str) -> str:
@@ -208,7 +228,7 @@ def _safe_member_name(name: str) -> bool:
     return not any(segment in {"", ".", ".."} for segment in segments)
 
 
-def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str) -> None:
+def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str, kind: str) -> None:
     members = archive.infolist()
     if len(members) > OFFICE_MAX_MEMBERS:
         raise SourceRejected("LIMIT_EXCEEDED")
@@ -231,13 +251,44 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
     # .xml 항목의 루트 판정: 판정 중이면 파서, 끝나면 루트 지역 이름(판정 실패는 "").
     roots: dict[str, etree.XMLPullParser | str] = {}
     doctype_members: set[str] = set()
-    defaults, overrides = _check_content_types(archive)
-    # 라이브러리 해석 전에 XML 항목 합계를 막는다(작은 요소 수천만 개로 lxml 메모리가 폭주하는 것을 막음).
-    xml_total = sum(member.file_size for member in members
-                    if _xml_parsed(member.filename, _content_type_of(member.filename, defaults, overrides)))
-    if xml_total > OFFICE_MAX_XML_UNCOMPRESSED:
-        raise SourceRejected("LIMIT_EXCEEDED")
-    chart_rels = {_rels_name(part) for part, content_type in overrides.items() if content_type == _CHART_CONTENT_TYPE}
+    types_raw = _check_content_types(archive)
+    chart_rels: set[str] = set()
+    if types_raw is not None:
+        try:
+            content_type = _library_content_types(types_raw, kind)
+        except (ValueError, KeyError, TypeError, AttributeError, etree.XMLSyntaxError):
+            # 라이브러리가 표를 읽지 못하면 문서도 열지 못한다.
+            raise SourceRejected("CORRUPTED_SOURCE") from None
+        # 라이브러리가 차트 파트로 보는 파트의 관계 파일만(이름 대소문자 그대로) 차트 연결을 허용한다.
+        chart_rels = {_rels_name(name) for name in names
+                      if not name.endswith("/") and content_type(name) == _CHART_CONTENT_TYPE}
+    # 라이브러리 해석 전에 XML 항목(내용이 <로 시작)의 합계 바이트와 < 수를 센다.
+    # 판정 대기 중인 항목: 앞 공백·BOM만 읽은 바이트 수. True/False: 판정 끝.
+    xml_state: dict[str, bool | int] = {}
+    xml_totals = [0, 0]
+
+    def account(member: zipfile.ZipInfo, chunk: bytes) -> None:
+        name = member.filename
+        state = xml_state.get(name, 0)
+        if state is False:
+            return
+        if state is not True:
+            if state == 0 and _is_media(name, chunk[:16]):
+                xml_state[name] = False
+                return
+            rest = chunk.lstrip(_XML_LEAD)
+            if not rest:
+                xml_state[name] = state + len(chunk)
+                return
+            if rest[:1] != b"<":
+                xml_state[name] = False
+                return
+            xml_state[name] = True
+            xml_totals[0] += state
+        xml_totals[0] += len(chunk)
+        xml_totals[1] += chunk.count(b"<")
+        if xml_totals[0] > OFFICE_MAX_XML_UNCOMPRESSED or xml_totals[1] > OFFICE_MAX_XML_ELEMENTS:
+            raise SourceRejected("LIMIT_EXCEEDED")
 
     def root_of(name: str, chunk: bytes) -> str | None:
         state = roots.get(name)
@@ -256,6 +307,7 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
         return None
 
     def inspect(member: zipfile.ZipInfo, chunk: bytes) -> None:
+        account(member, chunk)
         name = member.filename
         if not _doctype_scanned(name):
             return
@@ -287,4 +339,4 @@ def _check_open_package(archive: zipfile.ZipFile, content: bytes, main_part: str
         raise SourceRejected("MACRO_NOT_ALLOWED")
     for name, data in collected.items():
         if name != _CONTENT_TYPES:
-            _check_relationships(bytes(data), chart=name.lower() in chart_rels)
+            _check_relationships(bytes(data), chart=name in chart_rels)

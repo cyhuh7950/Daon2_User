@@ -2388,7 +2388,7 @@ test("PPTX·DOCX 업로드 거부 코드는 고칠 방법을 한국어로 안내
     ["SOURCE_ENCRYPTED", /암호가 걸린 문서는 처리할 수 없습니다\. 암호를 해제한 파일을 다시 올려 주세요/u],
     ["MACRO_NOT_ALLOWED", /매크로 없는 \.pptx·\.docx로 저장해/u],
     ["EXTERNAL_LINK_NOT_ALLOWED", /외부 그림·개체 연결을 끊거나 문서에 포함해 저장한 뒤/u],
-    ["LIMIT_EXCEEDED", /파일 크기나 장 수가 처리할 수 있는 한도를 넘습니다/u],
+    ["LIMIT_EXCEEDED", /파일 크기·장 수·내용 양이 처리할 수 있는 한도를 넘었습니다/u],
     ["UNSUPPORTED_FORMAT", /지원하지 않는 파일 형식입니다/u],
   ]) {
     const workspace = await mountS17ReconnectWorkspace(s18Adapter({ uploadSource: async () => { throw new Error(code); } }));

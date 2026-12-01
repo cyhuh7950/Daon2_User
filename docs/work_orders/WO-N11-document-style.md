@@ -46,7 +46,7 @@
 
 ## 3. 제약
 
-- **보안**: 업로드 범위를 넓혀도 다음은 계속 막는다 — 매크로(`.pptm`·`.docm`, `vbaProject.bin`), 외부 대상 관계(`TargetMode="External"`. 하이퍼링크·Word 서식 파일(`attachedTemplate`)·차트의 연결 통합 문서(차트 파트의 `oleObject`·`package`)는 저장만 하고 따라가지 않으므로 허용, 외부 그림·OLE 개체·프레임 등은 거부), 압축 해제 총량·XML 항목 합계(48MiB)·항목 수·압축률 한도 초과, DTD·외부 엔티티. 포함 개체(OLE)·글꼴 포함은 해석하지 않고 무시한다(틀로 쓸 때도 새 문서로 옮기지 않는다).
+- **보안**: 업로드 범위를 넓혀도 다음은 계속 막는다 — 매크로(`.pptm`·`.docm`, `vbaProject.bin`), 외부 대상 관계(`TargetMode="External"`. 하이퍼링크·Word 서식 파일(`attachedTemplate`)·차트의 연결 통합 문서(차트 파트의 `oleObject`·`package`)는 저장만 하고 따라가지 않으므로 허용, 외부 그림·OLE 개체·프레임 등은 거부), 압축 해제 총량·XML 항목(내용이 <로 시작) 합계 48MiB·요소 수 200만·항목 수·압축률 한도 초과, DTD·외부 엔티티. 포함 개체(OLE)·글꼴 포함은 해석하지 않고 무시한다(틀로 쓸 때도 새 문서로 옮기지 않는다).
 - **한도(제안)**: 파일 25MiB(기존 업로드 한도 유지), 압축 해제 총량 256MiB, zip 항목 4,000개, 항목별 압축률 100배, PPTX 300장, DOCX 본문 블록 20,000개, 근거용 글자 블록 수는 기존 처리 한도와 맞춘다(만드는 사람이 실측으로 정함).
 - **근거 위치 호환**: 기존 PPTX 근거 위치 `s:N:sp:ID:p:N`·`s:N:tb:ID:r:R:c:C:p:P`, DOCX `p:N`·`t:N:r:R:c:C:p:P` 형식은 그대로 둔다. 새로 받는 구조(묶음 도형 안 글자 등)는 같은 형식의 확장으로 표현하고, 기존 저장 근거는 그대로 열려야 한다.
 - **의존성**: `python-pptx`, `python-docx`(둘 다 lxml 사용)를 `services/api/pyproject.toml`과 `services/api/Dockerfile`에 정확한 판으로 추가한다. Python 3.14·ARM64(ysna) 휠 확인. 파서 설정에서 외부 엔티티 해석이 꺼져 있는지 확인한다.

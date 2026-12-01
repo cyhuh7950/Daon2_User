@@ -72,20 +72,41 @@ PACKAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/p
 PACKAGE_STRICT = "http://purl.oclc.org/ooxml/officeDocument/relationships/package"
 
 
-def bulky_package(sizes: dict[str, int]) -> bytes:
-    """0을 주로 두고 1을 1/64 확률로 섞은 큰 항목(압축률 약 17배)을 넣은 PPTX 꼴 zip."""
+def bulky_package(sizes: dict[str, int], *, xml: tuple[str, ...] | None = None,
+                  content_types: str = CONTENT_TYPES) -> bytes:
+    """0을 주로 두고 1을 1/64 확률로 섞은 큰 항목(압축률 약 17배)을 넣은 PPTX 꼴 zip.
+
+    xml에 든 이름(기본: .xml로 끝나는 이름)은 `<a>…</a>`로 감싸 내용이 XML로 보이게 한다.
+    """
     import os
     table = bytes(48 + (1 if i % 64 == 0 else 0) for i in range(256))
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-        archive.writestr("[Content_Types].xml", CONTENT_TYPES)
+        archive.writestr("[Content_Types].xml", content_types)
         archive.writestr(MAIN["pptx"], "<root/>")
         for name, size in sizes.items():
             body = os.urandom(size).translate(table)
-            if name.endswith(".xml"):
+            if (name in xml) if xml is not None else name.endswith(".xml"):
                 body = b"<a>" + body[7:] + b"</a>"
             archive.writestr(name, body)
     return buffer.getvalue()
+
+
+def tiny_elements(count: int) -> bytes:
+    """`<` 바이트가 모두 count개인 XML(`<a/>`·`<b/>`를 무작위로 섞어 압축률을 100배 이하로 둔다)."""
+    import os
+    picks = os.urandom(count - 2)
+    body = b"".join(b"<a/>" if byte & 1 else b"<b/>" for byte in picks)
+    return b"<r>" + body + b"</r>"
+
+
+def lt_count(content: bytes) -> int:
+    archive = zipfile.ZipFile(io.BytesIO(content))
+    return sum(archive.read(info).count(b"<") for info in archive.infolist())
+
+
+SLIDE_CT = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+CHART_CT = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
 
 
 def rel_xml(rel_id: str, rel_type: str, target: str) -> str:
@@ -251,29 +272,85 @@ class OfficePackageTests(unittest.TestCase):
         self.assertLessEqual(len(data), OFFICE_MAX_BYTES)
         check_office_package(data, "pptx").close()
 
-    def test_xml_limit_counts_parts_declared_xml_by_content_type(self) -> None:
-        # 이름이 .xml이 아니어도 Override·Default가 XML 콘텐츠 형식이면 라이브러리가 해석할 수 있으므로 함께 센다.
-        types = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Default Extension="dat" ContentType="application/vnd.custom+xml"/>'
-            '<Override PartName="/ppt/slides/slide1.bin" '
-            'ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>'
-        )
-        for name in ("ppt/slides/slide1.bin", "ppt/custom/item.dat"):
+    def test_extensionless_slide_part_over_xml_bytes_limit_rejected(self) -> None:
+        # 재검토 F1: 확장자 없는 슬라이드 + Default Extension="" 도 내용(<)으로 XML을 판정해 센다.
+        types = CONTENT_TYPES.replace("</Types>", f'<Default Extension="" ContentType="{SLIDE_CT}"/></Types>')
+        over = office_package.OFFICE_MAX_XML_UNCOMPRESSED + 1024 * 1024
+        data = bulky_package({"ppt/slides/slide1": over}, xml=("ppt/slides/slide1",), content_types=types)
+        self.assertLessEqual(len(data), OFFICE_MAX_BYTES)
+        self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), "LIMIT_EXCEEDED")
+
+    def test_xml_detected_by_content_not_name_or_content_type(self) -> None:
+        cases = {
+            # 내용이 <로 시작(공백·BOM·UTF-16 포함)하면 이름·콘텐츠 형식과 상관없이 센다.
+            "ppt/custom/item.dat": b"<a>" + b"x" * 5000 + b"</a>",
+            "ppt/slides/slide9": b"\xef\xbb\xbf \r\n<a>" + b"x" * 5000 + b"</a>",
+            "ppt/other/u16.bin": "<a>{}</a>".format("x" * 2500).encode("utf-16"),
+        }
+        for name, body in cases.items():
             with self.subTest(name=name):
-                data = make_zip("pptx", {name: "<a>" + "x" * 5000 + "</a>"}, content_types=types)
+                data = make_zip("pptx", {name: body})
                 total = sum(m.file_size for m in zipfile.ZipFile(io.BytesIO(data)).infolist())
                 with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", total - 1):
                     self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), "LIMIT_EXCEEDED")
                 with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", total):
                     check_office_package(data, "pptx").close()
-        # 매체·바이너리는 세지 않는다.
-        media = make_zip("pptx", {"ppt/media/a.png": b"\x89PNG" + b"x" * 5000})
-        xml_total = sum(m.file_size for m in zipfile.ZipFile(io.BytesIO(media)).infolist() if not m.filename.endswith(".png"))
-        with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", xml_total):
-            check_office_package(media, "pptx").close()
+        # 매체 서명·글꼴·<로 시작하지 않는 바이너리는 세지 않는다(안에 <가 많아도).
+        for name, body in {"ppt/media/a.png": b"\x89PNG\r\n\x1a\n" + b"<a/>" * 2000,
+                           "ppt/fonts/f.odttf": b"<" + b"<a/>" * 2000,
+                           "ppt/embeddings/o.bin": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"<a/>" * 2000,
+                           "ppt/media/m.mp4": b"\0\0\0\x18ftypmp42" + b"<a/>" * 2000,
+                           "ppt/other/raw.bin": b"Z" + b"<a/>" * 2000}.items():
+            with self.subTest(name=name):
+                data = make_zip("pptx", {name: body})
+                xml_total = sum(m.file_size for m in zipfile.ZipFile(io.BytesIO(data)).infolist() if m.filename != name)
+                with patch.object(office_package, "OFFICE_MAX_XML_UNCOMPRESSED", xml_total), \
+                        patch.object(office_package, "OFFICE_MAX_XML_ELEMENTS", lt_count(data) - 2000):
+                    check_office_package(data, "pptx").close()
+
+    def test_xml_element_count_limit(self) -> None:
+        self.assertEqual(office_package.OFFICE_MAX_XML_ELEMENTS, 2_000_000)
+        base = lt_count(make_zip("pptx"))
+        types = CONTENT_TYPES.replace("</Types>", f'<Default Extension="" ContentType="{SLIDE_CT}"/></Types>')
+        under = tiny_elements(office_package.OFFICE_MAX_XML_ELEMENTS - base - types.count("<") + CONTENT_TYPES.count("<"))
+        for name, extra, code in (("ppt/slides/slide1.xml", 0, None), ("ppt/slides/slide1", 0, None),
+                                  ("ppt/slides/slide1", 1, "LIMIT_EXCEEDED")):
+            with self.subTest(name=name, extra=extra):
+                body = under if not extra else under[:-4] + b"<a/></r>"
+                data = make_zip("pptx", {name: body}, compression=zipfile.ZIP_DEFLATED, content_types=types)
+                members = zipfile.ZipFile(io.BytesIO(data)).infolist()
+                self.assertTrue(all(m.file_size <= OFFICE_MAX_RATIO * m.compress_size for m in members))
+                self.assertLess(sum(m.file_size for m in members), office_package.OFFICE_MAX_XML_UNCOMPRESSED)
+                self.assertEqual(lt_count(data), office_package.OFFICE_MAX_XML_ELEMENTS + extra)
+                if code is None:
+                    check_office_package(data, "pptx").close()
+                else:
+                    self.assertEqual(code_of(lambda: check_office_package(data, "pptx")), code)
+                    from daon2_user_api import pptx_source
+                    with patch.object(pptx_source, "Presentation") as opened:
+                        self.assertEqual(code_of(lambda: pptx_source.read_pptx(data)), code)
+                    opened.assert_not_called()
+
+    def test_chart_rels_decided_like_library_unslashed_override_rejected(self) -> None:
+        # 재검토 F3: 슬래시 없는 Override는 라이브러리에서 어떤 파트에도 맞지 않는다. 슬라이드를 차트로 속일 수 없다.
+        from pptx import Presentation
+        deck = Presentation()
+        deck.slides.add_slide(deck.slide_layouts[6])
+        out = io.BytesIO()
+        deck.save(out)
+        archive = zipfile.ZipFile(io.BytesIO(out.getvalue()))
+        types = archive.read("[Content_Types].xml").decode()
+        slide_override = f'<Override PartName="/ppt/slides/slide1.xml" ContentType="{SLIDE_CT}"/>'
+        self.assertIn(slide_override, types)
+        types = types.replace(slide_override, f'<Override PartName="ppt/slides/slide1.xml" ContentType="{CHART_CT}"/>')
+        types = types.replace('Extension="xml" ContentType="application/xml"', f'Extension="xml" ContentType="{SLIDE_CT}"')
+        rels_name = "ppt/slides/_rels/slide1.xml.rels"
+        rels_body = archive.read(rels_name).decode().replace(
+            "</Relationships>", rel_xml("rId99", OLE_OBJECT, "file:///C:/data/x.xlsx") + "</Relationships>")
+        disguised = replace_member(replace_member(out.getvalue(), "[Content_Types].xml", types), rels_name, rels_body)
+        self.assertEqual(code_of(lambda: check_office_package(disguised, "pptx")), "EXTERNAL_LINK_NOT_ALLOWED")
+        # 진짜 연결 차트는 계속 받는다.
+        check_office_package(pptx_with_linked_chart(OLE_OBJECT), "pptx").close()
 
     def test_recorded_only_external_relationships_accepted(self) -> None:
         for template_type in (ATTACHED_TEMPLATE, ATTACHED_TEMPLATE_STRICT):
