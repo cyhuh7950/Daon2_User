@@ -483,3 +483,25 @@ def drawn_with(item: dict, size: tuple[int, int]):  # type: ignore[no-untyped-de
     prs, slide = blank_slide(size)
     draw(slide, item, theme=dict(DEFAULT_THEME), dark=False, size=size)
     return slide
+
+
+def test_table_widths_rebalanced_to_lower_table_height() -> None:
+    """열 폭 재배분(실서버 1차 D1): 글자 길이 비율 폭보다 표 높이가 낮으면 재배분한 폭을 쓴다. 폭 합은 표 폭 그대로."""
+    from daon2_user_api.authoring import pptx_layouts as layouts
+    from test_slide_plan import TABLE_COLUMNS, TABLE_ROWS
+
+    prs, slide = blank_slide((9144000, 6858000))
+    ctx = layouts._Ctx(slide, 9144000, 6858000, dict(DEFAULT_THEME), False, ("Calibri", None), ("Calibri", None),
+                       dry=True)
+    width = 9144000 - 2 * layouts.MARGIN
+    rows = [list(row) for row in TABLE_ROWS]
+
+    def height(widths):  # type: ignore[no-untyped-def]
+        return sum(max(ctx.measure(v, ctx.body, widths[c], major=r == 0) for c, v in enumerate(values))
+                   for r, values in enumerate([TABLE_COLUMNS] + rows))
+
+    plain = layouts.column_widths(TABLE_COLUMNS, rows, width, ctx.body)
+    balanced = layouts._balance_widths(ctx, TABLE_COLUMNS, rows, plain, width)
+    assert sum(balanced) == width
+    assert height(balanced) < height(plain)
+    assert min(balanced) >= layouts.TABLE_MIN_RATIO * width - 1

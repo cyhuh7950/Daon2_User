@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 from types import SimpleNamespace
 
 from pptx import Presentation
@@ -368,3 +369,62 @@ def test_fit_plan_checks_cancel_every_round() -> None:
     fit_and_check([slide], None, shorten=None, banned_texts=[], title="t", closing_note="",
                   cancel_check=lambda: seen.append(1))
     assert len(seen) > len(calls)  # fit_plan 안에서도 확인
+
+
+# ---------------------------------------------------------------- 실서버 1차 결함(D1: 표가 한 행씩 나뉨)
+
+TABLE_COLUMNS = ["역할", "주요 업무", "담당 범위", "협업 방식", "연계 결과"]
+TABLE_ROWS = [["수행팀", "중단 없는 단계적 전환 관리", "병행 설계 확인, 전환 대상 기능 식별, 전환 순서 계획",
+               "전환 준비 상태 확인 결과를 검증팀과 공유", "전환 준비 상태 기록"],
+              ["검증팀", "단계별 정합성 검증 관리", "단계별 결과 확인, 사용성 점검 항목 관리, 착수 진단",
+               "정합성 결과를 수행팀에 전달", "정합성 검증 결과"],
+              ["운영 지원팀", "전환 이후 안정 관리", "자동 장애 감지 체계 점검, 실패 지점 우회 전환 확인",
+               "운영 안정 상태를 수행팀과 공유", "운영 안정 상태 기록"],
+              ["공동", "품질과 안정성 관리", "월 1회 성능·보안 점검 보고, 이용자 만족도 4.5점 이상 유지",
+               "점검 주기를 확인하고 불만 유형별 분류", "점검 결과 및 품질 관리 기록"],
+              ["수행팀", "착수 인력 투입", "착수 후 2주 안에 수행 인력 투입, 전환 전문 인력 우선 배치",
+               "검토팀과 역할 확정", "인력 투입 계획서"],
+              ["검증팀", "처리 시간 지표 관리", "클라우드 전환으로 처리 시간 30% 단축 추이 확인",
+               "운영 지원팀과 지표 공유", "처리 시간 추이 지표"]]
+
+
+def _table_slide() -> dict:
+    return {"visual": "table", "headline": "세 팀이 역할을 나눠 전환 품질을 지킵니다", "items": [], "chart": None,
+            "notes": "", "refs": [], "continued": False,
+            "table": {"columns": TABLE_COLUMNS, "rows": [list(row) for row in TABLE_ROWS]}}
+
+
+def test_fit_plan_keeps_five_column_table_on_few_slides_with_four_by_three_template() -> None:
+    """학습 표 패턴은 3열(4:3 틀), 문서 표는 5열·6행: 패턴 표를 쓰지 않고 내장 표로 1~2장, 장마다 머리 행 밖 3행 이상."""
+    from test_pptx_patterns import add_table
+
+    prs = Presentation()  # 4:3
+    add_cards(prs)
+    add_table(prs)  # 4행 3열 패턴
+    template = make_template(save(prs), "pptx").content
+    asked: list = []
+
+    def shorten(prompt):  # 넘친 표 칸을 한 번 줄인다(모델 대신 max_chars 앞부분)
+        rows = json.loads(prompt.user)
+        asked.append([row["id"] for row in rows])
+        return {"items": [{"id": row["id"], "text": row["text"][:row["max_chars"]]} for row in rows]}
+
+    for deck in (template, None):
+        slides, remaining = fit_plan([_table_slide()], deck, shorten=shorten)
+        assert remaining == []
+        assert 1 <= len(slides) <= 2, [len(s["table"]["rows"]) for s in slides]
+        assert all(len(s["table"]["rows"]) >= 3 for s in slides)
+        kept = [row for s in slides for row in s["table"]["rows"]]
+        assert [row[0] for row in kept] == [row[0] for row in TABLE_ROWS]  # 행을 자르거나 버리지 않는다
+    assert len(asked) == 2 and all(any(":table." in i for i in ids) for ids in asked)  # 덱마다 줄이기 요청은 한 번
+
+
+def test_split_table_keeps_at_least_three_rows_per_slide() -> None:
+    from daon2_user_api.authoring.slide_plan import _split
+
+    slide = _table_slide()
+    assert _split({**slide, "table": {**slide["table"], "rows": TABLE_ROWS[:3]}}) is None  # 3행 이하는 나누지 않는다
+    parts = _split({**slide, "table": {**slide["table"], "rows": TABLE_ROWS[:4]}})
+    assert [len(p["table"]["rows"]) for p in parts] == [3, 1]  # 남은 행이 3보다 적을 때만 예외
+    parts = _split(slide)
+    assert [len(p["table"]["rows"]) for p in parts] == [3, 3]

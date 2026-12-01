@@ -46,6 +46,7 @@ FIT_ROUNDS = 4  # 나누기·더 큰 유형 바꾸기 반복 상한
 MAX_REPAIRS = 2  # 렌더 뒤 점검에서 넘침이 남으면 고쳐 다시 점검하는 최대 횟수
 SHORTEN_MIN_CHARS = 4
 BODY_SHORTEN = 0.7  # 칸을 모르는 넘침(내장 틀 본문 영역)은 설명 글을 이 비율로 줄인다
+TABLE_MIN_ROWS = 3  # 표를 나눌 때 한 슬라이드 최소 행 수(머리 행 제외, 마지막 남은 행만 예외)
 SLIDE_TYPES: dict[str, dict] = {
     "cover": {"items": (0, 1)},
     "agenda": {"items": (3, 8), "text": 30},
@@ -584,6 +585,9 @@ def _field(slide: Mapping[str, Any], slot: str) -> str:
     if slot.startswith("items."):
         _, index, key = slot.split(".")
         return slide["items"][int(index)].get(key) or ""
+    if slot.startswith("table.") and slide.get("table"):
+        _, row, column = slot.split(".")
+        return slide["table"]["rows"][int(row)][int(column)]
     return ""
 
 
@@ -593,6 +597,9 @@ def _set_field(slide: dict[str, Any], slot: str, text: str) -> None:
     elif slot.startswith("items."):
         _, index, key = slot.split(".")
         slide["items"][int(index)][key] = text
+    elif slot.startswith("table.") and slide.get("table"):
+        _, row, column = slot.split(".")
+        slide["table"]["rows"][int(row)][int(column)] = text
 
 
 def _shorten_requests(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]]) -> list[dict[str, Any]]:
@@ -601,6 +608,12 @@ def _shorten_requests(slides: list[dict[str, Any]], found: Mapping[int, Mapping[
         slide = slides[index]
         for slot, capacity in sorted(found[index].items()):
             if slot == "body":
+                table = slide.get("table") if slide["visual"] in ("table", "requirements") else None
+                for r, row in enumerate(table["rows"] if table else []):  # 표 칸도 한 번 줄인다(나누기 전)
+                    for c, cell in enumerate(row):
+                        if len(cell) > SHORTEN_MIN_CHARS * 2:
+                            requests.append({"id": f"{index}:table.{r}.{c}", "text": cell,
+                                             "max_chars": max(SHORTEN_MIN_CHARS, int(len(cell) * BODY_SHORTEN))})
                 for k, item in enumerate(slide["items"]):
                     if len(item["text"]) > SHORTEN_MIN_CHARS * 2:
                         requests.append({"id": f"{index}:items.{k}.text", "text": item["text"],
@@ -631,13 +644,28 @@ def _apply_shortened(slides: list[dict[str, Any]], requests: list[dict[str, Any]
         _set_field(slides[int(index)], slot, text)
 
 
-def _split(slide: dict[str, Any]) -> list[dict[str, Any]] | None:
-    """반으로 나눈다(같은 유형, 둘째부터 "(계속)"). 나눌 수 없으면 None."""
+def _row_parts(rows: list, size: int) -> list[list]:
+    """표 행을 size 이하 묶음으로 나눈다. 고르게 나눠 모든 묶음이 `TABLE_MIN_ROWS` 이상이면 그것을, 아니면 앞에서부터
+    size씩(마지막 남은 행만 `TABLE_MIN_ROWS`보다 적을 수 있다)."""
+    size = max(size, TABLE_MIN_ROWS)
+    even = _parts(rows, size)
+    if all(len(part) >= TABLE_MIN_ROWS for part in even):
+        return even
+    return [rows[start:start + size] for start in range(0, len(rows), size)]
+
+
+def _split(slide: dict[str, Any], rows_per_slide: int | None = None) -> list[dict[str, Any]] | None:
+    """나눈다(같은 유형, 둘째부터 "(계속)"). 나눌 수 없으면 None. 표는 슬라이드마다 머리 행 밖 `TABLE_MIN_ROWS`행
+    이상(마지막 남은 행만 예외)이고, rows_per_slide(한 슬라이드에 들어가는 행 수)가 있으면 그 수로, 없으면 반으로 나눈다.
+    `TABLE_MIN_ROWS`행 이하 표는 나누지 않는다."""
     visual = slide["visual"]
-    if visual in ("table", "requirements") and slide["table"] and len(slide["table"]["rows"]) >= 2:
+    if visual in ("table", "requirements") and slide["table"]:
         rows = slide["table"]["rows"]
+        if len(rows) <= TABLE_MIN_ROWS:
+            return None
+        size = rows_per_slide if rows_per_slide is not None else math.ceil(len(rows) / 2)
         return [_continued({**slide, "table": {**slide["table"], "rows": part}}, i)
-                for i, part in enumerate(_parts(rows, math.ceil(len(rows) / 2)))]
+                for i, part in enumerate(_row_parts(rows, min(size, len(rows) - 1)))]
     if visual in ("chart", "cover", "section", "compare"):
         return None
     items = slide["items"]
@@ -669,11 +697,31 @@ def _upgrade(slide: dict[str, Any]) -> list[dict[str, Any]] | None:
     return _regroup(_as(slide, target)) or None
 
 
-def _relieve(slide: dict[str, Any], slots: Mapping[str, int | None]) -> list[dict[str, Any]] | None:
-    """줄이기 뒤에도 본문 칸이 넘친 슬라이드를 나누거나 더 큰 유형으로 바꾼다. 헤드라인은 원문 그대로 둔다(남은 넘침으로 보고)."""
+def _table_rows_fit(slide: dict[str, Any], template: bytes | None) -> int:
+    """이 표 슬라이드(같은 헤드라인·틀)에 넘치지 않고 들어가는 가장 많은 행 수(`TABLE_MIN_ROWS` 이상, 전체 행 수 미만).
+    `TABLE_MIN_ROWS`행도 넘치면 `TABLE_MIN_ROWS`(그 장은 남은 넘침으로 보고)."""
+    rows = slide["table"]["rows"]
+    low, high = TABLE_MIN_ROWS, len(rows) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if measure([{**slide, "table": {**slide["table"], "rows": rows[:middle]}}], template):
+            high = middle - 1
+        else:
+            low = middle
+    return low
+
+
+def _relieve(slide: dict[str, Any], slots: Mapping[str, int | None], template: bytes | None = None, *,
+             measured: bool = False) -> list[dict[str, Any]] | None:
+    """줄이기 뒤에도 본문 칸이 넘친 슬라이드를 나누거나 더 큰 유형으로 바꾼다. 헤드라인은 원문 그대로 둔다(남은 넘침으로 보고).
+    measured면 표는 한 슬라이드에 들어가는 행 수(`_table_rows_fit`)로 나눈다."""
     if not set(slots) - {"headline"}:
         return None
-    return _split(slide) or _upgrade(slide)
+    rows_per_slide = None
+    if measured and slide["visual"] in ("table", "requirements") and slide["table"] \
+            and len(slide["table"]["rows"]) > TABLE_MIN_ROWS:
+        rows_per_slide = _table_rows_fit(slide, template)
+    return _split(slide, rows_per_slide) or _upgrade(slide)
 
 
 def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None = None,
@@ -702,7 +750,7 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
         check()
         changed = False
         for index in sorted(found, reverse=True):
-            parts = _relieve(slides[index], found[index])
+            parts = _relieve(slides[index], found[index], template, measured=True)
             if parts is not None:
                 slides[index:index + 1] = parts
                 changed = True
