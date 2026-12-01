@@ -9,8 +9,15 @@
   남긴 슬라이드는 글자 런을 비우고(런·서식은 남김) 노트·메모·차트·SmartArt·OLE·잉크·큰 그림(2.5cm 초과, 도형·묶음·
   표 칸 그림 채우기와 슬라이드 자체 배경 사진 포함)·하이퍼링크·애니메이션·숨김 표시를 지운다. 도형·선·묶음·
   배경(레이아웃에서 물려받는 것)·작은 그림·표(글자만 비움)는 남긴다. 슬라이드 이름에 `daon:pattern:<유형>`을 적는다
-- DOCX: 본문을 지우고 마지막 `w:sectPr`만 남김. 머리말·꼬리말은 그림·필드가 든 런은 남기고 글자 런은 지움.
+- DOCX: 본문을 지우고 패턴 블록과 마지막 `w:sectPr`만 남김. 머리말·꼬리말은 그림·필드가 든 런은 남기고 글자 런은 지움.
   메모·변경 내용 추적·사용자 지정 XML·사용자 지정 속성 지우기, 문서 속성 빈 값. 스타일·번호·쪽 설정 유지
+- DOCX 패턴 블록(④ 개정, §5.4-B·F): 지우기 전에 `docx_patterns.find_blocks`로 표지·장 구분·제목 띠·요약 상자·숫자
+  강조 행·표를 찾아 유형마다 대표 1개(cover·divider·title_band) 또는 모양이 다르면 2개까지(callout·kpi_row·table)
+  남긴다. 표지는 비우기 전에 칸 역할(title·subtitle·author·date)을 정해 역할 북마크를 달고 역할 없는 줄은 줄째 지운다.
+  남긴 블록은 글자(표 칸·글 상자 포함)를 비우고 메모·변경 추적·하이퍼링크·각주 참조·대체 내용(mc:Fallback)과
+  차트·SmartArt·OLE·도형 묶음(단계도)을 지우며, 2.5cm 초과 그림은 뺀다(표지의 큰 그림은 남기고 센다).
+  표지·장 구분 끝 문단의 구역 설정(`w:sectPr`)은 블록과 함께 남는다. 블록은 본문 단계 북마크
+  `daon_pattern_<유형>_<n>`으로 감싼다. 이미 북마크가 있는 본문(다시 정리)은 그 블록을 다시 분류하지 않고 정리만 다시 한다
 돌려주는 파일은 언제나 .pptx·.docx(일반 본 파트 형식)다.
 """
 from __future__ import annotations
@@ -18,7 +25,9 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import logging
 import posixpath
+import re
 import zipfile
 from urllib.parse import unquote
 from dataclasses import dataclass
@@ -28,7 +37,21 @@ from lxml import etree
 
 from ..office_package import check_office_package
 from ..source_ingest import SourceRejected
+from .docx_patterns import (
+    BOOKMARK_PREFIX,
+    DOCX_PATTERN_TYPES,
+    assign_cover_roles,
+    block_name,
+    find_blocks,
+    end_with_paragraph,
+    own_text,
+    pattern_blocks,
+    shape_key,
+)
+from .docx_styles import direct_heading_format, style_usage
 from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count, pattern_type_of
+
+_LOG = logging.getLogger(__name__)
 
 INFO_MAX_BYTES = 8192
 REMOVED_TEXTS_MAX = 50
@@ -36,6 +59,9 @@ REMOVED_TEXT_CHARS = 120
 # 패턴 슬라이드를 남기는 템플릿의 판 번호. 이 값이 없는 PPTX 템플릿(③-0)은 다음 작성 때 다시 만든다.
 PATTERN_VERSION = 1
 PATTERNS_PER_TYPE = 2
+# 패턴 블록을 남기는 DOCX 템플릿의 판 번호. 이 값이 없는 DOCX 템플릿(③-0)은 다음 작성 때 다시 만든다.
+DOCX_PATTERN_VERSION = 1
+_SINGLE_PATTERNS = frozenset(("cover", "divider", "title_band"))
 ICON_MAX_EMU = 900000  # 2.5cm. 이보다 큰 그림(사진·화면 캡처·고객 로고 후보)은 패턴 슬라이드에서 뺀다.
 _TABLE_URI = "http://schemas.openxmlformats.org/drawingml/2006/table"
 
@@ -649,17 +675,20 @@ def _make_docx(content: bytes) -> tuple[bytes, dict]:
     body = doc.element.body
     usage = _docx_style_usage(body, doc)
     styles = _docx_styles(doc, usage)
+    heading_format = direct_heading_format(doc)  # 본문을 지우기 전에: 스타일 없이 직접 서식으로 쓴 장 제목(§5.4-C2)
+    removed = _Removed()
 
-    # 본문: 마지막 w:sectPr만 남긴다.
+    # 본문: 패턴 블록(북마크로 감쌈)과 마지막 w:sectPr만 남긴다.
+    stats, patterns, kept_elements = _keep_docx_patterns(doc, removed)
+    kept = {id(element) for element in kept_elements}  # kept_elements가 살아 있는 동안 id가 유일하다
     children = list(body)
     last = children[-1] if children and children[-1].tag == f"{{{_W}}}sectPr" else None
     for child in children:
-        if child is not last:
+        if child is not last and id(child) not in kept:
             body.remove(child)
     if last is not None:
         _strip_revisions(last)
 
-    removed = _Removed()
     pictures = 0
     for kind in ("header", "footer"):
         for part in _related_parts(document_part, kind):
@@ -700,27 +729,321 @@ def _make_docx(content: bytes) -> tuple[bytes, dict]:
     _clean_app_properties(document_part.package)
     buffer = io.BytesIO()
     doc.save(buffer)
-    return buffer.getvalue(), {"styles": styles, "removed_texts": removed.items, "kept_pictures": pictures}
+    info = {"styles": styles, "removed_texts": removed.items, "kept_pictures": pictures,
+            "removed_pictures": stats.removed_pictures, "kept_small_pictures": stats.kept_small,
+            "kept_cover_pictures": stats.kept_cover,
+            "docx_pattern_version": DOCX_PATTERN_VERSION, "patterns": patterns}
+    if heading_format is not None:
+        info["heading_format"] = heading_format
+    return buffer.getvalue(), info
+
+
+@dataclass
+class _DocxStats:
+    removed_pictures: int = 0
+    kept_small: int = 0
+    kept_cover: int = 0
+
+
+# 패턴 블록에서 빼는 그래픽: 차트·SmartArt·도형 묶음(단계도)·그리기 캔버스.
+_DROP_GRAPHICS = frozenset((
+    "http://schemas.openxmlformats.org/drawingml/2006/chart",
+    "http://schemas.microsoft.com/office/drawing/2014/chartex",
+    "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+    "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+))
+_PICTURE_URI = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+
+
+def _w(name: str) -> str:
+    return f"{{{_W}}}{name}"
+
+
+def _keep_docx_patterns(doc: Any, removed: _Removed) -> tuple[_DocxStats, list[dict], list[Any]]:
+    """패턴 블록을 골라 비우고 북마크로 감싼다. (그림 수, info 패턴 목록, 남길 본문 자식 요소)."""
+    body = doc.element.body
+    stats = _DocxStats()
+    existing = pattern_blocks(body)
+    if existing:
+        # 다시 정리: 북마크로 감싼 블록은 분류하지 않고 그대로 두고 정리만 다시 한다.
+        counts: dict[str, int] = {}
+        kept: list[Any] = []
+        for kind, _, elements in existing:
+            if elements:
+                _clean_docx_pattern(elements, kind, removed, stats)
+                kept.extend(elements)
+            counts[kind] = counts.get(kind, 0) + 1
+        marks = {child.get(_w("id")) for child in body if child.tag == _w("bookmarkStart")
+                 and (child.get(_w("name")) or "").startswith(BOOKMARK_PREFIX)}
+        kept.extend(child for child in body if child.tag in (_w("bookmarkStart"), _w("bookmarkEnd"))
+                    and child.get(_w("id")) in marks)
+        return stats, [{"type": kind, "count": counts[kind]} for kind in DOCX_PATTERN_TYPES if kind in counts], kept
+
+    styles = doc.styles.element
+    try:
+        blocks = find_blocks(body, styles=styles)
+    except Exception:  # noqa: BLE001 — 해석할 수 없는 본문은 패턴 없이 템플릿을 만든다(템플릿 만들기는 계속)
+        _LOG.warning("AUTHORING_DOCX_PATTERN_FIND_FAILED")
+        blocks = []
+    children = list(body)
+    found: dict[str, int] = {}
+    chosen: list[tuple[int, str, int, list]] = []
+    for kind in DOCX_PATTERN_TYPES:
+        candidates = [block for block in blocks if block.kind == kind]
+        found[kind] = len(candidates)
+        if kind in _SINGLE_PATTERNS:
+            picks = candidates[:1]
+        else:  # 가장 많이 쓰인 모양부터, 모양이 다르면 2개까지
+            groups: dict[tuple, list] = {}
+            for block in candidates:
+                groups.setdefault(shape_key(children[block.start:block.end], kind), []).append(block)
+            ordered = sorted(groups.values(), key=lambda group: (-len(group), group[0].start))
+            picks = [group[0] for group in ordered[:PATTERNS_PER_TYPE]]
+        for number, block in enumerate(sorted(picks, key=lambda block: block.start), start=1):
+            chosen.append((block.start, kind, number, children[block.start:block.end]))
+    chosen.sort(key=lambda item: item[0])
+
+    next_id = 1 + max((int(mark.get(_w("id"))) for mark in body.iter(_w("bookmarkStart"))
+                       if (mark.get(_w("id")) or "").isdigit()), default=0)
+    kept = []
+    kept_kinds: set[str] = set()
+    for _, kind, number, elements in chosen:
+        roles: dict[str, Any] = {}
+        if kind == "cover":
+            # 역할은 글자를 비우기 전에 정하고, 역할 없는 줄(문서번호·보안 등급 등)은 줄째 지운다.
+            _remove_fallbacks(elements)
+            roles = assign_cover_roles(elements, styles=styles)
+            _drop_roleless_lines(elements, roles, removed)
+            elements = [element for element in elements if element.getparent() is body]
+            if not elements:
+                continue
+        _clean_docx_pattern(elements, kind, removed, stats)
+        for role, paragraph in roles.items():
+            if not _attached(paragraph, body):
+                continue
+            start, end = _bookmark(f"{BOOKMARK_PREFIX}cover_{role}", next_id)
+            next_id += 1
+            properties = paragraph.find(_w("pPr"))
+            paragraph.insert(paragraph.index(properties) + 1 if properties is not None else 0, start)
+            paragraph.append(end)
+        if kind == "divider":
+            _start_new_page(elements[0])
+        start, end = _bookmark(block_name(kind, number), next_id)
+        next_id += 1
+        elements[0].addprevious(start)
+        elements[-1].addnext(end)
+        kept.extend((start, end, *elements))
+        kept_kinds.add(kind)
+    return stats, [{"type": kind, "count": found[kind]} for kind in DOCX_PATTERN_TYPES if kind in kept_kinds], kept
+
+
+def _bookmark(name: str, mark_id: int) -> tuple[Any, Any]:
+    from docx.oxml import OxmlElement
+
+    start = OxmlElement("w:bookmarkStart")
+    start.set(_w("id"), str(mark_id))
+    start.set(_w("name"), name)
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(_w("id"), str(mark_id))
+    return start, end
+
+
+def _attached(node: Any, root: Any) -> bool:
+    while node is not None:
+        if node is root:
+            return True
+        node = node.getparent()
+    return False
+
+
+def _owner(node: Any, tag: str) -> Any:
+    parent = node.getparent()
+    while parent is not None and parent.tag != tag:
+        parent = parent.getparent()
+    return parent
+
+
+def _remove_fallbacks(elements: list[Any]) -> None:
+    """대체 내용(mc:Fallback, 글 상자 VML 사본 등)은 지우고 mc:Choice만 남긴다(옛 글자 사본)."""
+    for element in elements:
+        _remove_all(element, {"Fallback"})
+
+
+def _drop_run(node: Any) -> None:
+    """그래픽이 든 런째 지운다(런이 없으면 그 요소만)."""
+    target = node if node.tag == _w("r") else _owner(node, _w("r"))
+    target = node if target is None else target
+    if target.getparent() is not None:
+        target.getparent().remove(target)
+
+
+def _drop_roleless_lines(elements: list[Any], roles: dict[str, Any], removed: _Removed) -> None:
+    """표지에서 역할 없는 글자 줄을 지운다. 그림·구역 설정이 든 문단, 칸·글 상자의 마지막 문단은 글자만 비운다."""
+    role_ids = {id(paragraph) for paragraph in roles.values()}
+    for element in elements:
+        for paragraph in list(element.iter(_w("p"))):
+            text = own_text(paragraph).strip()
+            if id(paragraph) in role_ids or not text or paragraph.getparent() is None:
+                continue
+            removed.add(text)
+            parent = paragraph.getparent()
+            graphic = any(_owner(node, _w("p")) is paragraph
+                          for node in paragraph.iter(_w("drawing"), _w("pict"), _w("object")))
+            section = paragraph.find(f"{_w('pPr')}/{_w('sectPr')}") is not None
+            last_in_cell = parent.tag != _w("body") and len(parent.findall(_w("p"))) <= 1
+            if graphic or section or last_in_cell:
+                for node in paragraph.iter(_w("t")):
+                    if _owner(node, _w("p")) is paragraph:
+                        node.text = ""
+            else:
+                parent.remove(paragraph)
+                end_with_paragraph(parent)
+
+
+_BOUND_CONTROL = {"dataBinding", "showingPlcHdr", "placeholder"}
+
+
+def _unbind_controls(root: Any) -> None:
+    """내용 컨트롤의 데이터 바인딩·자리표시자 상태를 푼다(Word 기본 표지). 남기면 Word가 열 때 문서 속성 값으로 다시 채워
+    채운 줄이 사라지거나, 채운 글이 회색 자리표시자(런 스타일 PlaceholderText)로 보인다."""
+    for node in [node for node in root.iter(tag=etree.Element)
+                 if (_local(node.tag) in _BOUND_CONTROL and _local(node.getparent().tag) == "sdtPr")
+                 or (node.tag == _w("rStyle") and node.get(_w("val")) == "PlaceholderText")]:
+        node.getparent().remove(node)
+
+
+def _picture_large(drawing: Any) -> bool:
+    """w:drawing의 표시 크기(wp:extent)가 2.5cm × 2.5cm보다 큰지. 크기를 모르면 크다고 본다."""
+    extent = drawing.find(f"*/{{{_WP}}}extent")
+    if extent is None:
+        return True
+    try:
+        return int(extent.get("cx")) > ICON_MAX_EMU or int(extent.get("cy")) > ICON_MAX_EMU
+    except (TypeError, ValueError):
+        return True
+
+
+def _clean_docx_pattern(elements: list[Any], kind: str, removed: _Removed, stats: _DocxStats) -> None:
+    """남길 패턴 블록을 비운다(글자·메모·변경 추적·하이퍼링크·각주 참조·옛 북마크·차트·SmartArt·OLE·도형 묶음·큰 그림)."""
+    cover = kind == "cover"
+    _remove_fallbacks(elements)
+    for element in elements:
+        _strip_revisions(element)
+    _prune_fields(*elements)
+    ours = {mark.get(_w("id")) for element in elements for mark in element.iter(_w("bookmarkStart"))
+            if (mark.get(_w("name")) or "").startswith(BOOKMARK_PREFIX)}
+    for element in elements:
+        for paragraph in element.iter(_w("p")):
+            removed.add(own_text(paragraph))
+        for run in list(element.iter(_w("r"))):
+            if run.find(_w("footnoteReference")) is not None or run.find(_w("endnoteReference")) is not None:
+                _drop_run(run)  # 본문 각주·미주는 지우므로 참조도 지운다
+        for mark in list(element.iter(_w("bookmarkStart"), _w("bookmarkEnd"))):
+            if mark.get(_w("id")) not in ours and mark.getparent() is not None:
+                mark.getparent().remove(mark)  # 옛 북마크(이름에 옛 글자)
+        # 표 제목·설명, 내용 컨트롤 이름·태그에도 옛 글자가 있을 수 있다.
+        # 내용 컨트롤 목록 항목(표시 글·값)과 마지막 값, 그림 하이퍼링크(지우면 외부 주소 관계도 정리 단계에서 빠짐).
+        _remove_all(element, {"tblCaption", "tblDescription", "alias", "tag", "permStart", "permEnd",
+                              "listItem", "hlinkClick", "hlinkHover", "hlinkMouseOver"})
+        for control in element.iter(_w("dropDownList"), _w("comboBox")):
+            control.attrib.pop(_w("lastValue"), None)
+        _unbind_controls(element)
+        _unwrap_smart_tags(element)
+        for drawing in list(element.iter(_w("drawing"))):
+            if not _attached(drawing, element):
+                continue
+            data = drawing.find(f".//{{{_A}}}graphicData")
+            uri = data.get("uri") if data is not None else None
+            if uri == _PICTURE_URI:
+                if not _picture_large(drawing):
+                    stats.kept_small += 1
+                elif cover:
+                    stats.kept_cover += 1  # 표지의 큰 그림은 남긴다(신산님 결정, 점검 탭에 보임)
+                else:
+                    _drop_run(drawing)
+                    stats.removed_pictures += 1
+            elif uri is None or uri in _DROP_GRAPHICS:
+                _drop_run(drawing)
+            elif not cover and _picture_large(drawing):
+                # 글 상자 등 도형의 큰 그림 채우기(사진)는 뺀다.
+                for fill in list(drawing.iter(f"{{{_A}}}blipFill")):
+                    if _owner(fill, _w("drawing")) is drawing:
+                        fill.getparent().remove(fill)
+                        stats.removed_pictures += 1
+        for node in list(element.iter(_w("object"), _w("pict"))):
+            if not _attached(node, element):
+                continue
+            if node.tag == _w("object") or any(_local(child.tag) == "group" for child in node.iter()):
+                _drop_run(node)  # OLE 개체, VML 도형 묶음
+            elif any(_local(child.tag) == "imagedata" for child in node.iter()):
+                # VML 그림도 DrawingML과 같은 2.5cm 규칙(크기를 모르면 큰 것으로 본다)
+                if not _vml_large(node):
+                    stats.kept_small += 1
+                elif cover:
+                    stats.kept_cover += 1
+                else:
+                    _drop_run(node)
+                    stats.removed_pictures += 1
+        for node in element.iter(_w("t")):
+            node.text = ""
+        for node in element.iter(f"{{{_V}}}textpath"):
+            if node.get("string"):
+                removed.add(node.get("string"))
+                node.set("string", "")
+        _neutral_picture_names(element)
+
+
+_CSS_EMU = {"pt": 12700, "in": 914400, "cm": 360000, "mm": 36000, "px": 9525, "pc": 152400}
+_CSS_LENGTH = re.compile(r"^\s*(width|height)\s*:\s*([0-9.]+)\s*(pt|in|cm|mm|px|pc)\s*$", re.IGNORECASE)
+
+
+def _vml_large(pict: Any) -> bool:
+    """VML 그림(v:imagedata를 가진 도형 style의 width·height)이 2.5cm × 2.5cm보다 큰지. 크기를 모르면 크다고 본다."""
+    for image in pict.iter(f"{{{_V}}}imagedata"):
+        shape = image.getparent()
+        sizes: dict[str, float] = {}
+        for item in (shape.get("style") or "").split(";"):
+            match = _CSS_LENGTH.match(item)
+            if match:
+                try:
+                    sizes[match.group(1).lower()] = float(match.group(2)) * _CSS_EMU[match.group(3).lower()]
+                except ValueError:
+                    continue
+        if len(sizes) < 2 or sizes["width"] > ICON_MAX_EMU or sizes["height"] > ICON_MAX_EMU:
+            return True
+    return False
+
+
+def _unwrap_smart_tags(root: Any) -> None:
+    """스마트 태그(w:smartTag, 속성 w:smartTagPr에 옛 글자)는 속성을 지우고 감싼 것만 벗겨 내용을 남긴다."""
+    for tag in list(root.iter(_w("smartTag"))):
+        parent = tag.getparent()
+        if parent is None:
+            continue
+        index = parent.index(tag)
+        for child in list(tag):
+            if child.tag == _w("smartTagPr"):
+                continue
+            parent.insert(index, child)
+            index += 1
+        parent.remove(tag)
+
+
+def _start_new_page(paragraph: Any) -> None:
+    """장 구분 패턴은 새 쪽에서 시작하도록 첫 문단에 쪽 앞 나누기를 둔다."""
+    if paragraph.tag == _w("p") and hasattr(paragraph, "get_or_add_pPr"):
+        paragraph.get_or_add_pPr().pageBreakBefore_val = True
 
 
 def _docx_style_usage(body: Any, doc: Any) -> dict[str, int]:
-    usage: dict[str, int] = {}
     default_paragraph = None
-    styles_element = doc.styles.element
-    for style in styles_element.iterchildren(f"{{{_W}}}style"):
+    for style in doc.styles.element.iterchildren(f"{{{_W}}}style"):
         if style.get(f"{{{_W}}}type") == "paragraph" and style.get(f"{{{_W}}}default") in ("1", "true", "on"):
             default_paragraph = style.get(f"{{{_W}}}styleId")
-    for paragraph in body.iter(f"{{{_W}}}p"):
-        style = paragraph.find(f"{{{_W}}}pPr/{{{_W}}}pStyle")
-        style_id = style.get(f"{{{_W}}}val") if style is not None else default_paragraph
-        if style_id:
-            usage[style_id] = usage.get(style_id, 0) + 1
-    for tag in ("rStyle", "tblStyle"):
-        for element in body.iter(f"{{{_W}}}{tag}"):
-            style_id = element.get(f"{{{_W}}}val")
-            if style_id:
-                usage[style_id] = usage.get(style_id, 0) + 1
-    return usage
+    return style_usage(body, default_paragraph)
 
 
 def _docx_styles(doc: Any, usage: dict[str, int]) -> list[dict]:
@@ -771,9 +1094,11 @@ def _field_kept(instruction: str) -> bool:
     return bool(words) and words[0].upper() in _KEPT_FIELDS
 
 
-def _prune_fields(root: Any) -> None:
-    """머리말·꼬리말에서 PAGE·NUMPAGES·SECTIONPAGES 밖의 필드(명령·결과 런째)와 하이퍼링크를 지운다."""
-    for simple in list(root.iter(f"{{{_W}}}fldSimple")):
+def _prune_fields(*roots: Any) -> None:
+    """머리말·꼬리말(또는 패턴 블록 요소들)에서 PAGE·NUMPAGES·SECTIONPAGES 밖의 필드(명령·결과 런째)와 하이퍼링크를
+    지운다. 요소 여럿을 넘기면 요소를 건너는 필드도 한 번에 다룬다."""
+    simples = [simple for root in roots for simple in root.iter(f"{{{_W}}}fldSimple")]
+    for simple in simples:
         if not _field_kept(simple.get(f"{{{_W}}}instr") or "") and simple.getparent() is not None:
             simple.getparent().remove(simple)
     stack: list[dict] = []
@@ -783,7 +1108,7 @@ def _prune_fields(root: Any) -> None:
         if not _field_kept("".join(field["instr"])):
             doomed.extend(field["runs"])
 
-    for run in list(root.iter(f"{{{_W}}}r")):
+    for run in [run for root in roots for run in root.iter(f"{{{_W}}}r")]:
         for field in stack:
             field["runs"].append(run)
         for node in run:
@@ -803,8 +1128,9 @@ def _prune_fields(root: Any) -> None:
         if run.getparent() is not None:
             run.getparent().remove(run)
     # 양식 필드 기본 글자, 머리말 하이퍼링크(외부 주소 관계)는 감싼 것만 벗긴다.
-    _remove_all(root, {"ffData"})
-    for link in list(root.iter(f"{{{_W}}}hyperlink")):
+    for root in roots:
+        _remove_all(root, {"ffData"})
+    for link in [link for root in roots for link in root.iter(f"{{{_W}}}hyperlink")]:
         parent = link.getparent()
         if parent is None:
             continue

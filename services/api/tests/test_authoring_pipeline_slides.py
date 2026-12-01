@@ -390,3 +390,244 @@ def test_target_pages_is_not_slide_count(slide_env):
     assert len(plan) == 1 and "문서 분량] 30쪽" in plan[0].user and "슬라이드 수 목표" not in plan[0].user
     assert _content_visuals(content) == ["cards", "steps", "text"]
     assert not {"SLIDE_PLAN_FALLBACK", "SLIDE_COUNT_OVER_TARGET"} & set(content.get("analysis_warnings") or [])
+
+
+# ---------------------------------------------------------------- WO-N11 ④ 작업 6: 문서 구성 단계(DOCX)
+
+DOCX_TABLE = {"after_unit": "a__u1", "type": "table", "text": None, "items": None, "refs": ["S1"],
+              "table": {"columns": ["단계", "내용"], "rows": [["시범 운영", "단계별 확인 절차"]]}}
+DOCX_PLAN = {"chapters": [{"chapter_key": "a", "summary": ["시범 운영에서는 단계별 인수 목록을 사용한다."], "refs": ["S1"],
+                           "blocks": [DOCX_TABLE]}], "author": "주식회사 다온"}
+PROPOSER = "제안사 주식회사 다온 · 수행 실적 20건"
+
+
+def _docx_replies(monkeypatch, *replies):
+    """문서 구성 요청마다 차례로 돌려줄 응답(예외면 던진다). 다 쓰면 DOCX_PLAN."""
+    queue = list(replies)
+    real = SlideModel.generate
+
+    def generate(self, context, prompt, cancel_check=None):
+        if prompt.schema_name == "authoring_docx_plan":
+            self.prompts.append(prompt)
+            reply = queue.pop(0) if queue else DOCX_PLAN
+            if isinstance(reply, Exception):
+                raise reply
+            return _reply(reply)
+        return real(self, context, prompt, cancel_check)
+
+    monkeypatch.setattr(SlideModel, "generate", generate)
+
+
+@pytest.fixture
+def docx_env(slide_env, monkeypatch):
+    """학습 DOCX(한빛 옛 글자·패턴)를 조직 기본 DOCX 템플릿으로 둔 제안서 세션(출력 DOCX)."""
+    import datetime
+
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from test_docx_patterns import learning_docx
+
+    monkeypatch.setattr(pipeline_module, "_today", lambda: datetime.date(2026, 12, 2))
+    _docx_replies(monkeypatch)
+
+    def make(*, with_template=True):
+        store = DeckStore(learning_docx())
+        if with_template:
+            store.add("tenant-test", "org-templates", template("dt-docx", fmt="docx", default=True, name="조직 문서"))
+        env = slide_env(("proposal-v1",), store=store)
+        env.repo.content["inputs"]["proposer_profile"] = PROPOSER
+        return env
+
+    return make
+
+
+def test_pipeline_docx_stores_plan_render_and_checks(docx_env):
+    env = docx_env()
+    content = generate(env)
+    assert content["state"] == "completed" and content["output_formats"] == ["docx"]
+    assert content["template_choice"]["origin"] == "org" and content["template_choice"]["format"] == "docx"
+    assert "문서 구성" in env.notes and names(env).count("authoring_docx_plan") == 1
+    prompt = [p for p in env.model.prompts if p.schema_name == "authoring_docx_plan"][0]
+    assert "주식회사 다온" in prompt.user and "### [a__u1]" in prompt.user
+    document = content["document"]
+    assert document["docx_plan"] == {"chapters": [{"chapter_key": "a", "summary": ["시범 운영에서는 단계별 인수 목록을 사용한다."],
+                                                   "refs": ["S1"], "blocks": [DOCX_TABLE]}]}
+    assert document["docx_render"] == 1
+    assert document["docx_cover"] == {"subtitle": "", "author": "주식회사 다온", "date": "2026년 12월 2일"}
+    assert "slides" not in document
+    checks = {check["id"]: check for check in document["checks"]}
+    docx_check = checks["docx_check"]
+    assert docx_check["title"] == "문서 점검" and docx_check["status"] == "done"
+    assert docx_check["summary"]["blocks"] >= 5  # 표지·목차·장 제목·요약 상자·표·부록
+    assert not [item for item in docx_check["items"] if item["code"] in ("old_text", "pattern_leftover", "placeholder_token")]
+    cleanup = checks["template_cleanup"]
+    assert cleanup["title"] == "틀에서 지운 문구" and "kept_cover_pictures" in cleanup["summary"]
+    assert "DOCX_PLAN_FALLBACK" not in (content.get("analysis_warnings") or [])
+
+
+def test_docx_old_text_banned_includes_plan_and_cover_text(docx_env, monkeypatch):
+    """옛 글자 금지어에서 이번 작성 글자(본문·문서 구성 요약·블록 글·표지 작성 주체)에 있는 문구는 뺀다."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    real = pipeline_module.check_docx
+    seen = []
+
+    def spy(content, **options):
+        seen.append(options["banned_texts"])
+        return real(content, **options)
+
+    monkeypatch.setattr(pipeline_module, "check_docx", spy)
+    monkeypatch.setattr(pipeline_module, "banned_terms", lambda names: ["단계별 확인 절차", "주식회사 다온", "옛고객사이름"])
+    generate(docx_env())
+    assert "옛고객사이름" in seen[0]
+    assert "단계별 확인 절차" not in seen[0] and "주식회사 다온" not in seen[0]
+    assert "한빛" in " ".join(seen[0])  # 틀에서 지운 옛 글자는 남는다
+
+
+def test_pipeline_terms_docx_style_faithful(docx_env, monkeypatch):
+    """약관·계약서는 문서 구성(모델) 없이 스타일 충실형으로 렌더·점검만 하고 docx_render = 1."""
+    from dataclasses import replace
+
+    from daon2_user_api.authoring.pipeline import AuthoringPipeline
+
+    real = AuthoringPipeline._compose_docx  # 작성까지는 범용 문서 그대로, 문서 구성 단계에만 약관 문서로 넘긴다
+    monkeypatch.setattr(AuthoringPipeline, "_compose_docx",
+                        lambda self, ctx, session, template, document, *rest: real(
+                            self, ctx, session, replace(template, style="terms"), {**document, "style": "terms"}, *rest))
+    env = docx_env()
+    content = generate(env)
+    assert content["state"] == "completed"
+    document = content["document"]
+    assert "authoring_docx_plan" not in names(env) and "문서 구성" not in env.notes
+    assert "docx_plan" not in document and document["docx_render"] == 1
+    assert document["docx_cover"]["author"] == "" and document["docx_cover"]["date"] == "2026년 12월 2일"
+    assert {"docx_check", "template_cleanup"} <= {check["id"] for check in document["checks"]}
+
+
+def test_pipeline_docx_plan_fallback_warning(docx_env, monkeypatch, caplog):
+    """모델 호출이 두 번 실패하면 장마다 첫 문장 요약만(블록 없음) + 세션 경고 DOCX_PLAN_FALLBACK + 로그(call_failed)."""
+    _docx_replies(monkeypatch, FAIL, FAIL)
+    env = docx_env()
+    with caplog.at_level("WARNING"):
+        content = generate(env)
+    assert names(env).count("authoring_docx_plan") == 2
+    assert content["document"]["docx_plan"] == {"chapters": [{"chapter_key": "a", "summary": ["시범 운영에서는 단계별 인수 목록을 사용한다."],
+                                                              "refs": ["S1"], "blocks": []}]}
+    assert content["document"]["docx_cover"]["author"] == ""
+    assert "DOCX_PLAN_FALLBACK" in content["analysis_warnings"]
+    assert "AUTHORING_DOCX_PLAN_FALLBACK reason=call_failed" in caplog.text
+    # 위반이 있으면 한 번 다시 묻고, 다시 물은 결과도 쓸 수 없으면 서버 요약(unusable)
+    _docx_replies(monkeypatch, {"chapters": [{"chapter_key": "zz"}]}, {"chapters": []})
+    env2 = docx_env()
+    with caplog.at_level("WARNING"):
+        content2 = generate(env2)
+    assert names(env2).count("authoring_docx_plan") == 2
+    assert "zz" in [p for p in env2.model.prompts if p.schema_name == "authoring_docx_plan"][1].user  # 위반 목록과 함께
+    assert "AUTHORING_DOCX_PLAN_FALLBACK reason=unusable" in caplog.text
+    assert "DOCX_PLAN_FALLBACK" in content2["analysis_warnings"]
+
+
+def test_pipeline_docx_render_failure_falls_back(docx_env, monkeypatch):
+    """틀로 그리지 못하면 고정 서식(안내 문구)으로, 그것도 못하면 docx_render 없이 저장(예전 경로) + DOCX_COMPOSE_UNAVAILABLE."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    real = pipeline_module.render_document
+    calls = []
+
+    def flaky(template, document, plan, **options):
+        calls.append((template is None, options.get("missing_template")))
+        if template is not None:
+            raise RuntimeError("template render failed")
+        return real(template, document, plan, **options)
+
+    monkeypatch.setattr(pipeline_module, "render_document", flaky)
+    content = generate(docx_env())
+    assert calls == [(False, False), (True, True)]
+    assert content["document"]["docx_render"] == 1
+    assert "template_cleanup" not in {check["id"] for check in content["document"]["checks"]}  # 틀을 쓰지 않음
+
+    def broken(template, document, plan, **options):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(pipeline_module, "render_document", broken)
+    content = generate(docx_env())
+    assert content["state"] == "completed"
+    assert not {"docx_render", "docx_plan", "docx_cover"} & set(content["document"])
+    assert "DOCX_COMPOSE_UNAVAILABLE" in content["analysis_warnings"]
+    assert "docx_check" not in {check["id"] for check in content["document"]["checks"]}
+
+
+def test_pipeline_docx_without_template_uses_fixed_style(docx_env):
+    """틀이 없어도(고정 서식) 문서 구성·내장 블록으로 렌더하고 docx_render = 1."""
+    env = docx_env(with_template=False)
+    content = generate(env)
+    assert content["template_choice"]["origin"] == "none"
+    assert content["document"]["docx_render"] == 1 and content["document"]["docx_plan"]["chapters"]
+    assert "template_cleanup" not in {check["id"] for check in content["document"]["checks"]}
+
+
+def test_docx_export_matches_checked_render(docx_env, monkeypatch):
+    """작업 7: 내보내기는 작성 단계가 그리고 점검한 파일과 같은 바이트를 만든다(같은 render 인자, 결정성)."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.studio_v2_export import export_v2
+
+    real = pipeline_module.render_document
+    for with_template in (True, False):
+        seen = []
+
+        def spy(template, document, plan, **options):
+            result = real(template, document, plan, **options)
+            seen.append((template, options, result.content))
+            return result
+
+        monkeypatch.setattr(pipeline_module, "render_document", spy)
+        content = generate(docx_env(with_template=with_template))
+        template, options, checked = seen[-1]
+        assert (template is not None) == with_template and options["evidence"]
+        output = {"output_id": "o1", "type_id": "authored_document", "title": "제안서", "evidence": list(reversed(options["evidence"])),
+                  "revision": {"revision_no": 1, "content": json.loads(json.dumps(content, ensure_ascii=False))}}
+        exported = export_v2("docx", output, template_bytes=template, template_info=options["info"])
+        assert exported.content == checked, with_template
+
+
+def test_pipeline_pptx_unchanged(slide_env, monkeypatch):
+    _docx_replies(monkeypatch)
+    env = slide_env()
+    content = generate(env)
+    document = content["document"]
+    assert document["slides"] and "authoring_docx_plan" not in names(env) and "문서 구성" not in env.notes
+    assert not {"docx_plan", "docx_render", "docx_cover"} & set(document)
+    assert "docx_check" not in {check["id"] for check in document["checks"]}
+
+
+def test_docx_fixed_fallback_recorded_and_exported_same(docx_env, monkeypatch):
+    """틀로 그렸지만 점검(check_docx)이 실패해 고정 서식으로 저장하면 그 사실을 document에 남기고, 내보내기는 틀을 읽어도
+    같은 고정 서식으로 그린다(내보낸 파일 = 점검한 파일)."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.studio_v2_export import export_v2
+
+    real_render, real_check = pipeline_module.render_document, pipeline_module.check_docx
+    seen = []
+
+    def spy(template, document, plan, **options):
+        result = real_render(template, document, plan, **options)
+        seen.append((template, options, result.content))
+        return result
+
+    def flaky_check(content, **options):
+        if len(seen) == 1:
+            raise RuntimeError("check failed")
+        return real_check(content, **options)
+
+    monkeypatch.setattr(pipeline_module, "render_document", spy)
+    monkeypatch.setattr(pipeline_module, "check_docx", flaky_check)
+    content = generate(docx_env())
+    assert [template is None for template, _, _ in seen] == [False, True]
+    assert content["document"]["docx_fixed_format"] is True
+    template_bytes, options, _ = seen[0]
+    checked = seen[-1][2]
+    output = {"output_id": "o1", "type_id": "authored_document", "title": "제안서", "evidence": list(options["evidence"]),
+              "revision": {"revision_no": 1, "content": json.loads(json.dumps(content, ensure_ascii=False))}}
+    assert export_v2("docx", output, template_bytes=template_bytes, template_info=options["info"]).content == checked
+    # 틀로 점검까지 마치면 표시가 없다
+    monkeypatch.setattr(pipeline_module, "check_docx", real_check)
+    assert "docx_fixed_format" not in generate(docx_env())["document"]

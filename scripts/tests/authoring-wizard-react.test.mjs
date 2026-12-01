@@ -243,6 +243,28 @@ test("slide_check·template_cleanup 점검 표시", async () => {
   } finally { await view.close(); }
 });
 
+test("docx_check·kept_cover_pictures 표시", async () => {
+  const docx = { id: "docx_check", title: "문서 점검", status: "done", summary: { blocks: 12, issues: 3 },
+    items: [{ location: "표지", code: "cover_overflow", detail: "표지 제목이 자리를 넘칩니다(글자 크기는 그대로)" }, { location: "2장", code: "table_too_wide", detail: "" }, { location: "부록", code: "brand_new_code", detail: "" }] };
+  const cleanup = { id: "template_cleanup", title: "틀에서 지운 문구", status: "done", summary: { removed_texts: 1, removed_pictures: 0, kept_small_pictures: 0, kept_cover_pictures: 1 }, items: ["옛 회사명"] };
+  const done = { ...base, output_formats: ["docx"], state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...DOCUMENT, checks: [...DOCUMENT.checks, docx, cleanup] } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "점검"));
+    for (const needle of ["문서 점검: 문제 3건", "표지 · 표지 글 넘침 (표지 제목이 자리를 넘칩니다(글자 크기는 그대로))", "2장 · 표가 글 영역보다 넓음", "부록 · 기타 점검", "표지에 큰 그림을 남겼습니다. 옛 고객 사진인지 확인하세요"]) assert.ok(text(view).includes(needle), needle);
+    assert.equal(findElements(view.container, (n) => n.tagName === "LI" && n.textContent.startsWith("2장 · ")).length, 1);
+    assert.ok(!text(view).includes("brand_new_code") && !text(view).includes("authoring.docx_code"));
+  } finally { await view.close(); }
+  const plain = { ...done, document: { ...DOCUMENT, checks: [...DOCUMENT.checks, { ...cleanup, summary: { ...cleanup.summary, kept_cover_pictures: 0 } }] } };
+  const second = await mount(fakeStudio([plain]), { outputId: OID });
+  try {
+    await second.flush();
+    await second.click(buttonByText(second.container, "점검"));
+    assert.ok(!text(second).includes("표지에 큰 그림을 남겼습니다"));
+  } finally { await second.close(); }
+});
+
 test("분석 중에는 진행 안내를, 오류는 안전한 문구를 보인다", async () => {
   const analyzing = { ...base, state: "analyzing", pending_questions: [], requests: [], job_status: "generating" };
   const view = await mount(fakeStudio([analyzing]), { outputId: OID });

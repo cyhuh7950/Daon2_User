@@ -1218,10 +1218,11 @@ def slide_check(slides: list[dict[str, Any]], issues: list[dict[str, Any]]) -> d
 
 def cleanup_check(info: Mapping[str, Any]) -> dict[str, Any]:
     removed = [str(text) for text in info.get("removed_texts") or []]
-    return {"id": "template_cleanup", "title": "틀에서 지운 문구", "status": "done",
-            "summary": {"removed_texts": len(removed), "removed_pictures": int(info.get("removed_pictures") or 0),
-                        "kept_small_pictures": int(info.get("kept_small_pictures") or 0)},
-            "items": removed}
+    summary = {"removed_texts": len(removed), "removed_pictures": int(info.get("removed_pictures") or 0),
+               "kept_small_pictures": int(info.get("kept_small_pictures") or 0)}
+    if "kept_cover_pictures" in info:  # DOCX 틀: 남긴 큰 표지 그림 수(확인 표시)
+        summary["kept_cover_pictures"] = int(info.get("kept_cover_pictures") or 0)
+    return {"id": "template_cleanup", "title": "틀에서 지운 문구", "status": "done", "summary": summary, "items": removed}
 
 
 def old_text_banned(phrases: Sequence[str], body_texts: Sequence[str], evidence_texts: Sequence[str]) -> list[str]:

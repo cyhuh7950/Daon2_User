@@ -1,4 +1,7 @@
-"""작성 때 쓸 PPTX 템플릿 불러오기(WO-N11 ③ 작업 7, 설계 §5.1a·§5.3-B).
+"""작성 때 쓸 PPTX·DOCX 템플릿 불러오기(WO-N11 ③ 작업 7·④ 작업 2, 설계 §5.1a·§5.3-B·§5.4).
+
+`choice.format`이 `pptx`·`docx`이면 같은 방식으로 읽고 `make_template(bytes, fmt)`로 다시 정리한다. DOCX는 본문이 패턴 블록뿐인
+템플릿이라 학습 문서에서 계산한 `heading_format`도 저장된 정보에서 이어받는다.
 
 `template_choice`(template_choice.prepare가 확정한 값)의 템플릿 파일을 읽어, 돌려주기 전에 `make_template`으로 다시
 정리한다(§5.1a 쓸 때마다 지우기: 제공 템플릿에도 옛 글자가 남아 있을 수 있다). 패턴 슬라이드 표지가 있는 슬라이드는
@@ -17,7 +20,7 @@ import logging
 from typing import Any, Mapping
 
 from ..studio_v2_generation import StudioCancelled
-from .template_maker import TemplateResult, make_template
+from .template_maker import TemplateResult, _fit_info, make_template
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,20 +52,45 @@ def _merge_cleanup(info: dict[str, Any], stored: Mapping[str, Any]) -> None:
     info["removed_texts"] = list(dict.fromkeys(texts))
     info["removed_pictures"] = max(count(info.get("removed_pictures")), count(stored.get("removed_pictures")))
     info["kept_small_pictures"] = max(count(info.get("kept_small_pictures")), count(stored.get("kept_small_pictures")))
+    _merge_style_usage(info, stored)
+    if "heading_format" not in info and isinstance(stored.get("heading_format"), Mapping):
+        info["heading_format"] = dict(stored["heading_format"])  # DOCX: 본문이 비어 다시 계산할 수 없는 직접 서식 제목
+
+
+def _merge_style_usage(info: dict[str, Any], stored: Mapping[str, Any]) -> None:
+    """DOCX: 저장 정보 `styles`의 사용 수(학습 문서에서 센 값)를 이어받는다. 다시 정리한 템플릿은 본문이 비어 0이 되기 때문."""
+    old = [item for item in stored.get("styles") or [] if isinstance(item, Mapping) and isinstance(item.get("style_id"), str)]
+    if not old:
+        return
+    styles = [dict(item) for item in info.get("styles") or [] if isinstance(item, Mapping)]
+    by_id = {item.get("style_id"): item for item in styles}
+    for item in old:
+        used = item.get("used") if isinstance(item.get("used"), int) else 0
+        current = by_id.get(item["style_id"])
+        if current is None:
+            current = {"style_id": item["style_id"], "name": item.get("name") or item["style_id"], "used": 0}
+            styles.append(current)
+            by_id[item["style_id"]] = current
+        current["used"] = max(current.get("used") if isinstance(current.get("used"), int) else 0, used)
+    styles.sort(key=lambda item: -(item.get("used") or 0))  # 쓰인 것이 앞(크기를 줄일 때 뒤부터 뺀다)
+    info["styles"] = styles
+    _fit_info(info)
 
 
 TEMPLATE_MISSING_NOTE = "선택한 문서 템플릿을 찾지 못해 기본 서식으로 만들었습니다."
 _TEMPLATE_ORIGINS = ("org", "saved", "notebook")
+_FORMATS = ("pptx", "docx")
 
 
 def points_to_template(choice: Mapping[str, Any] | None) -> bool:
-    """template_choice가 PPTX 틀(조직·저장·노트북)을 가리키는가(고정 서식 'none'이 아님)."""
-    return isinstance(choice, Mapping) and choice.get("format") == "pptx" and choice.get("origin") in _TEMPLATE_ORIGINS
+    """template_choice가 PPTX·DOCX 틀(조직·저장·노트북)을 가리키는가(고정 서식 'none'이 아님)."""
+    return isinstance(choice, Mapping) and choice.get("format") in _FORMATS and choice.get("origin") in _TEMPLATE_ORIGINS
 
 
 def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any, reader: Any, action: Any = None) -> TemplateResult | None:
-    if not isinstance(choice, Mapping) or choice.get("format") != "pptx":
+    if not isinstance(choice, Mapping) or choice.get("format") not in _FORMATS:
         return None
+    fmt = str(choice["format"])
     origin = choice.get("origin")
     stored: Mapping[str, Any] = {}
     try:
@@ -78,10 +106,10 @@ def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any,
                 return None
             from ..authorization import Action
 
-            content = reader.read_named(context, version, "pptx", action=action or Action.GENERATE)[0]
+            content = reader.read_named(context, version, fmt, action=action or Action.GENERATE)[0]
         else:
             return None
-        result = make_template(content, "pptx")
+        result = make_template(content, fmt)
     except StudioCancelled:
         raise
     except Exception:  # noqa: BLE001 — 읽기·정리 실패는 어떤 것이든 작성을 멈추지 않는다(고정 테마)

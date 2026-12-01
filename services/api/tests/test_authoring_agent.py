@@ -66,6 +66,8 @@ class LLM:
                 raise StudioError("STUDIO_VALIDATION_FAILED", 502)
             data = {"paragraphs": self.paragraphs if self.paragraphs is not None else [{"text": "평가 기준은 기술 90점이다.", "refs": ["K1"]}],
                     "open_items": [], "summary": f"요약-{title}", "terms": ["평가 기준"]}
+        elif name == "authoring_docx_plan":  # WO-N11 ④ 작업 6 문서 구성(DOCX 출력): 빈 구성 → 서버 요약
+            data = {"chapters": [], "author": None}
         else:
             raise AssertionError(name)
         return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
