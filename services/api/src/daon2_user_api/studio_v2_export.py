@@ -634,13 +634,14 @@ def _authored_docx_renderer(stem, output, template_bytes=None, template_info=Non
     if document.get("docx_render") != 1:
         return _docx_renderer(stem, output)
     from .authoring import docx_render
-    from .authoring.docx_plan import render_options
+    from .authoring.docx_plan import render_options, render_template
     from .authoring.pptx_template_source import points_to_template
     from .studio_v2_generation import StudioCancelled
     content = (output.get("revision") or {}).get("content") or {}
     wanted = points_to_template(content.get("template_choice"))
     evidence = [row for row in output.get("evidence") or [] if isinstance(row, Mapping)]
     options = render_options(content, document, document.get("docx_cover"), evidence)
+    template_bytes, template_info = render_template(document, template_bytes, template_info)
 
     def draw(template, info):  # type: ignore[no-untyped-def]
         # 정한 틀을 읽지 못해(지워짐·원본 없음·그리기 실패) 고정 서식으로 그리면 마지막 문단에 알린다(작성 단계와 같다).

@@ -597,3 +597,37 @@ def test_pipeline_pptx_unchanged(slide_env, monkeypatch):
     assert document["slides"] and "authoring_docx_plan" not in names(env) and "문서 구성" not in env.notes
     assert not {"docx_plan", "docx_render", "docx_cover"} & set(document)
     assert "docx_check" not in {check["id"] for check in document["checks"]}
+
+
+def test_docx_fixed_fallback_recorded_and_exported_same(docx_env, monkeypatch):
+    """틀로 그렸지만 점검(check_docx)이 실패해 고정 서식으로 저장하면 그 사실을 document에 남기고, 내보내기는 틀을 읽어도
+    같은 고정 서식으로 그린다(내보낸 파일 = 점검한 파일)."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.studio_v2_export import export_v2
+
+    real_render, real_check = pipeline_module.render_document, pipeline_module.check_docx
+    seen = []
+
+    def spy(template, document, plan, **options):
+        result = real_render(template, document, plan, **options)
+        seen.append((template, options, result.content))
+        return result
+
+    def flaky_check(content, **options):
+        if len(seen) == 1:
+            raise RuntimeError("check failed")
+        return real_check(content, **options)
+
+    monkeypatch.setattr(pipeline_module, "render_document", spy)
+    monkeypatch.setattr(pipeline_module, "check_docx", flaky_check)
+    content = generate(docx_env())
+    assert [template is None for template, _, _ in seen] == [False, True]
+    assert content["document"]["docx_fixed_format"] is True
+    template_bytes, options, _ = seen[0]
+    checked = seen[-1][2]
+    output = {"output_id": "o1", "type_id": "authored_document", "title": "제안서", "evidence": list(options["evidence"]),
+              "revision": {"revision_no": 1, "content": json.loads(json.dumps(content, ensure_ascii=False))}}
+    assert export_v2("docx", output, template_bytes=template_bytes, template_info=options["info"]).content == checked
+    # 틀로 점검까지 마치면 표시가 없다
+    monkeypatch.setattr(pipeline_module, "check_docx", real_check)
+    assert "docx_fixed_format" not in generate(docx_env())["document"]

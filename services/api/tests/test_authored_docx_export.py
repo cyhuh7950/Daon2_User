@@ -139,3 +139,12 @@ def test_export_reads_docx_template_with_view_action(monkeypatch) -> None:  # ty
     service, spy, seen = _service(monkeypatch, _output(render=False, choice=SAVED))
     service.export(context, "o1", "docx", None)
     assert seen == {} and spy["template_bytes"] is None
+
+
+def test_authored_docx_fixed_format_mark_ignores_template() -> None:
+    """작성 단계가 고정 서식으로 대체해 점검했으면(docx_fixed_format) 내보내기도 틀을 읽어도 같은 고정 서식으로 그린다."""
+    template = learning_template()
+    output = _output(choice=SAVED)
+    output["revision"]["content"]["document"]["docx_fixed_format"] = True
+    result = export_v2("docx", output, template_bytes=template.content, template_info=template.info)
+    assert result.content == _expected(missing=True)

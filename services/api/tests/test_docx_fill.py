@@ -294,3 +294,89 @@ def test_fill_title_prefers_heading_paragraph():
     assert fill_divider(elements, "제목", "부제") is True
     assert "".join(t.text or "" for t in heading._p.iter(qn("w:t"))) == "제목"
     assert "".join(t.text or "" for t in blank._p.iter(qn("w:t"))) == "부제"
+
+
+# ---------------------------------------------------------------- 최종 검토 수정
+
+def _mark(paragraph, name: str, number: int) -> None:  # type: ignore[no-untyped-def]
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), str(number))
+    start.set(qn("w:name"), name)
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), str(number))
+    paragraph._p.insert(0, start)
+    paragraph._p.append(end)
+
+
+def _ends_with_paragraph(root) -> bool:  # type: ignore[no-untyped-def]
+    return all(len(container) and container[-1].tag == qn("w:p")
+               for container in root.iter(qn("w:tc"), qn("w:txbxContent")))
+
+
+def _nest(cell):  # type: ignore[no-untyped-def]
+    """칸을 [제목 문단, 중첩 표, 작성자 문단]으로 만든다(python-docx가 표 뒤에 붙이는 빈 문단은 뺌)."""
+    title = cell.paragraphs[0]
+    title.add_run("옛 제목")
+    nested = cell.add_table(rows=1, cols=1)
+    nested.cell(0, 0).paragraphs[0].add_run("x")
+    cell._tc.remove(nested._tbl.getnext())
+    author = cell.add_paragraph()
+    author.add_run("옛 작성자")
+    assert [child.tag for child in cell._tc][-3:] == [qn("w:p"), qn("w:tbl"), qn("w:p")]
+    return title, author
+
+
+def test_cell_keeps_last_paragraph_after_removal():
+    doc = Document()
+    table = doc.add_table(rows=1, cols=1)
+    title, author = _nest(table.cell(0, 0))
+    _mark(title, "daon_fill_cover_title", 1)
+    _mark(author, "daon_fill_cover_author", 2)
+    fill_cover([table._tbl], title="새 제목", subtitle=None, author=None, date="d")
+    assert _ends_with_paragraph(table._tbl)
+    assert "옛 작성자" not in texts([table._tbl]) and "새 제목" in texts([table._tbl])
+    # 표 칸 채우기(_fill_cell)도 같은 규칙
+    grid = doc.add_table(rows=2, cols=1)
+    for row in grid.rows:
+        _nest(row.cells[0])
+    assert fill_table([grid._tbl], ["가"], [["1"]]) is True
+    assert _ends_with_paragraph(grid._tbl)
+    reopen(doc)
+
+
+def test_text_box_keeps_last_paragraph_after_removal():
+    doc = Document()
+    holder = doc.add_paragraph()
+    holder._p.append(parse_xml(TEXT_BOX))
+    box = next(holder._p.iter(qn("w:txbxContent")))
+    box.append(doc.add_table(rows=1, cols=1)._tbl)
+    tail = OxmlElement("w:p")
+    run = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "옛 날짜"
+    run.append(text)
+    tail.append(run)
+    box.append(tail)
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), "7")
+    start.set(qn("w:name"), "daon_fill_cover_date")
+    tail.insert(0, start)
+    fill_cover([holder._p], title="t", subtitle=None, author=None, date="")
+    assert "옛 날짜" not in texts([holder._p])
+    assert box[-1].tag == qn("w:p")
+
+
+def test_fill_table_max_width_updates_table_width():
+    doc, body, found = template_doc()
+    copies = clone_block(doc, found["table"][0], anchor_of(body))
+    properties = copies[0].find(qn("w:tblPr"))
+    width = properties.find(qn("w:tblW"))
+    if width is None:
+        width = OxmlElement("w:tblW")
+        properties.append(width)
+    width.set(qn("w:w"), "9000")
+    width.set(qn("w:type"), "dxa")
+    assert fill_table(copies, ["가", "나", "다"], [["1", "2", "3"]], max_width=4000) is True
+    grid = [int(g.get(qn("w:w"))) for g in copies[0].find(qn("w:tblGrid"))]
+    table_width = copies[0].find(f"{qn('w:tblPr')}/{qn('w:tblW')}")
+    assert table_width.get(qn("w:type")) == "dxa" and int(table_width.get(qn("w:w"))) == sum(grid)

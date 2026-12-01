@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from functools import lru_cache
 
@@ -365,3 +366,89 @@ def test_failed_divider_leaves_no_pending_page_break(monkeypatch):
     breaks = [child for child in children[chapter2 - 1:chapter2 + 1]
               if child.find(f"{qn('w:pPr')}/{qn('w:pageBreakBefore')}") is not None]
     assert breaks == []  # 장 구분 실패 뒤 제목 띠 앞에서 쪽을 나누지 않는다
+
+
+# ---------------------------------------------------------------- 최종 검토 수정
+
+_BOUND = ('<w:sdt {ns}><w:sdtPr><w:alias w:val="한빛 {name}"/><w:id w:val="{id}"/><w:placeholder><w:docPart w:val="DP{id}"/>'
+          '</w:placeholder><w:showingPlcHdr/><w:dataBinding w:prefixMappings="xmlns:ns0=\'http://purl.org/dc/elements/1.1/\'" '
+          'w:xpath="/ns1:coreProperties[1]/ns0:{field}[1]" w:storeItemID="{{6C3C8BC8-F283-45AE-878A-BAB7291924A1}}"/>'
+          '<w:text/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:rStyle w:val="PlaceholderText"/>{size}</w:rPr>'
+          '<w:t>{text}</w:t></w:r></w:sdtContent></w:sdt>')
+
+
+def _bound_paragraph(doc, text: str, field: str, half_points: int, number: int):  # type: ignore[no-untyped-def]
+    from docx.oxml import parse_xml
+    from test_docx_patterns import NSDECL
+    paragraph = doc.add_paragraph()
+    size = f'<w:b/><w:sz w:val="{half_points}"/>' if half_points >= 40 else f'<w:sz w:val="{half_points}"/>'
+    paragraph._p.append(parse_xml(_BOUND.format(ns=NSDECL, name=field, id=number, field=field, size=size, text=text)))
+    return paragraph
+
+
+def bound_cover_docx() -> bytes:
+    """Word 기본 표지(삽입 › 표지): 제목·부제·작성자를 문서 속성에 데이터 바인딩한 sdt + 자리표시자 상태."""
+    from docx.enum.text import WD_BREAK
+    from test_docx_patterns import wrap_in_sdt
+    doc = Document()
+    title = _bound_paragraph(doc, "한빛 차세대 제안서", "title", 56, 11)
+    subtitle = _bound_paragraph(doc, "한빛 통합 사업", "subject", 36, 12)
+    author = _bound_paragraph(doc, "한빛 담당자", "creator", 24, 13)
+    date = text_para(doc, "2024. 5. 3.", 24)
+    end = doc.add_paragraph()
+    end.add_run().add_break(WD_BREAK.PAGE)
+    wrap_in_sdt(doc, [title, subtitle, author, date, end], "Cover Pages")
+    doc.add_paragraph("Ⅰ. 개요", style="Heading 1")
+    for index in range(3):
+        text_para(doc, f"본문 {index} 한빛 설명")
+    return save(doc)
+
+
+def _binding_left(content: bytes) -> dict[str, int]:
+    xml = zipfile.ZipFile(io.BytesIO(content)).read("word/document.xml").decode("utf-8")
+    return {name: xml.count(name) for name in ("dataBinding", "showingPlcHdr", "w:placeholder", "PlaceholderText")}
+
+
+def test_data_bound_cover_controls_cleared():
+    template = make_template(bound_cover_docx(), "docx")
+    assert set(_binding_left(template.content).values()) == {0}
+    result = render(template)
+    assert set(_binding_left(result.content).values()) == {0}
+    texts = cover_texts(result)
+    assert TITLE in texts and COVER["subtitle"] in texts  # Word가 바인딩 값으로 덮어쓰지 않아 채운 줄이 남는다
+
+
+def _icon_every_kpi_cell(template_result):  # type: ignore[no-untyped-def]
+    """학습 틀의 숫자 강조 행 패턴에서 첫 칸 아이콘을 모든 칸에 복사한다(칸마다 아이콘이 있는 디자인)."""
+    import copy
+
+    from daon2_user_api.authoring.docx_patterns import pattern_blocks
+    doc = Document(io.BytesIO(template_result.content))
+    tbl = next(elements for kind, _, elements in pattern_blocks(doc.element.body) if kind == "kpi_row")[0]
+    cells = tbl.find(qn("w:tr")).findall(qn("w:tc"))
+    icon = next(r for r in cells[0].iter(qn("w:r")) if r.find(qn("w:drawing")) is not None)
+    for number, cell in enumerate(cells[1:], 2):
+        clone = copy.deepcopy(icon)
+        clone.find(f".//{{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}}docPr").set("id", str(900 + number))
+        cell.findall(qn("w:p"))[-1].append(clone)
+    return save(doc)
+
+
+def test_docpr_ids_unique_when_kpi_cells_grow():
+    template = learning_template()
+    content = _icon_every_kpi_cell(template)
+    plan = {"chapters": [{"chapter_key": "c1", "summary": [], "refs": [], "blocks": [
+        {"after_unit": "c1__u1", "type": "kpi_row", "text": None, "table": None, "refs": [],
+         "items": [{"value": f"{n}0%", "label": f"항목 {n}"} for n in range(4)]}]}]}
+    first = render_document(content, document(), plan, style="proposal", notice=NOTICE, info=template.info,
+                            chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
+    assert "pattern:kpi_row" in first.used
+    archive = zipfile.ZipFile(io.BytesIO(first.content))
+    ids = []
+    for name in archive.namelist():
+        if name.startswith("word/") and name.endswith(".xml"):
+            ids += re.findall(r'<wp:docPr [^>]*?\bid="(\d+)"', archive.read(name).decode("utf-8"))
+    assert len(ids) >= 4 and len(ids) == len(set(ids))
+    again = render_document(content, document(), plan, style="proposal", notice=NOTICE, info=template.info,
+                            chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
+    assert again.content == first.content

@@ -28,7 +28,8 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .docx_checks import check_docx, docx_check
-from .docx_plan import chapters_of, complete_plan, docx_plan_prompt, fallback_docx_plan, plan_author, render_options, validate_docx_plan
+from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, docx_plan_prompt, fallback_docx_plan, plan_author, \
+    render_options, validate_docx_plan
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
 from .slide_plan import _business_name, cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
@@ -1035,7 +1036,8 @@ class AuthoringPipeline:
                       evidence_rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
         """문서 구성(§5.4-A·D·E): 모델 구성 → 서버 검사 → `render_document` → `check_docx`. (문서에 더할 값, 점검 항목, 세션 경고).
         더할 값: `docx_plan`(약관·계약서는 없음), `docx_cover`(표지 부제·작성 주체·날짜, 내보내기가 같은 값으로 다시 그린다),
-        `docx_render` = 1. 틀로 그리지 못하면 고정 서식으로, 그것도 못하면 ({}, [], [DOCX_COMPOSE_UNAVAILABLE])(예전 경로).
+        `docx_render` = 1, 정한 틀 대신 고정 서식으로 점검했으면 `docx_fixed_format` = True(내보내기도 같은 고정 서식).
+        틀로 그리지 못하면 고정 서식으로, 그것도 못하면 ({}, [], [DOCX_COMPOSE_UNAVAILABLE])(예전 경로).
         취소는 그대로 올린다."""
         choice = session.get("template_choice")
         loaded = load_template(ctx.context, choice, store=self._templates, reader=self._original_reader) \
@@ -1100,6 +1102,8 @@ class AuthoringPipeline:
             stored: dict[str, Any] = {"docx_cover": cover, "docx_render": 1}
             if plan is not None:
                 stored["docx_plan"] = plan
+            if attempt == "fixed" and points_to_template(choice):
+                stored[FIXED_FORMAT_KEY] = True  # 정한 틀 대신 고정 서식으로 점검했다 → 내보내기도 고정 서식(render_template)
             return stored, checks, warnings
         return {}, [], [DOCX_COMPOSE_WARNING]
 

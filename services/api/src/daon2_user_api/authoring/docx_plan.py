@@ -83,6 +83,18 @@ def render_options(session: Mapping[str, Any], document: Mapping[str, Any], cove
             "evidence": sorted(evidence, key=lambda row: str(row.get("ref_id")))}
 
 
+FIXED_FORMAT_KEY = "docx_fixed_format"
+
+
+def render_template(document: Mapping[str, Any], template: bytes | None,
+                    info: Mapping[str, Any] | None) -> tuple[bytes | None, Mapping[str, Any] | None]:
+    """내보내기가 그릴 틀(틀 바이트, 틀 정보). 작성 단계가 틀 대신 고정 서식으로 그려 점검했으면(`docx_fixed_format`)
+    틀을 읽었어도 (None, None)으로 같은 고정 서식을 그린다(내보낸 파일 = 점검한 파일)."""
+    if document.get(FIXED_FORMAT_KEY):
+        return None, None
+    return template, info
+
+
 # ---------------------------------------------------------------- 서버 요약(대체)
 
 def _sentences(text: str) -> list[str]:

@@ -19,6 +19,7 @@ from daon2_user_api.authoring.docx_patterns import (
     _in_fallback,
     _owner,
     _w,
+    end_with_paragraph,
 )
 
 FILL_ROLE_PREFIX = "daon_fill_cover_"
@@ -209,6 +210,7 @@ def _remove_paragraph(paragraph: Any, elements: list[Any]) -> bool:
     if parent.tag in (_w("tc"), _w("txbxContent")) and len(parent.findall(_w("p"))) <= 1:
         return False  # 칸·글 상자에는 문단이 하나 이상 있어야 한다
     parent.remove(paragraph)
+    end_with_paragraph(parent)
     if paragraph in elements:
         elements.remove(paragraph)
     return True
@@ -351,6 +353,26 @@ def _set_widths(tbl: Any, widths: list[int]) -> None:
             size.set(_w("type"), "dxa")
 
 
+def _set_table_width(tbl: Any, width: int) -> None:
+    """표 폭(w:tblW)을 dxa 값으로 맞춘다(없으면 만든다. 스키마 순서상 tblStyle·tblpPr·tblOverlap·bidiVisual 뒤)."""
+    properties = tbl.find(_w("tblPr"))
+    if properties is None:
+        properties = tbl.makeelement(_w("tblPr"), {})
+        tbl.insert(0, properties)
+    size = properties.find(_w("tblW"))
+    if size is None:
+        size = properties.makeelement(_w("tblW"), {})
+        before = [child for child in properties
+                  if child.tag in {_w(tag) for tag in ("tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+                                                        "tblStyleColBandSize")}]
+        if before:
+            before[-1].addnext(size)
+        else:
+            properties.insert(0, size)
+    size.set(_w("w"), str(width))
+    size.set(_w("type"), "dxa")
+
+
 def _simple_grid(tbl: Any) -> bool:
     return not any(True for _ in tbl.iter(_w("gridSpan"), _w("vMerge"), _w("hMerge")))
 
@@ -371,6 +393,7 @@ def _fill_cell(cell: Any, text: str, filled: set[Any]) -> None:
     for extra in paragraphs:
         if extra is not first and _removable(extra):
             cell.remove(extra)
+    end_with_paragraph(cell)
 
 
 def _display_width(text: str) -> int:
@@ -426,6 +449,8 @@ def fill_table(elements: list[Any], columns: list[str], rows: list[list[str]], *
         tbl.append(row)
     widths = [max(int(total * share), 1) for share in _shares([str(c) for c in columns], [[str(v) for v in row] for row in rows])]
     _set_widths(tbl, widths)
+    if max_width:
+        _set_table_width(tbl, sum(widths))  # 표 폭(tblW)이 더 넓으면 Word가 표를 늘려 점검한 모습과 달라진다
     _clear_rest(elements, filled)
     return True
 
@@ -488,5 +513,6 @@ def fill_kpi_row(elements: list[Any], items: list[dict]) -> bool:
             for extra in paragraphs[2:]:
                 if _removable(extra):
                     cell.remove(extra)
+        end_with_paragraph(cell)
     _clear_rest(elements, filled)
     return True

@@ -15,7 +15,7 @@
 - 블록: callout·kpi_row·table 패턴을 복제해 채우고, 패턴이 없거나 채우기가 False면 같은 자리에 내장 블록.
 - 부록: `export.authored_appendix`(지금 내용) 요소를 틀 스타일·표 스타일로.
 - 끝에 패턴 원본 블록(북마크 `daon_pattern_<유형>_<n>`으로 감싼 것)을 지운다.
-- 결정적: 문서 속성 날짜·zip 시각 고정(`pptx_render._normalize_zip`), id는 문서 안 최댓값에서 이어 붙인다.
+- 결정적: 문서 속성 날짜·zip 시각 고정(`pptx_render._normalize_zip`), 그림 docPr id는 저장 직전 문서 전체에서 1부터 다시 매긴다.
 
 결과 `used`·`located`는 같은 길이·순서다. 항목: 표지(`pattern:cover`·`builtin:cover`), 목차(`builtin:toc`), 장 제목
 (`pattern:divider`·`pattern:title_band`·`builtin:heading`), 요약 상자·블록(`pattern:<유형>`·`builtin:<유형>`), 부록(`builtin:appendix`).
@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from docx import Document
+from lxml import etree
 from docx.oxml.ns import qn
 
 from ..studio_v2_ooxml import build_docx
@@ -585,10 +586,40 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
     core.title = title
     core.author = ""
     core.last_modified_by = ""
+    _renumber_drawings(doc)
     buffer = io.BytesIO()
     doc.save(buffer)
     return DocxRenderResult(content=_normalize_zip(buffer.getvalue()), used=used, located=located,
                             overflow=list(builder.overflow))
+
+
+def _renumber_drawings(doc: Any) -> None:
+    """그림 wp:docPr id를 문서 전체(본문 → 나머지 word/ XML 파트를 파트 이름 순)에서 1부터 다시 매긴다.
+    채우기 단계에서 칸·행을 다시 깊은 복사하면 id가 겹치는데(겹치면 Word가 복구를 요구), 저장 직전 한 번에 매겨 결정성도 지킨다.
+    python-docx가 XML로 읽지 않은 파트(각주·미주·메모 등)는 바이트를 읽어 고쳐 쓴다."""
+    number = 0
+
+    def renumber(root: Any) -> None:
+        nonlocal number
+        for node in root.iter(_WP + "docPr"):
+            number += 1
+            node.set("id", str(number))
+
+    renumber(doc.element)
+    parts = sorted((part for part in doc.part.package.iter_parts()
+                    if part is not doc.part and str(part.partname).startswith("/word/")
+                    and str(part.partname).endswith(".xml") and "/glossary/" not in str(part.partname)),
+                   key=lambda part: str(part.partname))
+    for part in parts:
+        element = getattr(part, "element", None)
+        if element is not None:
+            renumber(element)
+        elif b"docPr" in part.blob:
+            root = etree.fromstring(part.blob)
+            before = number
+            renumber(root)
+            if number != before:
+                part._blob = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
 
 
 def _text(value: Any) -> str | None:

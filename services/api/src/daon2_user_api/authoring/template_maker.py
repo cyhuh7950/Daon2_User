@@ -43,6 +43,7 @@ from .docx_patterns import (
     assign_cover_roles,
     block_name,
     find_blocks,
+    end_with_paragraph,
     own_text,
     pattern_blocks,
     shape_key,
@@ -899,6 +900,19 @@ def _drop_roleless_lines(elements: list[Any], roles: dict[str, Any], removed: _R
                         node.text = ""
             else:
                 parent.remove(paragraph)
+                end_with_paragraph(parent)
+
+
+_BOUND_CONTROL = {"dataBinding", "showingPlcHdr", "placeholder"}
+
+
+def _unbind_controls(root: Any) -> None:
+    """내용 컨트롤의 데이터 바인딩·자리표시자 상태를 푼다(Word 기본 표지). 남기면 Word가 열 때 문서 속성 값으로 다시 채워
+    채운 줄이 사라지거나, 채운 글이 회색 자리표시자(런 스타일 PlaceholderText)로 보인다."""
+    for node in [node for node in root.iter(tag=etree.Element)
+                 if (_local(node.tag) in _BOUND_CONTROL and _local(node.getparent().tag) == "sdtPr")
+                 or (node.tag == _w("rStyle") and node.get(_w("val")) == "PlaceholderText")]:
+        node.getparent().remove(node)
 
 
 def _picture_large(drawing: Any) -> bool:
@@ -936,6 +950,7 @@ def _clean_docx_pattern(elements: list[Any], kind: str, removed: _Removed, stats
                               "listItem", "hlinkClick", "hlinkHover", "hlinkMouseOver"})
         for control in element.iter(_w("dropDownList"), _w("comboBox")):
             control.attrib.pop(_w("lastValue"), None)
+        _unbind_controls(element)
         _unwrap_smart_tags(element)
         for drawing in list(element.iter(_w("drawing"))):
             if not _attached(drawing, element):

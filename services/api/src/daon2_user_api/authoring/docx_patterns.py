@@ -160,6 +160,22 @@ def _in_fallback(node: Any) -> bool:
     return False
 
 
+_BLOCK_TAGS = ("p", "tbl", "sdt", "customXml", "altChunk")
+
+
+def end_with_paragraph(parent: Any) -> None:
+    """문단을 지운 뒤 호출한다. 표 칸(w:tc)·글 상자(w:txbxContent)는 문단으로 끝나야 하므로(Word 규칙, 어기면 손상 파일)
+    마지막 블록 자식(문단·표·내용 컨트롤)이 문단이 아니면 빈 문단을 덧붙인다. parent가 블록 내용 컨트롤 안이면 그 바깥 칸·글 상자를 본다."""
+    container = parent
+    while container is not None and container.tag in (_w("sdtContent"), _w("sdt")):
+        container = container.getparent()
+    if container is None or container.tag not in (_w("tc"), _w("txbxContent")):
+        return
+    blocks = [child for child in container if child.tag in {_w(tag) for tag in _BLOCK_TAGS}]
+    if not blocks or blocks[-1].tag != _w("p"):
+        container.append(container.makeelement(_w("p"), {}))
+
+
 def own_text(paragraph: Any) -> str:
     """문단 자신의 글자(안에 든 글 상자 문단 글자·대체 내용은 빼고)."""
     return "".join(node.text or "" for node in paragraph.iter(_w("t"))
