@@ -230,3 +230,22 @@ def test_kpi_numbers_in_cards_but_big_text_cards_are_cards() -> None:
         _text(big, x + 0.2, 2.3, 2.4, 1.2, f"{TOKEN} 전략", 40)
         _text(big, x + 0.2, 3.8, 2.4, 0.8, f"{TOKEN} 설명", 14)
     assert classify_slide(big) == "cards"
+
+
+def test_slots_of_headline_textbox_is_title() -> None:
+    """제목 자리표시자 없이 제목 줄 글 상자(위쪽·폭 넓은 큰 글 상자)를 쓰면 그 글 상자가 title이다.
+    그 위에 작은 글자의 넓은 머리 글 상자(사업명 띠 등)가 있어도 그것은 label로 남는다."""
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    _text(slide, 0.5, 0.1, 5.5, 0.3, f"{TOKEN} 2026 사업 제안", 12)
+    _text(slide, 0.5, 0.6, 9.0, 0.9, f"{TOKEN} 사업 개요", 32)
+    for index, x in enumerate((0.5, 3.6, 6.7)):
+        _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, 2.0, 2.8, 3.5)
+        _text(slide, x + 0.2, 2.2, 2.4, 0.6, f"{TOKEN} 카드 제목 {index}", 20)
+        _text(slide, x + 0.2, 3.0, 2.4, 2.0, f"{TOKEN} 카드 설명 {index}", 14)
+    assert classify_slide(slide) == "cards"
+    slots = slots_of(slide)
+    titles = [slot for slot in slots if slot.role == "title"]
+    assert len(titles) == 1 and titles[0].group is None and titles[0].font_pt == 32.0
+    tag = [slot for slot in slots if slot.font_pt == 12.0]
+    assert [(slot.role, slot.group) for slot in tag] == [("label", None)]

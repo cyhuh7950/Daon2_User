@@ -1,0 +1,172 @@
+"""WO-N11 ③ 작업 4: 패턴 슬라이드 채우기(설계 §5.3-C).
+
+패턴 슬라이드는 합성 PPTX를 `make_template`에 넣어 얻는다(실제 흐름과 같게 글자를 비우고 유형 표지를 단다).
+"""
+from __future__ import annotations
+
+import io
+
+from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.util import Inches, Pt
+
+from daon2_user_api.authoring.pptx_clone import clone_slide
+from daon2_user_api.authoring.pptx_fill import fill_pattern
+from daon2_user_api.authoring.pptx_patterns import pattern_type_of, slots_of
+from daon2_user_api.authoring.template_maker import make_template
+from test_pptx_patterns import TOKEN, _shape, _slide, _text, save
+
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+RED = RGBColor(0xC0, 0x00, 0x00)
+
+
+def _cards_deck(count: int = 3) -> bytes:
+    """제목 자리표시자 + 둥근 사각형 카드 count개(카드 제목 20pt 빨강, 설명 14pt)."""
+    prs = Presentation()
+    slide = _slide(prs, "카드")
+    width = (9.0 - 0.3 * (count - 1)) / count
+    for index in range(count):
+        x = 0.5 + index * (width + 0.3)
+        _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, 2.0, width, 3.5)
+        title = _text(slide, x + 0.2, 2.2, width - 0.4, 0.6, f"{TOKEN} 카드 제목 {index}", 20)
+        title.text_frame.paragraphs[0].runs[0].font.color.rgb = RED
+        _text(slide, x + 0.2, 3.0, width - 0.4, 2.0, f"{TOKEN} 카드 설명 {index}", 14)
+    return save(prs)
+
+
+def _pattern(content: bytes):  # type: ignore[no-untyped-def]
+    """템플릿을 만들고 첫 패턴 슬라이드를 복제해 (prs, 복제본)을 돌려준다."""
+    prs = Presentation(io.BytesIO(make_template(content, "pptx").content))
+    assert pattern_type_of(prs.slides[0]) is not None
+    return prs, clone_slide(prs, prs.slides[0])
+
+
+def _texts(slide) -> list[str]:  # type: ignore[no-untyped-def]
+    return [node.text or "" for node in slide._element.iter(f"{{{_A}}}t")]
+
+
+def _boxes(slide, kind=MSO_SHAPE.ROUNDED_RECTANGLE):  # type: ignore[no-untyped-def]
+    return sorted((shape for shape in slide.shapes if shape.shape_type == 1 and shape.auto_shape_type == kind),
+                  key=lambda shape: shape.left)
+
+
+ITEMS = [{"title": "빠른 착수", "text": "계약 뒤 2주 안에 시작합니다"},
+         {"title": "검증된 인력", "text": "같은 사업 경험 5년 이상"},
+         {"title": "안정 운영", "text": "무중단 전환 계획"}]
+
+
+def test_fill_sets_text_keeps_format() -> None:
+    prs, slide = _pattern(_cards_deck(3))
+    assert fill_pattern(slide, {"headline": "세 가지 강점으로 위험을 줄입니다", "visual": "cards", "items": ITEMS})
+
+    reopened = Presentation(io.BytesIO(save(prs)))
+    filled = reopened.slides[1]
+    assert filled.shapes.title.text_frame.text == "세 가지 강점으로 위험을 줄입니다"
+    slots = slots_of(filled)
+    by_role = {(slot.role, slot.group): slot for slot in slots}
+    assert by_role[("item_title", 1)].font_pt == 20.0 and by_role[("item_text", 1)].font_pt == 14.0
+    titles = [shape for shape in filled.shapes if shape.has_text_frame and shape.text_frame.text in
+              {item["title"] for item in ITEMS}]
+    assert sorted(shape.text_frame.text for shape in titles) == sorted(item["title"] for item in ITEMS)
+    for shape in titles:
+        paragraphs = shape.text_frame.paragraphs
+        assert len(paragraphs) == 1 and len(paragraphs[0].runs) == 1
+        run = paragraphs[0].runs[0]
+        assert run.font.size == Pt(20) and run.font.color.rgb == RED  # 슬롯 서식 유지
+    bodies = {shape.text_frame.text for shape in filled.shapes if shape.has_text_frame}
+    assert {item["text"] for item in ITEMS} <= bodies
+    assert pattern_type_of(filled) is None  # 채운 슬라이드는 패턴 원본으로 보이지 않는다
+    assert pattern_type_of(reopened.slides[0]) == "cards"  # 원본 패턴은 그대로
+
+
+def test_fill_removes_extra_groups_and_respaces() -> None:
+    # 3묶음 패턴에 항목 2개 → 묶음 2개, 원래 첫 묶음 왼쪽과 마지막 묶음 오른쪽 사이에 펼친다.
+    prs, slide = _pattern(_cards_deck(3))
+    before = _boxes(slide)
+    left, right, width = before[0].left, before[-1].left + before[-1].width, before[0].width
+    assert fill_pattern(slide, {"headline": "두 가지", "items": ITEMS[:2]})
+    boxes = _boxes(slide)
+    assert len(boxes) == 2 and all(box.width == width for box in boxes)
+    assert boxes[0].left == left and boxes[-1].left + boxes[-1].width == right
+    assert len({slot.group for slot in slots_of(slide) if slot.group is not None}) == 2
+    # 카드 안 글 상자도 카드와 함께 옮겨진다.
+    for box, item in zip(boxes, ITEMS[:2]):
+        inside = [shape.text_frame.text for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text
+                  and box.left <= shape.left < box.left + box.width and shape.top >= box.top]
+        assert inside == [item["title"], item["text"]]
+
+    # 4묶음 패턴에 항목 3개 → 간격이 같다.
+    prs, slide = _pattern(_cards_deck(4))
+    before = _boxes(slide)
+    assert fill_pattern(slide, {"headline": "세 가지", "items": ITEMS})
+    boxes = _boxes(slide)
+    assert len(boxes) == 3
+    gaps = [b.left - (a.left + a.width) for a, b in zip(boxes, boxes[1:])]
+    assert abs(gaps[0] - gaps[1]) <= 1 and gaps[0] > 0
+    assert boxes[0].left == before[0].left and abs(boxes[-1].left + boxes[-1].width
+                                                   - (before[-1].left + before[-1].width)) <= 1
+    reopened = Presentation(io.BytesIO(save(prs)))
+    assert len(_boxes(reopened.slides[1])) == 3
+
+
+def test_fill_removes_links_with_steps() -> None:
+    """단계 사이 화살표 커넥터는 지운 단계의 것만 빠지고, 남은 것은 단계 사이로 옮겨진다."""
+    prs = Presentation()
+    slide = _slide(prs, "단계")
+    for index in range(4):
+        x = 0.5 + index * 2.4
+        _shape(slide, MSO_SHAPE.RECTANGLE, x, 2.5, 1.8, 1.2, f"{TOKEN} 단계 {index}")
+        if index:
+            slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(x - 0.5), Inches(3.1), Inches(x - 0.1), Inches(3.1))
+    prs, clone = _pattern(save(prs))
+    assert pattern_type_of(clone) == "steps"
+    assert fill_pattern(clone, {"headline": "세 단계", "items": [{"title": "분석"}, {"title": "설계"}, {"title": "구축"}]})
+    boxes = _boxes(clone, MSO_SHAPE.RECTANGLE)
+    links = sorted((shape for shape in clone.shapes if shape.shape_type == 9 or "Connector" in type(shape).__name__),
+                   key=lambda shape: shape.left)
+    assert [box.text_frame.text for box in boxes] == ["분석", "설계", "구축"]
+    assert len(links) == 2
+    for link, (a, b) in zip(links, zip(boxes, boxes[1:])):
+        assert a.left + a.width <= link.left and link.left + link.width <= b.left
+
+
+def test_fill_falls_back_when_items_exceed_pattern() -> None:
+    prs, slide = _pattern(_cards_deck(3))
+    before = save(prs)
+    items = [{"title": f"항목 {index}", "text": "설명"} for index in range(5)]
+    assert fill_pattern(slide, {"headline": "다섯 가지", "items": items}) is False
+    assert save(prs) == before  # 실패하면 슬라이드를 건드리지 않는다
+
+
+def test_fill_clears_unfilled_runs() -> None:
+    """옛 글자가 남은 슬라이드(템플릿을 거치지 않음)에서도 채우지 않은 런은 모두 빈 글자가 된다."""
+    prs = Presentation(io.BytesIO(_cards_deck(3)))
+    slide = prs.slides[0]
+    _text(slide, 0.5, 6.9, 6.0, 0.4, f"{TOKEN} 출처 각주", 9)  # 묶음 밖 라벨
+    table = slide.shapes.add_table(1, 2, Inches(7.0), Inches(6.8), Inches(2.5), Inches(0.5)).table
+    table.cell(0, 0).text = f"{TOKEN} 칸"
+    two = slide.shapes.add_textbox(Inches(0.5), Inches(5.8), Inches(1.0), Inches(0.4)).text_frame
+    two.text = f"{TOKEN} 첫 문단"
+    two.add_paragraph().text = f"{TOKEN} 둘째 문단"
+    assert fill_pattern(slide, {"headline": "새 제목", "items": [{"title": "하나", "text": "설명 하나"}]})
+    texts = _texts(slide)
+    assert not any(TOKEN in text for text in texts)
+    assert {"새 제목", "하나", "설명 하나"} <= set(texts)
+    assert len(_boxes(slide)) == 1
+
+
+def test_fill_kpi_value_and_label() -> None:
+    """kpi: value는 숫자 자리, 항목 title은 value와 짝인 label 자리에 들어간다. 남은 묶음은 양 끝 사이에 펼친다."""
+    from test_pptx_patterns import add_kpi
+
+    prs = Presentation()
+    add_kpi(prs)
+    prs, slide = _pattern(save(prs))
+    assert pattern_type_of(slide) == "kpi"
+    assert fill_pattern(slide, {"headline": "숫자로 본 성과", "items": [{"value": "120억", "title": "매출"},
+                                                                    {"value": "35%", "title": "비용 절감"}]})
+    shapes = [shape for shape in slide.shapes if shape.has_text_frame and not shape.is_placeholder]
+    pairs = sorted((shape.left, shape.top, shape.text_frame.text) for shape in shapes)
+    assert [text for _, _, text in pairs] == ["120억", "매출", "35%", "비용 절감"]
+    assert pairs[0][0] == Inches(0.5) and pairs[2][0] == Inches(6.7)

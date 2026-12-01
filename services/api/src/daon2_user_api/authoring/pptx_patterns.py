@@ -496,15 +496,30 @@ def _assign(leaf: _Leaf, members: list, axis: str) -> int | None:
     return best
 
 
-def slots_of(slide: Any) -> list[Slot]:
-    """패턴 슬라이드의 슬롯(읽는 순서). 제목 자리표시자는 언제나, 그 밖 글 상자는 런(글자 서식)이 있을 때만 슬롯이다.
-    템플릿에 남긴 패턴 슬라이드면 이름의 유형으로 계산한다."""
+@dataclass(frozen=True)
+class PatternLayout:
+    """채우기(pptx_fill)가 쓰는 패턴 슬라이드 배치. slots와 shapes·tops는 같은 순서(읽는 순서)다.
+    members는 반복 묶음마다 (x, y, w, h, 맨 위 도형 요소 또는 None), axis는 row·col·grid·kpi·none."""
+    kind: str | None
+    axis: str
+    slots: list[Slot]
+    shapes: list[Any]
+    tops: list[Any]
+    members: list[tuple[float, float, float, float, Any]]
+
+
+def pattern_layout(slide: Any) -> PatternLayout:
+    """슬롯과 그 글 상자 도형, 반복 묶음 위치. 템플릿에 남긴 패턴 슬라이드면 이름의 유형으로 계산한다."""
     analysis = _analyze(slide, pattern_type_of(slide))
+    slide_w, slide_h = _slide_size(slide)
     theme = theme_fonts(slide.part.package.presentation_part.presentation)
     leaves = [leaf for leaf in analysis.leaves if leaf.is_title or leaf.has_runs]
+    has_title = any(leaf.is_title for leaf in leaves)
     groups: dict[int, int | None] = {}
     for leaf in leaves:
-        groups[id(leaf)] = None if leaf.is_title else _assign(leaf, analysis.members, analysis.axis)
+        # 제목 자리표시자가 없을 때 제목 줄 글 상자(위쪽·폭 넓은 글 상자)는 묶음에 넣지 않는다.
+        loose = leaf.is_title or (not has_title and _headline(leaf, slide_w, slide_h))
+        groups[id(leaf)] = None if loose else _assign(leaf, analysis.members, analysis.axis)
     roles: dict[int, str] = {}
     for leaf in leaves:
         if leaf.is_title:
@@ -523,17 +538,31 @@ def slots_of(slide: Any) -> list[Slot]:
             head = max(members, key=lambda leaf: leaf.font_pt)  # 같으면 읽는 순서 앞
             for leaf in members:
                 roles[id(leaf)] = "item_title" if leaf is head else "item_text"
-    if not any(role == "title" for role in roles.values()):
-        # 제목 자리표시자가 없으면 묶음 밖 맨 위 글 상자 중 가장 큰 글자를 제목으로 본다.
+    if not has_title:
         loose = [leaf for leaf in leaves if roles[id(leaf)] == "label"]
-        if loose:
+        # 제목 줄 글 상자 중 가장 큰 글자(같으면 읽는 순서 앞)를 제목으로 본다. 없으면 묶음 밖 맨 위 줄에서 가장 큰 글자.
+        headlines = [leaf for leaf in _reading_order(loose) if _headline(leaf, slide_w, slide_h)]
+        if headlines:
+            roles[id(max(headlines, key=lambda leaf: leaf.font_pt))] = "title"
+        elif loose:
             top_row = _reading_order(loose)[0]
             biggest = max((leaf for leaf in loose if leaf.frame.y <= top_row.frame.y + top_row.frame.h / 2),
                           key=lambda leaf: leaf.font_pt)
             roles[id(biggest)] = "title"
     ordered = _reading_order(leaves)
-    return [Slot(roles[id(leaf)], order, groups[id(leaf)], leaf.frame, leaf.font_pt,
-                 resolve_font_name(leaf.shape, theme)) for order, leaf in enumerate(ordered)]
+    slots = [Slot(roles[id(leaf)], order, groups[id(leaf)], leaf.frame, leaf.font_pt,
+                  resolve_font_name(leaf.shape, theme)) for order, leaf in enumerate(ordered)]
+    members = [(*_member_frame(member), member.top if isinstance(member, _Leaf) else member.element)
+               for member in analysis.members]
+    return PatternLayout(analysis.kind, analysis.axis, slots, [leaf.shape for leaf in ordered],
+                         [leaf.top for leaf in ordered], members)
+
+
+def slots_of(slide: Any) -> list[Slot]:
+    """패턴 슬라이드의 슬롯(읽는 순서). 제목 자리표시자는 언제나, 그 밖 글 상자는 런(글자 서식)이 있을 때만 슬롯이다.
+    제목 자리표시자가 없으면 제목 줄 글 상자(위 20% 안에서 시작하고 폭 ≥ 슬라이드 50%) 중 가장 큰 글자가 제목이다.
+    템플릿에 남긴 패턴 슬라이드면 이름의 유형으로 계산한다."""
+    return pattern_layout(slide).slots
 
 
 def item_count(slide: Any) -> int:
