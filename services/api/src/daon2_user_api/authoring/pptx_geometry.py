@@ -271,6 +271,20 @@ def _layers(shape, paragraph_index, *, runs=True):
     return [e for e in out if e is not None]
 
 
+def text_property_layers(shape, paragraph_index: int = 0) -> list:
+    """런 아래 단계의 글자 속성 요소(문단 defRPr → lstStyle → 레이아웃 → 마스터 → txStyles → defaultTextStyle), 높은 우선순위 먼저.
+    런 자신의 rPr은 넣지 않는다. 글자 색처럼 크기 말고 다른 속성을 물려받을 때 쓴다."""
+    return _layers(shape, paragraph_index, runs=False)
+
+
+def body_pr_chain(shape) -> list:
+    """도형 자신 → 레이아웃 → 마스터 자리표시자의 `a:bodyPr` 요소(높은 우선순위 먼저). 맞춤(autofit)·줄바꿈 같은 속성을 물려받을 때 쓴다."""
+    out = []
+    for el in [shape._element] + _inherited_sps(shape):
+        out.extend(_x(el, './p:txBody/a:bodyPr'))
+    return out
+
+
 def _sz_pt(e):
     sz = e.get('sz') if e is not None else None
     return int(sz) / 100.0 if sz and sz.isdigit() and int(sz) > 0 else None
