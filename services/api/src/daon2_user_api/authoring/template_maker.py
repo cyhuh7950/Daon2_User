@@ -6,8 +6,9 @@
   마스터 포함)의 자리표시자가 아닌 글 상자 글자와 바닥글·날짜·슬라이드 번호(·머리글) 자리표시자의 고정 글자
   지우기. 그림·도형·배경·테마 유지
 - PPTX 패턴 슬라이드(③ 개정, §5.3-B1): 지우기 전에 슬라이드를 구성 유형으로 나눠 유형마다 대표 1~2장을 남긴다.
-  남긴 슬라이드는 글자 런을 비우고(런·서식은 남김) 노트·메모·차트·SmartArt·OLE·잉크·큰 그림(2.5cm 초과)·
-  하이퍼링크·애니메이션을 지운다. 도형·선·묶음·배경·작은 그림·표(글자만 비움)는 남긴다
+  남긴 슬라이드는 글자 런을 비우고(런·서식은 남김) 노트·메모·차트·SmartArt·OLE·잉크·큰 그림(2.5cm 초과, 도형·묶음·
+  표 칸 그림 채우기와 슬라이드 자체 배경 사진 포함)·하이퍼링크·애니메이션·숨김 표시를 지운다. 도형·선·묶음·
+  배경(레이아웃에서 물려받는 것)·작은 그림·표(글자만 비움)는 남긴다. 슬라이드 이름에 `daon:pattern:<유형>`을 적는다
 - DOCX: 본문을 지우고 마지막 `w:sectPr`만 남김. 머리말·꼬리말은 그림·필드가 든 런은 남기고 글자 런은 지움.
   메모·변경 내용 추적·사용자 지정 XML·사용자 지정 속성 지우기, 문서 속성 빈 값. 스타일·번호·쪽 설정 유지
 돌려주는 파일은 언제나 .pptx·.docx(일반 본 파트 형식)다.
@@ -27,7 +28,7 @@ from lxml import etree
 
 from ..office_package import check_office_package
 from ..source_ingest import SourceRejected
-from .pptx_patterns import PATTERN_TYPES, classify_slide, item_count
+from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count
 
 INFO_MAX_BYTES = 8192
 REMOVED_TEXTS_MAX = 50
@@ -431,7 +432,8 @@ def _make_pptx(content: bytes) -> tuple[bytes, dict]:
     buffer = io.BytesIO()
     prs.save(buffer)
     return buffer.getvalue(), {"layouts": layouts, "removed_texts": removed.items,
-                               "kept_pictures": pictures + kept.kept_pictures, "removed_pictures": kept.removed_pictures,
+                               "kept_pictures": pictures, "kept_small_pictures": kept.kept_pictures,
+                               "removed_pictures": kept.removed_pictures,
                                "pattern_version": PATTERN_VERSION, "patterns": kept.patterns}
 
 
@@ -453,7 +455,7 @@ def _classify(slide: Any) -> str | None:
 
 def _keep_patterns(prs: Any, usage: dict[int, int]) -> _Kept:
     """유형마다 대표 1~2장을 골라 비운다. 같은 유형 안에서는 레이아웃 사용 빈도가 높은 것 → 앞 번호 순으로 보고,
-    둘째 장은 항목 수가 첫째와 다를 때만 남긴다. 비운 뒤 다시 분류해 유형이 달라지면 쓰지 않는다."""
+    둘째 장은 항목 수가 첫째와 다를 때만 남긴다. 비운 슬라이드는 다시 분류하지 않고 이름에 유형을 적는다."""
     candidates: dict[str, list[tuple[int, int, Any]]] = {}
     for index, slide in enumerate(prs.slides):
         kind = _classify(slide)
@@ -468,9 +470,7 @@ def _keep_patterns(prs: Any, usage: dict[int, int]) -> _Kept:
             size = item_count(slide)
             if size in sizes:
                 continue
-            texts, kept_pictures, removed_pictures = _clean_pattern_slide(slide)
-            if _classify(slide) != kind:
-                continue
+            texts, kept_pictures, removed_pictures = _clean_pattern_slide(slide, kind)
             sizes.append(size)
             chosen[index] = (slide, kind, texts, kept_pictures, removed_pictures)
     result = _Kept([], [], [], 0, 0)
@@ -504,8 +504,10 @@ def _scale(element: Any) -> tuple[float, float]:
 
 
 def _is_large(element: Any) -> bool:
-    """도형·그림의 실제 크기가 아이콘(2.5cm × 2.5cm)보다 큰지. 크기를 모르면 크다고 본다(빼는 쪽)."""
+    """도형·그림·묶음의 실제 크기가 아이콘(2.5cm × 2.5cm)보다 큰지. 크기를 모르면 크다고 본다(빼는 쪽)."""
     ext = element.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}ext")
+    if ext is None:
+        ext = element.find(f"{{{_P}}}grpSpPr/{{{_A}}}xfrm/{{{_A}}}ext")
     if ext is None:
         return True
     try:
@@ -515,9 +517,33 @@ def _is_large(element: Any) -> bool:
         return True
 
 
-def _clean_pattern_slide(slide: Any) -> tuple[list[str], int, int]:
+def _large_cell_fills(table: Any) -> list[Any]:
+    """표 칸의 그림 채우기 중 칸(열 폭 × 행 높이)이 아이콘보다 큰 것. 크기를 모르면 큰 것으로 본다."""
+    widths: list[int] = []
+    for column in table.iter(f"{{{_A}}}gridCol"):
+        try:
+            widths.append(int(column.get("w")))
+        except (TypeError, ValueError):
+            widths.append(ICON_MAX_EMU + 1)
+    found: list[Any] = []
+    for row in table.iterchildren(f"{{{_A}}}tr"):
+        try:
+            height = int(row.get("h"))
+        except (TypeError, ValueError):
+            height = ICON_MAX_EMU + 1
+        for column, cell in enumerate(row.iterchildren(f"{{{_A}}}tc")):
+            fill = cell.find(f"{{{_A}}}tcPr/{{{_A}}}blipFill")
+            width = widths[column] if column < len(widths) else ICON_MAX_EMU + 1
+            if fill is not None and (width > ICON_MAX_EMU or height > ICON_MAX_EMU):
+                found.append(fill)
+    return found
+
+
+def _clean_pattern_slide(slide: Any, kind: str) -> tuple[list[str], int, int]:
     """남길 패턴 슬라이드를 비운다. (지운 글자, 남긴 작은 그림 수, 뺀 그림 수)."""
     root = slide._element
+    if root.get("show") is not None:  # 숨김 슬라이드였어도 패턴은 보이게 남긴다
+        del root.attrib["show"]
     # 애니메이션(지운 도형을 가리킬 수 있음)·태그·하이퍼링크, 대체 내용(수식·잉크 등 글자가 든 대체본)·잉크.
     _remove_all(root, {"timing", "custDataLst", "AlternateContent", "contentPart",
                        "hlinkClick", "hlinkMouseOver", "hlinkHover"})
@@ -534,10 +560,19 @@ def _clean_pattern_slide(slide: Any) -> tuple[list[str], int, int]:
             removed_pictures += 1
         else:
             kept_pictures += 1
-    for shape in root.iter(f"{{{_P}}}sp"):
-        fill = shape.find(f"{{{_P}}}spPr/{{{_A}}}blipFill")
-        if fill is not None and _is_large(shape):  # 큰 도형의 그림 채우기(사진)
+    # 큰 그림 채우기(사진): 도형·묶음, 표 칸, 슬라이드 자체 배경(배경은 지워 레이아웃 배경을 물려받게 한다).
+    fills = [shape.find(f"{{{_P}}}spPr/{{{_A}}}blipFill") for shape in root.iter(f"{{{_P}}}sp") if _is_large(shape)]
+    fills += [group.find(f"{{{_P}}}grpSpPr/{{{_A}}}blipFill") for group in root.iter(f"{{{_P}}}grpSp")
+              if _is_large(group)]
+    for table in root.iter(f"{{{_A}}}tbl"):
+        fills += _large_cell_fills(table)
+    for fill in fills:
+        if fill is not None and fill.getparent() is not None:
             fill.getparent().remove(fill)
+            removed_pictures += 1
+    for background in list(root.iter(f"{{{_P}}}bg")):
+        if background.find(f".//{{{_A}}}blipFill") is not None:
+            background.getparent().remove(background)
             removed_pictures += 1
     texts: list[str] = []
     for body in [element for element in root.iter() if _local(element.tag) == "txBody"]:
@@ -555,8 +590,8 @@ def _clean_pattern_slide(slide: Any) -> tuple[list[str], int, int]:
             element.set("name", f"도형 {number}")
     _neutral_picture_names(root)
     common = root.find(f"{{{_P}}}cSld")
-    if common is not None and common.get("name") is not None:
-        del common.attrib["name"]
+    if common is not None:  # 옛 슬라이드 이름 대신 패턴 유형(뒤 작업이 pattern_type_of로 읽는다)
+        common.set("name", PATTERN_NAME_PREFIX + kind)
     return texts, kept_pictures, removed_pictures
 
 

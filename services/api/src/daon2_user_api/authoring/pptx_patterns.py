@@ -3,15 +3,19 @@
 학습 PPTX·제공 템플릿의 슬라이드를 기하 규칙으로 구성 유형(`PATTERN_TYPES`)에 나누고, 패턴 슬라이드의 글 상자마다
 역할·읽는 순서·반복 묶음 번호·상속을 푼 위치와 글자 크기(슬롯)를 계산한다. 순수 함수, DB 없음.
 
-글자 내용에 기대지 않는다(숫자 판단만 예외: 빈 글자도 숫자 자리로 본다). 템플릿에 남긴 패턴 슬라이드는 글자를 비우고
-런(서식)만 남기므로, 비운 뒤 다시 분류해도 같은 유형이 나와야 한다(렌더러가 템플릿 슬라이드를 다시 분류한다).
+글자 내용은 숫자 강조(kpi) 판단에만 쓴다. 템플릿에 남긴 패턴 슬라이드는 글자를 비우므로 다시 분류하지 않고,
+남길 때 슬라이드 이름(`p:cSld/@name`)에 `daon:pattern:<유형>`을 적어 `pattern_type_of`로 읽는다. `slots_of`는
+이 이름이 있으면 그 유형으로 슬롯을 계산한다(비운 kpi 슬라이드는 빈 큰 글 상자를 숫자 자리로 본다).
 
 규칙(문턱값):
 - 같은 크기: 폭·높이가 각각 큰 쪽의 ±10% 안.
 - 반복 상자 후보: 자리표시자가 아닌(또는 제목·바닥글이 아닌 자리표시자) 도형·묶음 중 폭 ≥ 슬라이드 폭 8%,
   높이 ≥ 슬라이드 높이 5%, 넓이 ≤ 슬라이드 60%(배경판 제외). 선·커넥터·그림·표·차트는 후보가 아니다.
 - 한 줄: 가로 줄은 중심 높이 차가 상자 높이의 25% 이하이고 서로 겹치지 않음, 세로 줄은 같은 방식으로 가로.
-- 우선순위: table → steps → timeline → kpi → grid → compare → cards → icon_rows → None.
+- 우선순위: table → steps → timeline → (kpi | grid → compare → cards) → icon_rows → None. 격자·비교·카드 반복
+  구조가 있으면 반복 상자마다 큰 숫자가 하나씩 들었을 때만 kpi로 본다(숫자 카드).
+- 본문 글자 크기(kpi 기준): 제목 줄처럼 보이는 글 상자(슬라이드 위 20% 안에서 시작하고 폭 ≥ 슬라이드 50%)와
+  각주(슬라이드 아래 15% 안에서 시작)를 뺀 글 상자 글자 크기의 최빈값(같으면 작은 값), 18pt 이하로.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from lxml import etree
 from .pptx_geometry import Frame, resolve_font_name, resolve_font_pt, resolve_frame, theme_fonts
 
 PATTERN_TYPES = ("cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi", "table")
+PATTERN_NAME_PREFIX = "daon:pattern:"
 ROLES = ("title", "item_title", "item_text", "value", "label")
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -346,22 +351,46 @@ def _body_area(items: list[_Item], slide_w: int, slide_h: int) -> int:
     return slide_w * max(slide_h - bottom, slide_h // 2)
 
 
-def _kpi(leaves: list[_Leaf]) -> list[_Leaf]:
-    """본문의 2배 이상 큰 숫자 글 상자. 비운 템플릿에서는 빈 글자(런만 남음)도 숫자 자리로 본다."""
-    texts = [leaf for leaf in leaves if not leaf.is_title and leaf.has_runs]
+def _headline(leaf: _Leaf, slide_w: int, slide_h: int) -> bool:
+    return leaf.frame.y < 0.2 * slide_h and leaf.frame.w >= 0.5 * slide_w
+
+
+def _footnote(leaf: _Leaf, slide_h: int) -> bool:
+    return leaf.frame.y >= 0.85 * slide_h
+
+
+def _kpi(leaves: list[_Leaf], slide_w: int, slide_h: int, *, allow_empty: bool = False) -> list[_Leaf]:
+    """본문의 2배 이상 큰 숫자 글 상자. allow_empty면(비운 kpi 패턴 슬라이드) 빈 글자도 숫자 자리로 본다."""
+    texts = [leaf for leaf in leaves if not leaf.is_title and leaf.has_runs and not _headline(leaf, slide_w, slide_h)]
+    core = [leaf.font_pt for leaf in texts if not _footnote(leaf, slide_h)]
     if not texts:
         return []
-    body = min(min(leaf.font_pt for leaf in texts), _BODY_DEFAULT_PT)
+    body = min(min(core, key=lambda pt: (-core.count(pt), pt)) if core else _BODY_DEFAULT_PT, _BODY_DEFAULT_PT)
     return [leaf for leaf in texts if leaf.font_pt >= _KPI_RATIO * body
-            and (leaf.text == "" or (_NUMBER.match(leaf.text) and not _ORDINAL.match(leaf.text)))]
+            and ((allow_empty and leaf.text == "") or (_NUMBER.match(leaf.text) and not _ORDINAL.match(leaf.text)))]
 
 
-def _analyze(slide: Any) -> _Analysis:
+def _numbers_fill(members: list[_Item], numbers: list[_Leaf]) -> bool:
+    """반복 상자마다 큰 숫자가 하나씩 들었는지(숫자 카드)."""
+    if len(members) != len(numbers):
+        return False
+    return all(sum(1 for n in numbers if m.x <= n.cx <= m.x + m.w and m.y <= n.cy <= m.y + m.h) == 1 for m in members)
+
+
+def _analyze(slide: Any, forced: str | None = None) -> _Analysis:
+    """forced(남긴 패턴 슬라이드의 유형)가 있으면 그 유형의 반복 묶음을 찾는다(없으면 묶음 없이 그 유형)."""
+    analysis = _detect(slide, forced)
+    if forced is not None and analysis.kind != forced:
+        return _Analysis(forced, [], "none", analysis.leaves)
+    return analysis
+
+
+def _detect(slide: Any, forced: str | None) -> _Analysis:
     slide_w, slide_h = _slide_size(slide)
     items = _items(slide)
     leaves = _leaves(slide)
     tables = [i for i in items if i.kind == "table"]
-    if tables and max(i.area for i in tables) >= 0.5 * _body_area(items, slide_w, slide_h):
+    if tables and max(i.area for i in tables) >= 0.5 * _body_area(items, slide_w, slide_h) and forced in (None, "table"):
         return _Analysis("table", [], "none", leaves)
     boxes = [i for i in items if i.kind in ("box", "arrow") and i.w >= _BOX_MIN_W * slide_w
              and i.h >= _BOX_MIN_H * slide_h and i.area <= _BOX_MAX_AREA * slide_w * slide_h]
@@ -383,14 +412,18 @@ def _analyze(slide: Any) -> _Analysis:
                 found.setdefault("icon_rows", (ordered, axis))
         elif _is_grid(cluster):
             found.setdefault("grid", (_reading_order(cluster), "grid"))
-    if "steps" in found:
+    if forced is not None and forced in found:
+        return _Analysis(forced, *found[forced], leaves)
+    if "steps" in found and forced in (None, "steps"):
         return _Analysis("steps", *found["steps"], leaves)
     timeline = _timeline(items, slide_w, slide_h)
-    if timeline:
+    if timeline and forced in (None, "timeline"):
         return _Analysis("timeline", timeline, "row", leaves)
-    numbers = _kpi(leaves)
-    if numbers and _count_ok("kpi", len(numbers)):
-        return _Analysis("kpi", _reading_order(numbers), "kpi", leaves)
+    numbers = _kpi(leaves, slide_w, slide_h, allow_empty=forced == "kpi")
+    if numbers and _count_ok("kpi", len(numbers)) and forced in (None, "kpi"):
+        structure = next((kind for kind in ("grid", "compare", "cards") if kind in found), None)
+        if forced == "kpi" or structure is None or _numbers_fill(found[structure][0], numbers):
+            return _Analysis("kpi", _reading_order(numbers), "kpi", leaves)
     for kind in ("grid", "compare", "cards", "icon_rows"):
         if kind in found:
             return _Analysis(kind, *found[kind], leaves)
@@ -409,8 +442,19 @@ def _has_icons(rows: list[_Item], items: list[_Item]) -> bool:
 
 
 def classify_slide(slide: Any) -> str | None:
-    """슬라이드의 구성 유형(`PATTERN_TYPES` 중 하나). 제목+본문뿐이거나 맞는 규칙이 없으면 None."""
+    """슬라이드의 구성 유형(`PATTERN_TYPES` 중 하나). 제목+본문뿐이거나 맞는 규칙이 없으면 None.
+    원본(글자가 있는) 슬라이드용이다. 템플릿에 남긴 패턴 슬라이드는 `pattern_type_of`를 쓴다."""
     return _analyze(slide).kind
+
+
+def pattern_type_of(slide: Any) -> str | None:
+    """템플릿에 남긴 패턴 슬라이드의 유형(슬라이드 이름 `daon:pattern:<유형>`). 패턴 슬라이드가 아니면 None."""
+    common = slide._element.find(f"{{{_P}}}cSld")
+    name = common.get("name") if common is not None else None
+    if not name or not name.startswith(PATTERN_NAME_PREFIX):
+        return None
+    kind = name[len(PATTERN_NAME_PREFIX):]
+    return kind if kind in PATTERN_TYPES else None
 
 
 # ---------------------------------------------------------------- 슬롯
@@ -453,8 +497,9 @@ def _assign(leaf: _Leaf, members: list, axis: str) -> int | None:
 
 
 def slots_of(slide: Any) -> list[Slot]:
-    """패턴 슬라이드의 슬롯(읽는 순서). 제목 자리표시자는 언제나, 그 밖 글 상자는 런(글자 서식)이 있을 때만 슬롯이다."""
-    analysis = _analyze(slide)
+    """패턴 슬라이드의 슬롯(읽는 순서). 제목 자리표시자는 언제나, 그 밖 글 상자는 런(글자 서식)이 있을 때만 슬롯이다.
+    템플릿에 남긴 패턴 슬라이드면 이름의 유형으로 계산한다."""
+    analysis = _analyze(slide, pattern_type_of(slide))
     theme = theme_fonts(slide.part.package.presentation_part.presentation)
     leaves = [leaf for leaf in analysis.leaves if leaf.is_title or leaf.has_runs]
     groups: dict[int, int | None] = {}

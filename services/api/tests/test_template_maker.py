@@ -480,13 +480,16 @@ def _pattern_deck_with_comment() -> bytes:
 
 class PptxPatternTemplateTests(unittest.TestCase):
     def test_make_template_keeps_patterns_without_text(self) -> None:
-        from daon2_user_api.authoring.pptx_patterns import classify_slide
+        from daon2_user_api.authoring.pptx_patterns import pattern_type_of, slots_of
 
         result = make_template(_pattern_deck_with_comment(), "pptx")
         prs = Presentation(io.BytesIO(result.content))
         # 카드·단계·격자·숫자·표 5유형마다 1장. 제목+본문·사진만·차트만은 남지 않는다.
         self.assertEqual(len(prs.slides), 5)
-        self.assertEqual([classify_slide(slide) for slide in prs.slides], ["cards", "steps", "grid", "kpi", "table"])
+        self.assertEqual([pattern_type_of(slide) for slide in prs.slides], ["cards", "steps", "grid", "kpi", "table"])
+        # 비운 숫자 슬라이드도 이름의 유형으로 슬롯을 다시 계산한다(빈 큰 글 상자 = 숫자 자리).
+        kpi_slots = slots_of(prs.slides[3])
+        self.assertEqual([slot.role for slot in kpi_slots if slot.group == 0], ["value", "label"])
         slides = _slide_parts(result.content)
         self.assertEqual(len(slides), 5)
         for name, text in slides.items():
@@ -502,6 +505,8 @@ class PptxPatternTemplateTests(unittest.TestCase):
         self.assertEqual([(p.width, p.height) for p in pictures], [(Inches(0.6), Inches(0.6))])
         self.assertEqual(len([name for name in members if name.startswith("ppt/media/")]), 1)
         self.assertEqual(result.info["removed_pictures"], 1)
+        self.assertEqual(result.info["kept_small_pictures"], 1)
+        self.assertEqual(result.info["kept_pictures"], 0)  # 마스터·레이아웃 그림 수(원래 뜻)
         self.assertEqual(leaked(result.content, "한빛"), [])
         self.assertIn("한빛 카드 제목 0", result.info["removed_texts"])
 
@@ -530,6 +535,76 @@ class PptxPatternTemplateTests(unittest.TestCase):
         self.assertEqual(len(kept.slides), 1)  # 같은 모양(항목 3개)이면 대표 1장
         self.assertEqual(kept.slides[0].slide_layout.name, prs.slide_layouts[6].name)
         self.assertEqual(result.info["patterns"], [{"slide": 1, "type": "cards", "count": 4}])
+
+    def test_common_card_variants_stay_cards(self) -> None:
+        """카드 제목 28pt+본문 14pt, 제목 자리표시자 대신 32pt 글 상자, 9pt 출처 각주 — 모두 cards로 남는다."""
+        from daon2_user_api.authoring.pptx_patterns import classify_slide, pattern_type_of
+        from test_pptx_patterns import _shape, _text, save
+        from pptx.enum.shapes import MSO_SHAPE
+
+        def cards(prs, title_pt, placeholder_title=True, footnote=False):  # type: ignore[no-untyped-def]
+            slide = prs.slides.add_slide(prs.slide_layouts[5 if placeholder_title else 6])
+            if placeholder_title:
+                slide.shapes.title.text = "한빛 제목"
+            else:
+                _text(slide, 0.5, 0.3, 9.0, 0.9, "한빛 사업 개요", 32)
+            for index, x in enumerate((0.5, 3.6, 6.7)):
+                _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, 2.0, 2.8, 3.5)
+                _text(slide, x + 0.2, 2.2, 2.4, 0.6, f"한빛 전략 {index}", title_pt)
+                _text(slide, x + 0.2, 3.0, 2.4, 2.0, f"한빛 설명 {index}", 14)
+            if footnote:
+                _text(slide, 0.5, 6.9, 6.0, 0.4, "출처: 한빛", 9)
+            return slide
+
+        for label, options in (("28pt", {"title_pt": 28}), ("글 상자 제목", {"title_pt": 20, "placeholder_title": False}),
+                               ("각주", {"title_pt": 20, "footnote": True})):
+            with self.subTest(label):
+                prs = Presentation()
+                self.assertEqual(classify_slide(cards(prs, **options)), "cards")
+                result = make_template(save(prs), "pptx")
+                self.assertEqual(result.info["patterns"], [{"slide": 1, "type": "cards", "count": 1}])
+                kept = Presentation(io.BytesIO(result.content))
+                self.assertEqual(pattern_type_of(kept.slides[0]), "cards")
+
+    def test_large_picture_fills_and_slide_background_removed(self) -> None:
+        """묶음·표 칸·슬라이드 배경의 큰 그림 채우기를 지운다(작은 묶음 채우기는 남김)."""
+        from test_pptx_patterns import add_cards, add_table, png, save
+
+        prs = Presentation()
+        slide = add_cards(prs)
+        image = slide.part.get_or_add_image_part(io.BytesIO(png(40, 30)))[1]
+
+        def blip(rel_id: str):  # type: ignore[no-untyped-def]
+            return etree.fromstring(f'<a:blipFill xmlns:a="{A_NS}" xmlns:r="{RT}"><a:blip r:embed="{rel_id}"/>'
+                                    '<a:stretch><a:fillRect/></a:stretch></a:blipFill>')
+
+        for size, x in ((Inches(3), 0.2), (Inches(0.5), 9.2)):  # 큰 묶음, 작은 묶음
+            group = slide.shapes.add_group_shape()
+            group.shapes.add_shape(1, Inches(x), Inches(6.5), size, Inches(0.5) if size < Inches(1) else size)
+            group._element.grpSpPr.append(blip(image))
+        background = etree.fromstring(f'<p:bg xmlns:p="{P_NS}"><p:bgPr/></p:bg>')
+        background[0].append(blip(image))
+        background[0].append(etree.Element(f"{{{A_NS}}}effectLst"))
+        slide._element.find(f"{{{P_NS}}}cSld").insert(0, background)
+        table_slide = add_table(prs)
+        table_image = table_slide.part.get_or_add_image_part(io.BytesIO(png(41, 30)))[1]
+        table_slide.shapes[1].table.cell(0, 0)._tc.get_or_add_tcPr().append(blip(table_image))
+        result = make_template(save(prs), "pptx")
+        slides = _slide_parts(result.content)
+        joined = "".join(slides.values())
+        self.assertEqual(joined.count("<a:blipFill"), 1)  # 작은 묶음 채우기만
+        self.assertNotIn("<p:bg>", joined)
+        self.assertEqual(result.info["removed_pictures"], 3)
+        self.assertEqual(len([n for n in all_members(result.content) if n.startswith("ppt/media/")]), 1)
+
+    def test_hidden_slide_kept_visible(self) -> None:
+        from test_pptx_patterns import add_cards, save
+
+        prs = Presentation()
+        add_cards(prs)._element.set("show", "0")
+        result = make_template(save(prs), "pptx")
+        self.assertEqual(result.info["patterns"], [{"slide": 1, "type": "cards", "count": 1}])
+        self.assertNotIn('show="0"', "".join(_slide_parts(result.content).values()))
 
     def test_info_keeps_patterns_when_shrinking(self) -> None:
         from daon2_user_api.authoring.template_maker import _fit_info

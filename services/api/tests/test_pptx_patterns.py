@@ -213,3 +213,20 @@ def test_slots_of_kpi_value_and_label() -> None:
     assert sorted({slot.group for slot in items}) == [0, 1, 2]
     assert [slot.role for slot in items if slot.group == 1] == ["value", "label"]
     assert [slot.font_pt for slot in items if slot.role == "value"] == [60.0, 60.0, 60.0]
+
+
+def test_kpi_numbers_in_cards_but_big_text_cards_are_cards() -> None:
+    """반복 상자마다 큰 숫자가 하나씩이면 kpi, 반복 구조 안 큰 글자가 숫자가 아니면 cards."""
+    prs = Presentation()
+    numbers = _slide(prs, "숫자 카드")
+    for x, value in ((0.5, "12%"), (3.6, "3배"), (6.7, "40건")):
+        _shape(numbers, MSO_SHAPE.ROUNDED_RECTANGLE, x, 2.0, 2.8, 3.5)
+        _text(numbers, x + 0.2, 2.3, 2.4, 1.2, value, 54)
+        _text(numbers, x + 0.2, 3.8, 2.4, 0.8, f"{TOKEN} 설명", 14)
+    assert classify_slide(numbers) == "kpi"
+    big = _slide(prs, "큰 글자 카드")
+    for x in (0.5, 3.6, 6.7):
+        _shape(big, MSO_SHAPE.ROUNDED_RECTANGLE, x, 2.0, 2.8, 3.5)
+        _text(big, x + 0.2, 2.3, 2.4, 1.2, f"{TOKEN} 전략", 40)
+        _text(big, x + 0.2, 3.8, 2.4, 0.8, f"{TOKEN} 설명", 14)
+    assert classify_slide(big) == "cards"
