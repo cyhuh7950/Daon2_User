@@ -1220,8 +1220,8 @@ test("HTTP QA React TXT 선택은 randomUUID 없이 실제 Source POST를 전송
     assert.match(workspace.container.textContent, /질문·Studio 처리 지원: PDF\(문서 모델 필요\), TXT\/MD\/CSV/u);
     assert.match(workspace.container.textContent, /PNG\/JPG\/JPEG\(내부 Vision 모델·OCR 필요\)/u);
     assert.match(workspace.container.textContent, /XLSX\(내부 모델·셀 검증 필요\)/u);
-    assert.match(workspace.container.textContent, /DOCX\(제한형 문단·병합 없는 단순 표, 내부 모델·구간 검증 필요\)/u);
-    assert.match(workspace.container.textContent, /PPTX\(제한형 텍스트·병합 없는 단순 표/u);
+    assert.match(workspace.container.textContent, /PPTX·DOCX\(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요\. 매크로·암호·외부 그림 연결 파일은 받지 않음\)/u);
+    assert.doesNotMatch(workspace.container.textContent, /제한형|병합 없는 단순 표/u);
     assert.match(workspace.container.textContent, /WAV\(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요\)/u);
     assert.match(workspace.container.textContent, /MP3\/M4A는 미지원/u);
     assert.ok(findElements(workspace.container,node=>node.tagName==='INPUT'&&node.getAttribute?.('accept')?.split(',').includes('.wav')).length);
@@ -2381,6 +2381,33 @@ test("기본 모델 미지정으로 Source 등록이 실패하면 원인(설정�
     assert.match(alert.textContent, /기본 모델이 지정되지 않았습니다\. 설정의 모델 연결에서 기본 모델을 지정하세요/u);
     assert.match(alert.textContent, /\(WORKSPACE_MODEL_DEFAULT_UNAVAILABLE\)/u);
   } finally { await workspace.cleanup(); }
+});
+
+test("PPTX·DOCX 업로드 거부 코드는 고칠 방법을 한국어로 안내하고 코드도 함께 보인다", async () => {
+  for (const [code, expected] of [
+    ["SOURCE_ENCRYPTED", /암호가 걸린 문서는 처리할 수 없습니다\. 암호를 해제한 파일을 다시 올려 주세요/u],
+    ["MACRO_NOT_ALLOWED", /매크로 없는 \.pptx·\.docx로 저장해/u],
+    ["EXTERNAL_LINK_NOT_ALLOWED", /외부 그림·개체 연결을 끊거나 문서에 포함해 저장한 뒤/u],
+    ["LIMIT_EXCEEDED", /파일 크기나 장 수가 처리할 수 있는 한도를 넘습니다/u],
+    ["UNSUPPORTED_FORMAT", /지원하지 않는 파일 형식입니다/u],
+  ]) {
+    const workspace = await mountS17ReconnectWorkspace(s18Adapter({ uploadSource: async () => { throw new Error(code); } }));
+    try {
+      const open = findElements(workspace.container, (node) => node.tagName === "BUTTON" && node.textContent.includes("Source 추가"))[0];
+      await workspace.act(async () => { open.dispatchEvent(new MinimalEvent("click")); });
+      const text = findElements(workspace.container, (node) => node.tagName === "BUTTON" && node.textContent.trim() === "복사한 텍스트")[0];
+      await workspace.act(async () => { text.dispatchEvent(new MinimalEvent("click")); });
+      const area = findElements(workspace.container, (node) => node.tagName === "TEXTAREA" && /붙여 넣으세요/u.test(node.getAttribute("placeholder") ?? ""))[0];
+      area.value = "약관 본문";
+      await workspace.act(async () => s18Props(area).onChange({ currentTarget: area, target: area }));
+      const submit = findElements(workspace.container, (node) => node.tagName === "BUTTON" && node.textContent.trim() === "텍스트 등록")[0];
+      await workspace.act(async () => { submit.dispatchEvent(new MinimalEvent("click")); await Promise.resolve(); await Promise.resolve(); });
+      const alert = findElements(workspace.container, (node) => node.getAttribute?.("role") === "alert" && /Source를 등록하지 못했습니다/u.test(node.textContent))[0];
+      assert.ok(alert, `${code} 등록 실패 안내가 보여야 한다`);
+      assert.match(alert.textContent, expected);
+      assert.ok(alert.textContent.includes(`(${code})`));
+    } finally { await workspace.cleanup(); }
+  }
 });
 
 // ---- 마인드맵 노드 질문(S2-05, F2-16) ----

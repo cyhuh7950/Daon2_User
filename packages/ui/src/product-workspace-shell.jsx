@@ -380,6 +380,11 @@ const SOURCE_ERROR_HINTS = Object.freeze({
   PDF_TEXT_UNREADABLE: "PDF를 읽을 수 없습니다. 파일이 손상되지 않았는지 확인해 주세요.",
   PDF_TEXT_TOO_LARGE: "PDF의 분량이 처리할 수 있는 크기를 넘습니다. 파일을 나누어 올려 주세요.",
   OFFICE_TEXT_NOT_FOUND: "PPTX·DOCX에서 글자를 찾지 못했습니다. 그림만 있는 문서는 처리할 수 없으니 글자가 들어 있는 문서를 올려 주세요.",
+  SOURCE_ENCRYPTED: "암호가 걸린 문서는 처리할 수 없습니다. 암호를 해제한 파일을 다시 올려 주세요.",
+  MACRO_NOT_ALLOWED: "매크로가 든 문서는 받지 않습니다. 매크로 없는 .pptx·.docx로 저장해 다시 올려 주세요.",
+  EXTERNAL_LINK_NOT_ALLOWED: "외부 파일에 연결된 그림·개체가 있는 문서는 받지 않습니다. 외부 그림·개체 연결을 끊거나 문서에 포함해 저장한 뒤 다시 올려 주세요.",
+  LIMIT_EXCEEDED: "파일 크기나 장 수가 처리할 수 있는 한도를 넘습니다. 파일을 나누거나 줄여서 올려 주세요.",
+  UNSUPPORTED_FORMAT: "지원하지 않는 파일 형식입니다. 지원하는 형식으로 저장해 다시 올려 주세요.",
 });
 const FAILED_SOURCE_STATES = new Set(["failed", "waiting_model"]);
 const sourceFailureText = (code) => (typeof code === "string" && SOURCE_ERROR_HINTS[code]) || "처리하지 못했습니다. 재처리를 눌러 다시 시도해 주세요.";
@@ -2280,7 +2285,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             <nav className="source-add-tabs" aria-label="Source 유형">
               {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 연결']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
             </nav>
-            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), DOCX(제한형 문단·병합 없는 단순 표, 내부 모델·구간 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX(제한형 텍스트·병합 없는 단순 표, 내부 모델·원문 검증 필요). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
+            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
             {sourceAddMode === "text" ? <><textarea value={sourceAddText} onChange={(event) => setSourceAddText(event.target.value)} placeholder="복사한 텍스트를 붙여 넣으세요" disabled={sourceAddPending} /><button type="button" className="primary-button" onClick={() => void submitPastedText()} disabled={sourceAddPending || !sourceAddText.trim()}>{sourceAddPending ? "등록 중" : "텍스트 등록"}</button></> : null}
             {sourceAddMode === "mcp" ? (connectors.some(item=>item.connector_id==='mcp-open-law-go-kr')
               ? <OpenLawSourceForm adapter={adapter} connector={connectors.find(item=>item.connector_id==='mcp-open-law-go-kr')} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} />
