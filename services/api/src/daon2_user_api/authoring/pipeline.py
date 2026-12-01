@@ -916,11 +916,13 @@ class AuthoringPipeline:
         chapters = {str(s.get("key")): str(s.get("title") or "") for s in (session.get("plan") or {}).get("sections") or []
                     if isinstance(s, Mapping)}
 
-        names = self._name_sources(ctx, session, template, document, pack, knowledge)
+        names: list[list[str]] = []  # 사업명 대조 범위(RFP 원문 다시 읽기)는 서버 구성이 필요할 때 한 번만 만든다
 
         def server_slides() -> list[dict[str, Any]]:
+            if not names:
+                names.append(self._name_sources(ctx, session, template, document, pack, knowledge))
             return fallback_slides(document, chapters=chapters, request_text=str(session.get("request_text") or ""), target=target,
-                                   sources=names)
+                                   sources=names[0])
 
         slide_warnings: list[str] = []
 

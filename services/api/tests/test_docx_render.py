@@ -498,3 +498,47 @@ def test_reclean_word_saved_template_keeps_patterns():
     from daon2_user_api.authoring.docx_patterns import cover_roles, pattern_blocks
     cover = [elements for kind, _, elements in pattern_blocks(Document(io.BytesIO(again.content)).element.body) if kind == "cover"][0]
     assert set(cover_roles(cover)) == {"title", "subtitle", "author", "date"}
+
+
+def bookmarks_at_neighbor_edges(content: bytes, *, ends: bool) -> bytes:
+    """Word 모양 변형: ends면 패턴 끝 북마크를 다음 블록 첫 문단 맨 앞(문단 속성 뒤, 내용 run 앞)에, 아니면 시작 북마크를
+    앞 블록 마지막 문단 맨 끝(모든 run 뒤)에 둔다. 옮길 이웃이 없으면 블록 안(첫·마지막 문단)으로 옮긴다."""
+    doc = Document(io.BytesIO(content))
+    root = doc.element.body
+    for start in [node for node in root if node.tag == qn("w:bookmarkStart")
+                  and (node.get(qn("w:name")) or "").startswith("daon_pattern_")]:
+        end = next(node for node in root if node.tag == qn("w:bookmarkEnd") and node.get(qn("w:id")) == start.get(qn("w:id")))
+        first, last = start.getnext(), end.getprevious()
+        before, after = start.getprevious(), end.getnext()
+        while before is not None and before.tag not in (qn("w:p"), qn("w:tbl")):
+            before = before.getprevious()
+        while after is not None and after.tag not in (qn("w:p"), qn("w:tbl")):
+            after = after.getnext()
+        first_p = first if first.tag == qn("w:p") else next(first.iter(qn("w:p")))
+        last_p = last if last.tag == qn("w:p") else list(last.iter(qn("w:p")))[-1]
+        root.remove(start)
+        root.remove(end)
+        if ends and after is not None:
+            target = after if after.tag == qn("w:p") else next(after.iter(qn("w:p")))
+            target.insert(1 if target.find(qn("w:pPr")) is not None else 0, end)
+        else:
+            last_p.append(end)
+        if not ends and before is not None:
+            (before if before.tag == qn("w:p") else list(before.iter(qn("w:p")))[-1]).append(start)
+        else:
+            first_p.insert(1 if first_p.find(qn("w:pPr")) is not None else 0, start)
+    return save(doc)
+
+
+def test_pattern_bookmarks_at_neighbor_edges_keep_blocks():
+    """검토 수정 1: 끝 북마크가 다음 블록 첫 문단 맨 앞, 시작 북마크가 앞 블록 마지막 문단 맨 끝에 있어도 앞 블록이 다음 블록을
+    삼키지 않고 유형·요소가 원래대로. 렌더도 같은 패턴을 쓰고 원본 블록이 남지 않는다."""
+    template = learning_template()
+    expected = render(template)
+    for ends in (True, False):
+        moved = bookmarks_at_neighbor_edges(template.content, ends=ends)
+        assert _pattern_shape(moved) == _pattern_shape(template.content), ends
+        result = render_document(moved, document(), PLAN, style="proposal", notice=NOTICE, info=template.info,
+                                 chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
+        assert [k for k in result.used if k.startswith("pattern:")] == [k for k in expected.used if k.startswith("pattern:")]
+        assert len(list(body(result))) == len(list(body(expected))), ends

@@ -750,3 +750,17 @@ def test_docx_plan_dropped_blocks_logged(docx_env, monkeypatch, caplog):
     assert "AUTHORING_DOCX_PLAN_BLOCKS_DROPPED count=1 reasons=repeat_callout:1" in caplog.text
     assert text not in caplog.text
     assert [b["type"] for b in content["document"]["docx_plan"]["chapters"][0]["blocks"]] == ["callout"]
+
+
+def test_pptx_reads_rfp_head_only_for_server_slides(slide_env, monkeypatch):
+    """검토 수정 4: PPTX는 서버 구성(사업명이 필요할 때)에만 사업명 대조 범위(RFP 원문 다시 읽기)를 만든다."""
+    from daon2_user_api.authoring.pipeline import AuthoringPipeline
+
+    calls = []
+    real = AuthoringPipeline._name_sources
+    monkeypatch.setattr(AuthoringPipeline, "_name_sources", lambda self, *a: (calls.append(1), real(self, *a))[1])
+    generate(slide_env())
+    assert calls == []  # 모델 구성 성공 → 읽지 않음
+    monkeypatch.setattr(SlideModel, "fail_plan", True)
+    generate(slide_env())
+    assert len(calls) == 1  # 서버 구성 → 한 번만(다시 그려도 같은 값)

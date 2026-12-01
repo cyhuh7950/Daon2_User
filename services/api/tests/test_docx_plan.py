@@ -182,3 +182,17 @@ def test_docx_plan_prompt_asks_one_block_per_chapter_without_repeats():
     prompt = docx_plan_prompt(document(), chapters=chapters(), style_profile=None)
     assert "숫자·비교·목록" in prompt.system and "되풀이하지" in prompt.system
     assert "0~2개" in prompt.system and "3장 넘게" in prompt.system  # 예산·연속 규칙은 그대로
+
+
+def test_repeat_check_uses_blocks_left_after_run_limit():
+    """검토 수정 2: 연속 3장 규칙으로 빠진 숫자 행의 값은 '앞에서 쓴 값'이 아니다(다음 장의 같은 값 행을 막지 않음)."""
+    doc = {"title": "t", "sections": [{"key": f"c{i}__u1", "title": f"{i}.1", "paragraphs": [
+        {"text": "처리 시간 30% 단축, 응답 30분, 인력 5명, 점검 월 1회, 만족도 4.5점.", "refs": ["S1"]}]} for i in range(1, 6)]}
+    session = {"plan": {"sections": [{"key": f"c{i}", "title": f"{i}장"} for i in range(1, 6)]}}
+    grouped = chapters_of(session, doc)
+    rows = [("30%", "5명"), ("30분", "월 1회"), ("4.5점", "5명"), ("30%", "30분"), ("30분", "30%")]
+    data = {"chapters": [chapter(f"c{i}", kpi(f"c{i}__u1", *rows[i - 1])) for i in range(1, 6)]}
+    plan, violations = validate_docx_plan(data, doc, grouped, DROPPED_EVIDENCE)
+    kinds = [[b["type"] for b in c["blocks"]] for c in plan["chapters"]]
+    # 4장째(30%·30분)는 연속 규칙으로 빠지므로, 같은 값의 5장은 되풀이가 아니라 남는다
+    assert kinds == [["kpi_row"], ["kpi_row"], ["kpi_row"], [], ["kpi_row"]], violations

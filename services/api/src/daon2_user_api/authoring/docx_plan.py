@@ -221,51 +221,49 @@ def _kpi_values(block: Mapping[str, Any]) -> set[str]:
 
 
 def _drop_repeats(planned: list[dict[str, Any] | None], violations: list[str], dropped: list[str]) -> None:
-    """문서 순서로 보며, 앞에서 이미 쓴 숫자 행과 값 묶음이 같거나(순서 무관) 절반 넘게 겹치는 숫자 행과 같은 글의 상자를 뺀다
-    (④ 품질 2, 실서버: 같은 숫자 4개 행이 4장에 되풀이됨)."""
+    """문서 순서로 장마다 (1) 앞에서 실제로 남긴 숫자 행과 값 묶음이 같거나(순서 무관) 절반 넘게 겹치는 숫자 행·같은 글의 상자를
+    빼고(④ 품질 2, 실서버: 같은 숫자 4개 행이 4장에 되풀이됨) (2) 같은 블록 유형이 `MAX_RUN`장 넘게 연달아 나오면 넘친 장의 그 유형
+    블록을 뺀다(빠진 장은 연속을 끊는다). 되풀이 판정에는 두 규칙 뒤 남은 블록 값만 쓴다(나중에 빠질 값이 다음 장을 막지 않게)."""
     kpis: list[set[str]] = []
     callouts: set[str] = set()
-    for number, item in enumerate(planned, 1):
-        if item is None:
-            continue
-        kept = []
-        for block in item["blocks"]:
-            if block["type"] == "kpi_row":
-                values = _kpi_values(block)
-                if any(values == seen or 2 * len(values & seen) > len(values) for seen in kpis):
-                    violations.append(f"{number}장: 앞 장의 숫자 강조(kpi_row)를 되풀이했습니다")
-                    dropped.append("repeat_kpi")
-                    continue
-                kpis.append(values)
-            elif block["type"] == "callout":
-                text = "".join(str(block["text"] or "").split())
-                if text in callouts:
-                    violations.append(f"{number}장: 앞에서 쓴 요약 상자(callout) 글을 되풀이했습니다")
-                    dropped.append("repeat_callout")
-                    continue
-                callouts.add(text)
-            kept.append(block)
-        item["blocks"] = kept
-
-
-def _break_runs(planned: list[dict[str, Any]], violations: list[str], dropped: list[str] | None = None) -> None:
-    """같은 블록 유형이 `MAX_RUN`장 넘게 연달아 나오면 넘친 장의 그 유형 블록을 뺀다(빠진 장은 연속을 끊는다)."""
     runs = {kind: 0 for kind in BLOCK_TYPES}
     for number, item in enumerate(planned, 1):
         if item is None:
             runs = {kind: 0 for kind in BLOCK_TYPES}
             continue
+        kept: list[dict[str, Any]] = []
+        for block in item["blocks"]:
+            if block["type"] == "kpi_row":
+                values = _kpi_values(block)
+                earlier = kpis + [_kpi_values(other) for other in kept if other["type"] == "kpi_row"]
+                if any(values == seen or 2 * len(values & seen) > len(values) for seen in earlier):
+                    violations.append(f"{number}장: 앞 장의 숫자 강조(kpi_row)를 되풀이했습니다")
+                    dropped.append("repeat_kpi")
+                    continue
+            elif block["type"] == "callout":
+                text = _callout_key(block)
+                if text in callouts or text in {_callout_key(other) for other in kept if other["type"] == "callout"}:
+                    violations.append(f"{number}장: 앞에서 쓴 요약 상자(callout) 글을 되풀이했습니다")
+                    dropped.append("repeat_callout")
+                    continue
+            kept.append(block)
         for kind in BLOCK_TYPES:
-            if any(block["type"] == kind for block in item["blocks"]):
+            if any(block["type"] == kind for block in kept):
                 runs[kind] += 1
                 if runs[kind] > MAX_RUN:
                     violations.append(f"{number}장: {kind} 블록을 {MAX_RUN}장 넘게 연달아 썼습니다")
-                    if dropped is not None:
-                        dropped += ["run_limit"] * sum(1 for block in item["blocks"] if block["type"] == kind)
-                    item["blocks"] = [block for block in item["blocks"] if block["type"] != kind]
+                    dropped += ["run_limit"] * sum(1 for block in kept if block["type"] == kind)
+                    kept = [block for block in kept if block["type"] != kind]
                     runs[kind] = 0
             else:
                 runs[kind] = 0
+        item["blocks"] = kept
+        kpis += [_kpi_values(block) for block in kept if block["type"] == "kpi_row"]
+        callouts |= {_callout_key(block) for block in kept if block["type"] == "callout"}
+
+
+def _callout_key(block: Mapping[str, Any]) -> str:
+    return "".join(str(block["text"] or "").split())
 
 
 def validate_docx_plan(data: Mapping, document: Mapping, chapters: list[dict],
@@ -329,7 +327,6 @@ def validate_docx_plan(data: Mapping, document: Mapping, chapters: list[dict],
         if str(chapter["key"]) not in mentioned:
             violations.append(f"{number}장({chapter['key']}) 구성이 없습니다")
     _drop_repeats(planned, violations, dropped)
-    _break_runs(planned, violations, dropped)
     return {"chapters": [item for item in planned if item is not None]}, violations
 
 

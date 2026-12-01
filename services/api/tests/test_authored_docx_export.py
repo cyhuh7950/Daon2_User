@@ -182,3 +182,17 @@ def test_appendix_b_office_locations_in_old_and_new_docx() -> None:
         assert not any('"part":1' in cell or '"slide"' in cell for cell in cells(first))
         if render:
             assert export_v2("docx", copy.deepcopy(output)).content == first
+
+
+def test_evidence_where_matches_screen_number_range() -> None:
+    """검토 수정 3: 빈 위치 값은 빈 글, 번호는 화면처럼 정규형·양의 정수·상한(pptx_slide 300, docx_part 20000) 안만."""
+    from daon2_user_api.authoring.export import _where
+
+    def where(kind, value):  # type: ignore[no-untyped-def]
+        return _where({"locator_kind": kind, "locator_value": value})
+
+    assert where("docx_part", "") == "" and where("pptx_slide", None) == ""
+    assert where("docx_part", '{"part":0}') == '{"part":0}' and where("docx_part", '{"part":20000}') == "부분 20000"
+    assert where("docx_part", '{"part":20001}') == '{"part":20001}'
+    assert where("pptx_slide", '{"slide":300}') == "슬라이드 300" and where("pptx_slide", '{"slide":301}') == '{"slide":301}'
+    assert where("pptx_slide", '{"slide": 3}') == '{"slide": 3}' and where("pptx_slide", '{"slide":true}') == '{"slide":true}'

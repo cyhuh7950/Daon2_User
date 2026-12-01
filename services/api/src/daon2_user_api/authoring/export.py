@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import re
 from typing import Any, Mapping
 
@@ -14,17 +16,38 @@ DIFF_LABEL = {"unchanged": "유지", "modified": "수정", "new": "신규"}
 RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확인 필요)"}
 
 
+_OFFICE_WHERE = {"pptx_slide": ("slide", "슬라이드", 300), "docx_part": ("part", "부분", 20000)}  # 화면 PAGE_MAX와 같음
+
+
+def _office_number(kind: str, value: str) -> int | None:
+    """화면 `parseOfficePage`(packages/ui/src/shared-office-page.js)와 같은 규칙: 정규형 `{"<키>":N}`, 1 ≤ N ≤ 상한."""
+    key, _, limit = _OFFICE_WHERE[kind]
+    if len(value) > 32:
+        return None
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict) or list(parsed) != [key]:
+        return None
+    number = parsed[key]
+    if type(number) is not int or not 1 <= number <= limit or json.dumps(parsed, separators=(",", ":")) != value:
+        return None
+    return number
+
+
 def _where(item: Mapping[str, Any]) -> str:
     """근거 위치 글(부록 B·내보내기 공용): page → "N쪽", docx_part → "부분 N", pptx_slide → "슬라이드 N"(화면
-    `officePageLabel`과 같음, JSON이 깨졌으면 원래 글자), 그 밖은 위치 값 그대로."""
+    `officePageLabel`과 같은 번호 규칙, 그 밖의 값은 원래 글자), 위치 값이 없으면 빈 글, 그 밖 종류는 위치 값 그대로."""
     kind, value = item.get("locator_kind"), item.get("locator_value")
+    if value is None or value == "":
+        return ""
     if kind == "page":
         return f"{value}쪽"
-    if kind in ("docx_part", "pptx_slide") and isinstance(value, str):
-        from ..studio_source_reader import locator_label
-        label = locator_label(kind, value)
-        return label if not label.startswith(f"{kind} ") else value
-    return str(value or "")
+    if kind in _OFFICE_WHERE and isinstance(value, str):
+        number = _office_number(kind, value)
+        return f"{_OFFICE_WHERE[kind][1]} {number}" if number is not None else value
+    return str(value)
 
 
 _RULE_VERDICT = {"match": "일치", "mismatch": "불일치", "no_clause": "대응 조항 없음", "undetermined": "판정 불가"}
