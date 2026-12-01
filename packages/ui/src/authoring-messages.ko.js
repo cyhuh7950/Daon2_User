@@ -166,6 +166,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.slide_code.placeholder_token": "남은 자리표시 문구",
   "authoring.slide_code.old_text": "학습 문서 옛 문구",
   "authoring.slide_code.order": "슬라이드 순서",
+  "authoring.slide_code.other": "기타 점검",
   "authoring.check.template_cleanup": "틀에서 지운 문구 {texts}개 · 뺀 그림 {pictures}개 · 남긴 작은 그림 {kept}개(고객 로고인지 확인하세요)",
   "authoring.check.change_summary": "유지 {unchanged} · 수정 {modified} · 신규 {new} · 삭제 제안 {delete_suggested}",
   "authoring.check.law_summary": "관련 {related} · 충돌 가능 {conflict}",

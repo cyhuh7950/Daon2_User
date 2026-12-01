@@ -598,7 +598,24 @@ def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[
         # 작업 7이 저장한 시각 슬라이드 구성(§5.3-G): 정한 템플릿(없으면 고정 테마)에 그대로 그린다.
         from .authoring.pptx_render import render_deck
         title = str(document_of(output).get("title") or output.get("title") or stem)
-        return _bundle(stem, "pptx", render_deck(template_bytes, saved, title=title, closing_note=CLOSING_NOTE).content)
+        from .studio_v2_generation import StudioCancelled
+
+        def draw(template):  # type: ignore[no-untyped-def]
+            return render_deck(template, saved, title=title, closing_note=CLOSING_NOTE).content
+        try:
+            content = draw(template_bytes)
+        except StudioCancelled:
+            raise
+        except Exception:  # noqa: BLE001 - 읽은 틀로 그리지 못하면 고정 테마로 한 번 더
+            if template_bytes is None:
+                raise StudioError("STUDIO_SERVICE_UNAVAILABLE", 503) from None
+            try:
+                content = draw(None)
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001
+                raise StudioError("STUDIO_SERVICE_UNAVAILABLE", 503) from None
+        return _bundle(stem, "pptx", content)
     slides = authored_slides(output)
     return _bundle(stem, "pptx", build_pptx(slides, str(slides[0]["title"]) if slides else stem, closing_note=CLOSING_NOTE))
 

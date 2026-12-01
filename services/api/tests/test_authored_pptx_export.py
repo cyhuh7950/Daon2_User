@@ -74,14 +74,75 @@ def test_service_export_loads_chosen_template(monkeypatch) -> None:  # type: ign
     output = _output([spec("cover")])
     output["revision"]["content"]["template_choice"] = {"format": "pptx", "origin": "saved", "template_id": "t1"}
     output["revision"]["content"]["output_formats"] = ["pptx"]
+    spy = {}
+    import daon2_user_api.studio_v2_service as service_module
+    real = service_module.export_v2
+
+    def spy_export(format_name, out, **kwargs):  # type: ignore[no-untyped-def]
+        spy.update(kwargs)
+        return real(format_name, out, **kwargs)
+
+    monkeypatch.setattr(service_module, "export_v2", spy_export)
     service.get_output = lambda context, output_id, revision: output  # type: ignore[method-assign]
     seen = {}
 
-    def fake_load(context, choice, *, store, reader):  # type: ignore[no-untyped-def]
+    def fake_load(context, choice, *, store, reader, action=None):  # type: ignore[no-untyped-def]
         seen["choice"] = choice
-        return SimpleNamespace(content=None)
+        seen["action"] = action
+        return SimpleNamespace(content=_recolored(template_with(add_cards)))
 
     monkeypatch.setattr("daon2_user_api.authoring.pptx_template_source.load_template", fake_load)
     result = service.export(SimpleNamespace(tenant_id="t", workspace_id="w"), "o1", "pptx", None)
     assert seen["choice"]["template_id"] == "t1"
     assert result.content[:2] == b"PK"
+    from daon2_user_api.authorization import Action
+    assert seen["action"] == Action.VIEW
+    assert spy["template_bytes"] == _recolored(template_with(add_cards))
+
+
+def test_authored_pptx_render_failure_with_template_falls_back_to_fixed_theme(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import daon2_user_api.authoring.pptx_render as render_module
+    real = render_module.render_deck
+    calls = []
+
+    def flaky(template, slides, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(template)
+        if template is not None:
+            raise ValueError("broken template")
+        return real(template, slides, **kwargs)
+
+    monkeypatch.setattr(render_module, "render_deck", flaky)
+    result = export_v2("pptx", _output([spec("cover"), spec("cards")]), template_bytes=b"bad")
+    assert calls == [b"bad", None]
+    assert len(Presentation(io.BytesIO(result.content)).slides) == 2
+
+
+def test_authored_pptx_render_failure_without_fallback_is_studio_error(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import pytest
+    import daon2_user_api.authoring.pptx_render as render_module
+    from daon2_user_api.studio_workspace import StudioError
+
+    def broken(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise ValueError("x")
+
+    monkeypatch.setattr(render_module, "render_deck", broken)
+    with pytest.raises(StudioError):
+        export_v2("pptx", _output([spec("cover")]), template_bytes=None)
+
+
+def test_load_template_passes_action_to_notebook_reader() -> None:
+    from daon2_user_api.authoring.pptx_template_source import load_template
+    from daon2_user_api.authorization import Action
+    seen = {}
+
+    class Reader:
+        def read_named(self, context, version, fmt, *, action):  # type: ignore[no-untyped-def]
+            seen["action"] = action
+            return (template_with(add_cards), "t.pptx")
+
+    context = SimpleNamespace(tenant_id="t", workspace_id="w")
+    choice = {"format": "pptx", "origin": "notebook", "source_version_id": "sv"}
+    assert load_template(context, choice, store=None, reader=Reader(), action=Action.VIEW) is not None
+    assert seen["action"] == Action.VIEW
+    load_template(context, choice, store=None, reader=Reader())
+    assert seen["action"] == Action.GENERATE

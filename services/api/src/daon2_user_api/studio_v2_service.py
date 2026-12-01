@@ -131,11 +131,12 @@ class StudioV2Service(PostgresStudioV2Repository):
     def _authored_template_bytes(self, context: StudioContext, content: dict[str, object]) -> bytes | None:
         """작성 때 정한 PPTX 틀을 다시 읽는다. 읽기 실패는 None(고정 테마 내장 틀)."""
         from .authoring import pptx_template_source
+        from .authorization import Action
         from .document_template_store import PostgresDocumentTemplateStore
         from .studio_original_reader import StudioOriginalReader
         store = PostgresDocumentTemplateStore(self._cloud_store, self._object_storage) if self._object_storage is not None else None
         reader = StudioOriginalReader(self._cloud_store, self._object_storage) if self._object_storage is not None else None
-        loaded = pptx_template_source.load_template(context, content.get("template_choice"), store=store, reader=reader)
+        loaded = pptx_template_source.load_template(context, content.get("template_choice"), store=store, reader=reader, action=Action.VIEW)
         return loaded.content if loaded is not None else None
 
     def table_profile(self, context: StudioContext, source_version_id: str, sheet: str | None, header_row: int) -> dict[str, object]:

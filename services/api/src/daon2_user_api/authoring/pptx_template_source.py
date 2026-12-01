@@ -32,7 +32,7 @@ def _stored_counts(context: Any, store: Any, template_id: str) -> dict[str, int]
     return counts
 
 
-def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any, reader: Any) -> TemplateResult | None:
+def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any, reader: Any, action: Any = None) -> TemplateResult | None:
     if not isinstance(choice, Mapping) or choice.get("format") != "pptx":
         return None
     origin = choice.get("origin")
@@ -50,7 +50,7 @@ def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any,
                 return None
             from ..authorization import Action
 
-            content = reader.read_named(context, version, "pptx", action=Action.GENERATE)[0]
+            content = reader.read_named(context, version, "pptx", action=action or Action.GENERATE)[0]
         else:
             return None
         result = make_template(content, "pptx")

@@ -230,15 +230,16 @@ test("점검 탭에 문체 일치율과 다르게 쓴 문장", async () => {
 
 test("slide_check·template_cleanup 점검 표시", async () => {
   const slide = { id: "slide_check", title: "슬라이드 점검", status: "done", summary: { slides: 8, issues: 2 },
-    items: [{ slide: 3, code: "overflow", detail: "본문" }, { slide: 5, code: "placeholder_token", detail: "{{" }, { slide: 5, code: "low_contrast", detail: "" }] };
+    items: [{ slide: 3, code: "overflow", detail: "본문" }, { slide: 5, code: "placeholder_token", detail: "{{" }, { slide: 5, code: "low_contrast", detail: "" }, { slide: 6, code: "brand_new_code", detail: "" }] };
   const cleanup = { id: "template_cleanup", title: "틀에서 지운 문구", status: "done", summary: { removed_texts: 2, removed_pictures: 1, kept_small_pictures: 1 }, items: ["옛 회사명", "2024 제안서"] };
   const done = { ...base, output_formats: ["pptx"], state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...DOCUMENT, checks: [...DOCUMENT.checks, slide, cleanup] } };
   const view = await mount(fakeStudio([done]), { outputId: OID });
   try {
     await view.flush();
     await view.click(buttonByText(view.container, "점검"));
-    for (const needle of ["슬라이드 점검: 문제 2건", "글자 넘침", "남은 자리표시 문구", "글자 대비 부족", "틀에서 지운 문구 2개 · 뺀 그림 1개 · 남긴 작은 그림 1개(고객 로고인지 확인하세요)", "옛 회사명", "2024 제안서"]) assert.ok(text(view).includes(needle), needle);
+    for (const needle of ["슬라이드 점검: 문제 2건", "글자 넘침", "남은 자리표시 문구", "글자 대비 부족", "슬라이드 6 · 기타 점검", "틀에서 지운 문구 2개 · 뺀 그림 1개 · 남긴 작은 그림 1개(고객 로고인지 확인하세요)", "옛 회사명", "2024 제안서"]) assert.ok(text(view).includes(needle), needle);
     assert.equal(findElements(view.container, (n) => n.tagName === "LI" && n.textContent.includes("글자 넘침")).length, 1);
+    assert.ok(!text(view).includes("brand_new_code") && !text(view).includes("authoring.slide_code"));
   } finally { await view.close(); }
 });
 
