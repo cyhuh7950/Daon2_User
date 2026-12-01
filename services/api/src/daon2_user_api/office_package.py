@@ -142,6 +142,43 @@ def check_office_package(content: bytes, kind: str) -> zipfile.ZipFile:
     return archive
 
 
+
+# WO-N11 ③-0: 템플릿 파일(.potx·.dotx)의 본 파트 콘텐츠 형식(계획 Global Constraints 고정 규칙).
+TEMPLATE_MAIN_CONTENT_TYPES = {
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+}
+# 이름만 .potx·.dotx로 바꾼 일반 문서의 본 파트 형식. 확장자와 내용이 맞지 않으므로 MIME_MISMATCH로 거부한다.
+_DOCUMENT_MAIN_CONTENT_TYPES = {
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+}
+
+
+def check_template_package(content: bytes, kind: str) -> None:
+    """템플릿 파일 올리기 검사: 안전 검사(check_office_package)를 지나고 본 파트가 템플릿 형식이어야 한다."""
+    archive = check_office_package(content, kind)
+    try:
+        try:
+            raw = archive.read(_CONTENT_TYPES)
+        except KeyError:
+            raise SourceRejected("UNSUPPORTED_FORMAT") from None
+        try:
+            content_type = _library_content_types(raw, kind)(_MAIN_PARTS[kind])
+        except (ValueError, KeyError, TypeError, AttributeError, etree.XMLSyntaxError):
+            raise SourceRejected("CORRUPTED_SOURCE") from None
+        if content_type == _DOCUMENT_MAIN_CONTENT_TYPES[kind]:
+            raise SourceRejected("MIME_MISMATCH")
+        if content_type != TEMPLATE_MAIN_CONTENT_TYPES[kind]:
+            raise SourceRejected("UNSUPPORTED_FORMAT")
+    except SourceRejected:
+        raise
+    except _ZIP_ERRORS:
+        raise SourceRejected("CORRUPTED_SOURCE") from None
+    finally:
+        archive.close()
+
+
 _TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _WHITESPACE = " \t\r\n"
 

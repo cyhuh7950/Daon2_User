@@ -7,7 +7,7 @@ import test from "node:test";
 import { STUDIO_MESSAGES } from "../../packages/ui/src/studio-messages.ko.js";
 
 const SRC = path.resolve(import.meta.dirname, "../../packages/ui/src");
-const FILES = ["studio-panel.jsx", "studio-dialogs.jsx", "studio-viewers.jsx", "studio-editor.jsx", "authoring-wizard.jsx", "notebook-menu.jsx", "authoring-templates-pane.jsx", "export-policy-pane.jsx", "studio-web-page-viewer.jsx", "studio-data-aggregation-viewer.jsx"];
+const FILES = ["studio-panel.jsx", "studio-dialogs.jsx", "studio-viewers.jsx", "studio-editor.jsx", "authoring-wizard.jsx", "notebook-menu.jsx", "authoring-templates-pane.jsx", "export-policy-pane.jsx", "studio-web-page-viewer.jsx", "studio-data-aggregation-viewer.jsx", "document-templates-pane.jsx"];
 
 const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\//gu, "").split("\n").map((line) => line.replace(/(^|[^:"'`])\/\/.*$/u, "$1")).join("\n");
 
@@ -30,4 +30,10 @@ test("카탈로그 값에 치환자({name})가 있으면 이름이 영문 소문
   for (const [key, value] of Object.entries(STUDIO_MESSAGES)) {
     for (const [, name] of value.matchAll(/\{(\w+)\}/gu)) assert.match(name, /^[a-z_]+$/u, key);
   }
+});
+
+test("문서 템플릿을 쓰지 못함(TEMPLATE_UNAVAILABLE)에 한국어 문구가 있다", async () => {
+  const { STUDIO_ERRORS, studioErrorMessage } = await import("../../packages/ui/src/studio-messages.ko.js");
+  assert.equal(studioErrorMessage("TEMPLATE_UNAVAILABLE"), STUDIO_ERRORS.TEMPLATE_UNAVAILABLE);
+  assert.equal(STUDIO_ERRORS.TEMPLATE_UNAVAILABLE, "문서 템플릿을 지금 쓸 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
 });

@@ -32,7 +32,7 @@ const LABELS = {
 
 function DesktopWorkspaceRoute({ workspaceId, notebookTitle, workspaceAdapter, sessionKey, providerSettings, onLogout }) {
   return <ProductWorkspaceShell key={sessionKey} workspaceId={workspaceId} notebookTitle={notebookTitle} adapter={workspaceAdapter} providerSettings={providerSettings}
-    onLogout={onLogout} onSettingsNavigate={openWebSettings}
+    onLogout={onLogout} onSettingsNavigate={openWebSettings} documentTemplatesSettings={false}
     state={createProductWorkspaceState({ status: workspaceAdapter ? "loading" : "unavailable", safeError: workspaceAdapter ? null : "WORKSPACE_ADAPTER_UNAVAILABLE" })} />;
 }
 

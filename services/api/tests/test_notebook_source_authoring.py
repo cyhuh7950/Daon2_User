@@ -1081,3 +1081,119 @@ def test_terms_deletion_scope_requires_a_matching_source_chapter():
     check = AuthoringPipeline._compare_terms(current, sections, references)
     assert check["summary"]["delete_suggested"] == 0
     assert "delete_suggested" not in sections[0]
+
+
+# -- WO-N11 ③-0 작업 2: 템플릿 파일(.potx·.dotx) 소스 ------------------------------------
+
+def test_template_source_not_in_question_or_style_sample():
+    from dataclasses import replace
+    from daon2_user_api.question_answering_postgres import PostgresQuestionAnsweringRepository, QuestionContext, QuestionRepositoryError
+    from test_document_processing_postgres import FakeObjectStorage
+    from test_question_answering_postgres import FakeCloudStore as QuestionCloud
+    from test_source_ingest import DOTX_MIME, POTX_MIME
+
+    # 작성 학습 문서 표본(StudioSourceReader)에는 템플릿 소스가 나오지 않는다(글자가 저장돼 있어도).
+    rows = {"tpl-v1": ("tpl-1", "회사양식.potx", {"text": "한빛공사 양식 글", "markdown": "", "page_texts": []}),
+            "dot-v1": ("dot-1", "양식.DOTX", {"text": "옛 양식 글", "markdown": "", "page_texts": []}),
+            "pdf-v1": ("pdf-1", "a.pdf", {"text": "본문 글", "markdown": "", "page_texts": []})}
+
+    class Connection:
+        def execute(self, sql, args=()):
+            if sql.startswith("SELECT sv.source_id"):
+                return SimpleNamespace(fetchone=lambda: rows[args[2]], fetchall=lambda: [])
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [("span-1", {"page": 1, "text": "근거 글"})])
+
+    store = SimpleNamespace(_transaction=lambda _: nullcontext(Connection()))
+    reader = StudioSourceReader(store)
+    context = StudioContext("tenant", "workspace", "actor", "trace", "policy", "notebook")
+    texts = reader.read(context, ["tpl-v1", "dot-v1", "pdf-v1"])
+    assert [item.source_version_id for item in texts] == ["pdf-v1"]
+    for only in (["tpl-v1"], ["dot-v1"]):
+        for require_body in (False, True):
+            with pytest.raises(StudioError):
+                reader.read(context, only, require_body=require_body)
+
+    # 질문 근거 소스: 준비 완료여도 템플릿 소스는 질문에 쓸 수 없다(선택 묶음에서는 빠진다).
+    cloud = QuestionCloud()
+    repository = PostgresQuestionAnsweringRepository(cloud, FakeObjectStorage())
+    question = QuestionContext("tenant-cp3", "workspace-cp3", "actor-cp3", "trace-cp3", "policy-v1")
+    for filename, mime in (("회사양식.potx", POTX_MIME), ("양식.dotx", DOTX_MIME)):
+        row = list(cloud.connection.ready_row)
+        row[3] = filename
+        row[8] = mime
+        cloud.connection.ready_row = tuple(row)
+        with pytest.raises(QuestionRepositoryError) as raised:
+            repository.load_ready_source(replace(question), "source-cp3", "source-version-cp3")
+        assert raised.value.code == "QUESTION_SOURCE_UNAVAILABLE"
+
+
+def test_read_pptx_original_scoped():
+    from daon2_user_api.authorization import Action
+    from test_data_aggregation_generator import CTX as AGG_CTX, SVID, make_reader
+    from test_source_ingest import DOTX_MIME, POTX_MIME, dotx_bytes, potx_bytes
+    from test_pptx_source import pptx_bytes
+
+    pptx_mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    for name, mime, content in (("deck.pptx", pptx_mime, pptx_bytes()), ("회사양식.potx", POTX_MIME, potx_bytes())):
+        reader, _, storage, _ = make_reader(content, file_name=name, content_type=mime)
+        assert reader.read_pptx(AGG_CTX, SVID, action=Action.GENERATE) == content
+        # 다른 노트북: 범위 검사가 먼저 거부하고 원본을 읽지 않는다(read_docx와 같은 오류).
+        other = StudioContext(AGG_CTX.tenant_id, AGG_CTX.workspace_id, AGG_CTX.actor_id, AGG_CTX.trace_id, AGG_CTX.policy_version, "notebook-2")
+        reader, _, storage, _ = make_reader(content, file_name=name, content_type=mime)
+        with pytest.raises(StudioError) as raised:
+            reader.read_pptx(other, SVID, action=Action.GENERATE)
+        assert raised.value.code == "NOTEBOOK_SCOPE_MISMATCH"
+        assert storage.gets == []
+        reader, _, _, _ = make_reader(content, file_name=name, content_type=mime, scope_notebook="notebook-2")
+        with pytest.raises(StudioError) as raised:
+            reader.read_pptx(other, SVID, action=Action.GENERATE)
+        assert raised.value.code == "STUDIO_SOURCE_UNAVAILABLE"
+        # sha256이 다르면 거부한다.
+        reader, _, _, _ = make_reader(content, file_name=name, content_type=mime, digest="0" * 64)
+        with pytest.raises(StudioError) as raised:
+            reader.read_pptx(AGG_CTX, SVID, action=Action.GENERATE)
+        assert raised.value.code == "STUDIO_SOURCE_UNAVAILABLE"
+    # read_docx는 .dotx도 읽고, read_pptx는 DOCX를 받지 않는다.
+    content = dotx_bytes()
+    reader, _, _, _ = make_reader(content, file_name="양식.dotx", content_type=DOTX_MIME)
+    assert reader.read_docx(AGG_CTX, SVID, action=Action.GENERATE) == content
+    reader, _, storage, _ = make_reader(content, file_name="양식.dotx", content_type=DOTX_MIME)
+    with pytest.raises(StudioError) as raised:
+        reader.read_pptx(AGG_CTX, SVID, action=Action.GENERATE)
+    assert raised.value.code == "STUDIO_INPUT_INVALID"
+    assert storage.gets == []
+
+
+def test_mixed_question_selection_uses_only_non_template_source():
+    """검토 M1: 템플릿과 PDF를 함께 골라 질문하면 PDF만 근거로 찾는다."""
+    from daon2_user_api.document_index_postgres import IndexedEvidenceChunk
+    from daon2_user_api.question_answering_postgres import QuestionContext, QuestionRepositoryError, ReadyQuestionSource
+    from daon2_user_api.question_answering_service import QuestionAnsweringService, QuestionInputSource
+    from daon2_user_api.template_source import is_template_filename
+    from test_question_answering_service import (
+        FakeCredential, FakeEgress, FakeIndex as QuestionIndex, FakeProviderSettings, FakeRepository, FakeTransport,
+    )
+    names = {"tpl-v1": "회사양식.potx", "dot-v1": "양식.dotx", "pdf-v1": "공고.pdf"}
+    searched = []
+
+    class Repository(FakeRepository):
+        def load_ready_source(self, context, source_id, source_version_id):
+            # 실제 저장소(load_ready_source)와 같은 규칙: 템플릿 이름이면 질문에 쓸 수 없는 소스다.
+            if is_template_filename(names[source_version_id]):
+                raise QuestionRepositoryError("QUESTION_SOURCE_UNAVAILABLE", status=404)
+            return ReadyQuestionSource(source_id, source_version_id, names[source_version_id])
+
+    class Index(QuestionIndex):
+        def search(self, context, **kwargs):
+            searched.append(kwargs["source_version_id"])
+            return super().search(context, **kwargs)
+
+    chunk = IndexedEvidenceChunk("chunk-1", "pdf-1", "pdf-v1", 1, "공고 근거", "span-1", 0.9)
+    service = QuestionAnsweringService(FakeProviderSettings(), Repository(), Index({"pdf-v1": (chunk,)}),
+                                       FakeCredential(), FakeTransport(), FakeEgress())
+    context = QuestionContext("tenant-cp3", "workspace-cp3", "actor-cp3", "trace-cp3", "policy-v1")
+    mixed = (QuestionInputSource("raw_source", "tpl-1", "tpl-1", "tpl-v1"), QuestionInputSource("raw_source", "pdf-1", "pdf-1", "pdf-v1"),
+             QuestionInputSource("raw_source", "dot-1", "dot-1", "dot-v1"))
+    service.prepare_authorization(context, source_id="tpl-1", source_version_id="tpl-v1", question="공고 마감일은?",
+                                  context_sources=mixed)
+    assert searched == ["pdf-v1"]

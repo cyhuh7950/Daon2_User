@@ -210,3 +210,11 @@ test("작성 확인 요청은 출력 형식 하나와 틀 학습 문서를 보�
   await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["docx"], fetchImpl });
   assert.equal("style_source_version_id" in JSON.parse(calls[1].init.body), false);
 });
+
+test("작성 확인 요청은 바꾼 쓸 템플릿 선택지를 template_id로 보낸다(WO-N11 ③-0)", async () => {
+  const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, revision_no: 4, state: "generating", queued: true }));
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["pptx"], templateId: "notebook:sv-tpl", confirm: true, fetchImpl });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 3, confirm: true, output_formats: ["pptx"], template_id: "notebook:sv-tpl" });
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["pptx"], fetchImpl });
+  assert.equal("template_id" in JSON.parse(calls[1].init.body), false);
+});

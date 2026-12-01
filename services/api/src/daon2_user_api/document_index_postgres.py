@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from .cloud_storage import CloudAccessContext, CloudDatabaseError, PostgresCloudStore
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
+from .template_source import TEMPLATE_SOURCE_FORMATS, validate_template_shape
 from .document_understanding_adapter import (
     DocumentUnderstandingError,
     DocumentUnderstandingResult,
@@ -130,7 +131,11 @@ class PostgresDocumentIndex:
         office_kind = {'pptx_text': 'pptx_slide', 'docx_text': 'docx_part'}.get(str(result.lineage.get('source_format')))
         # WO-N9 집계 전용 XLSX: 근거 구간 0개로 색인판만 만들고 판을 준비 완료로 바꾼다.
         aggregation_only = cell_source and result.lineage.get('aggregation_only') == 'true'
-        if not page_texts and not cell_source and not block_source and not slide_source and not audio_source:
+        # WO-N11 ③-0 템플릿 파일(.potx·.dotx): 글자를 색인하지 않는다. 근거 구간 0개로 색인판만 만들고 준비 완료로 바꾼다.
+        template_source = result.lineage.get('source_format') in TEMPLATE_SOURCE_FORMATS
+        if template_source:
+            validate_template_shape(result)
+        if not page_texts and not cell_source and not block_source and not slide_source and not audio_source and not template_source:
             raise DocumentUnderstandingError("PAGE_EVIDENCE_UNAVAILABLE", status=409)
 
         chunks: list[dict[str, object]] = []
@@ -273,6 +278,8 @@ class PostgresDocumentIndex:
             strategy = 'native_audio_facts_with_transcript_validation'
         if office_kind:
             strategy = 'office_text_layer_pages'
+        if template_source:
+            strategy = 'template_source_without_index'
         if not all_facts_located:
             if text_source:
                 raise DocumentUnderstandingError("TEXT_UNDERSTANDING_UNGROUNDED", status=409)
@@ -292,7 +299,7 @@ class PostgresDocumentIndex:
                     "evidence_span_id": evidence_span_id,
                     "evidence_kind": "parser_page_grounded_fallback",
                 })
-        if not chunks and not aggregation_only:
+        if not chunks and not aggregation_only and not template_source:
             raise DocumentUnderstandingError("DOCUMENT_SEMANTIC_CHUNKS_EMPTY", status=409)
 
         try:
@@ -369,6 +376,15 @@ class PostgresDocumentIndex:
                         'understanding_result_id': str(understanding_row[0]), 'parser_role': 'validation_only',
                         'slide_evidence': list(result.parser.slide_evidence)}
                     if extraction is None or extraction[0] != expected:
+                        raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
+                if template_source or isinstance(canonical_lineage, dict) and canonical_lineage.get('source_format') in TEMPLATE_SOURCE_FORMATS:
+                    # 저장된 이해 결과도 같은 템플릿 결과(글자·근거 없음)여야 한다.
+                    parser_payload = understanding_payload.get('parser_validation')
+                    if (not template_source or understanding_payload.get('source_version_id') != result.source_version_id
+                        or canonical_lineage != dict(result.lineage) or not isinstance(parser_payload, dict)
+                        or parser_payload.get('role') != 'validation_only'
+                        or any(parser_payload.get(key) for key in ('text', 'markdown', 'html', 'pages', 'page_texts', 'regions',
+                                                                   'cell_evidence', 'block_evidence', 'slide_evidence', 'audio_evidence'))):
                         raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
                 if office_kind or isinstance(canonical_lineage, dict) and canonical_lineage.get('source_format') in {'pptx_text', 'docx_text'}:
                     # 저장된 이해 결과의 글자층과 색인하려는 글자층이 같아야 한다.

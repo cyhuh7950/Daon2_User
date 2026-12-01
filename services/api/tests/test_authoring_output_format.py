@@ -391,3 +391,18 @@ def test_source_version_filenames_fall_back_to_source_name():
     statement = connection.sql[0]
     assert "COALESCE(sv.canonical_json->>'filename',s.canonical_json->>'filename')" in statement
     assert "JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id" in statement
+
+
+# -- WO-N11 ③-0 작업 2: 템플릿 파일(.potx·.dotx)도 문서 템플릿으로 받는다 -----------------
+
+def test_document_template_accepts_potx_dotx():
+    assert O.template_file("sv-t", {"sv-t": "회사양식.POTX"}) == {"source_version_id": "sv-t", "format": "pptx"}
+    assert O.template_file("sv-t", {"sv-t": "양식.dotx"}) == {"source_version_id": "sv-t", "format": "docx"}
+    for name, fmt in (("회사양식.potx", "pptx"), ("양식.dotx", "docx")):
+        service, studio = general(["sv-a"], {"sv-a": "a.docx" if fmt == "pptx" else "a.pptx", "sv-t": name}, template="sv-t")
+        data = view(service)
+        assert data["output_formats"] == [fmt]
+        assert data["format_decision"]["reason"] == "document_template"
+        assert data["template_source_version_id"] == "sv-t"
+    # 템플릿 파일은 학습 문서(문체·구성 표본)가 아니다.
+    assert O.reference_files(["sv-t", "sv-a"], {"sv-t": "양식.potx", "sv-a": "a.docx"}) == [{"source_version_id": "sv-a", "format": "docx"}]

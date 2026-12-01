@@ -23,6 +23,7 @@ from .document_understanding_adapter import (
     DocumentUnderstandingResult,
 )
 from .object_queue import ObjectKeyPolicy, ObjectStorageError, ObjectStoragePort
+from .template_source import TEMPLATE_SOURCE_FORMATS, template_source_format
 
 
 _SAFE_NOTEBOOK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
@@ -336,6 +337,7 @@ class PostgresDocumentProcessingRepository:
                 or docx_source_format(filename, content_type)
                 or pptx_source_format(filename, content_type)
                 or audio_source_format(filename, content_type)
+                or template_source_format(filename, content_type) is not None
             )
             if (
                 str(row[7]) != "completed" or not original_format
@@ -345,7 +347,8 @@ class PostgresDocumentProcessingRepository:
             ObjectKeyPolicy().validate_final(object_context, "source", object_key)
             content = self._object_storage.get(object_key)
             expected_digest = str(row[4])
-            if docx_source_format(filename, content_type) or pptx_source_format(filename, content_type) or audio_source_format(filename, content_type):
+            if (docx_source_format(filename, content_type) or pptx_source_format(filename, content_type) or audio_source_format(filename, content_type)
+                    or template_source_format(filename, content_type) is not None):
                 expected_digest = expected_digest.removeprefix('sha256:')
             if (
                 len(content) != int(row[5])
@@ -382,6 +385,10 @@ class PostgresDocumentProcessingRepository:
                     read_pptx(content)
                 except SourceRejected:
                     raise DocumentUnderstandingError("SOURCE_OBJECT_NOT_READY", status=409) from None
+            if template_source_format(filename, content_type) is not None:
+                # 템플릿 파일도 처리 전에 ⓪ 안전 검사를 다시 지난다(저장 뒤 바뀐 원본을 받지 않는다).
+                from .template_source import check_template_original
+                check_template_original(StoredSourceDocument(source_id, str(row[0]), filename, content, content_type))
             if audio_source_format(filename, content_type):
                 from .audio_source import read_wav
                 from .source_ingest import SourceRejected
@@ -457,7 +464,8 @@ class PostgresDocumentProcessingRepository:
                     raise DocumentUnderstandingError("SOURCE_VERSION_CONFLICT", status=409)
                 filename, mime = str(source[4]), str(source[5])
                 if not ((mime == "application/pdf" and filename.lower().endswith(".pdf"))
-                        or text_source_format(filename, mime) is not None or image_source_format(filename, mime) or xlsx_source_format(filename, mime) or docx_source_format(filename, mime) or pptx_source_format(filename, mime) or audio_source_format(filename, mime)):
+                        or text_source_format(filename, mime) is not None or image_source_format(filename, mime) or xlsx_source_format(filename, mime) or docx_source_format(filename, mime) or pptx_source_format(filename, mime) or audio_source_format(filename, mime)
+                        or template_source_format(filename, mime) is not None):
                     raise DocumentUnderstandingError("SOURCE_OBJECT_NOT_READY", status=409)
                 replay = connection.execute(
                     "SELECT request_fingerprint,result FROM idempotency_records "
@@ -785,6 +793,13 @@ class PostgresDocumentProcessingRepository:
             if result.status == 'ready':
                 from .office_text_understanding import validate_slide_evidence
                 validate_slide_evidence(result.parser.slide_evidence, result.semantic.key_facts)
+        if result.lineage.get('source_format') in TEMPLATE_SOURCE_FORMATS or result.lineage.get('template_only') is not None:
+            # WO-N11 ③-0 템플릿 파일: 근거 0개 결과는 묶인 원본이 실제 템플릿 파일일 때만 받는다.
+            from .template_source import validate_template_result
+            if result.lineage.get('source_format') not in TEMPLATE_SOURCE_FORMATS:
+                raise DocumentUnderstandingError('UNDERSTANDING_RESULT_MISMATCH', status=409)
+            original = self.load_source_document(context, result.source_id, processing_run_id=processing_run_id)
+            validate_template_result(result, original)
         if cell_source and result.lineage.get('aggregation_only') is not None:
             # WO-N9 집계 전용: 근거 0개 결과는 묶인 원본이 실제로 한도를 넘을 때만 받는다.
             from .xlsx_document_understanding import is_aggregation_only_result, validate_aggregation_only_result

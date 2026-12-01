@@ -504,3 +504,24 @@ test("셸: 묶음 체크로 9개 이상이 되면 기존 8개 안내 그대로(�
     assert.match(view.container.textContent, /질문에는 최대 8개 소스를 쓸 수 있습니다\. 앞의 8개를 사용합니다\./u);
   } finally { await view.cleanup(); }
 });
+
+test("셸: 템플릿 파일(.potx·.dotx) 소스는 질문 범위에 들어가지 않고 사용 체크칸이 꺼져 있다", async () => {
+  const sources = [apiSource(1), { ...apiSource(2), filename: "회사양식.POTX" }, { ...apiSource(3), filename: "양식.dotx" }];
+  const calls = [];
+  const view = await mountShell(shellAdapter({ sources, groups: null, calls }));
+  try {
+    for (const name of ["회사양식.POTX", "양식.dotx"]) {
+      const box = view.byLabel("INPUT", `${name} 사용`);
+      assert.ok(box, `${name} 줄은 목록에 보인다`);
+      assert.equal(props(box).checked, false);
+      assert.equal(props(box).disabled, true);
+    }
+    await view.ask("공고 질문");
+    assert.deepEqual(resourceIds(calls[0]), ["source-m1"]);
+  } finally { await view.cleanup(); }
+  // 묶음 체크 상태는 템플릿 파일을 세지 않는다(PDF만 체크돼 있으면 '전체').
+  const grouped = await mountShell(shellAdapter({ sources, groups: [{ group_id: G3, name: "양식", position: 0, source_ids: sources.map((s) => s.source_id) }], calls: [] }));
+  try {
+    assert.equal(grouped.byLabel("INPUT", "양식 묶음 사용").getAttribute("aria-checked"), "true");
+  } finally { await grouped.cleanup(); }
+});

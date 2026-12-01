@@ -37,6 +37,8 @@ STUDIO_V2_PUBLIC_CODES = frozenset({
     "STUDIO_SOURCE_UNAVAILABLE", "TABLE_TOO_LARGE", "TABLE_TIMEOUT", "TABLE_SHEET_NOT_FOUND", "TABLE_HEADER_INVALID",
     "TABLE_FORMAT_UNSUPPORTED", "TABLE_ENCODING_UNSUPPORTED", "AGGREGATION_UNSUPPORTED", "AGGREGATION_TOO_LARGE",
     "AGGREGATION_TOO_MANY_GROUPS", "AGGREGATION_FILTER_VALUE_NOT_FOUND",
+    # 문서 템플릿 저장소를 읽지 못함(WO-N11 ③-0): 확인 단계 확정 503
+    "TEMPLATE_UNAVAILABLE",
 })
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _TURN_ID = re.compile(r"^svt-[0-9a-f]{32}$")
@@ -514,6 +516,8 @@ class ReviewBody(_Strict):
     plan_sections: list[dict[str, Any]] | None = Field(default=None, max_length=30)
     output_formats: list[str] | None = Field(default=None, max_length=4)
     style_source_version_id: str | None = Field(default=None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+    # 확인 단계에서 고른 문서 템플릿(③-0). 저장소 id "dt-…" 또는 노트북 템플릿 "notebook:<소스 판>".
+    template_id: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$")
     confirm: bool = False
 
 
@@ -615,5 +619,5 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         data = await asyncio.to_thread(authoring.review, ctx, _out(output_id), body.expected_revision, requirements=body.requirements,
                                        plan_sections=body.plan_sections, output_formats=body.output_formats, confirm=body.confirm,
-                                       style_source_version_id=body.style_source_version_id)
+                                       style_source_version_id=body.style_source_version_id, template_id=body.template_id)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)

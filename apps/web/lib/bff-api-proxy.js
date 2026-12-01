@@ -17,6 +17,7 @@ const REQUEST_HEADERS = new Set([
   "traceparent",
   "x-trace-id",
   "x-source-filename",
+  "x-template-filename",
   "x-notebook-id",
 ]);
 const RESPONSE_HEADERS = new Set([
@@ -273,6 +274,30 @@ function authoringTemplateRoute(method, segments) {
   return null;
 }
 
+// 문서 템플릿(WO-N11 ③-0): 조직 쓰기는 서버가 시스템 관리자만, 작업공간 목록·내려받기는 보기, 이름 바꾸기·지우기는 편집 권한으로 막는다.
+// 올리기 본문은 파일 바이트(최대 25MiB), 내려받기 응답도 파일 바이트(최대 25MiB)다.
+const DOCUMENT_TEMPLATE_ID = /^dt-[0-9a-f]{32}$/;
+function documentTemplateRoute(method, segments) {
+  const write = method !== "GET";
+  const make = (path, methods, extra = {}) => methods.includes(method)
+    ? { path, query: new Set(), strictQuery: true, csrfProvenanceRequired: write, maxRequestBytes: 4 * 1024, ...extra } : { methodRejected: true };
+  if (segments[0] === "admin") {
+    if (segments.length === 2) return make("/api/v1/admin/document-templates", ["GET", "POST"], method === "POST" ? { maxRequestBytes: MAX_SOURCE_UPLOAD_BYTES, timeoutMs: 120_000 } : {});
+    if (!DOCUMENT_TEMPLATE_ID.test(segments[2] ?? "")) return null;
+    if (segments.length === 3) return make(`/api/v1/admin/document-templates/${segments[2]}`, ["DELETE"]);
+    if (segments.length === 4 && segments[3] === "default") return make(`/api/v1/admin/document-templates/${segments[2]}/default`, ["POST"]);
+    return null;
+  }
+  const workspace = encodeURIComponent(segments[1]);
+  const prefix = `/api/v1/workspaces/${workspace}/document-templates`;
+  if (segments.length === 3) return make(prefix, ["GET"]);
+  if (!DOCUMENT_TEMPLATE_ID.test(segments[3] ?? "")) return null;
+  if (segments.length === 4) return make(`${prefix}/${segments[3]}`, ["PATCH", "DELETE"]);
+  if (segments.length === 5 && segments[4] === "content") return make(`${prefix}/${segments[3]}/content`, ["GET"], { maxResponseBytes: MAX_SOURCE_UPLOAD_BYTES, timeoutMs: 120_000 });
+  if (segments.length === 5 && segments[4] === "promote") return make(`${prefix}/${segments[3]}/promote`, ["POST"]);
+  return null;
+}
+
 function routeFor(method, segments) {
   if (segments.length === 8 && segments[0] === "workspaces" && segments[2] === "notebooks"
       && segments[4] === "source-preview" && segments[7] === "content"
@@ -289,6 +314,11 @@ function routeFor(method, segments) {
   if (segments[0] === "admin" && segments[1] === "tts-engines") {
     const engine = ttsEngineRoute(method, segments);
     if (engine) return engine;
+  }
+  if ((segments[0] === "admin" && segments[1] === "document-templates")
+    || (segments[0] === "workspaces" && SAFE_SEGMENT.test(segments[1] ?? "") && segments[2] === "document-templates")) {
+    const documentTemplate = documentTemplateRoute(method, segments);
+    if (documentTemplate) return documentTemplate;
   }
   if (segments[0] === "admin" && segments[1] === "authoring-templates") {
     const template = authoringTemplateRoute(method, segments);
@@ -1173,7 +1203,7 @@ function nativeRouteFor(method, segments, requestUrl) {
       : { methodRejected: true };
   } else if (segments.length === 3 && segments[0] === "workspaces" && SAFE_SEGMENT.test(segments[1]) && segments[2] === "sources") {
     matched = new Set(["GET", "POST"]).has(method)
-      ? route(`/api/v1/workspaces/${encodeURIComponent(segments[1])}/sources`, method === "POST" ? { maxRequestBytes: MAX_SOURCE_UPLOAD_BYTES, requestMediaTypes: ["application/pdf", "text/plain", "text/markdown", "text/csv", "image/png", "image/jpeg", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "audio/wav"] } : {})
+      ? route(`/api/v1/workspaces/${encodeURIComponent(segments[1])}/sources`, method === "POST" ? { maxRequestBytes: MAX_SOURCE_UPLOAD_BYTES, requestMediaTypes: ["application/pdf", "text/plain", "text/markdown", "text/csv", "image/png", "image/jpeg", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.openxmlformats-officedocument.presentationml.template", "application/vnd.openxmlformats-officedocument.wordprocessingml.template", "audio/wav"] } : {})
       : { methodRejected: true };
   } else if (segments.length === 4 && segments[0] === "workspaces" && SAFE_SEGMENT.test(segments[1]) && segments[2] === "processing-runs" && SAFE_SEGMENT.test(segments[3])) {
     matched = method === "GET"

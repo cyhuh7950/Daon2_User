@@ -1229,6 +1229,10 @@ test("HTTP QA React TXT 선택은 randomUUID 없이 실제 Source POST를 전송
     assert.ok(fileInput.getAttribute('accept').split(',').includes('.xlsx'));
     assert.ok(fileInput.getAttribute('accept').split(',').includes('.docx'));
     assert.ok(fileInput.getAttribute('accept').split(',').includes('.pptx'));
+    // WO-N11 ③-0: 템플릿 파일(.potx·.dotx)도 올릴 수 있다(문서 템플릿 전용).
+    assert.ok(fileInput.getAttribute('accept').split(',').includes('.potx'));
+    assert.ok(fileInput.getAttribute('accept').split(',').includes('.dotx'));
+    assert.match(workspace.container.textContent, /POTX·DOTX\(문서 템플릿 전용/u);
     assert.equal(fileInput.getAttribute('accept').split(',').includes('.mp3'), false);
     Object.defineProperty(fileInput, "files", {
       configurable: true, value: [new File(["ORANGE-COMPASS-42"], "notes.txt", { type: "text/plain" })],

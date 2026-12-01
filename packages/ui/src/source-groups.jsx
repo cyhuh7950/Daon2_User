@@ -59,7 +59,7 @@ function GroupCheck({ label, state, disabled, onChange }) {
 }
 
 export function SourceGroupsList({ studio, notebookId = null, sources = [], renderRow, isChecked, onSetChecked, refreshKey = null, canEdit = true,
-  storage, sourceLabel = defaultLabel, listLabel = "Raw Source 목록" }) {
+  storage, sourceLabel = defaultLabel, listLabel = "Raw Source 목록", isUsable = (source) => source.ready }) {
   const supported = typeof studio?.listSourceGroups === "function";
   const store = useMemo(() => (storage === undefined ? defaultStorage() : storage), [storage]);
   const [groups, setGroups] = useState(null);
@@ -284,7 +284,8 @@ export function SourceGroupsList({ studio, notebookId = null, sources = [], rend
     {notices}
     {sorted.map((group, index) => {
       const members = group.source_ids.flatMap((id) => bySourceId.get(id) ?? []);
-      const ready = members.filter((source) => source.ready);
+      // 묶음 체크는 쓸 수 있는 소스만 센다(준비 안 됨·템플릿 파일 제외).
+      const ready = members.filter((source) => isUsable(source));
       const count = ready.filter(checked).length;
       const state = ready.length === 0 || count === 0 ? "false" : count === ready.length ? "true" : "mixed";
       const isCollapsed = collapsed.has(group.group_id);

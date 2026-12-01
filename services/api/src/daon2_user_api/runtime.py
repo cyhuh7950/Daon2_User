@@ -267,6 +267,15 @@ def _source_boundary_event(
     )
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 _SOURCE_UPLOAD_PATH = re.compile(r"^/api/v1/workspaces/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/sources$")
+# 조직 문서 템플릿 올리기(WO-N11 ③-0): 본문은 파일 바이트. 경로가 25MiB까지 흘려 읽는다(소스 올리기와 같음).
+_DOCUMENT_TEMPLATE_UPLOAD_PATH = "/api/v1/admin/document-templates"
+_DOCUMENT_TEMPLATE_UPLOAD_TYPES = frozenset({
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.presentationml.template",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+})
+_DOCUMENT_TEMPLATE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
 _SOURCE_FILENAME = re.compile(r"^[^/\\\x00-\x1f]{1,251}$")
 _ENCODED_FILENAME_PREFIX = "UTF-8''"
 _QUESTION_REQUEST_TIMEOUT_SECONDS = None
@@ -555,7 +564,7 @@ def _build_run_cost_sessions(store,settings):
     if not policies:return None
     if store is None:raise ValueError('RUN_COST_STORAGE_REQUIRED')
     ready=store.readiness()
-    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090'}:
+    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091'}:
         raise ValueError('RUN_COST_PROTECTED_STORAGE_REQUIRED')
     return RunCostSessionFactory(OperationsRunCostRepository(store),policies=policies,evidence=evidence,
         clock=lambda:datetime.now(timezone.utc))
@@ -565,7 +574,7 @@ def _build_host_capacity_collector(store,settings):
     if settings.operations_host_capacity_enabled is not True:return None
     if store is None:raise ValueError('HOST_CAPACITY_STORAGE_REQUIRED')
     ready=store.readiness()
-    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090'}:
+    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091'}:
         raise ValueError('HOST_CAPACITY_PROTECTED_STORAGE_REQUIRED')
     from .operations_host_capacity import HostCapacityCollector
     from .operations_telemetry_postgres import PostgresHostCapacityRepository
@@ -905,7 +914,7 @@ def _build_document_readiness_runtime(cloud_store, settings):
     if cloud_store is None or not configured.scopes:
         return None
     status = cloud_store.readiness()
-    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090"}:
+    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091"}:
         raise ValueError("DOCUMENT_READINESS_SCHEMA_REQUIRED")
     from .document_readiness_postgres import PostgresDocumentReadinessRepository
     from .workspace_model_defaults import read_document_readiness_policy
@@ -1741,7 +1750,7 @@ def _notification_dispatch_tick(
     if cloud is None or getattr(cloud, '_notification_inbox_enabled', False) is not True:
         return after
     ready = cloud.readiness()  # 정확히 지원하는 revision과 모든 기존 보호를 함께 검사한다.
-    if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090'}:
+    if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091'}:
         raise NotificationError('DATABASE_UNAVAILABLE', 503)
     if stop.is_set():
         return after
@@ -2466,7 +2475,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if cloud is None or not getattr(cloud, '_notification_inbox_enabled', False):
             raise NotificationError('DATABASE_UNAVAILABLE', 503)
         ready = cloud.readiness()
-        if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090'}:
+        if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091'}:
             raise NotificationError('DATABASE_UNAVAILABLE', 503)
         try:
             workspaces = dependencies.identity_service.notification_workspace_ids(
@@ -2929,7 +2938,11 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 is_source_upload = (
                     request.method == "POST" and _SOURCE_UPLOAD_PATH.fullmatch(request.url.path) is not None
                 )
-                if is_source_upload:
+                is_template_upload = request.method == "POST" and request.url.path == _DOCUMENT_TEMPLATE_UPLOAD_PATH
+                if is_template_upload:
+                    if content_type not in _DOCUMENT_TEMPLATE_UPLOAD_TYPES:
+                        return _error_response(415, "UNSUPPORTED_MEDIA_TYPE", trace_id)
+                elif is_source_upload:
                     filename = _source_filename(request.headers.get("x-source-filename", ""))
                     expected_type = SourceIngestor.expected_mime_for_filename(filename)
                     if expected_type is None:
@@ -2950,12 +2963,13 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 )
                 if declared is not None:
                     try:
-                        limit = dependencies.settings.source_upload_max_bytes if is_source_upload else body_limit
+                        limit = (dependencies.settings.source_upload_max_bytes if is_source_upload
+                                 else _DOCUMENT_TEMPLATE_UPLOAD_MAX_BYTES if is_template_upload else body_limit)
                         if int(declared) > limit:
                             return _error_response(413, "REQUEST_TOO_LARGE", trace_id)
                     except ValueError:
                         return _error_response(400, "INVALID_REQUEST", trace_id)
-                if not is_source_upload:
+                if not is_source_upload and not is_template_upload:
                     body = await request.body()
                     if len(body) > body_limit:
                         return _error_response(413, "REQUEST_TOO_LARGE", trace_id)
@@ -5293,7 +5307,15 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 from .authoring_template_routes import register_authoring_template_routes
                 org_template_store = OrgTemplateStore(dependencies.cloud_store)
                 org_provider = OrgTemplateProvider(org_template_store)
-            authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider))
+            document_template_store = None
+            if dependencies.cloud_store is not None:
+                # 확인 단계의 쓸 템플릿은 표만 읽는다. 원본 저장소가 없으면 내려받기·만들기만 안 된다(생성 때 고정 서식).
+                from .document_template_store import PostgresDocumentTemplateStore
+                document_template_store = PostgresDocumentTemplateStore(dependencies.cloud_store, dependencies.object_storage)
+            # 문서 템플릿 경로(③-0). 저장소가 없으면 권한 확인 뒤 503 TEMPLATE_UNAVAILABLE.
+            from .document_template_routes import register_document_template_routes
+            register_document_template_routes(app, dependencies, document_template_store)
+            authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider), document_template_store)
             if org_template_store is not None:
                 register_authoring_template_routes(app, dependencies, org_template_store)
         from .export_policy_routes import register_export_policy_routes

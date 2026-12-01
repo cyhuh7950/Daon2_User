@@ -37,7 +37,9 @@ const FAILED_SOURCE_STATES = new Set(["failed", "waiting_model", "needs_review",
 
 function noReadySourceMessage(sources) {
   if (sources.length === 0) return "authoring.no_ready_source";
-  return sources.some((s) => FAILED_SOURCE_STATES.has(s.sourceState)) ? "authoring.source_failed" : "authoring.source_processing";
+  if (sources.some((s) => FAILED_SOURCE_STATES.has(s.sourceState))) return "authoring.source_failed";
+  // 처리 중인 소스가 없는데도 고를 것이 없으면 준비된 소스가 템플릿 파일(.potx·.dotx)뿐이다.
+  return sources.every((s) => s.ready) ? "authoring.source_templates_only" : "authoring.source_processing";
 }
 
 function scanWarning(warning) {
@@ -46,9 +48,11 @@ function scanWarning(warning) {
   return msg(`authoring.review.warning.${code}`, { detail: detail ?? "" });
 }
 
-// 노트북 문서 템플릿은 이름이 .pptx·.docx인 소스만 받는다(서버 TEMPLATE_FORMATS와 같은 규칙).
+// 노트북 문서 템플릿은 이름이 .pptx·.potx·.docx·.dotx인 소스만 받는다(서버 TEMPLATE_FORMATS와 같은 규칙).
+// 템플릿 파일(.potx·.dotx)은 템플릿으로만 쓰므로 다른 소스 질문(학습 문서·근거)에는 내지 않는다.
 const TEMPLATE_KEY = "document_template";
-const isTemplateFile = (source) => /\.(pptx|docx)$/iu.test(String(source.filename ?? "").trim());
+const isTemplateFile = (source) => /\.(pptx|potx|docx|dotx)$/iu.test(String(source.filename ?? "").trim());
+const isTemplateOnlyFile = (source) => /\.(potx|dotx)$/iu.test(String(source.filename ?? "").trim());
 
 function Questions({ session, sources, adapter, onSubmit, busy }) {
   const [values, setValues] = useState({});
@@ -100,7 +104,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
   return <form onSubmit={submit} aria-label={msg("authoring.questions")}>
     {session.pending_questions.map((q) => <fieldset key={q.key} style={{ border: 0, padding: 0, margin: "12px 0" }}>
       <legend><strong>{q.question}</strong>{q.required ? <span aria-label={msg("authoring.required")}> *</span> : <span> {msg("authoring.optional")}</span>}</legend>
-      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready && (q.key !== TEMPLATE_KEY || isTemplateFile(s))).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
+      {q.kind === "source_ref" && <div role="group" aria-label={q.question}>{sources.filter((s) => s.ready && (q.key === TEMPLATE_KEY ? isTemplateFile(s) : !isTemplateOnlyFile(s))).map((s) => <label key={s.sourceVersionId} style={{ display: "block" }}>
         <input type={q.max_sources === 1 ? "radio" : "checkbox"} name={q.key} checked={(values[q.key] ?? []).includes(s.sourceVersionId)}
           disabled={q.key === "reference_proposals" && (session.inputs?.rfp_document?.source_version_ids ?? []).includes(s.sourceVersionId)}
           onChange={() => setValues((v) => {
@@ -109,7 +113,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
           return { ...v, [q.key]: list.includes(s.sourceVersionId) ? list.filter((id) => id !== s.sourceVersionId) : [...list, s.sourceVersionId].slice(0, MAX_SOURCE_FILES) };
         })} /> {s.filename ?? s.sourceId}</label>)}
         {q.key === TEMPLATE_KEY ? !sources.some((s) => s.ready && isTemplateFile(s)) && <p>{msg("authoring.template.none")}</p>
-          : sources.every((s) => !s.ready) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
+          : !sources.some((s) => s.ready && !isTemplateOnlyFile(s)) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
       {q.kind === "knowledge_ref" && <div>
         {connectors === null ? <p role="status">…</p> : connectors.length === 0 ? <p>{msg("authoring.no_connectors")}</p> : <>
           <label>{msg("authoring.connector")} <select value={connectorId} onChange={(event) => { setConnectorId(event.target.value); setScopeIndex(0); setPicked([]); }}>
@@ -148,6 +152,17 @@ function formatShape(session, sources, format) {
   return { template: null, candidates };
 }
 
+// 쓸 템플릿(③-0): 서버가 정한 template_choice와 같은 형식의 고를 수 있는 목록(template_options). 선택지 id는
+// "notebook:<판>"·"dt-…"·"generate:<판>"·"none". 확정 요청에 바꾼 id만 보낸다(서버는 확정 때만 저장).
+const templateOriginLabel = (origin) => msg(`authoring.template.origin.${["notebook", "org", "saved", "generate", "none"].includes(origin) ? origin : "none"}`);
+function choiceOptionId(choice) {
+  if (!choice) return null;
+  if (choice.origin === "notebook") return choice.source_version_id ? `notebook:${choice.source_version_id}` : null;
+  if (choice.origin === "generate") return choice.source_version_id ? `generate:${choice.source_version_id}` : null;
+  if (choice.origin === "none") return "none";
+  return choice.template_id ?? null;
+}
+
 function Review({ session, sources = [], onConfirm, busy }) {
   const [requirements, setRequirements] = useState(session.requirements);
   const [sections, setSections] = useState(session.plan?.sections ?? []);
@@ -169,6 +184,14 @@ function Review({ session, sources = [], onConfirm, busy }) {
   });
   const hasSourceNames = requirements.some((r) => r.source_name);
   const scanWarnings = (session.analysis_warnings ?? []).map(scanWarning).filter(Boolean);
+  const choice = session.template_choice ?? null;
+  const choiceApplies = Boolean(choice && format && choice.format === format);
+  const templateOptions = choiceApplies ? (session.template_options ?? []) : [];
+  const currentOptionId = choiceOptionId(choice);
+  const [templatePick, setTemplatePick] = useState(null);
+  const pickedOption = templateOptions.find((option) => option.template_id === templatePick) ?? null;
+  const shownTemplate = pickedOption ?? choice;
+  const changedTemplate = choiceApplies && pickedOption && pickedOption.template_id !== currentOptionId ? pickedOption.template_id : null;
   const move = (index, delta) => setSections((list) => { const next = list.slice(); const j = index + delta; if (j < 0 || j >= next.length) return list; [next[index], next[j]] = [next[j], next[index]]; return next; });
   return <div>
     {sourceRoles.length > 0 && <dl>{sourceRoles.map(([key, names]) => <div key={key}>
@@ -198,13 +221,20 @@ function Review({ session, sources = [], onConfirm, busy }) {
       {asking && <p role="status">{msg(`authoring.review.format.question.${decision.reason}`)}</p>}
       {choices.map((f) => <label key={f} style={{ marginRight: 12 }}>
         <input type="radio" name="authoring-output-format" checked={format === f} onChange={() => setFormat(f)} /> {f.toUpperCase()}</label>)}
-      {shape && (shape.template ? <p><small>{msg("authoring.review.format.template", { name: shape.template })}</small></p>
+      {choiceApplies && <>
+        <p><small>{msg("authoring.review.template.use", { name: shownTemplate.name, origin: templateOriginLabel(shownTemplate.origin) })}</small></p>
+        {shape && !shape.template && shape.candidates.length > 1 && <p><label>{msg("authoring.review.format.style_pick")} <select value={style} onChange={(event) => setStyleSource(event.target.value)}>
+          {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>}
+        {templateOptions.length > 1 && <p><label>{msg("authoring.review.template.pick")} <select value={pickedOption?.template_id ?? currentOptionId ?? ""} onChange={(event) => setTemplatePick(event.target.value)}>
+          {templateOptions.map((option) => <option key={option.template_id} value={option.template_id}>{option.name} ({templateOriginLabel(option.origin)})</option>)}</select></label></p>}
+      </>}
+      {!choiceApplies && shape && (shape.template ? <p><small>{msg("authoring.review.format.template", { name: shape.template })}</small></p>
         : shape.candidates.length > 1 ? <p><label>{msg("authoring.review.format.style_pick")} <select value={style} onChange={(event) => setStyleSource(event.target.value)}>
           {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>
         : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
     <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary" disabled={busy || (!baseOnly && requirements.length === 0) || !format}
-      onClick={() => onConfirm({ requirements, planSections: sections, outputFormats: [format], ...(style ? { styleSourceVersionId: style } : {}) })}>{msg("authoring.review.confirm")}</button></div>
+      onClick={() => onConfirm({ requirements, planSections: sections, outputFormats: [format], ...(style ? { styleSourceVersionId: style } : {}), ...(changedTemplate ? { templateId: changedTemplate } : {}) })}>{msg("authoring.review.confirm")}</button></div>
   </div>;
 }
 
@@ -457,6 +487,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
         {session.job_status !== "failed" && (session.state === "analyzing" || session.state === "generating") && <p role="status"><StudioIcon name="spinner" size={18} /> {session.state === "analyzing" ? (session.analysis === "base_document" ? msg("authoring.wait.base") : msg("authoring.wait.rfp")) : msg("authoring.wait.generating")}</p>}
         {session.mode === "agent" && (session.state === "generating" || session.state === "paused") && session.units?.length > 0 && <UnitProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutline} onRedo={redoUnit} onMaterial={applyMaterial} />}
         {session.mode === "agent" && session.state === "completed" && <button type="button" className="studio-btn" disabled={busy} onClick={reopen}>{msg("authoring.reopen")}</button>}
+        {(session.analysis_warnings ?? []).includes("TEMPLATE_UNAVAILABLE") && <p role="status">{msg("authoring.template.unavailable", { name: session.template_choice?.name ?? templateOriginLabel("none") })}</p>}
         {session.state === "review" && <Review session={session} sources={sources} busy={busy} onConfirm={confirm} />}
         {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_formats?.length ? session.output_formats : (session.output_choices ?? [])}
           onDownload={download} onOpenEvidence={onOpenEvidence && ((ref) => onOpenEvidence(id, session.revision_no, ref))} />}

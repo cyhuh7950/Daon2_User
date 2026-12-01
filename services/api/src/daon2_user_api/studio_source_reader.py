@@ -15,6 +15,7 @@ from typing import Mapping, Sequence
 from .authorization import Action
 from .cloud_storage import CloudAccessContext
 from .studio_workspace import StudioContext, StudioError
+from .template_source import is_template_filename
 
 MAX_SECTION_CHARS = 3000
 _OFFICE_SUFFIX = {"pptx_slide": ".pptx", "docx_part": ".docx"}
@@ -172,6 +173,9 @@ class StudioSourceReader:
         with transaction as connection:
             for version_id in source_version_ids:
                 row = self._source_row(connection, context, version_id)
+                if row is not None and is_template_filename(row[1]):
+                    # WO-N11 ③-0: 템플릿 파일(.potx·.dotx)은 문서 템플릿으로만 쓴다. 작성 근거·문체 표본에 넣지 않는다.
+                    continue
                 if row is None:
                     if require_body:
                         raise StudioError("AUTHORING_REFERENCE_UNAVAILABLE", 409)

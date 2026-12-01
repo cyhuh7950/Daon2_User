@@ -8,6 +8,7 @@ from ..studio_v2_generation import GenerationContext, GenerationResult
 from ..studio_workspace import StudioContext, StudioError
 from . import output_format as O
 from . import session as S
+from . import template_choice as TC
 from .pipeline import AuthoringPipeline
 from .agent import GENERAL_TEMPLATE_ID, reconcile_units
 from .export import result_document
@@ -19,8 +20,9 @@ TYPE_ID = "authored_document"
 def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, Any]:
     keys = ("template_id", "analysis", "style", "output_choices", "state", "request_text", "inputs", "assumptions", "pending_questions", "requests", "requirements", "plan", "output_formats",
             "error_code", "document", "analysis_warnings", "mode", "units", "pause_requested", "pause_reason", "target_pages", "confirm_material", "terms_review",
-            "format_decision", "style_source_version_id", "template_source_version_id", "reference_files")
+            "format_decision", "style_source_version_id", "template_source_version_id", "reference_files", "template_choice")
     data = {k: content.get(k) for k in keys}
+    data["template_options"] = []
     data["format_question"] = O.question(content)
     if isinstance(data["document"], Mapping):
         data["document"] = result_document(data["document"])
@@ -31,9 +33,42 @@ def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, A
 
 
 class AuthoringService:
-    def __init__(self, studio, registry: TemplateRegistry) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, studio, registry: TemplateRegistry, templates=None) -> None:  # type: ignore[no-untyped-def]
         self._studio = studio
         self._registry = registry
+        self._templates = templates  # 문서 템플릿 저장소(③-0). 없으면 쓸 템플릿을 정하지 않는다(예전 동작)
+
+    def _template_view(self, context: StudioContext, content: Mapping[str, Any], *,
+                       strict: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """확인 단계의 쓸 템플릿과 같은 형식의 고를 수 있는 목록. 아무것도 만들지 않는다.
+
+        보기(GET)는 저장소를 읽지 못하면 조직·저장 템플릿 없이 정한다(화면은 계속 열림). 확인 요청(strict)은 저장소 오류를
+        그대로 올린다(`TEMPLATE_UNAVAILABLE` 503) — 순서가 바뀐 채 확정하거나 사용자 잘못(422)처럼 보이지 않게."""
+        formats = content.get("output_formats") or []
+        fmt = formats[0] if len(formats) == 1 else None
+        if self._templates is None or fmt not in TC.FORMATS:
+            return None, []
+        notebook = TC.notebook_source(content, fmt)
+        learning = content.get("style_source_version_id") if isinstance(content.get("style_source_version_id"), str) else None
+        wanted = [v for v in (notebook, learning) if v]
+        filenames = self._studio.source_version_filenames(context, wanted) if wanted else {}
+        org_default, saved, templates = None, None, []
+        try:
+            org_default = self._templates.org_default(context.tenant_id, fmt)
+            templates = self._templates.list_for_workspace(context.tenant_id, context.workspace_id)
+            if learning and learning in filenames:
+                digest = self._studio.source_version_digests(context, [learning]).get(learning)
+                if digest:
+                    saved = self._templates.find_generated(context, fmt, digest)
+        except (AuthoringError, StudioError):
+            if strict:
+                raise
+            org_default, saved, templates = None, None, []
+        notebook_name = filenames.get(notebook) if notebook else None
+        choice = TC.choose(content, fmt=fmt, org_default=org_default, saved=saved,
+                           learning_name=filenames.get(learning) if learning else None, notebook_name=notebook_name)
+        return choice, TC.options(content, fmt, templates, notebook_name,
+                                  learning_name=filenames.get(learning) if learning else None, saved=saved)
 
     def templates(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         return self._registry.list(tenant_id)
@@ -56,7 +91,11 @@ class AuthoringService:
         revision, status, content = self._studio.latest_content(context, output_id)
         if content.get("schema") != S.SESSION_SCHEMA:
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
-        return {"output_id": output_id, **_view(content, revision, status)}
+        data = _view(content, revision, status)
+        if content.get("state") == "review" and self._templates is not None:
+            choice, options = self._template_view(context, content)
+            data.update({"template_choice": choice, "template_options": options})
+        return {"output_id": output_id, **data}
 
     def answers(self, context: StudioContext, output_id: str, expected_revision: int, answers: Sequence[Mapping[str, Any]], skip_remaining: bool) -> dict[str, Any]:
         _, _, current = self._studio.latest_content(context, output_id)
@@ -75,7 +114,7 @@ class AuthoringService:
                         template_answered: bool = False):
         """학습 문서·문서 템플릿 파일 이름으로 출력 형식을 정하는 함수. 노트북 소스 경로가 아닌 예전 세션은 그대로 둔다.
 
-        이번 답변에서 고른 문서 템플릿이 pptx·docx가 아니거나 이 노트북 소스가 아니면 거부한다. 전에 저장한 템플릿이
+        이번 답변에서 고른 문서 템플릿이 pptx·potx·docx·dotx가 아니거나 이 노트북 소스가 아니면 거부한다. 전에 저장한 템플릿이
         더는 맞지 않으면(노트북에서 뗌·이름 바뀜) 입력에서 지우고 계속한다."""
         if not session.get("notebook_references"):
             return lambda content: content
@@ -85,7 +124,7 @@ class AuthoringService:
         stale = False
         try:
             tfile = O.template_file(template_version, filenames)
-        except ValueError:  # 이름이 pptx·docx가 아니거나 이 노트북의 소스가 아니다
+        except ValueError:  # 이름이 pptx·potx·docx·dotx가 아니거나 이 노트북의 소스가 아니다
             if template_answered:
                 raise AuthoringError("AUTHORING_INPUT_INVALID", 422) from None
             tfile, stale = None, True
@@ -100,7 +139,7 @@ class AuthoringService:
 
     def review(self, context: StudioContext, output_id: str, expected_revision: int, *, requirements: Sequence[Mapping[str, Any]] | None,
                plan_sections: Sequence[Mapping[str, Any]] | None, output_formats: Sequence[str] | None, confirm: bool,
-               style_source_version_id: str | None = None) -> dict[str, Any]:
+               style_source_version_id: str | None = None, template_id: str | None = None) -> dict[str, Any]:
         _, _, current = self._studio.latest_content(context, output_id)
         if current["state"] != "review":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
@@ -141,6 +180,15 @@ class AuthoringService:
                 format_fields = {"output_formats": formats, "style_source_version_id": format_fields.get("style_source_version_id")}
         if confirm and O.question({**current, **format_fields}) is not None:
             raise AuthoringError("AUTHORING_FORMAT_REQUIRED", 422)
+        # 쓸 템플릿(③-0): 보낸 template_id는 같은 형식의 고를 수 있는 목록에 있어야 한다. 확정 때 세션에 저장한다.
+        choice, options = self._template_view(context, {**current, **format_fields}, strict=True)
+        if template_id is not None:
+            option = next((item for item in options if item["template_id"] == template_id), None)
+            if option is None:
+                raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+            choice = TC.selected(option, format_fields["output_formats"][0], {**current, **format_fields})
+        if confirm and choice is not None:
+            format_fields = {**format_fields, "template_choice": choice}
         if confirm:
             assigned = {r for s in plan["sections"] for r in s["requirement_ids"]}
             if ids - assigned and plan["sections"]:

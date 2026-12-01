@@ -363,6 +363,13 @@ class DocumentProcessingService:
                     result = self._audio_adapter.understand(document, asr_model, text_model, context, authorize_source=authorize_source)
                 self._repository.complete(context, processing_run_id, result)
                 return result
+            from .template_source import template_source_format, template_only_result
+            template_format = template_source_format(document.filename, document.content_type)
+            if template_format is not None:
+                # WO-N11 ③-0: 템플릿 파일은 글자를 색인하지 않는다. 모델을 부르지 않고(외부 전송 없음) 근거 0개로 완료한다.
+                result = template_only_result(document, context, template_format)
+                self._repository.complete(context, processing_run_id, result)
+                return result
             if pptx_source_format(document.filename, document.content_type) or docx_source_format(document.filename, document.content_type):
                 # PDF 글자층과 같다: 서버가 글자를 모두 뽑아 저장하고, 실제로 보내는 앞부분의 바이트로 외부 전송을 판정한다.
                 with resolve("text_generation") as text_model:

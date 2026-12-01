@@ -15,7 +15,8 @@ from .templates import AuthoringTemplate
 FORMAT_QUESTIONS = {"mixed": "학습 문서에 PPTX와 DOCX가 함께 있습니다. 어떤 형식으로 만들까요?", "pdf_only": "학습 문서가 PDF뿐입니다. 어떤 형식으로 만들까요?"}
 MAX_REFERENCE_FILES = 15
 _REFERENCE_FORMATS = {"pptx": "pptx", "docx": "docx", "pdf": "pdf"}
-TEMPLATE_FORMATS = {"pptx": "pptx", "docx": "docx"}  # ①에서는 노트북 소스 .pptx·.docx만(.potx·.dotx는 ③-0)
+# 노트북 문서 템플릿 확장자 → 출력 형식. 템플릿 파일(.potx·.dotx, ③-0)은 같은 형식의 문서를 만든다.
+TEMPLATE_FORMATS = {"pptx": "pptx", "docx": "docx", "potx": "pptx", "dotx": "docx"}
 
 
 def extension(filename: str | None) -> str | None:
@@ -36,7 +37,7 @@ def reference_files(versions: Sequence[str], filenames: Mapping[str, str]) -> li
 
 
 def template_file(version: str | None, filenames: Mapping[str, str]) -> dict[str, str] | None:
-    """노트북 문서 템플릿의 형식. 고르지 않았으면 None, 형식이 pptx·docx가 아니면 ValueError."""
+    """노트북 문서 템플릿의 형식. 고르지 않았으면 None, 이름이 .pptx·.potx·.docx·.dotx가 아니면 ValueError."""
     if version is None:
         return None
     fmt = TEMPLATE_FORMATS.get(extension(filenames.get(version)) or "")

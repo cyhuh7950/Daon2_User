@@ -396,6 +396,9 @@ const PROCESSING_STATUS_KEYS = Object.freeze([
   "source_state", "job_state", "safe_error_code"
 ]);
 const PENDING_SOURCE_STATES = new Set(["registered", "security_check", "processing", "indexing", "ready"]);
+// WO-N11 ③-0: 템플릿 파일(.potx·.dotx)은 문서 템플릿으로만 쓴다. 목록에는 보이지만 질문 범위·Studio 소스 선택에는 넣지 않는다.
+const isTemplateOnlySource = (source) => /\.(potx|dotx)$/iu.test(String(source?.filename ?? "").trim());
+const isUsableSource = (source) => Boolean(source?.ready) && !isTemplateOnlySource(source);
 const PENDING_PROCESSING_STATES = new Set([
   "accepted", "queued", "processing", "vision_llm_understanding", "audio_llm_understanding",
   "speech_to_text", "llm_semantic_understanding", "parser_ocr_validation",
@@ -867,7 +870,7 @@ function SheetOriginalTable({ content }) {
 }
 
 function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state = createProductWorkspaceState(), adapter = null, processingPollOptions = null, memoSourcePollMs = MEMO_SOURCE_POLL_MS, desktopOfflineStudio = null, providerSettings = null, onLogout = null, onSettingsNavigate = null,
-  initialSourceVersionId = null, initialStudioOutput = null }) {
+  initialSourceVersionId = null, initialStudioOutput = null, documentTemplatesSettings = true }) {
   const [viewState, setViewState] = useState(() => normalizeProductWorkspaceState(state));
   // 좁은 화면(≤820px)에서는 3면 중 하나만 보이고 하단 탭으로 전환한다(S6-03). 넓은 화면에서는 탭이 숨겨진다.
   const [narrowTab, setNarrowTab] = useState("conversation");
@@ -1401,6 +1404,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
       pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
+      dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
       csv: "text/csv", txt: "text/plain", md: "text/markdown", png: "image/png",
       jpg: "image/jpeg", jpeg: "image/jpeg", wav: "audio/wav",
     };
@@ -1408,7 +1413,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
     const extension = typeof name === "string" ? name.split(".").pop().toLowerCase() : "";
     if (!name || name.length > 255 || /[/\\\u0000-\u001f]/u.test(name)
         || !Object.hasOwn(types, extension)) return "지원하지 않는 파일입니다. Google 바로가기는 지원 형식으로 내보낸 뒤 선택하세요.";
-    if (file.type !== types[extension]) return "지원하지 않는 MIME 형식입니다. 파일의 실제 형식을 확인하세요.";
+    // 오피스·템플릿 파일은 브라우저가 형식을 비워 줄 수 있다. 올릴 때 확장자로 채우고 서버가 내용을 다시 확인한다.
+    const emptyOfficeType = file.type === "" && ["pptx", "docx", "potx", "dotx"].includes(extension);
+    if (file.type !== types[extension] && !emptyOfficeType) return "지원하지 않는 MIME 형식입니다. 파일의 실제 형식을 확인하세요.";
     if (!Number.isSafeInteger(file.size) || file.size < 1) return "빈 파일은 가져올 수 없습니다.";
     if (file.size > 25 * 1024 * 1024) return "25MiB 이하 파일만 가져올 수 있습니다.";
     return null;
@@ -1751,9 +1758,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
       const nodeScope = temporaryScopeRef.current;
       temporaryScopeRef.current = null;  // 임시 범위는 한 번만 쓴다
       const checkedSources = adapter?.studioV2
-        ? viewState.sources.filter((source) => source.ready && (nodeScope ? nodeScope.includes(source.sourceVersionId) : !uncheckedSourceVersionIds.has(source.sourceVersionId)))
+        ? viewState.sources.filter((source) => isUsableSource(source) && (nodeScope ? nodeScope.includes(source.sourceVersionId) : !uncheckedSourceVersionIds.has(source.sourceVersionId)))
         : null;
-      const questionSources = checkedSources ?? (viewState.selectedSource ? [viewState.selectedSource] : []);
+      const questionSources = checkedSources ?? (isUsableSource(viewState.selectedSource) ? [viewState.selectedSource] : []);
       if (checkedSources && checkedSources.length > MAX_QUESTION_SOURCES) setQuestionScopeNotice(`질문에는 최대 ${MAX_QUESTION_SOURCES}개 소스를 쓸 수 있습니다. 앞의 ${MAX_QUESTION_SOURCES}개를 사용합니다.`);
       else setQuestionScopeNotice(null);
       const usedSources = questionSources.slice(0, MAX_QUESTION_SOURCES);
@@ -2264,6 +2271,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
               <button type="button" role="menuitem" onClick={() => openModal("license", settingsButtonRef.current)}><StudioIcon name={ICON_NAMES.license} size={18} className="menu-icon" /><span><strong>라이선스</strong><small>Edition과 사용 한도</small></span></button>
               <button type="button" role="menuitem" onClick={() => openModal("manual", settingsButtonRef.current)}><StudioIcon name={ICON_NAMES.manual} size={18} className="menu-icon" /><span><strong>사용자 설명서</strong><small>가이드 검색·읽기·다운로드</small></span></button>
               <button type="button" role="menuitem" data-href="/settings/tts-engines" onClick={() => { setSettingsMenuOpen(false); if (onSettingsNavigate) onSettingsNavigate("/settings/tts-engines"); else window.location.assign("/settings/tts-engines"); }}><StudioIcon name={ICON_NAMES.model} size={18} className="menu-icon" /><span><strong>음성 엔진</strong><small>오디오·동영상 개요용(관리자)</small></span></button>
+              {documentTemplatesSettings ? <button type="button" role="menuitem" data-href="/settings/document-templates" onClick={() => { setSettingsMenuOpen(false); const href = `/settings/document-templates${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`; if (onSettingsNavigate) onSettingsNavigate(href); else window.location.assign(href); }}><StudioIcon name={ICON_NAMES.output} size={18} className="menu-icon" /><span><strong>문서 템플릿</strong><small>작성 결과 문서 모양(PPTX·DOCX)</small></span></button> : null}
               <button type="button" role="menuitem" data-href="/organization/join" onClick={() => { setSettingsMenuOpen(false); if (onSettingsNavigate) onSettingsNavigate("/organization/join"); else window.location.assign("/organization/join"); }}><StudioIcon name={ICON_NAMES.model} size={18} className="menu-icon" /><span><strong>조직 가입</strong><small>초대코드로 조직에 가입 신청</small></span></button>
               <button type="button" role="menuitem" data-href="/organization-admin" onClick={() => { setSettingsMenuOpen(false); if (onSettingsNavigate) onSettingsNavigate("/organization-admin"); else window.location.assign("/organization-admin"); }}><StudioIcon name={ICON_NAMES.model} size={18} className="menu-icon" /><span><strong>조직 관리</strong><small>가입 승인·초대코드·구성원(관리자)</small></span></button>
               <button type="button" role="menuitem" onClick={() => { setSettingsMenuOpen(false); onLogout?.(); }}><StudioIcon name={ICON_NAMES.logout} size={18} className="menu-icon" /><span><strong>로그아웃</strong><small>현재 세션만 종료</small></span></button>
@@ -2285,7 +2293,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             <nav className="source-add-tabs" aria-label="Source 유형">
               {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 연결']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
             </nav>
-            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
+            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). POTX·DOTX(문서 템플릿 전용: 질문·학습 문서에는 쓰지 않음, 매크로·외부 그림 연결 파일은 받지 않음). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
             {sourceAddMode === "text" ? <><textarea value={sourceAddText} onChange={(event) => setSourceAddText(event.target.value)} placeholder="복사한 텍스트를 붙여 넣으세요" disabled={sourceAddPending} /><button type="button" className="primary-button" onClick={() => void submitPastedText()} disabled={sourceAddPending || !sourceAddText.trim()}>{sourceAddPending ? "등록 중" : "텍스트 등록"}</button></> : null}
             {sourceAddMode === "mcp" ? (connectors.some(item=>item.connector_id==='mcp-open-law-go-kr')
               ? <OpenLawSourceForm adapter={adapter} connector={connectors.find(item=>item.connector_id==='mcp-open-law-go-kr')} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} />
@@ -2293,7 +2301,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             {sourceAddMode === "website" ? <WebsiteSourceForm key={workspaceId} adapter={adapter} onRegistered={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} /> : null}
             {sourceAddMode === "drive" ? <div>
               <label className="source-add-dropzone"><strong>로컬·Google Drive 파일 선택</strong><small>PC에 연결된 Google Drive 또는 로컬 위치에서 파일 사본을 선택하세요. Google 웹 연결·자동 동기화는 지원하지 않습니다.</small>
-                <input ref={driveInputRef} type="file" aria-label="로컬·Google Drive 파일 선택" accept=".pdf,.xlsx,.docx,.pptx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" disabled={sourceAddPending}
+                <input ref={driveInputRef} type="file" aria-label="로컬·Google Drive 파일 선택" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" disabled={sourceAddPending}
                   onClick={resetDriveSource} onCancel={resetDriveSource}
                   onChange={(event) => { setDriveFile(event.currentTarget.files?.[0] ?? null); setSourceAddError(null); }} />
               </label>
@@ -2342,13 +2350,13 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
           {/* 소스 묶음(NB3-U2): 묶음별로 나눠 그리고 줄은 아래 그대로 그린다. 묶음 체크는 소스 하나씩 체크한 것과 같다(질문 범위 불변). */}
           <SourceGroupsList studio={adapter?.studioV2} notebookId={adapter?.notebookContext?.notebook_id ?? null}
             sources={viewState.sources.filter(source=>!lawSourcesOnly || source.lawSnapshot)} refreshKey={viewState.sources.map(source=>source.sourceId).join("|")}
-            isChecked={source=>source.ready && !uncheckedSourceVersionIds.has(source.sourceVersionId)}
-            onSetChecked={(items,checked)=>setUncheckedSourceVersionIds(current=>{const next=new Set(current);for(const item of items){if(!item.ready)continue;if(checked)next.delete(item.sourceVersionId);else next.add(item.sourceVersionId);}return next;})}
+            isUsable={isUsableSource} isChecked={source=>isUsableSource(source) && !uncheckedSourceVersionIds.has(source.sourceVersionId)}
+            onSetChecked={(items,checked)=>setUncheckedSourceVersionIds(current=>{const next=new Set(current);for(const item of items){if(!isUsableSource(item))continue;if(checked)next.delete(item.sourceVersionId);else next.add(item.sourceVersionId);}return next;})}
             renderRow={(source, groupControl) => (
               <li className="source-list-row" key={`${source.sourceId}:${source.sourceVersionId}`} data-source-id={source.sourceId}
                 ref={source.sourceId === memoSourceFocusId ? memoSourceRowRef : undefined}>
                 {adapter?.studioV2 ? <input type="checkbox" className="source-use-check" role="checkbox" aria-label={`${source.filename ?? source.sourceId} 사용`}
-                  checked={source.ready && !uncheckedSourceVersionIds.has(source.sourceVersionId)} disabled={!source.ready}
+                  checked={isUsableSource(source) && !uncheckedSourceVersionIds.has(source.sourceVersionId)} disabled={!isUsableSource(source)}
                   onChange={()=>setUncheckedSourceVersionIds(current=>{const next=new Set(current);if(next.has(source.sourceVersionId))next.delete(source.sourceVersionId);else next.add(source.sourceVersionId);return next;})} /> : null}
                 <button type="button" aria-pressed={viewState.selectedSource?.sourceVersionId === source.sourceVersionId} onClick={() => selectSource(source)} disabled={!source.ready}>
                   <span className="source-file-icon" aria-hidden="true">{source.lawSnapshot?'LAW':source.websiteSnapshot?'WEB':'FILE'}</span><span className="source-row-copy"><strong>{source.lawSnapshot?.title ?? source.websiteSnapshot?.title ?? source.filename ?? source.sourceId}</strong><small>Version {source.sourceVersionId} · {source.lawCandidate?(source.lawSnapshot?'법령 수집·저장 완료':'법령 사용 불가'):source.websiteSnapshot?`웹 수집·저장 완료 · ${source.websiteSnapshot.fetched_at}`:SOURCE_STATE_LABELS[source.sourceState] ?? "상태 확인 필요"}</small></span><span className={`source-ready-dot ${source.ready ? "is-ready" : ""}`} aria-hidden="true" />
@@ -2695,10 +2703,10 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             onKnowledgeRegistered={() => setLoadRevision((current) => current + 1)}
             state={createProductStudioState({
               workspaceId,
-              sources: viewState.sources,
-              selectedSourceVersionIds: viewState.selectedSource?.sourceVersionId
+              sources: viewState.sources.filter((source) => !isTemplateOnlySource(source)),
+              selectedSourceVersionIds: isUsableSource(viewState.selectedSource)
                 ? [viewState.selectedSource.sourceVersionId]
-                : viewState.sources.filter((source) => source.ready).map((source) => source.sourceVersionId),
+                : viewState.sources.filter(isUsableSource).map((source) => source.sourceVersionId),
               grounded: canCreateGroundedReport(viewState) ? {
                 sourceId: viewState.selectedSource?.sourceId ?? viewState.answer.citations[0].source_id,
                 sourceVersionId: viewState.selectedSource?.sourceVersionId ?? viewState.answer.citations[0].source_version_id,
@@ -2710,7 +2718,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
               outputs: viewState.studioOutputs,
               status: viewState.studioStatus === "unavailable"
                 ? "unavailable"
-                : reportReady || viewState.sources.some((source) => source.ready) ? "ready" : "unavailable",
+                : reportReady || viewState.sources.some(isUsableSource) ? "ready" : "unavailable",
               safeError: viewState.studioSafeError ?? null,
             })}
           />

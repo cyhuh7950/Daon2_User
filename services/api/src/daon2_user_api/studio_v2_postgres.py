@@ -126,6 +126,19 @@ SOURCE_VERSION_FILENAMES_SQL = (
     "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
     "AND d.source_id=sv.source_id AND d.source_active=false)")
 
+# 학습 문서 원본 sha256(객체 기록의 digest). 같은 학습 문서로 만든 템플릿을 찾을 때 파일을 받지 않고 쓴다(③-0 작업 4).
+SOURCE_VERSION_DIGESTS_SQL = (
+    "SELECT DISTINCT nb.version_id, o.digest_sha256 FROM notebook_bindings nb JOIN source_versions sv "
+    "ON sv.tenant_id=nb.tenant_id AND sv.workspace_id=nb.workspace_id AND sv.record_id=nb.version_id "
+    "JOIN sources s ON s.tenant_id=sv.tenant_id AND s.workspace_id=sv.workspace_id AND s.record_id=sv.source_id "
+    "JOIN object_records o ON o.tenant_id=sv.tenant_id AND o.workspace_id=sv.workspace_id AND o.object_id=sv.object_id "
+    "WHERE nb.tenant_id=%s AND nb.workspace_id=%s AND nb.notebook_id=%s AND nb.binding_kind='source' AND nb.version_id = ANY(%s) "
+    "AND s.state='ready' AND o.status='completed' "
+    "AND NOT EXISTS(SELECT 1 FROM notebook_source_unbindings u WHERE u.tenant_id=nb.tenant_id "
+    "AND u.workspace_id=nb.workspace_id AND u.notebook_id=nb.notebook_id AND u.source_id=nb.record_id AND u.source_version_id=nb.version_id) "
+    "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
+    "AND d.source_id=sv.source_id AND d.source_active=false)")
+
 
 class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
     def __init__(self, cloud_store, *, clock=None, object_storage=None) -> None:  # type: ignore[no-untyped-def]
@@ -169,6 +182,16 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             rows = connection.execute(SOURCE_VERSION_FILENAMES_SQL, (context.tenant_id, context.workspace_id, notebook_id, ids)).fetchall()
         return {str(row[0]): str(row[1]) for row in rows if row[1]}
+
+    def source_version_digests(self, context: StudioContext, version_ids: Sequence[str]) -> dict[str, str]:
+        """이 노트북에 연결된 준비된 소스 판의 원본 sha256(소문자 16진수). 파일은 받지 않는다."""
+        notebook_id = self._require_notebook(context)
+        ids = list(dict.fromkeys(version_ids))
+        if not ids:
+            return {}
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
+            rows = connection.execute(SOURCE_VERSION_DIGESTS_SQL, (context.tenant_id, context.workspace_id, notebook_id, ids)).fetchall()
+        return {str(row[0]): str(row[1]).removeprefix("sha256:").lower() for row in rows if row[1]}
 
     def _owned_output(self, connection, context: StudioContext, output_id: str, *, lock: bool = False):
         notebook_id = self._require_notebook(context)
