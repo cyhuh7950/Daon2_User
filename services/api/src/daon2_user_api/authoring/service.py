@@ -65,24 +65,38 @@ class AuthoringService:
         analyzing = updated["state"] == "analyzing"
         versions = S.generation_versions(template, updated)
         reference_versions = S.reference_versions(template, updated)
-        decide = self._format_decider(context, template, updated, reference_versions)
+        decide = self._format_decider(context, template, updated, reference_versions,
+                                      template_answered=any(a.get("key") == "document_template" and a.get("skip") is not True for a in answers))
         result = self._studio.authoring_apply(context, output_id, expected_revision, lambda _content: decide(updated), enqueue_step="analyze" if analyzing else None,
                                               source_version_ids=versions, **({"reference_version_ids": reference_versions} if reference_versions else {}))
         return {"output_id": output_id, **result}
 
-    def _format_decider(self, context: StudioContext, template, session: Mapping[str, Any], reference_versions: Sequence[str]):  # type: ignore[no-untyped-def]
-        """학습 문서·문서 템플릿 파일 이름으로 출력 형식을 정하는 함수. 노트북 소스 경로가 아닌 예전 세션은 그대로 둔다."""
+    def _format_decider(self, context: StudioContext, template, session: Mapping[str, Any], reference_versions: Sequence[str], *,  # type: ignore[no-untyped-def]
+                        template_answered: bool = False):
+        """학습 문서·문서 템플릿 파일 이름으로 출력 형식을 정하는 함수. 노트북 소스 경로가 아닌 예전 세션은 그대로 둔다.
+
+        이번 답변에서 고른 문서 템플릿이 pptx·docx가 아니거나 이 노트북 소스가 아니면 거부한다. 전에 저장한 템플릿이
+        더는 맞지 않으면(노트북에서 뗌·이름 바뀜) 입력에서 지우고 계속한다."""
         if not session.get("notebook_references"):
             return lambda content: content
         template_version = S.template_version(session)
         wanted = list(dict.fromkeys([*reference_versions, *([template_version] if template_version else [])]))
         filenames = self._studio.source_version_filenames(context, wanted) if wanted else {}
+        stale = False
         try:
             tfile = O.template_file(template_version, filenames)
         except ValueError:  # 이름이 pptx·docx가 아니거나 이 노트북의 소스가 아니다
-            raise AuthoringError("AUTHORING_INPUT_INVALID", 422) from None
+            if template_answered:
+                raise AuthoringError("AUTHORING_INPUT_INVALID", 422) from None
+            tfile, stale = None, True
         files = O.reference_files(reference_versions, filenames)
-        return lambda content: O.apply_decision(content, template, files, tfile)
+
+        def decide(content: dict[str, Any]) -> dict[str, Any]:
+            if stale:
+                content = {**content, "inputs": {k: v for k, v in content["inputs"].items() if k != "document_template"}}
+            return O.apply_decision(content, template, files, tfile)
+
+        return decide
 
     def review(self, context: StudioContext, output_id: str, expected_revision: int, *, requirements: Sequence[Mapping[str, Any]] | None,
                plan_sections: Sequence[Mapping[str, Any]] | None, output_formats: Sequence[str] | None, confirm: bool,

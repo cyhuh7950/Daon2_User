@@ -176,6 +176,8 @@ def apply_answers(template: AuthoringTemplate, session: Mapping[str, Any], answe
             if item["required"]:
                 raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
             updated["assumptions"].append({"key": key, "reason": "user_skipped", "default": "[작성 필요]"})
+            if key == "document_template":  # 고른 문서 템플릿을 건너뛰면 해제한다(뗀 소스로 세션이 막히지 않게)
+                updated["inputs"].pop(key, None)
             continue
         # 변경 전 화면을 열어 둔 세션도 기존 실손보험 명칭으로 제출할 수 있다.
         if template.template_id == "insurance_terms_draft" and key == "product_type" and answer.get("value") == "실손의료보험":

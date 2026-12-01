@@ -319,3 +319,61 @@ def test_source_version_filenames_scoped_to_notebook():
     statement = connection.sql[0]
     assert "notebook_bindings" in statement and "binding_kind='source'" in statement and "notebook_source_unbindings" in statement
     assert "canonical_json->>'filename'" in statement
+
+
+# -- 수정 1차: 떼어 낸 문서 템플릿이 세션을 막지 않는다 --------------------------
+
+def test_unlinked_document_template_is_dropped_on_later_answers():
+    template = REGISTRY.get("general_document")
+    studio = FakeStudio(S.new_session(template, mode="agent", notebook_references=True), {"sv-t": "t.pptx", "sv-a": "a.docx"})
+    service = AuthoringService(studio, REGISTRY)
+    service.answers(CTX, "sv2-x", studio.revision, [{"key": "document_template", "source_version_ids": ["sv-t"]}], False)
+    assert studio.session["inputs"]["document_template"] == {"source_version_ids": ["sv-t"]}
+    assert studio.session["template_source_version_id"] == "sv-t"
+    del studio.filenames["sv-t"]  # 노트북에서 템플릿 소스를 뗐다
+    service.answers(CTX, "sv2-x", studio.revision, [{"key": "document_goal", "value": "운영 보고"},
+                                                    {"key": "style_references", "source_version_ids": ["sv-a"]}], True)
+    assert "document_template" not in studio.session["inputs"]
+    assert studio.session["template_file"] is None
+    assert studio.session["template_source_version_id"] is None
+    assert studio.session["format_decision"]["reason"] == "docx"
+    assert studio.session["state"] == "analyzing"
+
+
+def test_document_template_with_bad_name_set_now_is_rejected_but_stale_one_is_dropped():
+    template = REGISTRY.get("general_document")
+    studio = FakeStudio(S.new_session(template, mode="agent", notebook_references=True), {"sv-t": "t.docx"})
+    service = AuthoringService(studio, REGISTRY)
+    service.answers(CTX, "sv2-x", studio.revision, [{"key": "document_template", "source_version_ids": ["sv-t"]}], False)
+    studio.filenames["sv-t"] = "t.txt"  # 이름이 더는 pptx·docx가 아니다
+    service.answers(CTX, "sv2-x", studio.revision, [{"key": "document_goal", "value": "운영 보고"}], False)
+    assert "document_template" not in studio.session["inputs"]
+    with pytest.raises(AuthoringError, match="AUTHORING_INPUT_INVALID"):
+        service.answers(CTX, "sv2-x", studio.revision, [{"key": "document_template", "source_version_ids": ["sv-t"]}], False)
+
+
+def test_skipping_document_template_removes_stored_value():
+    template = REGISTRY.get("general_document")
+    session = S.new_session(template, mode="agent", notebook_references=True)
+    session = S.apply_answers(template, session, [{"key": "document_template", "source_version_ids": ["sv-t"]}])
+    skipped = S.apply_answers(template, session, [{"key": "document_template", "skip": True}])
+    assert "document_template" not in skipped["inputs"]
+    assert S.template_version(skipped) is None
+
+    studio = FakeStudio(session, {})  # 뗀 뒤 건너뛰기로도 풀린다
+    service = AuthoringService(studio, REGISTRY)
+    service.answers(CTX, "sv2-x", studio.revision, [{"key": "document_template", "skip": True}], False)
+    assert "document_template" not in studio.session["inputs"]
+    assert studio.session["template_source_version_id"] is None
+
+
+def test_source_version_filenames_excludes_deleted_sources():
+    connection = _Rows()
+
+    @contextmanager
+    def transaction(scope):
+        yield connection
+
+    PostgresStudioV2Repository(SimpleNamespace(_transaction=transaction)).source_version_filenames(CTX, ["sv-a"])
+    statement = connection.sql[0]
+    assert "deletion_requests" in statement and "d.source_active=false" in statement

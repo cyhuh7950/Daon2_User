@@ -121,7 +121,9 @@ SOURCE_VERSION_FILENAMES_SQL = (
     "ON sv.tenant_id=nb.tenant_id AND sv.workspace_id=nb.workspace_id AND sv.record_id=nb.version_id "
     "WHERE nb.tenant_id=%s AND nb.workspace_id=%s AND nb.notebook_id=%s AND nb.binding_kind='source' AND nb.version_id = ANY(%s) "
     "AND NOT EXISTS(SELECT 1 FROM notebook_source_unbindings u WHERE u.tenant_id=nb.tenant_id "
-    "AND u.workspace_id=nb.workspace_id AND u.notebook_id=nb.notebook_id AND u.source_id=nb.record_id AND u.source_version_id=nb.version_id)")
+    "AND u.workspace_id=nb.workspace_id AND u.notebook_id=nb.notebook_id AND u.source_id=nb.record_id AND u.source_version_id=nb.version_id) "
+    "AND NOT EXISTS(SELECT 1 FROM deletion_requests d WHERE d.tenant_id=sv.tenant_id AND d.workspace_id=sv.workspace_id "
+    "AND d.source_id=sv.source_id AND d.source_active=false)")
 
 
 class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
