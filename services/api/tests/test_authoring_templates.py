@@ -16,7 +16,7 @@ from daon2_user_api.authoring import session as S  # noqa: E402
 from daon2_user_api.authoring.diff import similarity, split_sentences, summarize, tag_section  # noqa: E402
 from daon2_user_api.authoring.pipeline import AuthoringPipeline  # noqa: E402
 from daon2_user_api.authoring.service import AuthoringGenerator  # noqa: E402
-from daon2_user_api.authoring.templates import AuthoringError, parse_template  # noqa: E402
+from daon2_user_api.authoring.templates import AuthoringError, TemplateRegistry, parse_template  # noqa: E402
 
 TERMS_DOC = next(d for d in build_documents() if d["document_type"] == "insurance_terms" and "자동차" in d["title"])
 CONTRACT_DOC = next(d for d in build_documents() if d["document_type"] == "contract" and "용역" in d["title"])
@@ -468,6 +468,71 @@ class ExportFormatRestrictionTests(unittest.TestCase):
         self.assertTrue(Service(["docx"]).export(CTX, "sv2-x", "docx", None))
         self.assertTrue(Service(["docx"]).export(CTX, "sv2-x", "pdf", None))
         self.assertTrue(Service(None).export(CTX, "sv2-x", "pptx", None))  # 제안서 등 기존 세션(선택지 정보 없음)은 그대로
+
+
+STYLE_QUESTION = "양식으로 삼을 기존 문서를 선택해 주세요."
+
+
+class StyleReferencesAndFormatsTests(unittest.TestCase):
+    """WO-N11 ① 작업 1: 학습 문서 입력(style_references)과 템플릿 출력 형식."""
+
+    def test_all_builtin_templates_offer_docx_and_pptx(self):
+        for item in REGISTRY.list():
+            template = REGISTRY.get(item["template_id"])
+            self.assertEqual(list(template.output["formats"]), ["docx", "pptx"], template.template_id)
+            self.assertEqual(list(template.output["default"]), ["docx"], template.template_id)
+
+    def test_org_template_formats_widened(self):
+        raw = {"template_id": "org_memo", "title": "메모", "version": 1, "analysis": "free_outline", "inputs": [{"key": "goal", "question": "q", "kind": "text", "required": True}],
+               "knowledge": [], "sections": [{"key": "a", "title": "A"}], "checks": [], "output": {"formats": ["docx"], "default": ["docx"]}}
+
+        class Provider:
+            def active(self, tenant_id):
+                return [raw]
+
+            def get(self, tenant_id, template_id, version):
+                return raw
+
+        registry = TemplateRegistry(org_provider=Provider())
+        for template in (registry.get("org_memo", "t1"), registry._org_templates("t1")["org_memo"]):
+            session = S.new_session(template)
+            self.assertEqual(session["output_choices"], ["docx", "pptx"])
+            self.assertEqual(session["output_formats"], ["docx"])
+        self.assertEqual(raw["output"]["formats"], ["docx"])  # 등록된 정의는 바꾸지 않는다
+
+    def test_style_references_input_offered_for_contract_and_general(self):
+        for template_id in ("contract_draft", "general_document"):
+            template = REGISTRY.get(template_id)
+            session = S.new_session(template, mode="agent", notebook_references=True)
+            items = {i["key"]: i for i in S._inputs(template, session)}
+            self.assertEqual(S._inputs(template, session)[-1]["key"], "style_references")
+            item = items["style_references"]
+            self.assertEqual((item["kind"], item["required"], item["max_sources"], item["question"]), ("source_ref", False, 5, STYLE_QUESTION))
+            session = S.apply_answers(template, session, [{"key": k, "value": "x"} for k, i in items.items() if i["required"] and i["kind"] in ("text", "structured")]
+                                      + [{"key": k, "value": i["choices"][0]} for k, i in items.items() if i["required"] and i["kind"] == "choice"])
+            self.assertIn("style_references", [q["key"] for q in session["pending_questions"]], template_id)
+            self.assertNotIn("style_references", [i["key"] for i in template.inputs])
+
+    def test_reference_templates_do_not_get_style_references(self):
+        for template_id in ("rfp_response_proposal", "reference_proposal_draft", "insurance_terms_draft"):
+            template = REGISTRY.get(template_id)
+            session = S.new_session(template, mode="agent", notebook_references=True)
+            self.assertNotIn("style_references", [i["key"] for i in S._inputs(template, session)], template_id)
+            self.assertEqual(S.reference_input_key(template), S.REFERENCE_INPUTS[template_id])
+
+    def test_style_references_become_reference_versions(self):
+        template = REGISTRY.get("contract_draft")
+        session = S.new_session(template, notebook_references=True)
+        session = S.apply_answers(template, session, [{"key": "style_references", "source_version_ids": ["sv-1", "sv-2"]}])
+        self.assertEqual(S.reference_versions(template, session), ["sv-1", "sv-2"])
+        self.assertEqual(S.generation_versions(template, session), ["sv-1", "sv-2"])
+        self.assertEqual(S.reference_versions(template, S.new_session(template)), [])
+
+    def test_notebook_references_in_legacy_mode(self):
+        for template_id in ("contract_draft", "general_document", "insurance_terms_draft"):
+            session = S.new_session(REGISTRY.get(template_id), mode="legacy", notebook_references=True)
+            self.assertIs(session["notebook_references"], True, template_id)
+        self.assertNotIn("notebook_references", S.new_session(REGISTRY.get("contract_draft")))
 
 
 if __name__ == "__main__":

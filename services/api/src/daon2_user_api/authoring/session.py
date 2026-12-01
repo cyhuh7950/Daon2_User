@@ -22,6 +22,7 @@ REFERENCE_INPUTS = {
     "reference_proposal_draft": "reference_proposals",
     "insurance_terms_draft": "base_terms",
 }
+STYLE_REFERENCES = {"key": "style_references", "question": "양식으로 삼을 기존 문서를 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 5}
 GROUNDING_WARNINGS = {"ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _TRANSITIONS = {"collecting": {"analyzing", "cancelled"}, "analyzing": {"review", "failed", "cancelled"}, "review": {"generating", "analyzing", "cancelled"},
@@ -41,10 +42,17 @@ def _question(item: Mapping[str, Any]) -> dict[str, Any]:
             "document_type": item.get("document_type"), **({"max_sources": item["max_sources"]} if "max_sources" in item else {})}
 
 
+def reference_input_key(template: AuthoringTemplate) -> str:
+    """학습 문서를 받는 입력 키. 제안서 2종·약관 말고는 `style_references`다."""
+    return REFERENCE_INPUTS.get(template.template_id, "style_references")
+
+
 def _inputs(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     if not session.get("notebook_references"):
         return list(template.inputs)
     reference_key = REFERENCE_INPUTS.get(template.template_id)
+    if reference_key is None:  # 학습 문서 입력이 없는 템플릿에는 선택 입력을 끝에 붙인다(템플릿 데이터에는 두지 않는다)
+        return [*template.inputs, dict(STYLE_REFERENCES)]
     items: list[Mapping[str, Any]] = []
     for item in template.inputs:
         if item["key"] == reference_key:
@@ -82,8 +90,8 @@ def new_session(template: AuthoringTemplate, *, request_text: str | None = None,
                                "requirements": [], "plan": None, "output_formats": list(template.output["default"]), "error_code": None}
     if mode == "agent":
         session.update({"mode": "agent", "target_pages": target_pages, "confirm_material": confirm_material, "units": [], "knowledge": [], "pause_requested": False, "pause_reason": None})
-        if notebook_references and template.template_id in REFERENCE_INPUTS:
-            session["notebook_references"] = True
+    if notebook_references:
+        session["notebook_references"] = True
     session["pending_questions"] = pending(template, session)
     session["requests"] = requests_for(session["pending_questions"])
     return session
@@ -98,7 +106,7 @@ def source_versions(value: Mapping[str, Any]) -> list[str]:
 def reference_versions(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[str]:
     if not session.get("notebook_references"):
         return []
-    reference = session["inputs"].get(REFERENCE_INPUTS.get(template.template_id))
+    reference = session["inputs"].get(reference_input_key(template))
     return source_versions(reference) if reference and "source_version_ids" in reference else []
 
 

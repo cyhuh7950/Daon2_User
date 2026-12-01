@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from ..knowledge_connector_service import KIND_TOOLS
@@ -98,6 +98,11 @@ def parse_template(raw: Mapping[str, Any]) -> AuthoringTemplate:
                              analysis, style, source_input)
 
 
+def _widen_output(template: AuthoringTemplate) -> AuthoringTemplate:
+    """조직 템플릿의 출력 선택지는 항상 docx·pptx다. 기본값은 등록 정의 그대로 두고 정의 자체는 바꾸지 않는다."""
+    return replace(template, output={**template.output, "formats": ["docx", "pptx"]})
+
+
 class TemplateRegistry:
     """내장 템플릿 + (선택) 조직 템플릿. 조직 템플릿은 `org_provider`(active(tenant), get(tenant, id, version))가 있고 tenant_id를 알 때만 보인다."""
 
@@ -115,7 +120,7 @@ class TemplateRegistry:
         found: dict[str, AuthoringTemplate] = {}
         for raw in self._org.active(tenant_id):
             try:
-                template = parse_template(raw)
+                template = _widen_output(parse_template(raw))
             except AuthoringError:
                 continue  # 저장된 템플릿이 깨졌다면 목록에서만 빼고 나머지는 계속 쓴다
             if template.template_id not in self._templates:
@@ -128,7 +133,7 @@ class TemplateRegistry:
             return template
         if self._org is not None and tenant_id and template_id.startswith("org_"):
             try:
-                return parse_template(self._org.get(tenant_id, template_id, version))
+                return _widen_output(parse_template(self._org.get(tenant_id, template_id, version)))
             except AuthoringError as error:
                 if error.code == "AUTHORING_TEMPLATE_UNKNOWN":
                     raise
