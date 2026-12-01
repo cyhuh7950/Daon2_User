@@ -169,3 +169,25 @@ def test_fixed_theme_retry_keeps_fitted_slides(slide_env, monkeypatch):
     assert received and received[0][0]["headline"] == "줄인 표지"  # 줄인 결과로 다시 그린다
     assert content["document"]["slides"][0]["headline"] == "줄인 표지"
     assert "template_cleanup" not in {check["id"] for check in content["document"]["checks"]}  # 틀을 쓰지 않음
+
+
+def test_old_text_banned_excludes_body_and_numbers(slide_env, monkeypatch):
+    """옛 글자 금지 목록에서 본문 문단·근거에도 있는 문구와 숫자 문구는 빠지고, 틀의 옛 글자는 남는다."""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    real = pipeline_module.fit_and_check
+    seen = []
+
+    def spy(slides, template, **options):
+        seen.append(options["banned_texts"])
+        return real(slides, template, **options)
+
+    monkeypatch.setattr(pipeline_module, "fit_and_check", spy)
+    monkeypatch.setattr(pipeline_module, "banned_terms", lambda names: ["2026", "시범 운영", "옛고객사이름"])
+    env = slide_env()
+    content = generate(env)
+    banned = seen[0]
+    body = " ".join(p["text"] for s in content["document"]["sections"] for p in s["paragraphs"])
+    assert "시범 운영" in body and "시범 운영" not in banned  # 본문에 있는 낱말
+    assert "2026" not in banned and "옛고객사이름" in banned
+    assert any(TOKEN.casefold() in phrase for phrase in banned)  # 틀에서 지운 옛 글자

@@ -322,3 +322,25 @@ def test_fit_plan_leaves_fitting_slides_unmarked() -> None:
     slide = {**cards("세 가지 강점"), "table": None, "chart": None, "notes": "", "continued": False}
     slides, remaining = fit_plan([slide], template)
     assert remaining == [] and "render" not in slides[0]
+
+
+def test_old_text_banned_drops_phrases_also_in_body_or_evidence() -> None:
+    """옛 글자 금지 목록: 이번 작성의 본문·근거에도 있는 문구, 숫자만으로 된 문구, 4자 미만은 뺀다."""
+    from daon2_user_api.authoring.slide_plan import old_text_banned
+
+    banned = old_text_banned(["추진 전략", "한빛정보통신", "2024", "2024. 12.", "행정", "R&D 센터", "추진  전략"],
+                             ["2. 추진 전략", "민원 처리 시간을 줄인다."], ["R&D 센터를 세운다."])
+    assert banned == ["한빛정보통신"]
+
+
+def test_old_text_check_ignores_body_phrase_but_flags_old_client() -> None:
+    from daon2_user_api.authoring.pptx_checks import check_deck
+    from daon2_user_api.authoring.pptx_render import render_deck
+    from daon2_user_api.authoring.slide_plan import old_text_banned
+
+    slide = {**cards("추진 전략은 세 갈래입니다"), "table": None, "chart": None, "notes": "", "continued": False}
+    slide["items"][0]["text"] = "한빛정보통신 사례를 따른다"
+    content = render_deck(None, [slide], title="", closing_note="").content
+    banned = old_text_banned(["추진 전략", "한빛정보통신"], ["추진 전략은 세 갈래로 나눈다."], [])
+    old = [i["detail"] for i in check_deck(content, banned_texts=banned, visuals=["cards"]) if i["code"] == "old_text"]
+    assert len(old) == 1 and "한빛정보통신" in old[0]

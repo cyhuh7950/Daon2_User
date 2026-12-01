@@ -27,7 +27,7 @@ from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
 from .pptx_template_source import load_template
-from .slide_plan import cleanup_check, fallback_slides, fit_and_check, slide_check, slide_plan_prompt, slide_style, validate_plan
+from .slide_plan import cleanup_check, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -890,7 +890,11 @@ class AuthoringPipeline:
             except (StudioError, ValueError, KeyError, TypeError):
                 return None  # 줄이지 못하면 나누기·더 큰 유형으로 맞춘다
 
-        banned = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        body = [document.get("title") or ""] + [text for section in document.get("sections") or []
+                                                for text in [section.get("title") or ""]
+                                                + [p.get("text") or "" for p in section.get("paragraphs") or []]]
+        banned = old_text_banned(removed, body, list(evidence.values()))  # 본문·근거에도 있는 문구는 옛 글자가 아니다
         latest = [slides]  # 틀로 그리다 실패하면 그때까지 줄이고 맞춘 슬라이드로 다시 그린다
         options = {"shorten": shorten, "banned_texts": banned, "title": template.draft_title, "closing_note": NOTICES[template.style],
                    "cancel_check": ctx.cancel_check, "keep": lambda fitted: latest.append(fitted)}

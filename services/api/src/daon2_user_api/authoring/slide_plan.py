@@ -31,7 +31,7 @@ from pptx import Presentation
 from ..studio_text_generation import StudioPrompt
 from .export import authored_slides
 from .pptx_checks import _check_overflow, _items as _check_items
-from .pptx_checks import check_deck
+from .pptx_checks import _MIN_OLD_TEXT as OLD_TEXT_MIN, check_deck
 from .style_profile import _clean
 from .pptx_geometry import theme_fonts
 from .pptx_layouts import VISUALS
@@ -744,6 +744,24 @@ def cleanup_check(info: Mapping[str, Any]) -> dict[str, Any]:
             "summary": {"removed_texts": len(removed), "removed_pictures": int(info.get("removed_pictures") or 0),
                         "kept_small_pictures": int(info.get("kept_small_pictures") or 0)},
             "items": removed}
+
+
+def old_text_banned(phrases: Sequence[str], body_texts: Sequence[str], evidence_texts: Sequence[str]) -> list[str]:
+    """옛 글자 점검(old_text) 금지 목록. 틀에서 지운 문구·학습 파일 이름 낱말 중 이번 작성의 본문·근거 글자에도 있는
+    문구(그 글자가 슬라이드에 나오는 것은 옛 글자가 아님), 숫자만으로 된 문구(연도 등), 4자 미만은 뺀다.
+    비교는 점검과 같게 공백을 하나로 모으고 대소문자를 무시한다."""
+    def norm(text: str) -> str:
+        return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+    allowed = "\n".join(norm(text) for text in [*body_texts, *evidence_texts])
+    out: list[str] = []
+    for phrase in phrases:
+        normalized = norm(phrase)
+        if len(normalized) < OLD_TEXT_MIN or not any(ch.isalpha() for ch in normalized):
+            continue
+        if normalized in allowed or normalized in out:
+            continue
+        out.append(normalized)
+    return out
 
 
 def render_checked(template: bytes | None, slides: list[dict[str, Any]], *, banned_texts: list[str],
