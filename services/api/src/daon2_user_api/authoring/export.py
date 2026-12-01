@@ -15,7 +15,16 @@ RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확�
 
 
 def _where(item: Mapping[str, Any]) -> str:
-    return f"{item.get('locator_value')}쪽" if item.get("locator_kind") == "page" else str(item.get("locator_value") or "")
+    """근거 위치 글(부록 B·내보내기 공용): page → "N쪽", docx_part → "부분 N", pptx_slide → "슬라이드 N"(화면
+    `officePageLabel`과 같음, JSON이 깨졌으면 원래 글자), 그 밖은 위치 값 그대로."""
+    kind, value = item.get("locator_kind"), item.get("locator_value")
+    if kind == "page":
+        return f"{value}쪽"
+    if kind in ("docx_part", "pptx_slide") and isinstance(value, str):
+        from ..studio_source_reader import locator_label
+        label = locator_label(kind, value)
+        return label if not label.startswith(f"{kind} ") else value
+    return str(value or "")
 
 
 _RULE_VERDICT = {"match": "일치", "mismatch": "불일치", "no_clause": "대응 조항 없음", "undetermined": "판정 불가"}

@@ -148,3 +148,37 @@ def test_authored_docx_fixed_format_mark_ignores_template() -> None:
     output["revision"]["content"]["document"]["docx_fixed_format"] = True
     result = export_v2("docx", output, template_bytes=template.content, template_info=template.info)
     assert result.content == _expected(missing=True)
+
+
+OFFICE_EVIDENCE = [{"ref_id": "S1", "source_name": "제안요청서.docx", "locator_kind": "docx_part", "locator_value": '{"part":1}'},
+                   {"ref_id": "S2", "source_name": "발표.pptx", "locator_kind": "pptx_slide", "locator_value": '{"slide":4}'},
+                   {"ref_id": "S3", "source_name": "깨진.docx", "locator_kind": "docx_part", "locator_value": '{"part":'},
+                   {"ref_id": "S4", "source_name": "요구서.pdf", "locator_kind": "page", "locator_value": 7}]
+
+
+def test_evidence_where_office_labels() -> None:
+    """④ 품질 3: 부록 B 위치 칸은 화면과 같게 docx_part → "부분 N", pptx_slide → "슬라이드 N"(JSON이 깨졌으면 원래 글자)."""
+    from daon2_user_api.authoring.export import _where
+    from daon2_user_api.studio_v2_export import _where as v2_where
+
+    assert [_where(e) for e in OFFICE_EVIDENCE] == ["부분 1", "슬라이드 4", '{"part":', "7쪽"]
+    assert [v2_where(e) for e in OFFICE_EVIDENCE] == [_where(e) for e in OFFICE_EVIDENCE]  # 쪽·오피스 위치는 같은 함수
+
+
+def test_appendix_b_office_locations_in_old_and_new_docx() -> None:
+    """예전 경로(build_docx)·새 경로(render_document) 모두 부록 B 위치가 "부분 N"·"슬라이드 N"이고, 새 경로는 결정적이다."""
+    import io
+
+    from docx import Document
+
+    def cells(content: bytes) -> list[str]:
+        return [cell.text for table in Document(io.BytesIO(content)).tables for row in table.rows for cell in row.cells]
+
+    for render in (False, True):
+        output = _output(render=render)
+        output["evidence"] = copy.deepcopy(OFFICE_EVIDENCE)
+        first = export_v2("docx", output).content
+        assert {"부분 1", "슬라이드 4", "7쪽"} <= set(cells(first)), render
+        assert not any('"part":1' in cell or '"slide"' in cell for cell in cells(first))
+        if render:
+            assert export_v2("docx", copy.deepcopy(output)).content == first
