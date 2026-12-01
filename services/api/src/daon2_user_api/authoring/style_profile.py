@@ -273,9 +273,18 @@ def _size(profile: Mapping[str, Any]) -> int:
 
 
 def _fit(profile: dict[str, Any]) -> dict[str, Any]:
-    """직렬화가 4,096바이트를 넘으면 examples → outline → guide_lines 순으로 뒤에서부터 줄인다."""
-    for key in ("examples", "outline", "guide_lines"):
-        while _size(profile) > PROFILE_MAX_BYTES and profile[key]:
+    """직렬화가 4,096바이트를 넘으면 단계별로 줄인다: 장절 10줄 → 지침 5줄 → 예시 3개 → 각 문자열 80자 → 장절·지침·예시를 뒤에서부터."""
+    def over() -> bool:
+        return _size(profile) > PROFILE_MAX_BYTES
+
+    for key, keep in (("outline", 10), ("guide_lines", GUIDE_MIN), ("examples", 3)):
+        while over() and len(profile[key]) > keep:
+            profile[key].pop()
+    if over():
+        for key in ("outline", "guide_lines", "examples"):
+            profile[key] = [text[:80] for text in profile[key]]
+    for key in ("outline", "guide_lines", "examples"):
+        while over() and profile[key]:
             profile[key].pop()
     return profile
 

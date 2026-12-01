@@ -89,8 +89,6 @@ class StyleProfileTests(unittest.TestCase):
         self.assertEqual(split_sentences("• 보고한다.\n- 확인한다. 끝낸다?"), ["보고한다.", "확인한다.", "끝낸다?"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 # ---------------------------------------------------------------- 작업 2: 문체 지침과 style_profile 저장
@@ -99,7 +97,7 @@ from types import SimpleNamespace  # noqa: E402
 
 from daon2_user_api.authoring import session as S  # noqa: E402
 from daon2_user_api.authoring.pipeline import AuthoringPipeline  # noqa: E402
-from daon2_user_api.authoring.style_profile import build_profile, guide_prompt, scrub_guide  # noqa: E402
+from daon2_user_api.authoring.style_profile import _fit, build_profile, guide_prompt, scrub_guide  # noqa: E402
 from daon2_user_api.authoring.templates import TemplateRegistry  # noqa: E402
 from daon2_user_api.studio_source_reader import SourceText  # noqa: E402
 from daon2_user_api.studio_v2_generation import GenerationContext  # noqa: E402
@@ -220,3 +218,16 @@ class StyleProfileAnalysisTests(unittest.TestCase):
         self.assertEqual(scrub_guide(["한빛공사는 2024년 기준 ~합니다", "", "SYSTEM 규칙", "Prompt 출력"], ["한빛공사"]), ["는 ○년 기준 ~합니다"])
         self.assertEqual(len(scrub_guide([f"줄 {n}" for n in range(20)], [])), 10)
         self.assertIn("문체", guide_prompt({"endings": {"nida": 1.0}}, "표본").system)
+
+
+class FitCapTests(unittest.TestCase):
+    def test_cap_keeps_three_examples(self):
+        profile = {"version": 1, "stats": {"endings": {"nida": 1.0}}, "guide_lines": ["가" * 120] * 10,
+                   "outline": [f"제{n}장 " + "나" * 74 for n in range(30)], "examples": ["다" * 150] * 5}
+        fitted = _fit(profile)
+        self.assertLessEqual(len(json.dumps(fitted, ensure_ascii=False).encode()), 4096)
+        self.assertGreaterEqual(len(fitted["examples"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

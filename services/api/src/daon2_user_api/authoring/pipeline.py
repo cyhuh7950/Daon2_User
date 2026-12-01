@@ -315,7 +315,7 @@ class AuthoringPipeline:
     def _style_guide(self, ctx: GenerationContext, stats: Mapping[str, Any], sample: str) -> list[str]:
         """문체 지침 5~10줄을 모델에 한 번 묻는다. 실패하면 빈 목록으로 두고 작성은 계속한다."""
         try:
-            lines = self._llm.generate(ctx.context, guide_prompt(stats, sample)).data["guide_lines"]
+            lines = self._llm.generate(ctx.context, guide_prompt(stats, sample), cancel_check=ctx.cancel_check).data["guide_lines"]
         except (StudioError, ValueError, KeyError, TypeError):
             return []
         return list(lines) if isinstance(lines, (list, tuple)) else []
