@@ -591,8 +591,14 @@ def _docx_renderer(stem, output):  # type: ignore[no-untyped-def]
     return _bundle(stem, "docx", build_docx(to_elements(output), title, language=str(_content(output).get("language", "ko"))))
 
 
-def _authored_pptx_renderer(stem, output):  # type: ignore[no-untyped-def]
-    from .authoring.export import authored_slides
+def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[no-untyped-def]
+    from .authoring.export import authored_slides, document_of
+    saved = document_of(output).get("slides")
+    if isinstance(saved, list) and saved:
+        # 작업 7이 저장한 시각 슬라이드 구성(§5.3-G): 정한 템플릿(없으면 고정 테마)에 그대로 그린다.
+        from .authoring.pptx_render import render_deck
+        title = str(document_of(output).get("title") or output.get("title") or stem)
+        return _bundle(stem, "pptx", render_deck(template_bytes, saved, title=title, closing_note=CLOSING_NOTE).content)
     slides = authored_slides(output)
     return _bundle(stem, "pptx", build_pptx(slides, str(slides[0]["title"]) if slides else stem, closing_note=CLOSING_NOTE))
 
@@ -664,8 +670,8 @@ def export_asset(stem: str, extension: str, body: bytes) -> StudioV2Export:
     return _bundle(stem, extension, body)
 
 
-def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True) -> StudioV2Export:
-    """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전)."""
+def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True, template_bytes: bytes | None = None) -> StudioV2Export:
+    """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전). template_bytes는 작성 문서 PPTX의 정한 틀."""
     if not output.get("revision"):
         raise StudioError("RESOURCE_UNAVAILABLE", 404)
     stem = safe_stem(str(output.get("title", "")))
@@ -676,4 +682,6 @@ def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: b
         raise StudioError("EXPORT_FORMAT_UNSUPPORTED", 400)
     if key in _OPTION_RENDERERS:
         return renderer(stem, output, include_sources=include_sources)
+    if key == ("pptx", "authored_document"):
+        return renderer(stem, output, template_bytes=template_bytes)
     return renderer(stem, output)

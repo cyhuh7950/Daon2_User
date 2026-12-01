@@ -123,7 +123,20 @@ class StudioV2Service(PostgresStudioV2Repository):
                 return export_asset(stem, "vtt", render_vtt(content.get("body") or {}))
             asset = self.get_asset(context, output_id, format_name)
             return export_asset(stem, format_name, asset["content"])  # type: ignore[arg-type]
-        return export_v2(format_name, output, include_sources=include_sources)
+        template_bytes = None
+        if type_id == "authored_document" and format_name == "pptx" and ((content.get("document") or {}).get("slides")):
+            template_bytes = self._authored_template_bytes(context, content)
+        return export_v2(format_name, output, include_sources=include_sources, template_bytes=template_bytes)
+
+    def _authored_template_bytes(self, context: StudioContext, content: dict[str, object]) -> bytes | None:
+        """작성 때 정한 PPTX 틀을 다시 읽는다. 읽기 실패는 None(고정 테마 내장 틀)."""
+        from .authoring import pptx_template_source
+        from .document_template_store import PostgresDocumentTemplateStore
+        from .studio_original_reader import StudioOriginalReader
+        store = PostgresDocumentTemplateStore(self._cloud_store, self._object_storage) if self._object_storage is not None else None
+        reader = StudioOriginalReader(self._cloud_store, self._object_storage) if self._object_storage is not None else None
+        loaded = pptx_template_source.load_template(context, content.get("template_choice"), store=store, reader=reader)
+        return loaded.content if loaded is not None else None
 
     def table_profile(self, context: StudioContext, source_version_id: str, sheet: str | None, header_row: int) -> dict[str, object]:
         """노트북에 연결된 XLSX·CSV 원본의 표 정보(값 없음). 읽기 권한(VIEW)으로 같은 노트북 범위 검사를 한다."""
