@@ -112,7 +112,11 @@ BUILTIN = [visual for visual in VISUALS if visual != "text"]
 def test_each_builtin_type_draws_visual(visual: str) -> None:
     slide = drawn(visual)
     shapes = _visuals(slide)
-    assert shapes, f"{visual}: 글 상자 말고는 아무것도 없다"
+    if visual == "cover":  # 표지는 슬라이드 배경(dk2)을 칠한다(전체 상자는 마스터 로고를 가린다)
+        assert slide._element.find(f"{{{_P}}}cSld/{{{_P}}}bg/{{{_P}}}bgPr/{{{_A}}}solidFill") is not None
+        assert not any(_full_bleed(shape, WIDE) for shape in slide.shapes)
+    else:
+        assert shapes, f"{visual}: 글 상자 말고는 아무것도 없다"
     texts = " ".join(shape.text_frame.text for shape in slide.shapes if shape.has_text_frame)
     if visual not in ("table", "chart", "requirements"):
         assert SPECS[visual]["headline"] in texts
@@ -164,8 +168,6 @@ def test_builtin_layouts_scale_to_4_3_and_16_9(visual: str, size: tuple[int, int
     slide = drawn(visual, size)
     width, height = size
     for shape in slide.shapes:
-        if _full_bleed(shape, size):  # 표지·장 구분 배경판
-            continue
         assert shape.left >= MARGIN and shape.top >= MARGIN, (visual, shape.name)
         assert shape.left + shape.width <= width - MARGIN, (visual, shape.name)
         assert shape.top + shape.height <= height - MARGIN, (visual, shape.name)

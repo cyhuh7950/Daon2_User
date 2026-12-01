@@ -77,7 +77,9 @@ def test_render_without_template_uses_fixed_theme_visuals() -> None:
     fonts = theme_fonts(prs)
     assert fonts.major_latin == fonts.minor_latin == fonts.major_ea == fonts.minor_ea == "맑은 고딕"
     for slide, item in zip(prs.slides, slides):
-        if item["visual"] != "text":
+        if item["visual"] == "cover":  # 표지는 슬라이드 배경을 칠한다
+            assert slide._element.find(f"{{{_P}}}cSld/{{{_P}}}bg") is not None
+        elif item["visual"] != "text":
             assert _visuals(slide), item["visual"]
     assert len(prs.slides) == len(slides)
 
@@ -183,7 +185,7 @@ def test_title_text_color_follows_background_contrast() -> None:
             assert cover != "FFFFFF" and cards == "000000", background
         builtin = render_deck(_deck_on(background, title_slide=False), [spec("cover")], title="t", closing_note="")
         assert builtin.used == ["builtin:cover"]
-        assert _title_color(opened(builtin).slides[0], SPECS["cover"]["headline"]) == "FFFFFF"  # dk2 배경판 위
+        assert _title_color(opened(builtin).slides[0], SPECS["cover"]["headline"]) == "FFFFFF"  # dk2 슬라이드 배경 위
 
 
 def _cards_of(count: int):  # type: ignore[no-untyped-def]
@@ -293,3 +295,35 @@ def test_fixed_theme_title_unchanged() -> None:
     title = _title_shape(slide, SPECS["cards"]["headline"])
     assert (title.left, title.top) == (457200, 457200) and _sizes(title._element)[0] == 40.0
     assert not slide.placeholders
+
+
+def test_builtin_cover_and_section_fill_background_and_keep_master_logo() -> None:
+    """내장 표지·장 구분은 슬라이드 전체 상자 대신 슬라이드 배경을 칠한다(마스터 로고가 위에 보인다)."""
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Inches
+
+    import copy
+
+    prs = Presentation()
+    scratch = prs.slides.add_slide(prs.slide_layouts[6])
+    logo = scratch.shapes.add_shape(MSO_SHAPE.OVAL, Inches(9.0), Inches(6.9), Inches(0.5), Inches(0.5))  # 로고 자리
+    logo.name = "회사 로고"
+    prs.slide_masters[0].shapes._spTree.append(copy.deepcopy(logo._element))  # 마스터 도형으로 옮긴다
+    prs.part.drop_rel(prs.slides._sldIdLst[0].rId)
+    prs.slides._sldIdLst.remove(prs.slides._sldIdLst[0])
+    for name in ("Title Slide", "Section Header"):  # 틀 레이아웃이 없어 내장 틀로 그린다
+        prs.slide_layouts.remove(prs.slide_layouts.get_by_name(name))
+    result = render_deck(save(prs), [spec("cover"), spec("section"), spec("cards")], title="t", closing_note="")
+    assert result.used[:2] == ["builtin:cover", "builtin:section"]
+    deck = opened(result)
+    width, height = deck.slide_width, deck.slide_height
+    for slide in list(deck.slides)[:2]:
+        assert not [s for s in slide.shapes if s.width >= width and s.height >= height]  # 전체 상자 없음
+        fill = slide._element.find(f"{{{_P}}}cSld/{{{_P}}}bg/{{{_P}}}bgPr/{{{_A}}}solidFill/{{{_A}}}srgbClr")
+        assert fill is not None and fill.get("val") == theme_colors(deck)["dk2"].upper()
+        assert slide.slide_layout.slide_master.shapes[-1].name == "회사 로고"
+        assert slide._element.get("showMasterSp") in (None, "1", "true")
+        assert slide.slide_layout._element.get("showMasterSp") in (None, "1", "true")
+    fixed = opened(render_deck(None, [spec("cover")], title="t", closing_note="")).slides[0]
+    assert not [s for s in fixed.shapes if s.width >= 12192000]
+    assert fixed._element.find(f"{{{_P}}}cSld/{{{_P}}}bg") is not None

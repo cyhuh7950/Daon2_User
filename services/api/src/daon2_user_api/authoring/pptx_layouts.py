@@ -348,10 +348,19 @@ def _first_line_offset(ctx: _Ctx, width: int) -> int:
 
 # ---------------------------------------------------------------- 표지·장 구분(슬라이드 전체)
 
+def _paint_background(ctx: _Ctx, fill: str) -> None:
+    """슬라이드 배경(p:bg 단색)을 칠한다. 전체 크기 상자와 달리 마스터 도형(로고 등)이 그 위에 그대로 보인다."""
+    if ctx.dry:
+        return
+    background = ctx.slide.background.fill
+    background.solid()
+    background.fore_color.rgb = RGBColor.from_string(fill)
+
+
 def _cover(ctx: _Ctx, spec: dict) -> None:
-    """dk2 배경판 + 흰 큰 제목 + 작성 주체·날짜."""
+    """dk2 슬라이드 배경 + 흰 큰 제목 + 작성 주체·날짜."""
     fill = ctx.color("dk2")
-    _box(ctx, MSO_SHAPE.RECTANGLE, 0, 0, ctx.w, ctx.h, fill)
+    _paint_background(ctx, fill)
     ink = ctx.ink(fill)
     width = ctx.w - 2 * MARGIN
     headline = str(spec.get("headline") or "")
@@ -366,9 +375,9 @@ def _cover(ctx: _Ctx, spec: dict) -> None:
 
 
 def _section(ctx: _Ctx, spec: dict) -> None:
-    """dk2 배경판 + 강조색 번호 원(장 번호) + 흰 장 제목."""
+    """dk2 슬라이드 배경 + 강조색 번호 원(장 번호) + 흰 장 제목."""
     fill = ctx.color("dk2")
-    _box(ctx, MSO_SHAPE.RECTANGLE, 0, 0, ctx.w, ctx.h, fill)
+    _paint_background(ctx, fill)
     ink = ctx.ink(fill)
     diameter = 2 * CIRCLE
     number = str(spec.get("number") or "").strip()
