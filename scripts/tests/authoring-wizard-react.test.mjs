@@ -213,6 +213,21 @@ test("점검 탭: 근거 무결성과 용어 일관성 결과를 보인다(F6-13
   } finally { await view.close(); }
 });
 
+test("점검 탭에 문체 일치율과 다르게 쓴 문장", async () => {
+  const style = { id: "style_match", title: "문체 일치", status: "done", summary: { match_rate: 75, dominant: "nida", document_dominant: "nida" }, items: [{ section_title: "1. 사업의 이해", text: "결과를 공유한다." }] };
+  const skipped = { id: "style_match", title: "문체 일치", status: "skipped", reason: "학습 문서 없음" };
+  for (const [check, expected] of [[style, ["학습 문서와 문장 끝 일치율 75% (학습 문서: ~니다, 작성 문서: ~니다)", "다르게 쓴 문장", "결과를 공유한다."]], [skipped, ["점검하지 못했습니다(학습 문서 없음)"]]]) {
+    const done = { ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...DOCUMENT, checks: [...DOCUMENT.checks, check] } };
+    const view = await mount(fakeStudio([done]), { outputId: OID });
+    try {
+      await view.flush();
+      await view.click(buttonByText(view.container, "점검"));
+      for (const needle of expected) assert.ok(text(view).includes(needle), needle);
+      assert.equal(findElements(view.container, (n) => n.tagName === "LI" && n.textContent.includes("결과를 공유한다.")).length, check === style ? 1 : 0);
+    } finally { await view.close(); }
+  }
+});
+
 test("분석 중에는 진행 안내를, 오류는 안전한 문구를 보인다", async () => {
   const analyzing = { ...base, state: "analyzing", pending_questions: [], requests: [], job_status: "generating" };
   const view = await mount(fakeStudio([analyzing]), { outputId: OID });

@@ -229,5 +229,48 @@ class FitCapTests(unittest.TestCase):
         self.assertGreaterEqual(len(fitted["examples"]), 3)
 
 
+def doc_sections(*texts):
+    return [{"key": "s1", "title": "1. 개요", "paragraphs": [{"text": t, "refs": ["S1"]} for t in texts]}]
+
+
+class StyleMatchTests(unittest.TestCase):
+    def test_style_match_rate_formula(self):
+        from daon2_user_api.authoring.style_profile import style_match_check
+        profile = {"version": 1, "stats": {"endings": {"nida": 1.0}}}
+        sections = doc_sections("품질을 보고합니다. 절차를 수립합니다. 점검을 시행합니다. 결과를 공유한다.")
+        check = style_match_check(profile, sections)
+        self.assertEqual(check["id"], "style_match")
+        self.assertEqual(check["title"], "문체 일치")
+        self.assertEqual(check["status"], "done")
+        self.assertEqual(check["summary"], {"match_rate": 75, "dominant": "nida", "document_dominant": "nida"})
+        self.assertEqual(check["items"], [{"section_title": "1. 개요", "text": "결과를 공유한다."}])
+
+    def test_style_check_skipped_without_profile(self):
+        from daon2_user_api.authoring.style_profile import style_match_check
+        self.assertEqual(style_match_check(None, doc_sections("보고합니다.")), {"id": "style_match", "title": "문체 일치", "status": "skipped", "reason": "학습 문서 없음"})
+        empty = style_match_check({"version": 1, "stats": {"endings": {}}}, doc_sections("보고합니다."))
+        self.assertEqual((empty["status"], empty["reason"]), ("skipped", "문장 끝을 셀 문장이 없음"))
+
+    def test_style_check_without_document_sentences(self):
+        from daon2_user_api.authoring.style_profile import style_match_check
+        check = style_match_check({"version": 1, "stats": {"endings": {"nida": 1.0}}}, doc_sections("[작성 필요]"))
+        self.assertEqual(check["summary"]["match_rate"], 0)
+        self.assertEqual(check["items"], [])
+
+    def test_finish_units_adds_style_check(self):
+        from daon2_user_api.studio_context_builder import ContextPack
+        llm = Llm()
+        session = S.transition(analyzed(llm, references("a-v1")), "generating")
+        session["units"] = [{"key": "s1", "title": "1. 개요", "paragraphs": [{"text": "품질을 보고합니다.", "refs": []}], "open_items": []}]
+        pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+        result = pipeline._finish_units(ctx(), session, GENERAL, ContextPack((), False, 0), ("p", "m", "c"))
+        ids = [c["id"] for c in result.content["document"]["checks"]]
+        self.assertEqual(ids[ids.index("evidence_integrity") + 1], "style_match")
+        legacy = {k: v for k, v in session.items() if k != "style_profile"}
+        result = pipeline._finish_units(ctx(), legacy, GENERAL, ContextPack((), False, 0), ("p", "m", "c"))
+        check = next(c for c in result.content["document"]["checks"] if c["id"] == "style_match")
+        self.assertEqual(check["status"], "skipped")
+
+
 if __name__ == "__main__":
     unittest.main()

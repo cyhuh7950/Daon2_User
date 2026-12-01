@@ -89,17 +89,16 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
+def _counted(sentence: str) -> bool:
+    """통계에 세는 문장인지. 끝 기호(. ? !)가 없는 줄은 ~니다·~다로 끝날 때만 센다(제목·명사형 줄 제외)."""
+    if len(sentence) < 2:
+        return False
+    return sentence[-1] in ".?!。" or sentence_ending(sentence) in ("nida", "da")
+
+
 def _stat_sentences(sections: Sequence[SourceSection]) -> list[str]:
-    """통계 대상 문장. 끝 기호(. ? !)가 없는 줄은 ~니다·~다로 끝날 때만 센다(제목·명사형 줄 제외)."""
-    out = []
-    for section in sections:
-        for sentence in split_sentences(section.text):
-            if len(sentence) < 2:
-                continue
-            if sentence[-1] not in ".?!。" and sentence_ending(sentence) not in ("nida", "da"):
-                continue
-            out.append(sentence)
-    return out
+    """통계 대상 문장(학습 문서와 작성 문서가 같은 규칙을 쓴다)."""
+    return [sentence for section in sections for sentence in split_sentences(section.text) if _counted(sentence)]
 
 
 def _mean(values: Sequence[float]) -> float:
@@ -368,3 +367,35 @@ def outline_prompt_block(lines: Sequence[str]) -> str:
     """목차 설계 프롬프트에 넣는 장·절 제목 목록(한 줄씩, 이스케이프). 없으면 빈 글."""
     cleaned = [text for text in (_clean(line) for line in lines) if text]
     return "\n" + STYLE_OUTLINE_SENTENCE + "\n" + "\n".join(f"- {text}" for text in cleaned) + "\n" if cleaned else ""
+
+
+STYLE_CHECK_TITLE = "문체 일치"
+STYLE_CHECK_ITEMS = 3
+
+
+def style_match_check(profile: Mapping[str, Any] | None, sections: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """완성 문서의 문장 끝 분포를 학습 문서와 비교한다. 일치율 = round(100 × (1 − ½ × Σ|학습 비율 − 문서 비율|))."""
+    base = {"id": "style_match", "title": STYLE_CHECK_TITLE}
+    if not profile:
+        return {**base, "status": "skipped", "reason": "학습 문서 없음"}
+    learned = {key: float(value) for key, value in ((profile.get("stats") or {}).get("endings") or {}).items()}
+    if not learned:
+        return {**base, "status": "skipped", "reason": "문장 끝을 셀 문장이 없음"}
+    dominant = max(learned, key=lambda key: (learned[key], -ENDING_KEYS.index(key) if key in ENDING_KEYS else 0))
+    found: list[tuple[str, str, str]] = []
+    for section in sections:
+        for paragraph in section.get("paragraphs") or []:
+            text = str(paragraph.get("text", ""))
+            if not text.strip() or "[작성 필요]" in text:
+                continue
+            found.extend((str(section.get("title") or ""), sentence, sentence_ending(sentence)) for sentence in split_sentences(text) if _counted(sentence))
+    if not found:
+        return {**base, "status": "done", "summary": {"match_rate": 0, "dominant": dominant, "document_dominant": dominant}, "items": []}
+    counts = {key: 0 for key in ENDING_KEYS}
+    for _, _, ending in found:
+        counts[ending] += 1
+    ratios = {key: n / len(found) for key, n in counts.items()}
+    rate = round(100 * (1 - 0.5 * sum(abs(learned.get(key, 0.0) - ratios[key]) for key in ENDING_KEYS)))
+    document_dominant = max(ENDING_KEYS, key=lambda key: counts[key])
+    items = [{"section_title": title, "text": sentence[:80]} for title, sentence, ending in found if ending != dominant][:STYLE_CHECK_ITEMS]
+    return {**base, "status": "done", "summary": {"match_rate": max(0, min(100, rate)), "dominant": dominant, "document_dominant": document_dominant}, "items": items}

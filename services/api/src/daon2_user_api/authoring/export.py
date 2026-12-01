@@ -149,6 +149,10 @@ def authored_elements(output: Mapping[str, Any]) -> list[tuple]:
             els += [("h2", check["title"]), ("p", f"근거 확인 {summary.get('verified', 0)}건 · 근거 미확인 {summary.get('unverified', 0)}건", [])]
             if check.get("items"):
                 els.append(("bullets", [f"{i.get('section_title', '')}: {i.get('text', '')}" for i in check["items"]], []))
+        elif check.get("id") == "style_match" and check.get("summary"):
+            els.append(("p", f"{check['title']}: 학습 문서와 문장 끝 일치율 {check['summary'].get('match_rate', 0)}%", []))
+            if check.get("items"):
+                els.append(("bullets", [f"{i.get('section_title', '')}: {i.get('text', '')}" for i in check["items"]], []))
         elif check.get("id") == "term_consistency" and check.get("summary"):
             els += [("h2", check["title"]), ("p", f"혼용 {check['summary'].get('mixed', 0)}건 · 동의어만 사용 {check['summary'].get('synonym_only', 0)}건", [])]
             if check.get("items"):
