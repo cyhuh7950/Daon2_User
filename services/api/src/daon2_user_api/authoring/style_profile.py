@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import html
 import re
 from typing import Any, Callable, Mapping, Sequence
 
@@ -347,13 +348,23 @@ def _stats_summary(stats: Mapping[str, Any]) -> str:
     return "통계: " + ", ".join(parts) if parts else ""
 
 
+def _clean(text: Any) -> str:
+    """프롬프트 데이터 한 줄: 줄바꿈을 공백으로 접고 <, >, &를 이스케이프해 블록 태그를 흉내 내지 못하게 한다."""
+    return html.escape(" ".join(str(text).split()), quote=False)
+
+
 def render_style_block(profile: Mapping[str, Any]) -> str:
-    """작성 프롬프트에 넣는 문체 지침 블록. 지침·예시는 데이터 블록 안에만 둔다."""
-    lines = [STYLE_BLOCK_HEAD, "<style_guide>"]
-    lines += [f"- {line}" for line in profile.get("guide_lines") or []]
-    summary = _stats_summary(profile.get("stats") or {})
-    if summary:
-        lines.append(summary)
-    lines += [f"예: {example}" for example in profile.get("examples") or []]
-    lines.append("</style_guide>")
-    return "\n".join(lines)
+    """작성 프롬프트에 넣는 문체 지침 블록. 지침·예시는 데이터 블록 안에만 둔다. 내용이 없으면 빈 글."""
+    guide = [_clean(line) for line in profile.get("guide_lines") or []]
+    summary = _clean(_stats_summary(profile.get("stats") or {}))
+    examples = [_clean(example) for example in profile.get("examples") or []]
+    body = [f"- {line}" for line in guide if line] + ([summary] if summary else []) + [f"예: {example}" for example in examples if example]
+    if not body:
+        return ""
+    return "\n".join([STYLE_BLOCK_HEAD, "<style_guide>", *body, "</style_guide>"])
+
+
+def outline_prompt_block(lines: Sequence[str]) -> str:
+    """목차 설계 프롬프트에 넣는 장·절 제목 목록(한 줄씩, 이스케이프). 없으면 빈 글."""
+    cleaned = [text for text in (_clean(line) for line in lines) if text]
+    return "\n" + STYLE_OUTLINE_SENTENCE + "\n" + "\n".join(f"- {text}" for text in cleaned) + "\n" if cleaned else ""

@@ -25,7 +25,7 @@ from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
-from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_OUTLINE_SENTENCE, STYLE_SYSTEM_SENTENCE, build_profile, guide_prompt, learning_outline, render_style_block  # 정규식은 style_profile.py로 옮겼다
+from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block  # 정규식은 style_profile.py로 옮겼다
 from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -288,8 +288,7 @@ class AuthoringPipeline:
                 sample = replace(sample, passages=tuple(_reference_proposal_passage(p) for p in sample.passages))
             reference_outline = f"\n[참고 문서 또는 기준 약관]\n{sample.render()}\n"
         learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
-        heading_block = ("\n" + STYLE_OUTLINE_SENTENCE + "\n" + "\n".join(f"- {line}" for line in learning_headings) + "\n"
-                         if learning_headings and template.style != "terms" else "")
+        heading_block = outline_prompt_block(learning_headings) if template.style != "terms" else ""
         prompt = StudioPrompt(system=OUTLINE_SYSTEM, user=(
             f"[요청] {session.get('request_text') or ''}\n[입력] {goal or '없음'}\n[목표 분량] {str(pages) + '페이지' if pages else '지정 없음'}\n"
             f"[템플릿 절. 이 절은 없앨 수 없고 key를 그대로 씁니다]\n{sections}\n"
@@ -415,9 +414,10 @@ class AuthoringPipeline:
             )
         profile = session.get("style_profile")
         style_block = ""
-        if profile:
+        rendered = render_style_block(profile) if profile else ""
+        if rendered:
             system += "\n" + STYLE_SYSTEM_SENTENCE
-            style_block = render_style_block(profile) + "\n\n"
+            style_block = rendered + "\n\n"
         prompt = StudioPrompt(system=system, user=(
             f"[작성할 소목차] {unit['title']}\n[절] {unit['section_title']}\n[목적] {unit['purpose']}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
