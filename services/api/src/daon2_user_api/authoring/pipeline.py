@@ -35,7 +35,7 @@ from .pptx_template_source import load_template, points_to_template
 from .slide_plan import _business_name, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
-    outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
+    MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map
 from .outline_checks import rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
@@ -895,16 +895,20 @@ class AuthoringPipeline:
         unmapped = [str(row["id"]) for row in requirements]
         if requirements and rows:
             ctx.cancel_check()
-            ctx.progress(5, "요구사항을 목차에 잇기")
+            if all(unit.get("status") == "pending" for unit in session.get("units") or []):  # 다시 이을 때 진행률을 되돌리지 않는다
+                ctx.progress(5, "요구사항을 목차에 잇기")
+            sent, rest = requirements[:MAP_REQUIREMENTS_MAX], requirements[MAP_REQUIREMENTS_MAX:]
             try:
-                data = self._llm.generate(ctx.context, requirement_map_prompt(requirements, rows, outline_labels(outline)),
+                data = self._llm.generate(ctx.context, requirement_map_prompt(sent, rows, outline_labels(outline)),
                                           cancel_check=ctx.cancel_check).data
-                mapping, unmapped = validate_requirement_map(data, requirements, rows)
+                mapping, unmapped = validate_requirement_map(data, sent, rows)
                 failed = not mapping
             except StudioError:
                 failed = True
             if failed:
                 mapping, unmapped = lexical_requirement_map(requirements, rows)
+            elif rest:  # 모델에 보내지 않은 요구사항은 낱말 겹침으로 잇는다
+                mapping, unmapped = merge_requirement_maps(requirements, rows, mapping, lexical_requirement_map(rest, rows)[0])
 
         def merge(content: dict[str, Any]) -> dict[str, Any]:
             content["outline_requirements"] = {key: list(ids) for key, ids in mapping.items()}

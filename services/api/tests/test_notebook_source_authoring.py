@@ -420,7 +420,7 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
         if template == "rfp_response_proposal":
             coverage = completed["document"]["coverage"]
             assert coverage
-            # 목차 세션은 작성 시작 때 요구사항을 목차 잎에 잇는다(WO-N12 작업 4). 대응표 행은 모두 작성 단위를 가리킨다.
+            # 목차 세션은 작성 시작 때 요구사항을 목차 잎에 잇는다(WO-N12 작업 4). 가짜 모델이 요구사항을 모두 첫 잎에 이으므로 대응표 행이 모두 작성 단위를 가리킨다(연결 못 한 요구사항이면 section_key None이 정상).
             assert {row["section_key"] for row in coverage} <= {section["key"] for section in completed["document"]["sections"]}
 
 

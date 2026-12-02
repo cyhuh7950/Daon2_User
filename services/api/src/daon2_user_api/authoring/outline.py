@@ -163,7 +163,7 @@ LEXICAL_MAP_MIN = 0.12  # 모델 실패 때 낱말 겹침 대체 기준
 RULESET_GROUPS_MAX = 100
 RULESET_TEXT_MAX = 20_000
 _MAP_REQUIREMENT_CHARS = 200
-_MAP_REQUIREMENTS_MAX = 400
+MAP_REQUIREMENTS_MAX = 400  # 모델에 보내는 요구사항 수. 나머지는 낱말 겹침으로 잇는다(merge_requirement_maps)
 
 
 def requirement_leaves(outline: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -179,7 +179,7 @@ def requirement_map_prompt(requirements: Sequence[Mapping[str, Any]], leaves: Se
                            labels: Mapping[str, str]) -> StudioPrompt:
     """요구사항마다 대응할 목차 잎 하나를 고르게 한다. 상위 항목은 본문을 쓰지 않으므로 잎만 보인다."""
     requirement_lines = "\n".join(f"- {row['id']}: {' '.join(str(row.get('text') or '').split())[:_MAP_REQUIREMENT_CHARS]}"
-                                  for row in list(requirements)[:_MAP_REQUIREMENTS_MAX])
+                                  for row in list(requirements)[:MAP_REQUIREMENTS_MAX])
     leaf_lines = "\n".join(f"- [{leaf['key']}] {labels.get(leaf['key'], '')} {' > '.join([*leaf.get('parents', []), leaf['title']])}"
                            for leaf in leaves)
     user = ("요구사항마다 그 요구에 답하는 내용을 쓸 목차 잎 하나를 골라 rows에 {requirement_id, leaf_key}로 쓰세요. "
@@ -216,6 +216,13 @@ def validate_requirement_map(data: Any, requirements: Sequence[Mapping[str, Any]
     return _map_result(requirements, leaves, pairs)
 
 
+def merge_requirement_maps(requirements: Sequence[Mapping[str, Any]], leaves: Sequence[Mapping[str, Any]],
+                           *maps: Mapping[str, Sequence[str]]) -> tuple[dict[str, list[str]], list[str]]:
+    """여러 연결 결과(앞의 것 우선)를 하나로 합친다. 잎·요구사항 순서를 따른다."""
+    pairs = [(requirement_id, key) for mapping in maps for key, ids in mapping.items() for requirement_id in ids]
+    return _map_result(requirements, leaves, pairs)
+
+
 def lexical_requirement_map(requirements: Sequence[Mapping[str, Any]],
                             leaves: Sequence[Mapping[str, Any]]) -> tuple[dict[str, list[str]], list[str]]:
     """모델 실패 때: 요구사항과 잎(제목·윗 항목 제목)의 낱말 겹침이 가장 큰 잎, 그 값이 0.12 이상일 때만."""
@@ -236,7 +243,7 @@ def lexical_requirement_map(requirements: Sequence[Mapping[str, Any]],
 
 def outline_ruleset_draft(outline: Sequence[Mapping[str, Any]], sections: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """필수 섹션 점검(rs-proposal-sections) 초안: 1단계 묶음마다 {id, "1단계 제목 / 하위 제목들", 하위 본문}.
-    100개를 넘으면 남은 장은 마지막 묶음에 합친다(본문을 버리지 않는다)."""
+    100개를 넘으면 남은 장은 100번째 묶음에 합친다(그 묶음 본문도 다른 묶음처럼 20,000자에서 자른다)."""
     groups: list[dict[str, Any]] = []
     for item in outline:
         if item["level"] == 1 or not groups:

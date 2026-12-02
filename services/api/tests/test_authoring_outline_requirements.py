@@ -241,3 +241,25 @@ def test_coverage_works_with_outline_units():
     assert rows["R-002"]["section_key"] == "o6__u701"
     assert {row["section_key"] for row in rows.values()} <= {section["key"] for section in sections}
     assert [leaf["key"] for leaf in leaves(OUTLINE)] == ["o2", "o4", "o5", "o7"]
+
+
+def test_requirements_beyond_model_limit_use_overlap():
+    """모델에는 앞 400개만 보낸다. 보내지 않은 요구사항(401번째부터)은 낱말 겹침으로 잇고 모델 결과와 합친다."""
+    many = [{"id": f"R-{n:04d}", "text": f"기타 조건 {n}번을 따른다.", "category": "기타", "mandatory": False} for n in range(1, 450)]
+    many.append({"id": "R-0450", "text": "일정 관리 방안을 제시해야 한다.", "category": "관리", "mandatory": True})
+    template, session = outline_session()
+    session["requirements"] = many
+    store = Store(session)
+    llm = Llm(rows=[{"requirement_id": "R-0001", "leaf_key": "o5"}])
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: []
+    run_generate(pipeline, store)
+    sent = next(p for p in llm.prompts if p.schema_name == MAP_PROMPT).user
+    assert "R-0400:" in sent and "R-0401:" not in sent
+    saved = store.session
+    assert saved["outline_requirements"] == {"o5": ["R-0001"], "o7": ["R-0450"]}
+    assert "R-0450" not in saved["unmapped_requirements"] and "R-0001" not in saved["unmapped_requirements"]
+    assert len(saved["unmapped_requirements"]) == 448
+    check = unmapped_check(saved["requirements"], saved["unmapped_requirements"])
+    assert check["summary"] == {"unmapped": 448}
+    assert {"R-0001", "R-0450"}.isdisjoint(item["id"] for item in check["items"])
