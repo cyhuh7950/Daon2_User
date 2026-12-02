@@ -636,8 +636,8 @@ class QuestionAnsweringService:
             return ()  # 승인 지식을 껐으면 지식 연결로 승인 근거를 찾지 않는다(호출 0).
         disabled = frozenset(tools.disabled_connectors) if tools is not None else frozenset()
         # 인증 확인과 실제 질문이 같은 근거를 쓰도록 짧게 재사용한다. 근거가 달라지면 전송 내용 지문이 어긋난다.
-        # 질문 도구가 바뀌면 다른 근거이므로 다시 찾는다.
-        key = (*self._external_key(context, question), *sorted(disabled))
+        # 질문 도구나 최근 대화가 바뀌면 다른 근거이므로 다시 찾는다(「네」 같은 짧은 답이 앞 확인 결과를 다시 쓰지 않게 한다).
+        key = (*self._external_key(context, question), *sorted(disabled), self._turns_fingerprint(context))
         now = time.monotonic()
         with self._external_lock:
             self._external_cache = {k: v for k, v in self._external_cache.items() if v[0] > now}
@@ -655,6 +655,13 @@ class QuestionAnsweringService:
         with self._external_lock:
             self._external_cache[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found)
         return found
+
+    def _turns_fingerprint(self, context: QuestionContext) -> str:
+        try:
+            turns = tuple(self._external_history(context)) if self._external_history is not None else ()
+        except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
+            turns = ()
+        return hashlib.sha256(repr(turns).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _external_key(context: QuestionContext, question: str) -> tuple[str, ...]:

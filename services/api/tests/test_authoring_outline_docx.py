@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from daon2_user_api.authoring import session as S
 from daon2_user_api.authoring.outline import NO_EXCLUDES, leaves, outline_labels, plan_from_outline
 from daon2_user_api.authoring.outline_checks import docx_length_check
-from daon2_user_api.authoring.outline_pages import allocate, fixed_pages, outline_units
+from daon2_user_api.authoring.outline_pages import PROMPT_CHARS_RATIO, allocate, fixed_pages, outline_units
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.templates import TemplateRegistry
 from daon2_user_api.studio_context_builder import ContextPack
@@ -49,7 +49,8 @@ class Stop(Exception):
 class Llm:
     """목차 잇기는 빈 줄, 단위는 목표 글자 수만큼 근거 S1 문단, 문서 구성은 빈 구성(서버 요약)."""
 
-    def __init__(self, stop_on_unit=False, scale=1.0, again_scale=None, fail_again=False):
+    def __init__(self, stop_on_unit=False, scale=1.0, again_scale=None, fail_again=False, discount=True):
+        self.discount = discount
         self.prompts, self.stop_on_unit, self.scale = [], stop_on_unit, scale
         self.again_scale, self.fail_again = again_scale, fail_again
 
@@ -65,6 +66,8 @@ class Llm:
                 if self.fail_again:
                     raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
                 scale = self.again_scale if self.again_scale is not None else scale
+            if "[분량 초과]" not in prompt.user and self.discount:  # 프롬프트에만 부풀린 글자 수 → 실제 목표 기준
+                target = round(target / PROMPT_CHARS_RATIO)
             text = ("보안 대책" * 2000)[:int(target * scale)]
             data = {"paragraphs": [{"text": text, "refs": ["S1"]}], "open_items": [], "summary": "요약", "terms": []}
         elif name == "authoring_outline_requirements":
@@ -130,8 +133,8 @@ def test_docx_leaf_prompt_has_path_and_part():
 
 def test_docx_outline_unit_output_tokens_raised():
     template, session = outline_session()
-    assert prompt_for("o5__u701", session, template).max_output_tokens == 3600  # 2,000자 × 2 → 상한 3,600
-    assert prompt_for("o5__u801", session, template).max_output_tokens == 2000  # 워드 1쪽 = 1,000자 × 2
+    assert prompt_for("o5__u701", session, template).max_output_tokens == 5400  # 프롬프트 3,000자 × 2 → 상한 5,400
+    assert prompt_for("o5__u801", session, template).max_output_tokens == 3000  # 워드 1쪽 1,000자, 프롬프트에는 1,500자 × 2
     legacy_template = REGISTRY.get("rfp_response_proposal")
     legacy = copy.deepcopy(session)
     legacy.pop("outline_meta")
@@ -224,13 +227,33 @@ def test_short_docx_outline_unit_is_asked_once_to_extend():
     content = run_pipeline(session, llm).content
     prompts = _unit_prompts(llm)
     assert len(prompts) == 2 and "[분량 부족]" in prompts[1].user and "앞 답변이 600자" in prompts[1].user
-    assert "약 1000자" in prompts[1].user and "보안 대책" in prompts[1].user.split("[분량 부족]", 1)[1]  # 앞 답을 이어 늘린다
+    assert "약 1500자" in prompts[1].user and "보안 대책" in prompts[1].user.split("[분량 부족]", 1)[1]  # 앞 답을 이어 늘린다
     assert len(content["units"][0]["paragraphs"][0]["text"]) == 1000
     # 70% 이상이면 다시 묻지 않는다
     _, session = outline_session(OUTLINE[:2])
     llm = Llm(scale=0.7)
     run_pipeline(session, llm)
     assert len(_unit_prompts(llm)) == 1
+
+
+def test_docx_goal_is_1000_and_only_prompt_is_inflated():
+    """목표·점검·늘려 쓰기 판정은 1,000자 하나, 프롬프트에만 1.5배. 1,000자를 다 쓴 잎은 다시 묻지 않고 점검도 통과."""
+    _, session = outline_session(OUTLINE[:2])
+    assert session["units"][0]["target_chars"] == 1000
+    llm = Llm()
+    content = run_pipeline(session, llm).content
+    prompts = _unit_prompts(llm)
+    assert len(prompts) == 1 and "[목표 글자 수] 약 1500자" in prompts[0].user
+    assert len(content["units"][0]["paragraphs"][0]["text"]) == 1000
+    check = next(c for c in content["document"]["checks"] if c["id"] == "docx_length")
+    assert check["summary"] == {"target_pages": 1, "actual_pages": 1.0, "issues": 0}
+    # 부풀린 1,500자를 정말 다 쓰면 진짜 목표(1,000자)로 한 번 줄이고, 그 프롬프트에는 1,500자가 남지 않는다
+    _, session = outline_session(OUTLINE[:2])
+    llm = Llm(discount=False)
+    content = run_pipeline(session, llm).content
+    shorter = _unit_prompts(llm)[1].user
+    assert "약 1000자로 줄여" in shorter and "약 1500자" not in shorter
+    assert len(content["units"][0]["paragraphs"][0]["text"]) == 1000
 
 
 def test_extend_failure_or_shorter_answer_keeps_first():

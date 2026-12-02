@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 
-from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, ConnectorError, default_tools, narrowed_default_tools
+from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
     FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, Extraction, combine, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
@@ -39,6 +39,14 @@ def checked(state, *ids, missing=(), **over):
             "rulesets": rules(*ids, **over), "criteria": [], "provenance": APPROVED}
 
 
+def formal(datatype="integer", value=2, operator="EQUALS", subject="p-count"):
+    return {"if": [{"subject": subject, "datatype": datatype, "operator": operator, "value": value}], "then": [], "unless": []}
+
+
+def rule_body(**over):
+    return [{"ruleset_id": R1, "revision": 1, "name": NAMES[R1], "purpose": "함께 진다", "formal": formal(), "published": True, "provenance": APPROVED, **over}]
+
+
 class Connectors:
     """도구별 응답 목록을 차례로 돌려준다(마지막 응답은 되풀이)."""
 
@@ -49,7 +57,7 @@ class Connectors:
                 {"concept_id": "p-count", "label": "계약자 수", "node_type": "PROPERTY", "snapshot_id": "s", "provenance": APPROVED},
                 {"concept_id": "c1", "label": "계약자", "node_type": "CLASS", "snapshot_id": "s", "provenance": APPROVED}], "provenance": APPROVED}],
             "ontology_traverse": [{"nodes": [{"concept_id": "p-change", "label": "계약자 변경 여부", "node_type": "PROPERTY"}], "edges": [], "provenance": APPROVED}],
-            "ruleset_get": [{"ruleset_id": R1, "revision": 1, "name": NAMES[R1], "purpose": "함께 진다", "formal": {"if": []}, "published": True, "provenance": APPROVED}],
+            "ruleset_get": [{"ruleset_id": R1, "revision": 1, "name": NAMES[R1], "purpose": "함께 진다", "formal": formal(), "published": True, "provenance": APPROVED}],
             "answerability_check": list(checks), **over}
 
     def call(self, context, connector_id, tool, arguments):
@@ -86,6 +94,7 @@ def run(connectors, llm, question=QUESTION, terms=("계약자",), target=None):
 class PermissionTests(unittest.TestCase):
     def test_tool_is_allowed_only_when_an_admin_adds_it(self):
         self.assertIn("answerability_check", KIND_TOOLS["daon2"])
+        self.assertGreaterEqual(SLOW_TOOL_TIMEOUTS["answerability_check"], 130)
         self.assertEqual(OPT_IN_TOOLS["daon2"], frozenset({"answerability_check"}))
         self.assertNotIn("answerability_check", default_tools("daon2"))
         self.assertIn("ruleset_evaluate", default_tools("daon2"))
@@ -136,6 +145,14 @@ class ParsingTests(unittest.TestCase):
     def test_number_must_be_inside_the_quote(self):
         for value in (3, 22, 0.2):
             self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{**FACT, "value": value}]}), [("p", "계약자 수")], QUESTION), {})
+
+    def test_number_must_be_in_the_same_unit(self):
+        def read(label, value, text):
+            return parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": value, "quote": text}]}, ensure_ascii=False), [("k", label)], text)
+        self.assertEqual(read("경과일수", 3, "3개월 지났어요"), {})
+        self.assertEqual(read("경과일수", 90, "3개월 지났어요"), {})
+        self.assertEqual(read("사용일수", 200, "200일을 썼어요"), {"k": 200})
+        self.assertEqual(read("계약자 수", 2, "두 명이에요"), {"k": 2})
 
     def test_text_value_must_be_inside_the_quote(self):
         question, props = "1종 계약을 해지하면 환급금이 있나요?", [("p", "계약 종류")]
@@ -265,8 +282,28 @@ class FlowTests(unittest.TestCase):
 
     def test_rule_text_failure_does_not_change_the_verdict(self):
         c = Connectors([checked("answerable", R1)], ruleset_get=[McpError("NOT_FOUND")])
-        verdict = run(c, Llm())
+        verdict = run(c, Llm(facts=[]))
         self.assertEqual((verdict.state, len(verdict.evidence)), ("answerable", 1))
+
+    def test_wrong_kind_of_value_is_dropped_and_checked_again(self):
+        for body in (formal("boolean", True), formal("integer", "2"), formal("integer", 2, "CONTAINS")):
+            c = Connectors([checked("answerable", R1, result="not_satisfied"), checked("missing_facts", R1, missing=["계약자 수"])], ruleset_get=rule_body(formal=body))
+            verdict = run(c, Llm())
+            self.assertEqual((verdict.state, verdict.missing), ("missing_facts", ("계약자 수",)), body)
+            self.assertEqual([a["facts"] for a in c.checks()], [[{"key": "p-count", "value": 2}], []])
+            self.assertEqual(verdict.trace["fact_names"], [])
+
+    def test_text_not_written_in_the_rule_is_dropped(self):
+        quote = {"id": "F1", "value": "2명", "quote": "계약자가 2명"}
+        c = Connectors([checked("answerable", R1, result="not_satisfied"), checked("missing_facts", R1, missing=["계약자 수"])], ruleset_get=rule_body(formal=formal("string", "두 명")))
+        self.assertEqual(run(c, Llm(facts=[quote])).state, "missing_facts")
+        c = Connectors([checked("answerable", R1)], ruleset_get=rule_body(formal=formal("string", "2명")))
+        self.assertEqual((run(c, Llm(facts=[quote])).state, len(c.checks())), ("answerable", 1))
+
+    def test_value_kinds_that_cannot_be_read_never_become_an_answer(self):
+        for body in ([McpError("NOT_FOUND")], rule_body(revision=2), rule_body(published=False), rule_body(formal=None)):
+            c = Connectors([checked("answerable", R1)], ruleset_get=body)
+            self.assertEqual((run(c, Llm()).state, len(c.checks())), ("failed", 1), body)
 
     def test_never_calls_ruleset_evaluate(self):
         c = Connectors([checked("answerable", R1)])
@@ -433,6 +470,16 @@ class ServiceTests(unittest.TestCase):
         service = self.service([McpError("MCP_UNAVAILABLE"), checked("answerable", R1)])
         self.assertEqual(service._external_evidence(CTX, QUESTION).verdict.state, "failed")  # noqa: SLF001
         self.assertEqual(service._external_evidence(CTX, QUESTION).verdict.state, "answerable")  # noqa: SLF001
+
+    def test_new_conversation_does_not_reuse_the_old_check(self):
+        turns = []
+        service = self.service(history=lambda context: tuple(turns))
+        for _ in range(2):
+            service._external_evidence(CTX, QUESTION)  # noqa: SLF001
+        self.assertEqual(len(self.connectors.checks()), 1)
+        turns.append(("앞 질문", "앞 답"))
+        service._external_evidence(CTX, QUESTION)  # noqa: SLF001
+        self.assertEqual(len(self.connectors.checks()), 2)
 
     def test_same_question_is_checked_once_for_authorization_and_answer(self):
         service = self.service()

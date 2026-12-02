@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Callable, Mapping, Sequence
 
 from .knowledge_connector_service import ConnectorError
@@ -22,6 +24,7 @@ MAX_PROPERTIES = 40
 MAX_FACTS = 20
 LOOKUP_LIMIT = 30
 RULE_TEXT_LIMIT = 2
+RULE_READ_LIMIT = 10
 ATTEMPTS = 2  # 판본이 바뀌면 1회차부터 한 번만 다시 한다
 
 ANSWERABLE, MISSING, NO_BASIS, FAILED = "answerable", "missing_facts", "no_approved_basis", "failed"
@@ -145,11 +148,27 @@ def parse_extraction(raw: str | None, message: str) -> Extraction | None:
     return Extraction(loaded["kind"] == "rule", tuple(terms.values())[:MAX_TERMS], loaded.get("follow_up") is True)
 
 
-def _stated(value: Any, quote: str) -> bool:
+_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
+_COUNTED = re.compile(r"(?<![가-힣])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:명|번|개|회|살|달|건|차례)")
+_UNITS = (("월", re.compile(r"\d\s*(?:개월|달)"), ("개월", "월수")), ("년", re.compile(r"\d\s*년"), ("년수", "연수")),
+          ("주", re.compile(r"\d\s*주"), ("주수",)), ("일", re.compile(r"\d\s*일"), ("일수",)))
+
+
+def _number_stated(value: float, quote: str, label: str) -> bool:
+    """사용자가 말한 숫자 그대로이고 단위가 다르지 않은지 본다(3개월을 일수 3으로 쓰지 않는다)."""
+    said = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", quote.replace(",", ""))] or [float(_COUNTS[item]) for item in _COUNTED.findall(quote)]
+    if float(value) not in said:
+        return False
+    asked = {name for name, _, words in _UNITS if any(word in label for word in words)}
+    spoken = {name for name, pattern, _ in _UNITS if pattern.search(quote)}
+    return not asked or not spoken or bool(asked & spoken)
+
+
+def _stated(value: Any, quote: str, label: str) -> bool:
     if isinstance(value, bool):
         return True
     if isinstance(value, (int, float)):
-        return any(float(number) == float(value) for number in re.findall(r"\d+(?:\.\d+)?", quote.replace(",", "")))
+        return _number_stated(value, quote, label)
     return bool(value.strip()) and _plain(value) in _plain(quote)
 
 
@@ -158,12 +177,13 @@ def parse_quoted_facts(raw: str | None, properties: Sequence[tuple[str, str]], m
     loaded = _load_plan(raw) if isinstance(raw, str) else None
     rows = loaded.get("facts") if isinstance(loaded, Mapping) else None
     keys = {f"F{index}": key for index, (key, _) in enumerate(properties, start=1)}
+    labels = dict(properties)
     source, found, conflicted = _plain(message), {}, set()
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, Mapping) or row.get("id") not in keys or not isinstance(row.get("value"), (bool, int, float, str)):
             continue
         key, value, quote = keys[row["id"]], row["value"], row.get("quote")
-        if not isinstance(quote, str) or not quote.strip() or _plain(quote) not in source or not _stated(value, quote):
+        if not isinstance(quote, str) or not quote.strip() or _plain(quote) not in source or not _stated(value, quote, labels[key]):
             continue
         if key in found and (type(found[key]) is not type(value) or found[key] != value):
             conflicted.add(key)
@@ -272,6 +292,65 @@ def _narrow(call: Call, request: Mapping[str, Any], chosen: Sequence[Mapping[str
     return second
 
 
+def _conditions(node: Any) -> list[Mapping[str, Any]]:
+    """조건과 예외를 가리지 않고 사실을 쓰는 항목을 모은다."""
+    if isinstance(node, Mapping):
+        own = [node] if "subject" in node and "datatype" in node else []
+        return own + [item for value in node.values() for item in _conditions(value)]
+    return [item for value in node for item in _conditions(value)] if isinstance(node, list) else []
+
+
+def _fits(value: Any, datatype: Any) -> bool:
+    """값이 규칙이 요구하는 종류와 형식에 그대로 맞는지 본다. 바꿔 맞추지 않는다."""
+    if datatype == "boolean":
+        return isinstance(value, bool)
+    if datatype in {"integer", "decimal"}:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and (datatype == "decimal" or float(value).is_integer())
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        if datatype == "date":
+            return date.fromisoformat(value).isoformat() == value
+        if datatype == "datetime":
+            return datetime.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+    return datatype in {"string", "uri"}
+
+
+def _usable(value: Any, item: Mapping[str, Any]) -> bool:
+    listed, operator, datatype = item.get("value"), item.get("operator"), item.get("datatype")
+    if operator == "CONTAINS" or (operator == "IN" and not isinstance(listed, list)) or not _fits(value, datatype):
+        return False
+    expected = [row for row in (listed if isinstance(listed, list) else [listed]) if row is not None]
+    if any(not _fits(row, datatype) for row in expected):
+        return False
+    if datatype in {"string", "uri"}:
+        return value in expected
+    # 시간대가 다르면 글자 비교가 틀린다.
+    return datatype != "datetime" or all(value[19:] == row[19:] for row in expected)
+
+
+def _unfit_facts(call: Call, rows: Sequence[Mapping[str, Any]], facts: Mapping[str, Any]) -> set[str]:
+    """Daon2는 종류가 다른 값을 「불충족」으로 확정한다. 판정에 쓴 규칙에서 종류가 맞지 않는 사실을 찾는다. 규칙을 못 읽으면 실패다."""
+    if not facts or not rows:
+        return set()
+    if len(rows) > RULE_READ_LIMIT:
+        raise McpError("LIMIT_EXCEEDED")
+    unfit: set[str] = set()
+    for row in rows:
+        try:
+            rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
+        except McpError as error:
+            if error.code == REJECTED_CONNECTION:
+                raise
+            raise ValueError from None  # 규칙을 못 읽은 것은 「승인 근거 없음」이 아니다.
+        if rule.get("provenance") != DAON2_APPROVED or rule.get("published") is not True or rule.get("revision") != row.get("revision") or not isinstance(rule.get("formal"), Mapping):
+            raise ValueError
+        unfit |= {item["subject"] for item in _conditions(rule["formal"]) if item["subject"] in facts and not _usable(facts[item["subject"]], item)}
+    return unfit
+
+
 def _rule_text(call: Call, row: Mapping[str, Any]) -> list[str]:
     try:
         rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
@@ -322,10 +401,10 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
             listed = "\n".join(["[조건]", *(f"- F{i}: {label}" for i, (_, label) in enumerate(properties, start=1)), "", "[메시지]", message])
             facts = parse_quoted_facts(ask(QUOTED_FACTS_SYSTEM, listed), properties, message)
         labels = dict(properties)
-        trace["fact_names"] = [labels[key] for key in facts]
-        used = ", ".join(f"{labels[key]} = {_fact_text(value)}" for key, value in facts.items()) or "없음"
-        request = {"terms": list(extraction.terms), "facts": [{"key": key, "value": value} for key, value in facts.items()]}
         for _ in range(ATTEMPTS):
+            trace.update(fact_names=[labels[key] for key in facts], narrowed=False, chosen=[])
+            used = ", ".join(f"{labels[key]} = {_fact_text(value)}" for key, value in facts.items()) or "없음"
+            request = {"terms": list(extraction.terms), "facts": [{"key": key, "value": value} for key, value in facts.items()]}
             result = first = _checked(counted(TOOL, request))
             trace["candidates"] = len(first["rulesets"])
             resolved = first.get("resolved_terms")
@@ -350,6 +429,10 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 missing = tuple(dict.fromkeys(row["name"] for row in result["missing_facts"] if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
                 trace["missing_names"] = list(missing)
                 return done(MISSING, missing=missing, judged=judged, unjudged=unjudged)
+            unfit = _unfit_facts(counted, result["rulesets"], facts)
+            if unfit:  # 맞지 않는 사실을 빼고 1회차부터 다시 한다. 빠진 사실이면 Daon2가 알려 준다.
+                facts = {key: value for key, value in facts.items() if key not in unfit}
+                continue
             return done(ANSWERABLE, judged=judged, unjudged=unjudged, evidence=_evidence(counted, make, result, used))
         return done(FAILED, reason="stale")
     except McpError as error:

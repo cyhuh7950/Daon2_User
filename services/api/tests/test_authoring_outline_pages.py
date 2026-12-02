@@ -178,17 +178,29 @@ class EstimateTests(unittest.TestCase):
     def test_estimate_ppt_and_docx(self):
         outline = _outline([(1, "장", None), (2, "가", None), (2, "나", None)])
         alloc = {"o2": 4, "o3": 4}
-        # 호출 종류별 가중치(실서버 실측): 장표 기획 150초 × 잎 2 + 장표 3장 묶음 45초 × 4 = 480초 → 8분
+        # 호출 종류별 가중치(실서버 실측): 장표 기획 40초 × 잎 2 + 장표 3장 묶음 20초 × 4 = 160초 → 3분
         ppt = estimate(outline, alloc, fmt="pptx", excludes=NONE)
-        self.assertEqual(ppt, {"pages": 8 + 1 + 1 + 1, "units": 2, "calls": 10, "minutes": 8})
-        # 워드 4쪽 = 4,000자 → 잎마다 2부분, 단위 25초 × 4 = 100초 → 2분(모델 호출 수는 단위 × 2)
+        self.assertEqual(ppt, {"pages": 8 + 1 + 1 + 1, "units": 2, "calls": 10, "minutes": 3})
+        # 워드 4쪽 = 4,000자 → 잎마다 2부분, 단위 40초 × 4 = 160초 → 3분(모델 호출 수는 단위 × 2)
         docx = estimate(outline, alloc, fmt="docx", excludes=NONE)
-        self.assertEqual(docx, {"pages": 8 + 2, "units": 4, "calls": 8, "minutes": 2})
+        self.assertEqual(docx, {"pages": 8 + 2, "units": 4, "calls": 8, "minutes": 3})
+
+    def test_estimate_retest_outline_between_two_measurements(self):
+        # 실서버 재시험 목차: 잎 7개 · 장표 23장. 실측 약 10분·5분 → 8분
+        outline = _outline([(1, "사업 이해", None), (2, "가", 3), (2, "나", 2), (1, "수행 방안", None), (2, "다", 4), (2, "라", 4),
+                            (2, "마", 4), (1, "사업 관리", None), (2, "바", 3), (2, "사", 3)])
+        alloc = {item["key"]: item["pages"] for item in outline if item["pages"]}
+        self.assertEqual(sum(alloc.values()), 23)
+        self.assertEqual(estimate(outline, alloc, fmt="pptx", excludes=NONE)["minutes"], 8)
+        # 워드 재시험 6단위(실측 5분 30초, 늘려 쓰기 많음) → 4분
+        words = _outline([(1, f"장 {n}", 2) for n in range(6)])
+        result = estimate(words, {item["key"]: 2 for item in words}, fmt="docx", excludes=NONE)
+        self.assertEqual((result["units"], result["minutes"]), (6, 4))
 
     def test_estimate_weights_shared_with_screen(self):
         from daon2_user_api.authoring import outline_pages
         # 화면 packages/ui/src/authoring-outline.js와 같은 값(공용 시험 값)
-        self.assertEqual((outline_pages.PLAN_SECONDS, outline_pages.SLIDE_BATCH_SECONDS, outline_pages.DOCX_UNIT_SECONDS), (150, 45, 25))
+        self.assertEqual((outline_pages.PLAN_SECONDS, outline_pages.SLIDE_BATCH_SECONDS, outline_pages.DOCX_UNIT_SECONDS), (40, 20, 40))
 
 
 if __name__ == "__main__":

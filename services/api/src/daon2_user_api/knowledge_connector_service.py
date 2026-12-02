@@ -41,8 +41,8 @@ def default_tools(kind: str) -> list[str]:
 
 _PROVIDER_CODE = "CUSTOM"
 _OAUTH_AUTH_KIND = "oauth_client_credentials"
-# 모델을 부르는 도구는 오래 걸린다. Daon2 안내: graphrag_query 최대 약 2분, 클라이언트 대기 130초 이상(WO-K6).
-SLOW_TOOL_TIMEOUTS: Mapping[str, float] = {"graphrag_query": 135.0}
+# 모델을 부르는 도구는 오래 걸린다. Daon2 안내: graphrag_query 최대 약 2분, 클라이언트 대기 130초 이상(WO-K6). answerability_check도 의미 후보를 찾을 때 최대 약 2분(WO-N13).
+SLOW_TOOL_TIMEOUTS: Mapping[str, float] = {"graphrag_query": 135.0, "answerability_check": 135.0}
 # 도구를 고르지 않고 등록하면 종류의 기본 도구가 모두 들어간다. 서버(예: Daon2 단일 주소)가 그중 일부만 주면
 # 연결 확인 때 서버에 있는 것만 남긴다. 단, 그 종류가 제 역할을 하는 데 꼭 필요한 도구는 있어야 한다.
 REQUIRED_TOOLS: Mapping[str, frozenset[str]] = {

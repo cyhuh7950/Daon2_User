@@ -12,9 +12,9 @@ const TOC_LINES_PER_PAGE = 40;
 const DEFAULT_LEAF_PAGES = { pptx: 3, docx: 2 };
 const SLIDE_BATCH = 3;
 // 예상 시간: 호출 종류별 가중치(초) — 장표 기획(잎마다), 장표 3장 묶음, 워드 단위. 서버 outline_pages의 PLAN_SECONDS 등과 같은 값.
-export const ESTIMATE_SECONDS = Object.freeze({ plan: 150, slideBatch: 45, docxUnit: 25 });
+export const ESTIMATE_SECONDS = Object.freeze({ plan: 40, slideBatch: 20, docxUnit: 40 });
 // 워드 목차 세션 1쪽 = 본문 1,000자(서버 outline_pages.DOCX_CHARS_PER_PAGE와 같은 값).
-const DOCX_CHARS_PER_PAGE = 1000;
+export const DOCX_CHARS_PER_PAGE = 1000;
 const MAX_UNIT_CHARS = 2400;
 const MAX_PARTS = 99;
 const NO_EXCLUDES = { cover: false, toc: false, divider: false };

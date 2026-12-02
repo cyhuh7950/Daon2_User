@@ -168,10 +168,28 @@ def test_outline_fit_never_splits_and_marks_slide_overflow():
     assert overflow[0]["location"] == "Ⅰ-1 · 2/3"
 
 
+def test_reduced_and_overflowing_slide_counts_in_both_and_cut_is_a_problem():
+    outline = outline_of(1, 1)
+    session = deck_session(outline, target=6)
+    slides = session["units"][0]["slides"]
+    slides[1]["slide"] = overflowing_table()
+    slides[1]["flags"] = ["slide_shortened"]
+    slides[0]["flags"] = ["slide_cut"]
+    _, checks, _ = compose(session)
+    check = next(c for c in checks if c["id"] == "slide_check")
+    codes = {item["code"] for item in check["items"] if item["slide"] == 5}
+    assert {"slide_overflow", "slide_shortened"} <= codes and check["summary"]["shortened"] == 1
+    assert [i["location"] for i in check["items"] if i["code"] == "slide_cut"] == ["Ⅰ-1 · 1/3"]
+    assert check["summary"]["issues"] == len(check["items"]) - 1
+
+
 def test_slide_check_items_have_outline_location():
     outline = outline_of(3, 2)
     session = deck_session(outline, target=20)
-    session["units"][2]["slides"][0]["flags"] = ["slide_overflow"]  # 작성 때 글자 예산을 넘어 줄인 장표
+    session["units"][2]["slides"][0]["flags"] = ["slide_shortened"]  # 작성 때 글자 예산을 넘어 줄인 장표
+    session["units"][3]["slides"][0]["flags"] = ["slide_overflow"]  # 배포 전 리비전의 같은 행 표시(옛 이름)
+    session["units"][3]["slides"][0]["status"] = "flagged"
+    session["units"][3]["status"] = "flagged"
     session["units"][2]["slides"][0]["status"] = "flagged"
     session["units"][2]["status"] = "flagged"
     template = REGISTRY.get("rfp_response_proposal")
@@ -180,11 +198,17 @@ def test_slide_check_items_have_outline_location():
     assert len(document["slides"]) == 20 and document["outline"][0] == {"key": "o1", "level": 1, "title": outline[0]["title"]}
     check = next(check for check in document["checks"] if check["id"] == "slide_check")
     assert check["items"] and all(item.get("location") for item in check["items"])
-    marked = [item for item in check["items"] if item["code"] == "slide_overflow" and item["location"].startswith("Ⅱ-1 ·")]
+    # 작성 때 줄인 장표는 참고 코드 slide_shortened(렌더 뒤 남은 넘침 slide_overflow와 다름)
+    marked = [item for item in check["items"] if item["code"] == "slide_shortened"]
     count = session["units"][2]["target_slides"]
-    assert [item["location"] for item in marked] == [f"Ⅱ-1 · 1/{count}"]
+    assert [item["location"] for item in marked] == [f"Ⅱ-1 · 1/{count}", f"Ⅱ-2 · 1/{session['units'][3]['target_slides']}"]
+    assert not any(item["code"] == "slide_overflow" and item["location"].startswith(("Ⅱ-1 · 1/", "Ⅱ-2 · 1/")) for item in check["items"])
     _, locations = assemble_deck(outline, session["units"], title="t", business="b")
     assert locations[marked[0]["slide"] - 1] == marked[0]["location"]
+    # 요약: 문제 수(issues)는 남은 넘침 등 실제 문제만, 작성 때 줄인 장표는 shortened로 따로
+    shortened = len(marked)
+    assert check["summary"]["shortened"] == shortened
+    assert check["summary"]["issues"] == len(check["items"]) - shortened
 
 
 def test_old_pptx_session_uses_compose_slides(monkeypatch):

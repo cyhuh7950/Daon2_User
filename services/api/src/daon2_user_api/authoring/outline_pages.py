@@ -16,17 +16,22 @@ AGENDA_PER_SLIDE = 8
 TOC_LINES_PER_PAGE = 40
 DEFAULT_LEAF_PAGES = {"pptx": 3, "docx": 2}
 SLIDE_BATCH = 3
-# 확인 단계 예상 시간: 호출 종류별 가중치(실서버 1차 실측 — 장표 기획 잎마다 약 120~180초, 장표 3장 묶음(자료 계획 + 작성)
-# 약 40~50초, 워드 단위(자료 계획 + 작성) 약 20~25초). 화면 packages/ui/src/authoring-outline.js의 ESTIMATE_SECONDS와 같은 값.
-PLAN_SECONDS = 150
-SLIDE_BATCH_SECONDS = 45
-DOCX_UNIT_SECONDS = 25
+# 확인 단계 예상 시간: 호출 종류별 가중치(초). 실서버 재시험 두 번(같은 목차 잎 7개·장표 23장 + 고정 5장: 1차 약 10분 — 취소·
+# 이어 쓰기 포함, 기획 일부 2~3분 / 2차 약 5분)의 가운데(약 8분)가 나오게 기획 40초·3장 묶음(자료 계획 + 작성) 20초.
+# 워드 단위는 12단위 약 5분(25초)·6단위 약 5분 30초(55초, 늘려 쓰기 많음)의 가운데 40초.
+# 화면 packages/ui/src/authoring-outline.js의 ESTIMATE_SECONDS와 같은 값.
+PLAN_SECONDS = 40
+SLIDE_BATCH_SECONDS = 20
+DOCX_UNIT_SECONDS = 40
 MAX_OUTLINE_UNITS = 400
 MAX_PARTS = 99
-# 워드 목차 세션의 1쪽 = 본문 1,000자(작성 목표·쪽수 점검 모두). 실서버 워드(본문 약 10,200자 → LibreOffice 약 11쪽)와
-# ④ 내장 서식·학습 틀 합성 문서 실측(요약 상자·숫자 강조·제목 포함 쪽당 약 890~1,250자)의 가운데 값. PPT 단위·목차 세션이
-# 아닌 세션은 지금 1,500자(agent.CHARS_PER_PAGE) 그대로. 화면 packages/ui/src/authoring-outline.js와 같은 값.
+# 워드 목차 세션의 1쪽 = 본문 1,000자 하나(목표 글자·부분 나누기·쪽수 점검·늘려 쓰기 판정). 실서버 워드(본문 약 10,200자 →
+# LibreOffice 약 11쪽)와 ④ 합성 문서 실측(쪽당 약 890~1,250자)의 가운데 값. 화면 packages/ui/src/authoring-outline.js와 같은 값.
+# PPT 단위·목차 세션이 아닌 세션은 1,500자(agent.CHARS_PER_PAGE) 그대로.
 DOCX_CHARS_PER_PAGE = 1000
+# 모델 프롬프트에 적는 글자 수만 목표의 1.5배. 모델은 요청보다 적게 쓴다(실서버 실측 요청의 약 60~70%): 1,500자를 요청하면
+# 쪽당 약 1,000자가 나온다. 판정에는 쓰지 않는다.
+PROMPT_CHARS_RATIO = 1.5
 
 
 def _split_int(total: int, weights: Sequence[Any], minimum: int = 1) -> list[int]:

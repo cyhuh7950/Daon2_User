@@ -4,12 +4,13 @@
 `validate_storyline`, 안 되면 `fallback_storyline`), 같은 잎의 장표를 3장씩 묶어 근거를 찾아 내용을 쓴다
 (`slide_write_prompt` → `validate_written`). 검사는 ③ `slide_plan`의 유형·글자 예산·숫자 근거·근거 번호 규칙을 그대로 쓰되,
 장수를 지키려고 "(계속)" 나누기를 하지 않는다: 항목이 많으면 유형 범위까지만 두고 나머지는 노트로, 예산을 넘은 글은
-`_clip`으로 줄이고 표시 코드 `slide_overflow`를 남긴다. 문서 전체 용어집(`merge_glossary`)과 서버가 만든 사업 개요
+문장·어절 경계에서 줄이고 행 표시 `slide_shortened`(문장이 끝나지 않으면 `slide_cut`)를 남긴다(렌더 뒤 남은 넘침 `slide_overflow`와 다름). 문서 전체 용어집(`merge_glossary`)과 서버가 만든 사업 개요
 (`business_overview`)를 프롬프트에 함께 넣어 잎 사이 용어·숫자를 맞춘다. 모델·저장소를 부르지 않는 순수 함수.
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping, Sequence
 
 from ..studio_context_builder import ContextPack, Passage
@@ -27,6 +28,9 @@ WIDE_SLIDE_WIDTH = 12_192_000  # 16:9 폭(EMU). ③ 글자 예산의 기준 폭
 STORYLINE_TYPES = tuple(visual for visual in VISUALS if visual not in ("cover", "agenda", "section", "requirements"))
 FALLBACK_TYPES = ("cards", "steps", "compare", "grid")
 FALLBACK_FLAG = "STORYLINE_FALLBACK"
+SHORTENED_FLAG = "slide_shortened"  # 작성 때 글자 예산을 넘어 줄인 장표(참고). 배포 전 리비전은 같은 뜻으로 "slide_overflow"
+LEGACY_SHORTENED_FLAG = "slide_overflow"
+CUT_FLAG = "slide_cut"  # 줄이다가 문장이 끝나지 않은 채 잘린 장표(문제로 센다)
 FIELD_CHARS = 200  # 기획 purpose·needs 글자 상한
 GLOSSARY_BYTES = 2048  # 용어집 JSON(UTF-8) 상한
 TERM_CHARS, VALUE_CHARS = 40, 120
@@ -36,6 +40,13 @@ OVERVIEW_REQUIREMENT_CHARS = 120
 USED_HEADLINES = 80  # 기획 프롬프트에 넣는 앞 헤드라인 수(덱 안 중복 금지)
 STORYLINE_CHUNK = 40  # 기획 한 번에 묻는 최대 장수(큰 잎은 나눠 묻는다: 출력 토큰 상한 안에서 잘리지 않게, 최종 검토 I2)
 REQUIREMENT_LINES = 20
+# 덱 안 헤드라인 중복 판정(실서버 재시험: 끝 마침표만 다른 헤드라인 4쌍). 끝 문장부호·공백·조사·높임 어미 차이를 무시하고 낱말이
+# 같은 순서로 같거나, 숫자가 같으면서 한쪽이 낱말을 몇 개 더한 것(낱말 겹침 0.8 이상)이면 중복. 낱말이 다른 낱말로 바뀐 것,
+# 순서나 주어·목적어가 뒤바뀐 것, 숫자가 다른 것("1단계"·"2/3")은 다른 주장이다.
+HEADLINE_OVERLAP = 0.8
+_JOSA = ("으로", "에서", "에게", "부터", "까지", "와", "과", "은", "는", "이", "가", "을", "를", "로", "에", "의", "도", "만")
+_ENDINGS = (("됩니다", "된다"), ("합니다", "한다"), ("입니다", "이다"), ("습니다", "다"))
+DUPLICATE_NOTE = "덱 안의 다른 장표와 중복됩니다"
 
 STORYLINE_SCHEMA = {"type": "object", "properties": {"slides": {"type": "array", "items": {"type": "object", "properties": {
     "slide_no": {"type": "integer"}, "headline": {"type": "string"}, "type": {"type": "string", "enum": list(STORYLINE_TYPES)},
@@ -80,6 +91,60 @@ SLIDE_WRITE_SYSTEM = (
 
 def _norm(text: str) -> str:
     return " ".join(str(text or "").split())
+
+
+_SUBJECT, _OBJECT = ("이", "가"), ("을", "를")
+
+
+def _split_josa(token: str) -> tuple[str, str]:
+    """(줄기, 조사). 줄기가 두 글자 이상일 때만 뗀다("회의"·"속도" 같은 명사의 끝 글자를 지킨다)."""
+    for josa in _JOSA:
+        if token.endswith(josa) and len(token) - len(josa) >= 2:
+            return token[: -len(josa)], josa
+    return token, ""
+
+
+def _headline_words(text: str) -> list[str]:
+    plain = re.sub(r"[^\w\s/%.\-]", " ", str(text or ""))
+    words = []
+    for token in (part.strip(".-/") for part in plain.split()):
+        for long, short in _ENDINGS:
+            if token.endswith(long):
+                token = token[: -len(long)] + short
+                break
+        if token:
+            words.append(token)
+    return words
+
+
+def _same_word(a: str, b: str) -> bool:
+    return bool({a, _split_josa(a)[0]} & {b, _split_josa(b)[0]})
+
+
+def _roles_swapped(a: Sequence[str], b: Sequence[str]) -> bool:
+    """같은 순서의 낱말에서 주어와 목적어 조사가 서로 뒤바뀌었는가("품질이 보안을" / "품질을 보안이")."""
+    pairs = {(_split_josa(x)[1], _split_josa(y)[1]) for x, y in zip(a, b)}
+    return any(x in _SUBJECT and y in _OBJECT for x, y in pairs) and any(x in _OBJECT and y in _SUBJECT for x, y in pairs)
+
+
+def similar_headline(first: str, second: str) -> bool:
+    """덱 안 헤드라인 중복 판정. 위 HEADLINE_OVERLAP 설명의 규칙."""
+    a, b = _headline_words(first), _headline_words(second)
+    if not a or not b or _numbers(str(first)) != _numbers(str(second)):
+        return False
+    if len(a) == len(b):
+        if all(_same_word(x, y) for x, y in zip(a, b)):
+            return not _roles_swapped(a, b)
+    if "".join(_split_josa(x)[0] for x in a) == "".join(_split_josa(x)[0] for x in b):
+        return not _roles_swapped(a, b)
+    short, long = sorted((a, b), key=len)
+    rest = iter(long)
+    inside = all(any(_same_word(x, y) for y in rest) for x in short)  # 짧은 쪽 낱말이 긴 쪽에 같은 순서로 모두 있는가
+    return inside and len(short) / len(long) >= HEADLINE_OVERLAP
+
+
+def _duplicate_of(headline: str, seen: Sequence[str]) -> str | None:
+    return next((other for other in seen if similar_headline(headline, other)), None)
 
 
 def _json(value: Any) -> str:
@@ -165,7 +230,7 @@ def validate_storyline(data: Any, n: int, *, previous_types: Sequence[str],
     violations: list[str] = []
     if len(raw) != n:
         violations.append(f"장표 {len(raw)}장을 기획했습니다. 정확히 {n}장이어야 합니다")
-    seen = {_norm(h) for h in used_headlines if _norm(h)}
+    seen = [_norm(h) for h in used_headlines if _norm(h)]
     rows: list[dict[str, Any]] = []
     for number, item in enumerate(raw[:n], 1):
         item = _unescaped(item) if isinstance(item, Mapping) else {}
@@ -179,18 +244,32 @@ def validate_storyline(data: Any, n: int, *, previous_types: Sequence[str],
             violations.append(f"{number}번 장표: 헤드라인이 {HEADLINE_MAX}자를 넘습니다")
         if headline and _is_meta_headline(headline):
             violations.append(f"{number}번 장표: 헤드라인 '{headline}'은 장표가 하는 일을 설명합니다. 그 장표가 말할 주장·결론으로 쓰세요")
-        if headline and _norm(headline) in seen:
-            violations.append(f"{number}번 장표: 헤드라인 '{headline}'이 덱 안의 다른 장표와 중복됩니다")
-        seen.add(_norm(headline))
+        other = _duplicate_of(headline, seen) if headline else None
+        if other is not None:
+            violations.append(f"{number}번 장표: 헤드라인 '{headline}'이 '{other}'와 같거나 거의 같아 {DUPLICATE_NOTE}. "
+                              "이 장표의 헤드라인만 다른 주장으로 바꾸세요")
+        if headline:
+            seen.append(_norm(headline))
         rows.append(_row(number, headline, kind, _s(item.get("purpose")), _s(item.get("needs"))))
     violations.extend(_run_issues([row["type"] for row in rows], previous_types))
     return rows, violations
 
 
+def _unique_headline(base: str, seen: Sequence[str]) -> str:
+    """base가 seen과 중복(`similar_headline`)이면 " (2)"·" (3)"…을 붙여 중복이 아닌 첫 것(40자 이하)."""
+    headline, extra = _clip(base, HEADLINE_MAX), 2
+    while _duplicate_of(headline, seen) is not None and extra < 100:
+        suffix = f" ({extra})"
+        headline, extra = _clip(base, HEADLINE_MAX - len(suffix)) + suffix, extra + 1
+    return headline
+
+
 def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence[str], *, start: int = 0,
-                       total: int | None = None) -> list[dict[str, Any]]:
+                       total: int | None = None, used_headlines: Sequence[str] = ()) -> list[dict[str, Any]]:
     """서버 기획: 유형 cards·steps·compare·grid를 돌려 앞 장 유형과 이어지지 않게, 헤드라인은 잎 제목(장이 여럿이면 "제목 i/n").
-    큰 잎의 한 묶음만 대신할 때 start(앞 묶음 장수 합)·total(잎 전체 장수)로 번호를 잎 전체 기준으로 매긴다."""
+    큰 잎의 한 묶음만 대신할 때 start(앞 묶음 장수 합)·total(잎 전체 장수)로 번호를 잎 전체 기준으로 매긴다.
+    덱 안 다른 헤드라인(used_headlines)과 같은 규칙(`similar_headline`)으로 겹치면 " (2)"처럼 번호를 붙인다."""
+    seen = [_norm(h) for h in used_headlines if _norm(h)]
     total = n if total is None else total
     title = _s(unit.get("title")) or "제안 내용"
     purpose = _s(unit.get("purpose")) or title
@@ -200,9 +279,76 @@ def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence
     for index in range(n):
         kind = FALLBACK_TYPES[(rotate + index) % len(FALLBACK_TYPES)]
         suffix = f" {start + index + 1}/{total}" if total > 1 else ""
-        headline = _clip(title, HEADLINE_MAX - len(suffix)) + suffix
+        headline = _unique_headline(_clip(title, HEADLINE_MAX - len(suffix)) + suffix, seen)
+        seen.append(headline)
         rows.append(_row(index + 1, headline, kind, purpose, title, [FALLBACK_FLAG]))
     return rows
+
+
+def replace_duplicate_headlines(rows: Sequence[Mapping[str, Any]], unit: Mapping[str, Any], used_headlines: Sequence[str], *,
+                                start: int = 0, total: int | None = None) -> list[dict[str, Any]]:
+    """헤드라인을 다시 물어도 중복이 남았을 때: 중복인 장표의 헤드라인만 서버 헤드라인(잎 제목 i/n, 겹치면 번호)으로 바꾸고
+    STORYLINE_FALLBACK을 표시한다. 다른 장표·유형·목적은 모델 기획 그대로."""
+    total = len(rows) if total is None else total
+    title = _s(unit.get("title")) or "제안 내용"
+    seen = [_norm(h) for h in used_headlines if _norm(h)]
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        row = dict(row)
+        if _duplicate_of(row["headline"], seen) is not None:
+            suffix = f" {start + index + 1}/{total}" if total > 1 else ""
+            later = [other["headline"] for other in rows[index + 1:]]
+            row["headline"] = _unique_headline(_clip(title, HEADLINE_MAX - len(suffix)) + suffix, [*seen, *later])
+            row["flags"] = [*row.get("flags", []), FALLBACK_FLAG]
+        seen.append(row["headline"])
+        out.append(row)
+    return out
+
+
+_SERVER_NUMBER = re.compile(r"(?: \d+/\d+)?(?: \(\d+\))?$")  # 서버 헤드라인 끝 번호
+HEADLINE_SCHEMA = {"type": "object", "properties": {"slides": {"type": "array", "items": {"type": "object", "properties": {
+    "slide_no": {"type": "integer"}, "headline": {"type": "string"}}, "required": ["slide_no", "headline"]}}}, "required": ["slides"]}
+
+
+def duplicate_numbers(rows: Sequence[Mapping[str, Any]], used_headlines: Sequence[str]) -> list[int]:
+    """덱 안 앞 헤드라인과 중복인 장표 번호(`validate_storyline`과 같은 판정)."""
+    seen, found = [_norm(h) for h in used_headlines if _norm(h)], []
+    for row in rows:
+        if _duplicate_of(row["headline"], seen) is not None:
+            found.append(int(row["slide_no"]))
+        seen.append(_norm(row["headline"]))
+    return found
+
+
+def headline_prompt(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int], *, label: str, overview: str,
+                    used_headlines: Sequence[str]) -> StudioPrompt:
+    """중복인 장표의 헤드라인만 다시 묻는다(나머지 기획은 첫 답 그대로)."""
+    asked = [row for row in rows if int(row["slide_no"]) in numbers]
+    others = [*used_headlines, *(row["headline"] for row in rows)]
+    lines = "\n".join(f"- {row['slide_no']}번 장표: 지금 헤드라인 '{_clean(row['headline'])}', 목적 '{_clean(row['purpose'])}', "
+                      f"필요 자료 '{_clean(row['needs'])}'" for row in asked)
+    user = (f"[잎] {_clean(label)}\n[사업 개요]\n<overview>\n{_clean(overview)}\n</overview>\n"
+            f"[이미 쓴 헤드라인]\n{_lines(others[-USED_HEADLINES:], USED_HEADLINES)}\n"
+            f"[헤드라인을 바꿀 장표]\n<storyline>\n{lines}\n</storyline>\n"
+            f"위 장표의 헤드라인만 {HEADLINE_MAX}자 이하의 다른 주장·결론 한 문장으로 새로 씁니다. 이미 쓴 헤드라인과 같거나 비슷하면 안 됩니다.")
+    return StudioPrompt(system=STORYLINE_SYSTEM, user=user, json_schema=HEADLINE_SCHEMA, max_output_tokens=min(4000, 300 + 80 * len(asked)),
+                        prompt_version="authoring-storyline-headline-v1", schema_name="authoring_storyline_headline")
+
+
+def apply_headlines(rows: Sequence[Mapping[str, Any]], data: Any, numbers: Sequence[int],
+                    used_headlines: Sequence[str]) -> list[dict[str, Any]]:
+    """다시 받은 헤드라인 중 물은 장표이고 규칙(40자·결론형·중복 없음)에 맞는 것만 넣은 기획. 나머지는 첫 답 그대로."""
+    out = [dict(row) for row in rows]
+    raw = data.get("slides") if isinstance(data, Mapping) else None
+    for item in raw if isinstance(raw, list) else []:
+        number = item.get("slide_no") if isinstance(item, Mapping) else None
+        if isinstance(number, bool) or number not in numbers:
+            continue
+        headline = _s(_unescaped(item).get("headline"))
+        others = [*used_headlines, *(row["headline"] for row in out if row["slide_no"] != number)]
+        if headline and len(headline) <= HEADLINE_MAX and not _is_meta_headline(headline) and _duplicate_of(headline, others) is None:
+            next(row for row in out if row["slide_no"] == number)["headline"] = headline
+    return out
 
 
 # ---------------------------------------------------------------- 장표 작성
@@ -306,10 +452,29 @@ def _slide_text(slide: Mapping[str, Any]) -> str:
     return "\n".join(part for part in parts if part)
 
 
-def _fit(slide: dict[str, Any], scale: float = 1.0) -> tuple[dict[str, Any], bool]:
+# 마침표는 바로 앞이 한글 두 글자 이상일 때만 문장 끝(날짜·소수·번호·"가."·"a."·"①." 같은 표시는 아님). 애매하면 끊긴 것으로 센다.
+_SENTENCE_END = re.compile(r"(?:(?<=[가-힣]{2})[.。]|[!?])(?=\s|$)")
+
+
+def _shorten(text: str, limit: int) -> tuple[str, bool]:
+    """(limit자 이하로 줄인 글, 문장이 끝났는가). 마지막 문장 끝 → 어절 경계 순으로 자르고, 어절 하나가 limit보다 길 때만 글자에서 자른다."""
+    text = _s(text)
+    if len(text) <= limit:
+        return text, True
+    head = text[:limit]
+    ends = [m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= limit]
+    if ends:
+        return head[:ends[-1]], True
+    if text[limit].isspace():
+        return head.rstrip(), False
+    space = head.rfind(" ")
+    return (head[:space].rstrip() if space > 0 else head), False
+
+
+def _fit(slide: dict[str, Any], scale: float = 1.0) -> tuple[dict[str, Any], bool, bool]:
     """장수를 지키며 예산에 맞춘다(나누지 않음). 항목 수가 범위 밖이면 `_coerce`, 그래도 많으면 앞 항목만 두고 나머지는 노트로,
-    글자 예산을 넘은 글은 `_clip`, 표 행·열·칸도 상한까지. (맞춘 장표, 줄였는가)."""
-    overflow = False
+    글자 예산을 넘은 글은 `_shorten`, 표 행·열·칸도 상한까지. (맞춘 장표, 줄였는가, 문장이 끝나지 않은 채 잘렸는가)."""
+    overflow = cut = False
     slide = _coerce(slide)
     spec = SLIDE_TYPES.get(slide["visual"], {})
     hi = spec.get("items", (0, 99))[1]
@@ -326,20 +491,22 @@ def _fit(slide: dict[str, Any], scale: float = 1.0) -> tuple[dict[str, Any], boo
             if limit and key != "value":
                 limit = scaled_limit(limit, scale)
             if limit and fitted.get(key) and len(fitted[key]) > limit:
-                fitted[key] = _clip(fitted[key], limit)
-                overflow = True
+                fitted[key], complete = _shorten(fitted[key], limit)
+                overflow, cut = True, cut or not complete
         items.append(fitted)
     slide = {**slide, "items": items}
     table = slide["table"]
     if slide["visual"] == "table" and table:
         limit = SLIDE_TYPES["table"]
         cell_limit = scaled_limit(limit["cell"], scale)
-        columns = [_clip(c, cell_limit) for c in table["columns"][:limit["columns"]]]
-        rows = [[_clip(cell, cell_limit) for cell in row[:limit["columns"]]] for row in table["rows"][:limit["rows"]]]
+        done_columns = [_shorten(c, cell_limit) for c in table["columns"][:limit["columns"]]]
+        done_rows = [[_shorten(cell, cell_limit) for cell in row[:limit["columns"]]] for row in table["rows"][:limit["rows"]]]
+        columns, rows = [text for text, _ in done_columns], [[text for text, _ in row] for row in done_rows]
+        cut = cut or not all(complete for row in [done_columns, *done_rows] for _, complete in row)
         if columns != table["columns"] or rows != table["rows"]:
             overflow = True
         slide = {**slide, "table": {"columns": columns, "rows": rows}}
-    return slide, overflow
+    return slide, overflow, cut
 
 
 def _shape_chart_kpi(slide: dict[str, Any], number: int, evidence_texts: Mapping[str, str], body: set[str],
@@ -381,7 +548,7 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
                      ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
     """(장표 번호 → ③ 한 장, 장표 번호 → 표시 코드, 다시 물을 위반). visual·headline은 기획 값으로 둔다.
     표시 코드: UNKNOWN_REF(알 수 없는 근거 번호만 버림), NO_EVIDENCE(남은 근거 번호 없음), UNSUPPORTED_NUMBER(kpi·chart 숫자가
-    근거·본문에 없어 cards로), ANCHOR_MISMATCH(장표 글의 숫자·날짜·식별자가 그 장표 근거 구간에 없음), slide_overflow(예산을 넘어 줄임).
+    근거·본문에 없어 cards로), ANCHOR_MISMATCH(장표 글의 숫자·날짜·식별자가 그 장표 근거 구간에 없음), slide_cut(줄이다 문장 중간에서 잘림)·slide_shortened(예산을 넘어 줄임).
     응답에 없는 장표는 결과에 넣지 않는다(위반). label(잎 번호·제목)의 숫자는 헤드라인 숫자 대조에서 알려진 숫자로 본다."""
     raw = data.get("slides") if isinstance(data, Mapping) else None
     by_no: dict[int, Mapping[str, Any]] = {}
@@ -413,16 +580,19 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
         slide = _shape_chart_kpi(slide, number, evidence_texts, body_numbers, violations, flags)
         if not slide["items"] and not slide["table"] and not slide["chart"]:
             violations.append(f"{number}번 장표: {slide['visual']} 내용(항목·표·차트)이 비어 있습니다")
-        slide, overflow = _fit(slide, scale)
+        slide, overflow, cut = _fit(slide, scale)
         if slide["refs"]:
             warnings = Warnings()
             check_anchors(_slide_text(slide), slide["refs"], _evidence_pack(slide["refs"], evidence_texts), warnings, f"slides.{number}")
             if warnings.items:
                 flags.append("ANCHOR_MISMATCH")
-        if _headline_numbers_missing(slide, evidence_texts, body_numbers, overview, label):
+        checked = slide
+        if FALLBACK_FLAG in (row.get("flags") or []):  # 서버가 붙인 번호("2/3"·"(2)")만 빼고 대조
+            checked = {**slide, "headline": _SERVER_NUMBER.sub("", slide["headline"])}
+        if _headline_numbers_missing(checked, evidence_texts, body_numbers, overview, label):
             flags.append("ANCHOR_MISMATCH")  # 헤드라인은 근거를 찾기 전에 쓴 문장 — 지어낸 숫자는 표시만 한다(다시 묻지 않음)
         if overflow:
-            flags.append("slide_overflow")
+            flags.append(CUT_FLAG if cut else SHORTENED_FLAG)
         slides[number] = slide
         flags_by_no[number] = list(dict.fromkeys(flags))
     return slides, flags_by_no, violations
