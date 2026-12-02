@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { StudioIcon } from "./studio-icon.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { StudioChatEdit } from "./studio-chat-edit.jsx";
+import { OutlineEditor, parseTarget, withRowIds, withoutRowIds } from "./authoring-outline.jsx";
+import { FORMAT_UNIT } from "./authoring-outline.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
@@ -18,11 +20,9 @@ const REASON_LABEL = { user: msg("authoring.reason.user"), needs_review: msg("au
 const GROUNDING_WARNINGS = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"]);
 const groundingWarnings = (unit) => unit.status === "needs_review"
   ? (unit.warnings ?? []).filter((warning) => GROUNDING_WARNINGS.has(warning.code)) : [];
-// 목표 분량. 서버는 1~100을 받지만 지금 구조(6장×소목차 8×2,400자, 1쪽 1,500자)로 낼 수 있는 분량이 약 70쪽이라 화면 상한은 70이다.
-const PAGE_CHOICES = [10, 30, 50, 70];
-const PAGE_MAX = 70;
-const PAGE_CUSTOM = "custom";
-const customPages = (value) => (/^[0-9]{1,3}$/u.test(value) && Number(value) >= 1 && Number(value) <= PAGE_MAX ? Number(value) : null);
+// 목표 분량은 확인 단계에서 정한다(WO-N12). 목차 세션이 아닌 세션은 지금 구조(6장×소목차 8×2,400자, 1쪽 1,500자)로 낼 수 있는 약 70쪽이 상한.
+const LEGACY_PAGE_MAX = 70;
+const OUTLINE_PAGE_MAX = 300;
 const STATUS_LABEL = { covered: msg("authoring.coverage.covered"), partial: msg("authoring.coverage.partial"), missing: msg("authoring.coverage.missing") };
 const POLL_MS = 3000;
 const DOCUMENT_GROUP_LABEL = { proposal: msg("authoring.group.proposal"), insurance_terms: msg("authoring.group.insurance_terms"), contract: msg("authoring.group.contract") };
@@ -172,6 +172,13 @@ function choiceOptionId(choice) {
 function Review({ session, sources = [], onConfirm, busy }) {
   const [requirements, setRequirements] = useState(session.requirements);
   const [sections, setSections] = useState(session.plan?.sections ?? []);
+  // 목차 세션(WO-N12)은 outline_meta로 가른다. 목표 기본값: RFP 쪽수 제한 → 저장된 목표 → 비움(합계를 흐리게 보임).
+  const outlineMeta = session.outline_meta && typeof session.outline_meta === "object" && Array.isArray(session.outline) ? session.outline_meta : null;
+  const [outline, setOutline] = useState(() => (outlineMeta ? withRowIds(session.outline) : []));
+  const [outlineTouched, setOutlineTouched] = useState(false);
+  const initialTarget = outlineMeta ? (outlineMeta.page_limit ?? session.target_pages ?? null) : (session.target_pages ?? null);
+  const [targetText, setTargetText] = useState(initialTarget == null ? "" : String(initialTarget));
+  const targetValue = parseTarget(targetText, outlineMeta ? OUTLINE_PAGE_MAX : LEGACY_PAGE_MAX);
   const decision = session.format_decision ?? null;
   const asking = Boolean(decision?.needs_choice && !decision?.chosen);
   // 출력 형식은 하나만. 묻는 경우에는 고르기 전까지 비워 두고, 예전 세션은 저장된 첫 형식을 고른 채로 둔다.
@@ -217,12 +224,20 @@ function Review({ session, sources = [], onConfirm, busy }) {
         <td><input type="checkbox" aria-label={msg("authoring.review.req.mandatory", { id: r.id })} checked={r.mandatory} onChange={() => setRequirements((list) => list.map((x, j) => j === i ? { ...x, mandatory: !x.mandatory } : x))} /></td>
         <td><button type="button" className="studio-icon-button" aria-label={msg("authoring.review.req.delete", { id: r.id })} onClick={() => setRequirements((list) => list.filter((_, j) => j !== i))}><StudioIcon name="delete" size={18} /></button></td></tr>)}</tbody></table></div>
     <button type="button" className="studio-btn" onClick={() => setRequirements((list) => [...list, { id: `REQ-${String(list.length + 1).padStart(3, "0")}-N`, text: msg("authoring.review.req.new"), mandatory: true, category: "", refs: [] }])}>{msg("authoring.review.req.add")}</button></>}
+    {outlineMeta ? <OutlineEditor outline={outline} meta={outlineMeta} fmt={format ?? "pptx"} target={targetText} serverEstimate={session.outline_estimate ?? null}
+      pristine={!outlineTouched} onChange={(next) => { setOutline(next); setOutlineTouched(true); }} onTarget={setTargetText} /> : <>
     <h3>{msg("authoring.review.plan")}</h3>
     {session.analysis === "free_outline" && <p><small>{msg("authoring.outline.free")}</small></p>}
     <ol>{sections.map((s, i) => <li key={s.key}><strong>{s.title}</strong> {(session.units ?? []).some((unit) => unit.section_key === s.key) && <ul>{session.units.filter((unit) => unit.section_key === s.key).map((unit) => <li key={unit.key}>{unit.title} <small>{msg("authoring.unit.target", { count: unit.target_chars })}{unit.title !== s.title && session.analysis !== "free_outline" ? ` · ${msg("authoring.outline.added")}` : ""}</small></li>)}</ul>} {baseOnly ? null : <small>{msg("authoring.review.plan.requirements", { count: s.requirement_ids.length })}</small>}
       <button type="button" className="studio-icon-button" aria-label={msg("authoring.review.plan.up", { title: s.title })} disabled={i === 0} onClick={() => move(i, -1)}><StudioIcon name="chevron_down" size={16} style={{ transform: "rotate(180deg)" }} /></button>
       <button type="button" className="studio-icon-button" aria-label={msg("authoring.review.plan.down", { title: s.title })} disabled={i === sections.length - 1} onClick={() => move(i, 1)}><StudioIcon name="chevron_down" size={16} /></button>
       <button type="button" className="studio-icon-button" aria-label={msg("authoring.review.plan.delete", { title: s.title })} disabled={sections.length <= 1} onClick={() => setSections((list) => list.filter((_, j) => j !== i))}><StudioIcon name="delete" size={16} /></button></li>)}</ol>
+    <p className="studio-row"><label>{msg("authoring.review.target", { unit: FORMAT_UNIT.docx })}{" "}
+      <input type="number" className="studio-pages-input" min="1" max={String(LEGACY_PAGE_MAX)} step="1" inputMode="numeric" value={targetText}
+        aria-label={msg("authoring.review.target", { unit: FORMAT_UNIT.docx })} aria-invalid={targetValue === undefined ? "true" : "false"} onChange={(event) => setTargetText(event.target.value)} /></label>
+      <small>{msg("authoring.review.target.help")}</small></p>
+    {targetValue === undefined && <p className="studio-alert" role="alert">{msg("authoring.review.target.invalid")}</p>}
+    </>}
     <fieldset style={{ border: 0, padding: 0 }}><legend>{msg("authoring.review.formats")}</legend>
       {asking && <p role="status">{msg(`authoring.review.format.question.${decision.reason}`)}</p>}
       {choices.map((f) => <label key={f} style={{ marginRight: 12 }}>
@@ -239,8 +254,10 @@ function Review({ session, sources = [], onConfirm, busy }) {
           {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>
         : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
-    <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary" disabled={busy || (!baseOnly && requirements.length === 0) || !format}
-      onClick={() => onConfirm({ requirements, planSections: sections, outputFormats: [format], ...(style ? { styleSourceVersionId: style } : {}), ...(changedTemplate ? { templateId: changedTemplate } : {}) })}>{msg("authoring.review.confirm")}</button></div>
+    <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary"
+      disabled={busy || (!baseOnly && requirements.length === 0) || !format || targetValue === undefined || (outlineMeta !== null && outline.some((row) => !row.title.trim()))}
+      onClick={() => onConfirm({ requirements, ...(outlineMeta ? { outline: withoutRowIds(outline) } : { planSections: sections }), outputFormats: [format],
+        ...(targetValue ? { targetPages: targetValue } : {}), ...(style ? { styleSourceVersionId: style } : {}), ...(changedTemplate ? { templateId: changedTemplate } : {}) })}>{msg("authoring.review.confirm")}</button></div>
   </div>;
 }
 
@@ -419,9 +436,6 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [templates, setTemplates] = useState(null);
-  const [targetPages, setTargetPages] = useState("");
-  const [customPageText, setCustomPageText] = useState("");
-  const [customPageTouched, setCustomPageTouched] = useState(false);
   const [confirmMaterial, setConfirmMaterial] = useState(false);
   const timer = useRef(null);
   const fail = useCallback((e) => { setError(e?.code ?? e?.message ?? "STUDIO_REQUEST_FAILED"); setBusy(false); }, []);
@@ -438,14 +452,9 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
     return () => clearTimeout(timer.current);
   }, [session, load]);
 
-  const pageCount = targetPages === PAGE_CUSTOM ? customPages(customPageText) : targetPages ? Number(targetPages) : null;
-  const pagesInvalid = targetPages === PAGE_CUSTOM && pageCount === null;
-  // 고른 직후 빈 칸에는 경고하지 않는다(시작만 막는다). 값을 넣었거나 칸을 벗어난 뒤에 틀리면 경고한다.
-  const pagesWarning = pagesInvalid && (customPageText !== "" || customPageTouched);
   const start = async (templateId) => {
-    if (pagesInvalid) return;
     setBusy(true);
-    try { const created = await authoring.createSession({ templateId, ...(pageCount ? { targetPages: pageCount } : {}), ...(confirmMaterial ? { confirmMaterial: true } : {}) }); setId(created.output_id); setSession(created); onChanged?.(); } catch (e) { fail(e); }
+    try { const created = await authoring.createSession({ templateId, ...(confirmMaterial ? { confirmMaterial: true } : {}) }); setId(created.output_id); setSession(created); onChanged?.(); } catch (e) { fail(e); }
     setBusy(false);
   };
   const submit = async (answers, skipRemaining) => {
@@ -491,17 +500,10 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
     </div>
     {error && <p className="studio-alert" role="alert">{studioErrorMessage(error)}</p>}
     <div className="studio-detail__body">
-      {!id && <div className="studio-row">
-        <label>{msg("authoring.pages")} <select value={targetPages} onChange={(event) => { setTargetPages(event.target.value); setCustomPageTouched(false); }}><option value="">{msg("authoring.pages.any")}</option>{PAGE_CHOICES.map((count) => <option key={count} value={count}>{msg("authoring.pages.value", { count })}</option>)}<option value={PAGE_CUSTOM}>{msg("authoring.pages.custom")}</option></select></label>
-        {targetPages === PAGE_CUSTOM && <label>{msg("authoring.pages.custom.label")} <input type="number" className="studio-pages-input" min="1" max={String(PAGE_MAX)} step="1" inputMode="numeric" value={customPageText}
-          aria-invalid={pagesWarning ? "true" : "false"} onChange={(event) => setCustomPageText(event.target.value)} onBlur={() => setCustomPageTouched(true)} /></label>}
-        <small>{msg("authoring.pages.limit")}</small>
-      </div>}
-      {!id && pagesWarning && <p className="studio-alert" role="alert">{msg("authoring.pages.custom.invalid")}</p>}
       {!id && <label><input type="checkbox" checked={confirmMaterial} onChange={(event) => setConfirmMaterial(event.target.checked)} /> {msg("authoring.material.confirm")}</label>}
       {!id && (templates === null ? <p role="status">…</p> : <div role="list" aria-label={msg("authoring.templates")}>{templates.map((t) => <div key={t.template_id} role="listitem" className="studio-card">
         <div className="studio-card__main"><span className="studio-card__text"><span className="studio-card__title">{t.title}</span><span className="studio-card__subtitle">{t.description}</span></span></div>
-        <button type="button" className="studio-btn studio-btn--primary" disabled={busy || pagesInvalid} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
+        <button type="button" className="studio-btn studio-btn--primary" disabled={busy} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
       {id && !session && !error && <p role="status">…</p>}
       {session && <>
         <StepBar state={session.state} />
