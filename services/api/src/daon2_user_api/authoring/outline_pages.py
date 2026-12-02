@@ -202,3 +202,24 @@ def estimate(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, 
         units = sum(_parts_of(count) for count in alloc.values())
         calls = 2 * units
     return {"pages": pages, "units": units, "calls": calls, "minutes": ceil(calls * SECONDS_PER_CALL / 60)}
+
+
+PROGRESS_UNIT = {"pptx": "장표", "docx": "부분"}
+RECENT_UNITS = 10
+
+
+def eta_minutes(recent_seconds: Sequence[float], remaining: int) -> int | None:
+    """남은 시간(분) = 최근 10단위 평균 × 남은 수(올림). 잰 단위가 없거나 남은 것이 없으면 None."""
+    recent = [float(value) for value in list(recent_seconds)[-RECENT_UNITS:]]
+    if not recent or remaining <= 0:
+        return None
+    return max(1, ceil(sum(recent) / len(recent) * remaining / 60))
+
+
+def progress_text(label: str, title: str, done_in_unit: int, unit_total: int, done: int, total: int, eta_minutes: int | None,
+                  *, fmt: str) -> str:
+    """진행 문구 `"Ⅲ-1 시스템 구성 방안 · 장표 5/15 · 전체 37/120 · 남은 약 12분"`(워드는 "부분", 남은 시간이 없으면 뒷부분 생략)."""
+    _check_format(fmt)
+    head = f"{label} {title}".strip()
+    text = f"{head} · {PROGRESS_UNIT[fmt]} {done_in_unit}/{unit_total} · 전체 {done}/{total}"
+    return text if eta_minutes is None else f"{text} · 남은 약 {eta_minutes}분"

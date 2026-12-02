@@ -8,6 +8,7 @@ import html
 import json
 import logging
 import re
+import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
@@ -38,7 +39,7 @@ from .session import SESSION_SCHEMA, generation_versions, outline_version, refer
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_pages import SLIDE_BATCH, fixed_pages
+from .outline_pages import RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
 from .storyline import batches as slide_batches, business_overview, fallback_storyline, merge_glossary, slide_paragraphs, \
     slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
@@ -62,6 +63,7 @@ PLACEHOLDER = "[작성 필요]"
 UNIT_REQUIREMENT_CHARS = 8000  # 소목차 하나를 쓰는 요청이 모델 호출 제한을 넘지 않게 한다.
 UNIT_OUTPUT_TOKENS = 1800  # 소목차 출력 토큰 상한(지금 경로)
 OUTLINE_UNIT_OUTPUT_TOKENS = 3600  # 목차 세션 단위(최대 2,400자) 출력 토큰 상한(WO-N12 작업 5)
+CHAIN_SECONDS = 600  # 목차 세션: 작업 하나가 이만큼 지나면 잎(워드는 단위) 끝에서 다음 작업을 이어 건다(WO-N12 작업 9)
 _CURRENT_FACT = re.compile(r"(?<![가-힣])(?:현행|현재)\s(?!\s*미결(?:로|\s+상태로)\s*(?:둔|두|남긴|남겨))|발주\s*배경")
 _UNSTATED_BACKGROUND = re.compile(r"^(?:다만\s+)?발주\s*배경(?:은|이)\s+명시(?:돼|되어)\s+있지\s+않(?:다|으며)[,.。\s]*")
 _PROPOSED_ACTION = re.compile(r"(?:제안한다|제안합니다|검토할\s*예정이다|개선할\s*계획이다)[.!?]?$")
@@ -291,8 +293,9 @@ def _slide_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tu
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None,
-                 templates: Any = None, original_reader: Any = None) -> None:
+                 templates: Any = None, original_reader: Any = None, clock: Callable[[], float] = time.monotonic) -> None:
         self._registry, self._reader, self._llm, self._connectors = registry, reader, llm, connectors
+        self._clock = clock  # 긴 작성의 경과·단위 시간(이어 걸기·남은 시간)
         self._templates, self._original_reader = templates, original_reader  # 문서 템플릿 저장소·원본 리더(③-0)
         self._get_session = get_session
         self._evidence, self._checkpoint = evidence, checkpoint
@@ -879,18 +882,27 @@ class AuthoringPipeline:
         total = max(1, len(session["units"]))
         current = session
         provider: tuple[str, str, str] = ("", "", "")
+        outlined = bool(session.get("outline_meta"))
+        started = self._clock()
+        recent = [float(v) for v in list((session.get("progress") or {}).get("recent_seconds") or [])][-RECENT_UNITS:] if outlined else []
         for index in range(total):
             ctx.cancel_check()
             unit = current["units"][index]
             if unit["status"] != "pending":
                 continue
             if _outline_slide_unit(current, unit):  # 목차 PPT 세션(WO-N12 작업 7): 잎마다 장표 기획 → 3장씩 작성·저장
-                current = self._write_outline_slides(ctx, current, template, unit, pack, reference_sources, ref_offset)
+                current = self._write_outline_slides(ctx, current, template, unit, pack, reference_sources, ref_offset, recent=recent)
                 provider = self._slide_providers.pop(ctx.output_id, provider)
                 if current.get("pause_requested"):
                     return self._paused(current, "user")
+                if self._should_chain(current, started):
+                    return self._chained(current)
                 continue
-            ctx.progress(5 + int(85 * index / total), f"소목차 작성 {index + 1}/{total}: {unit['title']}")
+            mark = self._clock()
+            if outlined:
+                self._report(ctx, self._outline_progress(current, unit, recent))
+            else:
+                ctx.progress(5 + int(85 * index / total), f"소목차 작성 {index + 1}/{total}: {unit['title']}")
             knowledge = copy.deepcopy(current.get("knowledge") or [])
             reference_pack = None
             if reference_sources:
@@ -909,11 +921,19 @@ class AuthoringPipeline:
                     provider = result.pop("provider")
             except (ExternalEvidenceError, StudioError) as error:
                 result = {"status": "failed", "error_code": getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")}
-            current = self._save_unit(ctx, current, unit["key"], result, knowledge)
+            progress = None
+            if outlined:  # 목차 워드 세션: 단위 하나 = 남은 시간 표본 하나, 진행은 체크포인트와 함께 저장
+                recent[:] = [*recent, round(self._clock() - mark, 2)][-RECENT_UNITS:]
+                progress = lambda content, key=unit["key"]: self._outline_progress(content, next(u for u in content["units"] if u["key"] == key), recent)  # noqa: E731
+            current = self._save_unit(ctx, current, unit["key"], result, knowledge, progress=progress)
+            if outlined:
+                self._report(ctx, current.get("progress"))
             if current.get("pause_requested"):
                 return self._paused(current, "user")
             if result["status"] in ("needs_review", "material_review"):
                 return self._paused(current, result["status"])
+            if outlined and self._should_chain(current, started):
+                return self._chained(current)
         if any(unit["status"] == "failed" for unit in current["units"]):
             return self._paused(current, "unit_failed")
         changes = current["inputs"].get("changes")
@@ -939,13 +959,58 @@ class AuthoringPipeline:
                                     stable_ref_offset=ref_offset)
         return self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
 
+    # ------------------------------------------------------------------ 긴 작성: 진행 문구·이어 걸기(WO-N12 작업 9)
+    def _should_chain(self, current: Mapping[str, Any], started: float) -> bool:
+        """작업 경과가 CHAIN_SECONDS 이상이고 대기 단위가 남았고 멈춤 요청이 없으면 다음 작업으로 넘긴다."""
+        return (self._clock() - started >= CHAIN_SECONDS and not current.get("pause_requested")
+                and any(unit.get("status") == "pending" for unit in current["units"]))
+
+    @staticmethod
+    def _chained(current: Mapping[str, Any]) -> GenerationResult:
+        return GenerationResult(content={**current, "language": "ko", "warnings": []}, generated_with={"prompt_version": "authoring-unit-v1"},
+                                next_step="generate")
+
+    @staticmethod
+    def _outline_progress(content: Mapping[str, Any], unit: Mapping[str, Any], recent: Sequence[float]) -> dict[str, Any]:
+        """세션 progress. PPT는 장표(전체 = 잎 장수 합), 워드는 부분(전체 = 단위 수)을 센다. 남은 시간 = 최근 10단위 평균 × 남은 수."""
+        pptx = content.get("output_formats") == ["pptx"]
+        units = content.get("units") or []
+        if pptx:
+            def slides_done(row: Mapping[str, Any]) -> int:
+                n = max(1, int(row.get("target_slides") or 1))
+                if row.get("slides"):
+                    return sum(1 for slide in row["slides"] if slide.get("status") != "pending")
+                return 0 if row.get("status") == "pending" else n
+            total = sum(max(1, int(row.get("target_slides") or 1)) for row in units)
+            done = sum(slides_done(row) for row in units)
+            in_unit, unit_total = slides_done(unit), max(1, int(unit.get("target_slides") or 1))
+        else:
+            total = len(units)
+            done = sum(1 for row in units if row.get("status") != "pending")
+            in_unit, unit_total = int(unit.get("part") or 1), int(unit.get("parts") or 1)
+        if unit.get("status") == "pending" and not pptx:
+            in_unit -= 1  # 쓰기 전 표시: 앞 부분까지 끝남
+        label = outline_labels(content.get("outline") or []).get(str(unit.get("outline_key")), "")
+        eta = eta_minutes(recent, total - done)
+        return {"text": progress_text(label, str(unit.get("title") or ""), in_unit, unit_total, done, total, eta, fmt="pptx" if pptx else "docx"),
+                "done": done, "total": total, "eta_minutes": eta, "recent_seconds": list(recent)[-RECENT_UNITS:]}
+
+    @staticmethod
+    def _report(ctx: GenerationContext, progress: Mapping[str, Any] | None) -> None:
+        if progress:
+            ctx.progress(5 + 85 * int(progress["done"]) // max(1, int(progress["total"])), str(progress["text"]))
+
     # ------------------------------------------------------------------ 목차 PPT 세션: 장표 기획·작성(WO-N12 작업 7)
     def _write_outline_slides(self, ctx: GenerationContext, current: dict[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
-                              pack: ContextPack, reference_sources: Sequence[SourceText], ref_offset: int) -> dict[str, Any]:
+                              pack: ContextPack, reference_sources: Sequence[SourceText], ref_offset: int, *,
+                              recent: list[float] | None = None) -> dict[str, Any]:
         """잎 하나의 장표. 기획이 비었으면 기획(위반이면 1회 다시 묻기, 그래도 안 되면 `fallback_storyline`)하고, 대기 장표를
         3장(`SLIDE_BATCH`)씩 자료 수집 → 작성(위반이면 1회 다시 묻기) → 검사 → 묶음마다 저장(slides·glossary·paragraphs).
         묶음 호출이 실패하면 그 장표만 failed로 두고 다음 묶음을 계속한다. 사용자 멈춤은 묶음 끝에서 받는다. 돌려주는 값은 저장한 세션."""
         key = unit["key"]
+        recent = [] if recent is None else recent  # 장표 하나 = 남은 시간 표본 하나(작업 사이에도 세션 progress로 이어 받는다)
+        mark = self._clock()
+        self._report(ctx, self._outline_progress(current, unit, recent))
         n = max(1, int(unit.get("target_slides") or 1))
         labels = outline_labels(current.get("outline") or [])
         label = f"{labels.get(str(unit.get('outline_key')), '')} {unit['title']}".strip()
@@ -960,16 +1025,12 @@ class AuthoringPipeline:
         if not rows:
             rows = self._plan_storyline(ctx, current, unit, n, label=label, overview=overview, glossary=glossary,
                                         requirement_texts=requirement_texts, reference_sources=reference_sources)
-        units = current["units"]
-        position = next((i for i, other in enumerate(units) if other["key"] == key), 0)
         pending = [row for row in rows if row.get("status") == "pending"]
         if not pending:  # 기획만 있고 쓸 장표가 없다(다시 열기 뒤 이어 쓰기 등): 상태만 맞춰 저장
             return self._save_slides(ctx, current, key, rows, glossary, knowledge, None)
         error_code = None  # 실패 장표가 남아 있는 동안 앞 묶음의 실패 코드를 뒤 묶음 성공이 덮지 않는다
         for batch in slide_batches(pending, SLIDE_BATCH):
             ctx.cancel_check()
-            done = sum(1 for row in rows if row.get("status") != "pending")
-            ctx.progress(5 + int(85 * (position + done / n) / max(1, len(units))), f"{label} · 장표 {done + 1}/{n}")
             try:
                 written, flags, terms, provider = self._write_slide_batch(ctx, current, template, unit, batch, pack, knowledge, reference_sources,
                                                                           ref_offset, label=label, overview=overview, glossary=glossary,
@@ -988,7 +1049,12 @@ class AuthoringPipeline:
                 for row in batch:
                     row.update({"slide": None, "status": "failed"})
                 error_code = error_code or getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")
-            current = self._save_slides(ctx, current, key, rows, glossary, knowledge, error_code)
+            now = self._clock()
+            recent[:] = [*recent, *[round((now - mark) / len(batch), 2)] * len(batch)][-RECENT_UNITS:]
+            mark = now
+            current = self._save_slides(ctx, current, key, rows, glossary, knowledge, error_code,
+                                        progress=lambda content: self._outline_progress(content, next(u for u in content["units"] if u["key"] == key), recent))
+            self._report(ctx, current.get("progress"))
             if current.get("pause_requested"):
                 break
         return current
@@ -1078,7 +1144,8 @@ class AuthoringPipeline:
         return dict(self._pattern_cache[cache_key])
 
     def _save_slides(self, ctx: GenerationContext, session: dict[str, Any], key: str, rows: Sequence[Mapping[str, Any]],
-                     glossary: Sequence[Mapping[str, Any]], knowledge: Sequence[Mapping[str, Any]], error_code: str | None) -> dict[str, Any]:
+                     glossary: Sequence[Mapping[str, Any]], knowledge: Sequence[Mapping[str, Any]], error_code: str | None, *,
+                     progress: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
         """장표 묶음 체크포인트: 단위의 기획(storyline)·장표(slides)·문단(paragraphs = slide_paragraphs)·상태와 세션 용어집·지식.
         단위 상태: 대기 장표가 남았으면 pending, 실패 장표가 있으면 failed, 표시가 있으면 flagged, 아니면 done."""
         statuses = {row.get("status") for row in rows}
@@ -1094,6 +1161,8 @@ class AuthoringPipeline:
             for unit in content["units"]:
                 if unit["key"] == key:
                     unit.update(copy.deepcopy(result))
+            if progress is not None:
+                content["progress"] = progress(content)
             return content
 
         return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))
@@ -1184,12 +1253,15 @@ class AuthoringPipeline:
                 current = self._save_unit(ctx, current, unit["key"], result, knowledge)
         return current
 
-    def _save_unit(self, ctx: GenerationContext, session: dict[str, Any], key: str, result: Mapping[str, Any], knowledge: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def _save_unit(self, ctx: GenerationContext, session: dict[str, Any], key: str, result: Mapping[str, Any], knowledge: Sequence[Mapping[str, Any]], *,
+                   progress: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
         def merge(content: dict[str, Any]) -> dict[str, Any]:
             content["knowledge"] = list(knowledge)
             for unit in content["units"]:
                 if unit["key"] == key:
                     unit.update(result)
+            if progress is not None:  # 목차 세션: 진행을 체크포인트와 함께 저장(WO-N12 작업 9)
+                content["progress"] = progress(content)
             return content
 
         return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))

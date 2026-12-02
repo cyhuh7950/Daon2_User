@@ -139,6 +139,9 @@ class StudioV2Worker:
                 context, job.output_id, "regenerated" if request.get("mode") == "regenerate" else "generated",
                 result.content, warnings=list(result.warnings), generated_with=result.generated_with,
                 sources=result.sources, evidence=result.evidence, assets=result.assets)
+            if result.next_step:  # 긴 작성(WO-N12 작업 9): 다음 작업을 이어 건다. 취소 요청이면 chain이 취소로 끝낸다
+                self._queue.chain(job, worker, settings={**settings, "step": result.next_step})
+                return
             if request.get("mode", "create") == "create":
                 try:
                     title = derive_title(result.content)

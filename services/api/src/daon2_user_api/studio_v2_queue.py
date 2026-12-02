@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from psycopg.types.json import Jsonb  # noqa: F401  (호출부가 request_json 재사용 시 사용)
+from psycopg.types.json import Jsonb
 
 from .cloud_storage import CloudAccessContext
 
@@ -134,6 +134,42 @@ class PostgresStudioV2Queue:
                 raise StudioV2QueueError("STUDIO_JOB_LEASE_LOST")
             if self._holds_output(job):
                 self._sync_output(connection, job.tenant_id, job.workspace_id, job.output_id, state, error_code)
+
+    def chain(self, job: StudioV2Job, worker_id: str, *, settings: Mapping[str, object]) -> bool:
+        """작업 이어 걸기(WO-N12 작업 9). 한 거래에서 출력·작업 행을 잠그고, 취소 요청이 있으면 다음 작업 없이 취소로 끝낸다(False).
+        아니면 지금 작업을 완료로 두고 같은 요청에 settings만 바꾼 다음 작업을 넣으며, 출력은 queued로 둔다(True)."""
+        from .studio_v2_postgres import opaque  # studio_v2_postgres → edit_turns → queue 순환을 피한다
+
+        with self._cloud_store._transaction(self._scope(job)) as connection:
+            connection.execute(
+                "SELECT status FROM studio_v2_outputs WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s FOR UPDATE",
+                (job.tenant_id, job.workspace_id, job.output_id)).fetchone()
+            row = connection.execute(
+                "SELECT cancel_requested FROM studio_v2_jobs WHERE tenant_id=%s AND workspace_id=%s AND job_id=%s "
+                "AND lease_owner=%s AND state IN ('leased','generating') FOR UPDATE",
+                (job.tenant_id, job.workspace_id, job.job_id, worker_id)).fetchone()
+            if row is None:
+                raise StudioV2QueueError("STUDIO_JOB_LEASE_LOST")
+            if bool(row[0]):
+                connection.execute(
+                    "UPDATE studio_v2_jobs SET state='cancelled',lease_owner=NULL,lease_until=NULL,completed_at=now(),version=version+1,"
+                    "updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND job_id=%s",
+                    (job.tenant_id, job.workspace_id, job.job_id))
+                self._sync_output(connection, job.tenant_id, job.workspace_id, job.output_id, "cancelled", None)
+                return False
+            connection.execute(
+                "UPDATE studio_v2_jobs SET state='completed',lease_owner=NULL,lease_until=NULL,safe_error_code=NULL,progress_pct=100,"
+                "completed_at=now(),version=version+1,updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND job_id=%s",
+                (job.tenant_id, job.workspace_id, job.job_id))
+            connection.execute(
+                "INSERT INTO studio_v2_jobs(tenant_id,workspace_id,job_id,output_id,owner_actor_id,state,request_json) "
+                "VALUES (%s,%s,%s,%s,%s,'queued',%s)",
+                (job.tenant_id, job.workspace_id, opaque("svj", job.job_id, "chain"), job.output_id, job.actor_id,
+                 Jsonb({**dict(job.request_json), "settings": dict(settings)})))
+            connection.execute(
+                "UPDATE studio_v2_outputs SET status='queued',error_code=NULL,updated_at=now() "
+                "WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s", (job.tenant_id, job.workspace_id, job.output_id))
+        return True
 
     @staticmethod
     def _sync_output(connection, tenant_id: str, workspace_id: str, output_id: str, state: str, error_code: str | None) -> None:

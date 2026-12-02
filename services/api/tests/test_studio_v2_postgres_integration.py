@@ -11,7 +11,7 @@ import unittest
 import uuid
 
 from daon2_user_api.cloud_storage import PostgresCloudStore
-from daon2_user_api.studio_v2_generation import GeneratorRegistry
+from daon2_user_api.studio_v2_generation import GenerationResult, GeneratorRegistry
 from daon2_user_api.studio_v2_postgres import PostgresStudioV2Repository
 from daon2_user_api.studio_v2_queue import PostgresStudioV2Queue
 from daon2_user_api.studio_v2_worker import StudioV2Worker
@@ -149,6 +149,52 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         self.repo.request_cancel(self.ctx, created["output_id"])
         self.assertEqual(self.repo.get_output(self.ctx, created["output_id"])["status"], "cancelled")
         self.assertIsNone(self.queue.claim("it-worker-cancel"))
+
+    def test_chained_authoring_job_runs_and_cancel_clears_queue(self):
+        """WO-N12 작업 9: 이어 걸기는 같은 거래에서 다음 작업을 넣고 출력을 queued로 둔다. 취소는 이어 건 작업까지 멈춘다."""
+        from daon2_user_api.cloud_storage import CloudAccessContext
+
+        class Chaining:
+            type_id = "report"
+
+            def generate(self, ctx):
+                step = ctx.settings.get("step")
+                return GenerationResult(content={"schema": "studio.report.v1", "body": {"step": step}},
+                                        generated_with={"prompt_version": "chain-it"}, next_step=None if step == "generate" else "generate")
+
+        def jobs(oid):
+            with self.store._transaction(CloudAccessContext(self.tenant, self.workspace, "it-actor", "studio.v2.read")) as c:
+                return c.execute("SELECT state,request_json->'settings'->>'step' FROM studio_v2_jobs WHERE tenant_id=%s AND workspace_id=%s "
+                                 "AND output_id=%s ORDER BY created_at", (self.tenant, self.workspace, oid)).fetchall()
+
+        self.drain()
+        registry = GeneratorRegistry()
+        registry.register(Chaining())
+        worker = StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-chain")
+        # 1) 이어 건 작업이 끝까지 돈다
+        done = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.repo.get_output(self.ctx, done)["status"], "queued")  # 화면은 계속 작성 중
+        self.assertEqual([tuple(r) for r in jobs(done)], [("completed", None), ("queued", "generate")])
+        self.assertTrue(worker.run_once())
+        detail = self.repo.get_output(self.ctx, done)
+        self.assertEqual(detail["status"], "completed")
+        self.assertEqual(detail["current_revision"], 2)
+        # 2) 이어 건 작업이 대기 중일 때 취소: 기존 request_cancel이 대기 작업을 지운다
+        waiting = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
+        self.assertTrue(worker.run_once())
+        self.repo.request_cancel(self.ctx, waiting)
+        self.assertEqual([r[0] for r in jobs(waiting)], ["completed", "cancelled"])
+        self.assertEqual(self.repo.get_output(self.ctx, waiting)["status"], "completed")  # 리비전이 있으면 완료로 둔다(기존 규칙)
+        self.assertIsNone(self.queue.claim("it-worker-chain"))
+        # 3) 이어 걸기 직전 취소 요청: 다음 작업을 넣지 않고 지금 작업을 취소로 끝낸다
+        racing = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
+        job = self.queue.start(self.queue.claim("it-worker-chain"), "it-worker-chain")
+        self.assertEqual(job.output_id, racing)
+        self.repo.request_cancel(self.ctx, racing)
+        self.assertFalse(self.queue.chain(job, "it-worker-chain", settings={"step": "generate"}))
+        self.assertEqual([r[0] for r in jobs(racing)], ["cancelled"])
+        self.assertEqual(self.repo.get_output(self.ctx, racing)["status"], "cancelled")
 
     def test_per_user_concurrency_limit_and_other_user(self):
         self.drain()
