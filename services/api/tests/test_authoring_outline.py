@@ -41,6 +41,14 @@ class OutlineValidateTests(unittest.TestCase):
                                    previous=file_prev, next_key=7)
         self.assertEqual([i["source"] for i in kept], ["file", "user", "user"])
 
+    def test_removed_key_is_not_reused(self):
+        prev, nk = validate_outline([_item(1, "가"), _item(1, "나")], next_key=1)
+        # o2는 지운 항목의 key라 다시 쓰지 않고 새 key를 받는다
+        out, nk2 = validate_outline([dict(prev[0]), dict(_item(1, "다시"), key="o2")], previous=prev[:1], next_key=nk)
+        self.assertEqual(out[1]["key"], f"o{nk}")
+        self.assertEqual(nk2, nk + 1)
+        self.assertEqual(out[1]["source"], "user")
+
     def test_validate_rejects_level_jump_empty_title_zero_pages(self):
         bad = [
             [_item(1, "가"), _item(3, "나")],

@@ -50,6 +50,10 @@ def validate_outline(items: Sequence[Mapping[str, Any]], *, previous: Sequence[M
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
     counter = next_key
+    for item in items:
+        found = _KEY.fullmatch(item["key"]) if isinstance(item, Mapping) and isinstance(item.get("key"), str) else None
+        if found:
+            counter = max(counter, int(found.group(1)) + 1)
     last_level = 0
     for item in items:
         if not isinstance(item, Mapping):
@@ -76,8 +80,10 @@ def validate_outline(items: Sequence[Mapping[str, Any]], *, previous: Sequence[M
             match = _KEY.fullmatch(key) if isinstance(key, str) else None
             if match is None or key in seen:
                 raise _invalid()
-            counter = max(counter, int(match.group(1)) + 1)
             old = before.get(key)
+            if old is None and previous and int(match.group(1)) < next_key:
+                key, source = f"o{counter}", "user"  # 지운 항목의 key는 세션 안에서 다시 쓰지 않는다
+                counter += 1
             if old is not None:
                 source = old.get("source") if old.get("title") == title and old.get("source") in SOURCES else "user"
             elif previous or source is None:

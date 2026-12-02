@@ -53,8 +53,36 @@ class AllocateTests(unittest.TestCase):
 
     def test_parent_pages_fewer_than_children(self):
         outline = _outline([(1, "장", 2), (2, "가", None), (2, "나", None), (2, "다", None)])
-        alloc, _ = allocate(outline, fmt="docx", target=None, scores={}, excludes=NONE)
+        alloc, target = allocate(outline, fmt="docx", target=None, scores={}, excludes=NONE)
         self.assertEqual(alloc, {"o2": 1, "o3": 1, "o4": 1})
+        self.assertEqual(sum(alloc.values()), 3)  # 상위 = 3
+        self.assertEqual(target, 2 + 3)
+
+    def test_parent_pages_with_partial_children(self):
+        outline = _outline([(1, "장", 10), (2, "가", 3), (2, "나", None)])
+        alloc, _ = allocate(outline, fmt="docx", target=None, scores={}, excludes=NONE)
+        self.assertEqual(alloc, {"o2": 3, "o3": 7})
+        outline = _outline([(1, "장", 4), (2, "가", 6), (2, "나", None)])
+        alloc, _ = allocate(outline, fmt="docx", target=None, scores={}, excludes=NONE)
+        self.assertEqual(alloc, {"o2": 6, "o3": 1})
+
+    def test_parent_score_split_to_leaves(self):
+        outline = _outline([(1, "A", None), (2, "a1", None), (2, "a2", None), (1, "B", None), (2, "b1", None)])
+        alloc, target = allocate(outline, fmt="pptx", target=40, scores={"o1": 30, "o4": 10}, excludes=NONE)
+        self.assertEqual(target, 40)
+        self.assertEqual(alloc, {"o2": 14, "o3": 13, "o5": 9})
+
+    def test_unscored_leaf_not_starved(self):
+        outline = _outline([(1, "A", None), (1, "B", None), (1, "U", None)])
+        alloc, _ = allocate(outline, fmt="docx", target=37, scores={"o1": 30, "o2": 10}, excludes=NONE)
+        # 본문 35, 배점 30 / 10 / 평균 20
+        self.assertEqual(alloc, {"o1": 17, "o2": 6, "o3": 12})
+
+    def test_bad_format_rejected(self):
+        outline = _outline([(1, "A", None)])
+        with self.assertRaises(AuthoringError) as ctx:
+            allocate(outline, fmt="pdf", target=None, scores={}, excludes=NONE)
+        self.assertEqual((ctx.exception.code, ctx.exception.status), ("AUTHORING_INPUT_INVALID", 422))
 
     def test_children_sum_wins_over_parent(self):
         outline = _outline([(1, "장", 10), (2, "가", 3), (2, "나", 4)])
@@ -117,6 +145,18 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(again[0]["slides"], [{"headline": "x"}])
         self.assertEqual(again[1]["status"], "pending")
         self.assertEqual(again[1]["target_slides"], 5)
+
+    def test_reused_unit_gets_new_titles_and_is_copied(self):
+        outline = _outline([(1, "장", None), (2, "절", None)])
+        first = outline_units(outline, {"o2": 3}, fmt="pptx")
+        first[0]["slides"] = [{"headline": "x"}]
+        renamed = [dict(row) for row in outline]
+        renamed[0]["title"] = "바뀐 장"
+        again = outline_units(renamed, {"o2": 3}, fmt="pptx", previous_units=first)
+        self.assertEqual(again[0]["section_title"], "바뀐 장")
+        self.assertEqual(again[0]["purpose"], "바뀐 장")
+        self.assertEqual(again[0]["slides"], [{"headline": "x"}])
+        self.assertIsNot(again[0]["slides"], first[0]["slides"])
 
     def test_units_too_many(self):
         outline = _outline([(1, f"장 {n}", None) for n in range(300)])

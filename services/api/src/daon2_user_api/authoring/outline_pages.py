@@ -6,6 +6,8 @@ from math import ceil
 from typing import Any, Mapping, Sequence
 
 from .agent import CHARS_PER_PAGE, MAX_UNIT_CHARS, MIN_UNIT_CHARS, _unit
+import copy
+
 from .outline import ancestors, leaves, _is_leaf_at
 from .templates import AuthoringError
 
@@ -37,13 +39,19 @@ def _split_int(total: int, weights: Sequence[Any], minimum: int = 1) -> list[int
         shares[index] += 1
     for index in range(count):
         while shares[index] < minimum:
-            donor = max((i for i in range(count) if shares[i] > minimum), key=lambda i: (shares[i], -i))
+            donor = max((i for i in range(count) if shares[i] > minimum), key=lambda i: (shares[i], i))
             shares[donor] -= 1
             shares[index] += 1
     return shares
 
 
+def _check_format(fmt: str) -> None:
+    if fmt not in FORMAT_UNIT:
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+
+
 def fixed_pages(outline: Sequence[Mapping[str, Any]], fmt: str, excludes: Mapping[str, bool]) -> dict[str, int]:
+    _check_format(fmt)
     chapters = sum(1 for item in outline if item["level"] == 1)
     if fmt == "pptx":
         found = {"cover": 1, "toc": max(1, ceil(chapters / AGENDA_PER_SLIDE)), "divider": chapters}
@@ -72,9 +80,36 @@ def _subtree_leaves(outline: Sequence[Mapping[str, Any]], index: int) -> list[st
     return keys
 
 
+def _weights(outline: Sequence[Mapping[str, Any]], scores: Mapping[str, float], keys: Sequence[str]) -> list[Any]:
+    """잎 가중치: 자기 배점 > 가장 가까운 윗 항목 배점 ÷ 그 아래 대상 잎 수 > 배점 있는 잎들의 평균. 하나도 없으면 모두 0(같은 비율)."""
+    def score(key: str) -> float:
+        value = scores.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+    chains = {key: ancestors(outline, key) for key in keys}
+    under: dict[str, int] = {}
+    for chain in chains.values():
+        for row in chain:
+            under[row["key"]] = under.get(row["key"], 0) + 1
+    found: list[Any] = []
+    for key in keys:
+        weight: Any = Fraction(str(score(key))) if score(key) else None
+        for row in reversed(chains[key]):
+            if weight is None and score(row["key"]):
+                weight = Fraction(str(score(row["key"]))) / under[row["key"]]
+        found.append(weight)
+    known = [weight for weight in found if weight is not None]
+    if not known:
+        return [0] * len(keys)
+    mean = sum(known) / len(known)
+    return [mean if weight is None else weight for weight in found]
+
+
 def _specified(outline: Sequence[Mapping[str, Any]], scores: Mapping[str, float]) -> dict[str, int]:
-    """작성자가 정한 쪽수를 잎으로 풀어 낸다. 정한 잎 그대로 > 하위가 모두 빈 상위는 하위에 나눔 > 하위가 정해졌으면 하위 합."""
+    """작성자가 정한 쪽수를 잎으로 풀어 낸다. 정한 잎 그대로 > 하위가 모두 빈 상위는 하위에 나눔 >
+    하위 일부만 정했으면 (상위 - 정한 하위 합)을 빈 하위에 나눔(정한 합이 더 크면 하위 합을 따름)."""
     fixed: dict[str, int] = {}
+    partial: list[int] = []
     for index, item in enumerate(outline):
         if item.get("pages") is None:
             continue
@@ -82,8 +117,16 @@ def _specified(outline: Sequence[Mapping[str, Any]], scores: Mapping[str, float]
             fixed[item["key"]] = item["pages"]
         elif not _children_have_pages(outline, index):
             keys = _subtree_leaves(outline, index)
-            shares = _split_int(item["pages"], [scores.get(key, 0) for key in keys], 1)
-            fixed.update(zip(keys, shares))
+            fixed.update(zip(keys, _split_int(item["pages"], _weights(outline, scores, keys), 1)))
+        else:
+            partial.append(index)
+    for index in sorted(partial, key=lambda i: -outline[i]["level"]):
+        mine = _subtree_leaves(outline, index)
+        free = [key for key in mine if key not in fixed]
+        if free:
+            budget = outline[index]["pages"] - sum(fixed.get(key, 0) for key in mine)
+            shares = _split_int(max(budget, len(free)), _weights(outline, scores, free), 1)
+            fixed.update(zip(free, shares))
     return fixed
 
 
@@ -99,7 +142,7 @@ def allocate(outline: Sequence[Mapping[str, Any]], *, fmt: str, target: int | No
         shares = [DEFAULT_LEAF_PAGES[fmt]] * len(rest)
     else:
         remaining = max(goal - fixed_total - pinned_sum, len(rest))
-        shares = _split_int(remaining, [scores.get(key, 0) for key in rest], 1)
+        shares = _split_int(remaining, _weights(outline, scores, rest), 1)
     pages = {**pinned, **dict(zip(rest, shares))}
     alloc = {leaf["key"]: pages[leaf["key"]] for leaf in leaves(outline)}
     return alloc, fixed_total + sum(alloc.values())
@@ -116,6 +159,7 @@ def _parts_of(pages: int) -> int:
 def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
                   previous_units: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """잎마다 작성 단위. 워드는 잎을 부분으로 나누고, PPT는 잎 하나가 단위 하나."""
+    _check_format(fmt)
     before = {unit.get("key"): unit for unit in previous_units}
     units: list[dict[str, Any]] = []
     for leaf in leaves(outline):
@@ -137,7 +181,10 @@ def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int]
             same = old is not None and old.get("outline_key") == leaf["key"] and old.get("title") == leaf["title"] \
                 and old.get("target_chars") == size and old.get("parts") == len(sizes) \
                 and (fmt != "pptx" or old.get("target_slides") == pages)
-            units.append(dict(old) if same else unit)
+            if same:
+                unit = copy.deepcopy(dict(old))
+                unit.update({"section_title": section["title"], "purpose": purpose})
+            units.append(unit)
     if len(units) > MAX_OUTLINE_UNITS:
         raise AuthoringError("AUTHORING_OUTLINE_TOO_LARGE", 422)
     return units
@@ -145,6 +192,7 @@ def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int]
 
 def estimate(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
              excludes: Mapping[str, bool]) -> dict[str, int]:
+    _check_format(fmt)
     body = sum(alloc.values())
     pages = body + sum(fixed_pages(outline, fmt, excludes).values())
     if fmt == "pptx":
