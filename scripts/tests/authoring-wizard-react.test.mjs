@@ -950,9 +950,9 @@ test("예상 문구(PPT 장·워드 쪽)", async () => {
     await view.flush();
     assert.ok(text(view).includes("장표 20장, 예상 모델 호출 약 15회, 예상 시간 약 5분"), text(view));
     await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
-    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 작성 요청 1쪽 = 1,500자라 부분 5 + 3 + 5 = 13, 호출 26, 단위 30초 × 13 = 390초.
+    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 1쪽 = 1,000자라 부분 3 + 2 + 3 = 8, 호출 16, 단위 40초 × 8 = 320초.
     assert.ok(text(view).includes("합계 6쪽 / 목표 20쪽"), text(view));
-    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 26회, 예상 시간 약 7분"), text(view));
+    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 16회, 예상 시간 약 6분"), text(view));
     assert.ok(!text(view).includes("장표 20장"));
   } finally { await view.close(); }
 });
@@ -1236,6 +1236,24 @@ test("점검 탭 flagged_review·outline_rfp_missing·outline_requirements·docx
       "목표 20쪽 · 실제 약 15.2쪽", "Ⅰ-1 1. 배경 · 목표 6쪽 / 실제 약 3.1쪽", "목차 기준 참고"]) assert.ok(text(view).includes(needle), needle);
     assert.ok(!text(view).includes("대응 0 · 부분 0 · 누락 0"), "새 점검을 요구사항 대응 요약으로 잘못 보이지 않는다");
     assert.ok(!text(view).includes("BRAND_NEW") && !text(view).includes("authoring.flag_code"));
+  } finally { await view.close(); }
+});
+
+test("예전에 완성된 덱의 줄임 표시는 넘침이 아니라 줄임으로", async () => {
+  const slide = { id: "slide_check", title: "슬라이드 점검", status: "done", summary: { slides: 15, issues: 2 },
+    items: [{ slide: 7, code: "slide_overflow", detail: "글자 예산을 넘어 줄였습니다", location: "Ⅲ-1 · 5/15" },
+      { slide: 8, code: "slide_cut", detail: "", location: "Ⅲ-1 · 6/15" }] };
+  const done = { ...base, output_formats: ["pptx"], state: "completed", pending_questions: [], requests: [], revision_no: 5,
+    document: { ...DOCUMENT, checks: [...DOCUMENT.checks, slide] } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "점검"));
+    assert.ok(text(view).includes("슬라이드 점검: 문제 1건"), text(view));
+    assert.ok(text(view).includes("줄인 장표 1건"), text(view));
+    assert.ok(text(view).includes("Ⅲ-1 · 5/15 · 작성 때 글자를 줄임(참고)"), text(view));
+    assert.ok(text(view).includes("Ⅲ-1 · 6/15 · 글이 문장 중간에서 잘림"), text(view));
+    assert.ok(!text(view).includes("글자 넘침 남음"));
   } finally { await view.close(); }
 });
 

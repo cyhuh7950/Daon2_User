@@ -168,6 +168,21 @@ def test_outline_fit_never_splits_and_marks_slide_overflow():
     assert overflow[0]["location"] == "Ⅰ-1 · 2/3"
 
 
+def test_reduced_and_overflowing_slide_counts_in_both_and_cut_is_a_problem():
+    outline = outline_of(1, 1)
+    session = deck_session(outline, target=6)
+    slides = session["units"][0]["slides"]
+    slides[1]["slide"] = overflowing_table()
+    slides[1]["flags"] = ["slide_shortened"]
+    slides[0]["flags"] = ["slide_cut"]
+    _, checks, _ = compose(session)
+    check = next(c for c in checks if c["id"] == "slide_check")
+    codes = {item["code"] for item in check["items"] if item["slide"] == 5}
+    assert {"slide_overflow", "slide_shortened"} <= codes and check["summary"]["shortened"] == 1
+    assert [i["location"] for i in check["items"] if i["code"] == "slide_cut"] == ["Ⅰ-1 · 1/3"]
+    assert check["summary"]["issues"] == len(check["items"]) - 1
+
+
 def test_slide_check_items_have_outline_location():
     outline = outline_of(3, 2)
     session = deck_session(outline, target=20)

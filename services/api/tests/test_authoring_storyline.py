@@ -105,27 +105,6 @@ def test_similar_headline_normalizes_punctuation_spacing_josa_and_word_overlap()
     assert not similar_headline("시스템 구성 1/3", "시스템 구성 2/3")
 
 
-def test_storyline_duplicate_only_reask_then_replaces_only_that_headline():
-    """다시 물어도 중복만 남으면 대체 기획 전체가 아니라 그 장표 헤드라인만 서버가 바꾼다(나머지 장표는 모델 기획 그대로)."""
-    def dup_second(n, data):
-        if n > 2:
-            return data
-        slides = [dict(s) for s in data["slides"]]
-        slides[1]["headline"] = slides[0]["headline"] + "."
-        return {"slides": slides}
-    llm = Scripted(storyline=dup_second)
-    store = run(ppt_session(), llm)
-    asks = [p for p in llm.prompts if p.schema_name == "authoring_storyline"]
-    assert "2번 장표" in asks[1].user.split("[지난 응답에서 고칠 점]", 1)[1] and "중복" in asks[1].user  # 그 장표만 고칠 점
-    slides = store.session["units"][0]["slides"]
-    assert not any("STORYLINE_FALLBACK" in s["flags"] for i, s in enumerate(slides) if i != 1)
-    assert "STORYLINE_FALLBACK" in slides[1]["flags"]
-    from daon2_user_api.authoring.storyline import similar_headline
-    heads = [s["headline"] for s in slides]
-    assert not any(similar_headline(a, b) for i, a in enumerate(heads) for b in heads[i + 1:])
-    assert not heads[0].endswith(".")  # 첫 장표는 모델 기획 그대로
-
-
 def test_fallback_storyline_avoids_used_headlines_by_same_rule():
     unit = {"title": "시스템 구성", "purpose": "기술 부문 > 시스템 구성"}
     used = ["시스템 구성 1/3.", "시스템 구성 2/3"]
@@ -198,7 +177,7 @@ def test_slide_write_no_split_clips_and_flags_overflow():
     assert slide["visual"] == "cards" and len(slide["items"]) == 4  # 나누지 않는다("(계속)" 없음)
     assert all(len(i["text"]) <= 80 for i in slide["items"]) and not slide.get("continued")
     assert "항목 사" in slide["notes"]  # 남은 항목은 노트로
-    assert flags[1] == ["slide_shortened"] and violations  # 예산 위반은 다시 묻는다
+    assert flags[1] == ["slide_cut"] and violations  # 예산 위반은 다시 묻는다
     one = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": [item("하나", "보안 관제")],
                    "table": None, "chart": None, "notes": ""})
     slides, _, _ = validate_written(one, rows, EVIDENCE, set())
@@ -836,7 +815,7 @@ def test_over_budget_slide_alone_is_asked_once_to_shorten():
     assert [r["slide_no"] for r in asked] == [1]  # 그 장표만
     assert "<violations>" in shorten.user and "80자" in shorten.user
     first = store.session["units"][0]["slides"][0]
-    assert "slide_shortened" not in first["flags"] and first["slide"]["items"][0]["text"] == "보안 대책"
+    assert not {"slide_shortened", "slide_cut"} & set(first["flags"]) and first["slide"]["items"][0]["text"] == "보안 대책"
     assert [s["status"] for s in store.session["units"][0]["slides"]] == ["done"] * 7
 
 
@@ -861,7 +840,7 @@ def test_shorten_reask_that_does_not_help_keeps_first_and_clips():
     store = run(ppt_session(), llm)
     assert llm.calls["authoring_slide_write"] == 5
     first = store.session["units"][0]["slides"][0]
-    assert "slide_shortened" in first["flags"] and len(first["slide"]["items"][0]["text"]) <= 80  # 그래도 길면 줄여 자르고 표시
+    assert "slide_cut" in first["flags"] and len(first["slide"]["items"][0]["text"]) <= 80  # 그래도 길면 줄여 자르고 표시
 
 
 
@@ -884,9 +863,9 @@ def test_budget_scales_with_template_width():
     assert over_budget(data, rows) == {}
     assert over_budget(data, rows, 0.75) == {1: ["1번 장표: cards 항목 text가 60자를 넘습니다"]}
     slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), scale=0.75)
-    assert len(slides[1]["items"][0]["text"]) <= 60 and "slide_shortened" in flags[1] and violations
+    assert len(slides[1]["items"][0]["text"]) <= 60 and "slide_cut" in flags[1] and violations
     slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
-    assert "slide_shortened" not in flags[1] and violations == []
+    assert not {"slide_shortened", "slide_cut"} & set(flags[1]) and violations == []
 
 
 def test_four_by_three_template_shrinks_prompt_budget(monkeypatch):
@@ -900,3 +879,99 @@ def test_four_by_three_template_shrinks_prompt_budget(monkeypatch):
     write = next(p for p in llm.prompts if p.schema_name == "authoring_slide_write")
     plan = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", write.user, re.S).group(1))
     assert plan[0]["budget"] == "항목 2~4개, 항목 제목 15자 이하, 항목 설명 60자 이하"
+
+
+# ---------------------------------------------------------------- 헤드라인만 다시 묻기(검토 수정)
+
+
+class HeadlineLlm(SlideLlm):
+    """첫 잎 기획의 둘째 헤드라인만 중복. 헤드라인 다시 묻기(authoring_storyline_headline)는 hook 대로."""
+
+    def __init__(self, hook):
+        super().__init__()
+        self.hook, self.dup = hook, False
+
+    def generate(self, context, prompt, cancel_check=None):
+        result = super().generate(context, prompt, cancel_check)
+        if prompt.schema_name == "authoring_storyline" and not self.dup:
+            self.dup = True
+            slides = [dict(s) for s in result.data["slides"]]
+            slides[1]["headline"] = slides[0]["headline"] + "."
+            result.data = {"slides": slides}
+        elif prompt.schema_name == "authoring_storyline_headline":
+            result.data = self.hook()
+        return result
+
+
+def _headline_run(hook):
+    llm = HeadlineLlm(hook)
+    slides = run(ppt_session(), llm).session["units"][0]["slides"]
+    names = [p.schema_name for p in llm.prompts]
+    assert names.count("authoring_storyline") == 2 and names.count("authoring_storyline_headline") == 1  # 기획 전체는 다시 묻지 않는다
+    assert [s["type"] for s in slides] == ["cards", "steps", "compare", "grid", "cards", "steps", "compare"]  # 첫 기획 그대로
+    assert not any("STORYLINE_FALLBACK" in s["flags"] for i, s in enumerate(slides) if i != 1)
+    return slides, llm
+
+
+def test_duplicate_headline_asks_only_that_headline_and_keeps_first_plan():
+    good = {"slides": [{"slide_no": 2, "headline": "이중화로 장애를 막습니다"}, {"slide_no": 3, "headline": "물어보지 않은 장표입니다"}]}
+    slides, llm = _headline_run(lambda: good)
+    assert slides[1]["headline"] == "이중화로 장애를 막습니다" and "STORYLINE_FALLBACK" not in slides[1]["flags"]
+    assert slides[2]["headline"] != "물어보지 않은 장표입니다"
+    asked = next(p for p in llm.prompts if p.schema_name == "authoring_storyline_headline").user
+    assert "2번 장표" in asked and "3번 장표" not in asked
+
+
+def _raise():
+    raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
+
+
+@pytest.mark.parametrize("hook", [_raise, lambda: {}, lambda: {"slides": [{"slide_no": 2, "headline": "가" * 41}]},
+                                  lambda: {"slides": [{"slide_no": 2, "headline": "차별점과 강점을 묶는다"}]}])
+def test_failed_headline_reask_keeps_first_plan(hook):
+    from daon2_user_api.authoring.storyline import similar_headline
+    slides, _ = _headline_run(hook)
+    assert "STORYLINE_FALLBACK" in slides[1]["flags"] and "시스템 구성" in slides[1]["headline"]
+    heads = [s["headline"] for s in slides]
+    assert not any(similar_headline(x, y) for i, x in enumerate(heads) for y in heads[i + 1:])
+    assert "ANCHOR_MISMATCH" not in slides[1]["flags"]  # 서버가 붙인 번호 "2/7"
+
+
+def test_server_number_suffix_is_not_checked_but_model_number_is():
+    evidence = {"S1": "보안 대책을 세운다."}
+    answer = written({"slide_no": 1, "refs": ["S1"], "items": [item("가", "보안 대책"), item("나", "보안 대책")]})
+
+    def flags(headline, marks):
+        planned = {**row(1, headline, "cards"), "flags": marks}
+        return validate_written(answer, [planned], evidence, set(), label="Ⅰ 사업 관리")[1][1]
+
+    for headline in ("사업 관리 2/3", "사업 관리 (2)", "사업 관리 2/3 (2)"):
+        assert "ANCHOR_MISMATCH" not in flags(headline, ["STORYLINE_FALLBACK"])
+        assert "ANCHOR_MISMATCH" in flags(headline, [])  # 모델이 쓴 숫자는 그대로 검사
+    assert "ANCHOR_MISMATCH" in flags("사업 77건 관리 2/3", ["STORYLINE_FALLBACK"])
+
+
+def test_similar_headline_keeps_different_claims():
+    from daon2_user_api.authoring.storyline import similar_headline
+    assert not similar_headline("품질이 보안을 이끈다", "보안이 품질을 이끈다")
+    assert not similar_headline("품질이 보안을 이끈다", "품질을 보안이 이끈다")
+    assert not similar_headline("기관별 맞춤 교육 과정과 현장 실습 상담 지원 체계로 빠른 정착 기반을 만든다",
+                                "사용자별 맞춤 교육 과정과 현장 실습 상담 지원 체계로 빠른 정착 기반을 만든다")
+    assert not similar_headline("회의 운영", "회가 운영")
+    assert similar_headline("처리 속도 향상으로 민원을 줄인다", "처리 속도를 향상으로 민원을 줄인다")
+    assert similar_headline("만족도 향상을 이룬다", "만족도를 향상을 이룬다")
+
+
+@pytest.mark.parametrize("text,kept,code", [
+    ("가나다 첫 문장을 완성합니다. " + "뒤 문장은 길어서 넘칩니다 " * 8, "가나다 첫 문장을 완성합니다.", "slide_shortened"),
+    ("끝나지 않는 긴 설명 " * 12, None, "slide_cut"),
+])
+def test_shortening_cuts_at_sentence_or_word_and_unfinished_is_a_problem(text, kept, code):
+    answer = written({"slide_no": 1, "refs": ["S1"], "items": [item("가", text), item("나", "보안")]})
+    slides, flags, _ = validate_written(answer, [row(1, "이중화로 중단을 막습니다", "cards")], {"S1": "보안 " + text}, set())
+    result = slides[1]["items"][0]["text"]
+    assert code in flags[1] and len(result) <= 80
+    if kept:
+        assert result == kept and "slide_cut" not in flags[1]
+    else:
+        assert text.startswith(result + " ") and "slide_shortened" not in flags[1]

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DOCX_WRITE_CHARS_PER_PAGE, ESTIMATE_SECONDS, addAfter, allocateOutline, estimateOutline, indent, moveItem, outdent, outlineTotals, removeItem, renameItem, setPages } from "../../packages/ui/src/authoring-outline.js";
+import { DOCX_CHARS_PER_PAGE, ESTIMATE_SECONDS, addAfter, allocateOutline, estimateOutline, indent, moveItem, outdent, outlineTotals, removeItem, renameItem, setPages } from "../../packages/ui/src/authoring-outline.js";
 
 const NONE = { cover: false, toc: false, divider: false };
 const META = { origin: "rfp", page_limit: null, excludes: NONE, rfp_outline: [], warnings: [], next_key: 10, requirements_for: null };
@@ -71,10 +71,10 @@ test("estimateOutline 서버 예와 같음", () => {
   const items = outline([[1, "장"], [2, "가", 4], [2, "나", 4]]);
   // 호출 종류별 가중치: 기획 40초 × 2 + 묶음 20초 × 4 = 160초 → 3분
   assert.deepEqual(estimateOutline(items, null, "pptx", META), { pages: 8 + 1 + 1 + 1, calls: 10, minutes: 3 });
-  // 워드 4쪽 = 작성 요청 6,000자(쪽당 1,500자) → 잎마다 3부분, 단위 30초 × 6 = 180초 → 3분
-  assert.deepEqual(estimateOutline(items, null, "docx", META), { pages: 8 + 2, calls: 12, minutes: 3 });
-  assert.deepEqual(ESTIMATE_SECONDS, { plan: 40, slideBatch: 20, docxUnit: 30 }, "서버 outline_pages와 같은 값");
-  assert.equal(DOCX_WRITE_CHARS_PER_PAGE, 1500, "서버 outline_pages.DOCX_WRITE_CHARS_PER_PAGE와 같은 값");
+  // 워드 4쪽 = 4,000자(쪽당 1,000자) → 잎마다 2부분, 단위 40초 × 4 = 160초 → 3분
+  assert.deepEqual(estimateOutline(items, null, "docx", META), { pages: 8 + 2, calls: 8, minutes: 3 });
+  assert.deepEqual(ESTIMATE_SECONDS, { plan: 40, slideBatch: 20, docxUnit: 40 }, "서버 outline_pages와 같은 값");
+  assert.equal(DOCX_CHARS_PER_PAGE, 1000, "서버 outline_pages.DOCX_CHARS_PER_PAGE와 같은 값");
   // 실서버 재시험 목차(잎 7개 · 장표 23장, 고정 5장): 실측 1차 약 10분·2차 약 5분 사이 → 8분(서버 시험과 같은 예)
   const retest = outline([[1, "사업 이해"], [2, "가", 3], [2, "나", 2], [1, "수행 방안"], [2, "다", 4], [2, "라", 4], [2, "마", 4],
     [1, "사업 관리"], [2, "바", 3], [2, "사", 3]]);
