@@ -76,6 +76,8 @@ class StudioV2ContractTests(unittest.TestCase):
         self.assertEqual(schema["properties"]["units"]["maxItems"], 60)
         self.assertEqual(schema["properties"]["outline"]["maxItems"], 400)
         self.assertEqual(len(schema["oneOf"]), 2)
+        receipt = contract["components"]["schemas"]["StudioV2AuthoringControlReceipt"]["properties"]
+        self.assertEqual(receipt["removed_locked"], {"type": "array", "items": {"type": "string"}})
 
 
 if __name__ == "__main__":

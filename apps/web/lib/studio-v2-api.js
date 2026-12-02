@@ -14,6 +14,9 @@ export const MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 const LIST_KEYS = ["output_id", "type_id", "format_id", "title", "status", "error_code", "source_count", "current_revision", "created_at", "updated_at", "stale"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isKeyList = (value) => value === undefined || (Array.isArray(value) && value.every((key) => typeof key === "string"));
+// 목차 바꾸기 응답: affected(다시 쓸 단위), removed_locked(목차째 바꾸기에서 잃는 잠긴 단위, WO-N12)
+const isOutlineReceipt = (data) => isObject(data) && isKeyList(data.affected) && isKeyList(data.removed_locked);
 const exact = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
 export class StudioV2Error extends Error {
@@ -674,7 +677,7 @@ export async function updateAuthoringOutline(workspaceId, outputId, { notebookId
   if (hasOutline && (!Array.isArray(outline) || outline.length > OUTLINE_MAX_ITEMS || !outline.every(isObject))) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
   const body = hasOutline ? { expected_revision: expectedRevision, outline, confirm } : { expected_revision: expectedRevision, units, confirm };
   const { data } = await json(await request("PUT", `${base(workspaceId, notebookId)}/authoring/sessions/${outputId}/outline`,
-    { body, signal, fetchImpl }), isObject);
+    { body, signal, fetchImpl }), isOutlineReceipt);
   return data;
 }
 

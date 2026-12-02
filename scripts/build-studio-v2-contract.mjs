@@ -155,7 +155,9 @@ Object.assign(schemas, {
   StudioV2AuthoringOutlineRequest: { ...exact({ expected_revision: { type: "integer", minimum: 1 }, units: { type: "array", minItems: 1, maxItems: 60, items: { type: "object" } },
     outline: { type: "array", maxItems: 400, items: { type: "object" } }, confirm: { type: "boolean" } }, ["expected_revision"]),
     oneOf: [{ required: ["units"] }, { required: ["outline"] }] },
-  StudioV2AuthoringControlReceipt: { type: "object", required: ["output_id"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" }, pause_requested: { type: "boolean" }, affected: { type: "array", items: { type: "string" } }, applied: { type: "boolean" } } },
+  StudioV2AuthoringControlReceipt: { type: "object", required: ["output_id"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" }, pause_requested: { type: "boolean" }, affected: { type: "array", items: { type: "string" } },
+    // 목차째 바꾸기(WO-N12): 지워지거나 잠금이 풀려 다시 쓰이는 잠긴(사람이 고친) 단위 키
+    removed_locked: { type: "array", items: { type: "string" } }, applied: { type: "boolean" } } },
   StudioV2AuthoringSession: { type: "object", required: ["state", "template_id", "revision_no"], properties: {
     output_id: id, template_id: { type: "string" }, analysis: { type: ["string", "null"] }, style: { type: ["string", "null"] }, state: { type: "string", enum: ["collecting", "analyzing", "review", "generating", "paused", "completed", "failed", "cancelled"] },
     inputs: { type: "object" }, assumptions: { type: "array" }, pending_questions: { type: "array", description: "노트북 소스 선택 질문의 kind는 source_ref이다. 기준 약관 질문은 max_sources=1을 함께 반환한다." }, requests: { type: "array" }, requirements: { type: "array" },

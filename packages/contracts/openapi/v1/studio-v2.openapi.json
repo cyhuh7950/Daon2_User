@@ -5250,6 +5250,12 @@
               "type": "string"
             }
           },
+          "removed_locked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "applied": {
             "type": "boolean"
           }

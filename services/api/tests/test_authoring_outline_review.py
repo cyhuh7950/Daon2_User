@@ -402,3 +402,76 @@ def test_old_units_outline_change_unchanged():
     expected = S.apply_outline(copy.deepcopy(studio.session), unit_change)
     service.outline(CTX, "sv2-x", studio.revision, unit_change, confirm=True)
     assert studio.session == expected
+
+
+# ── 수정 1회차: 잠긴 단위가 사라지거나 다시 쓰이면 확인 목록(removed_locked)에 보인다 ──
+
+
+def _lock(studio, key, text="사람이 고친 본문"):
+    for unit in studio.session["units"]:
+        if unit["key"] == key:
+            unit.update({"locked": True, "paragraphs": [{"text": text, "refs": [], "origin": "user"}]})
+
+
+def test_locked_unit_of_deleted_leaf_is_reported():
+    for fmt in ("pptx", "docx"):
+        service, studio = paused_outline(fmt)
+        locked_key = next(unit["key"] for unit in studio.session["units"] if unit["outline_key"] == "o5")
+        _lock(studio, locked_key)
+        changed = [item for item in studio.session["outline"] if item["key"] != "o5"]
+        preview = change_outline(service, studio, changed, confirm=False)
+        assert preview["removed_locked"] == [locked_key]
+        assert locked_key not in preview["affected"]
+        result = change_outline(service, studio, changed, confirm=True)
+        assert result["removed_locked"] == [locked_key]
+        assert all(unit["outline_key"] != "o5" for unit in studio.session["units"])
+
+
+def test_locked_docx_part_beyond_new_part_count_is_reported():
+    service, studio = paused_outline("docx")
+    parts = [unit for unit in studio.session["units"] if unit["outline_key"] == "o4"]
+    assert len(parts) == 4  # 5쪽 = 7,500자 → 4부분
+    _lock(studio, parts[0]["key"], "첫 부분")
+    _lock(studio, parts[3]["key"], "넷째 부분")
+    changed = copy.deepcopy(studio.session["outline"])
+    changed[3]["pages"] = 1  # 1쪽 → 1부분
+    preview = change_outline(service, studio, changed, confirm=False)
+    assert preview["removed_locked"] == [parts[3]["key"]]
+    change_outline(service, studio, changed, confirm=True)
+    kept = [unit for unit in studio.session["units"] if unit["outline_key"] == "o4"]
+    assert [unit["key"] for unit in kept] == [parts[0]["key"]]
+    assert kept[0]["locked"] is True and kept[0]["paragraphs"][0]["text"] == "첫 부분"
+
+
+def test_locked_ppt_leaf_slide_count_change_rewrites_and_reports():
+    service, studio = paused_outline("pptx")
+    _lock(studio, "o3__u401")
+    changed = copy.deepcopy(studio.session["outline"])
+    changed[3]["pages"] = 2  # 잠긴 잎 o4 5장 → 2장
+    preview = change_outline(service, studio, changed, confirm=False)
+    assert preview["removed_locked"] == ["o3__u401"] and preview["affected"] == []
+    change_outline(service, studio, changed, confirm=True)
+    unit = next(unit for unit in studio.session["units"] if unit["key"] == "o3__u401")
+    # 잠금을 풀고 바꾼 장수대로 기획부터 다시 쓴다 → 단위 장수와 outline_alloc이 맞는다
+    assert unit["locked"] is False and unit["status"] == "pending" and unit["slides"] == []
+    assert unit["target_slides"] == 2 == studio.session["outline_alloc"]["o4"]
+    # 장수를 그대로 두고 제목만 바꾸면 잠긴 내용은 그대로
+    service, studio = paused_outline("pptx")
+    _lock(studio, "o3__u401")
+    changed = copy.deepcopy(studio.session["outline"])
+    changed[3]["title"] = "시스템 구성 방안"
+    assert change_outline(service, studio, changed, confirm=False)["removed_locked"] == []
+
+
+def test_unspecified_pages_redistribute_on_leaf_delete():
+    # 쪽수를 정하지 않은 잎이 있으면 저장된 목표로 다시 나누므로 지운 잎의 쪽수가 다른 미지정 잎에 퍼져 그 잎도 다시 쓴다(의도된 동작).
+    service, studio = paused_outline("pptx", outline=OUTLINE, target_pages=30)
+    before = dict(studio.session["outline_alloc"])
+    changed = [item for item in studio.session["outline"] if item["key"] != "o5"]
+    preview = change_outline(service, studio, changed, confirm=False)
+    change_outline(service, studio, changed, confirm=True)
+    after = studio.session["outline_alloc"]
+    assert studio.session["target_pages"] == 30 == sum(after.values()) + 5  # 목표 그대로, 남은 잎이 나눠 가진다
+    moved = sorted(key for key in after if after[key] != before[key])
+    assert moved and set(preview["affected"]) == {"o3__u501"} | {unit["key"] for unit in studio.session["units"] if unit["outline_key"] in moved}
+    assert all(unit["status"] == "pending" for unit in studio.session["units"] if unit["outline_key"] in moved)

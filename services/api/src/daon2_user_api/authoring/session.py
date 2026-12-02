@@ -402,9 +402,11 @@ def apply_outline(session: Mapping[str, Any], change: Sequence[Mapping[str, Any]
 _LOCKED_PLACE = ("key", "section_key", "section_title", "title", "purpose", "outline_key", "part", "parts")
 
 
-def _tree_units(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int, dict[str, int], int, list[dict[str, Any]]]:
-    """목차 세션의 새 목차를 정리하고 저장된 형식·목표로 다시 나눈다. (목차, next_key, 잎 쪽수, 실제 목표, 작성 단위).
-    바뀌지 않은 잎의 단위는 outline_units가 그대로 두고, 잠긴 단위는 잎이 남아 있으면 내용을 유지한다."""
+def _tree_units(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int, dict[str, int], int, list[dict[str, Any]], list[str]]:
+    """목차 세션의 새 목차를 정리하고 저장된 형식·목표로 다시 나눈다. (목차, next_key, 잎 쪽수, 실제 목표, 작성 단위, 잃는 잠긴 단위 키).
+    바뀌지 않은 잎의 단위는 outline_units가 그대로 두고, 잠긴 단위는 같은 잎·같은 부분이 남아 있으면 내용을 유지한다.
+    잠긴 단위의 잎·부분이 없어지거나 PPT 잎의 장수가 바뀌면 그 단위는 지키지 않는다(잠금을 풀고 바꾼 장수대로 다시 쓴다).
+    사람이 고친 내용을 잃으므로 확인 목록(removed_locked)에 따로 보인다."""
     meta = session.get("outline_meta")
     formats = session.get("output_formats") or []
     if not isinstance(meta, Mapping) or len(formats) != 1 or formats[0] not in FORMAT_UNIT:
@@ -416,13 +418,16 @@ def _tree_units(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]
     previous = session.get("units") or []
     units = outline_units(cleaned, alloc, fmt=fmt, previous_units=previous)
     locked = {(unit.get("outline_key"), unit.get("part")): unit for unit in previous if unit.get("locked") and unit.get("outline_key")}
+    kept_keys: set[str] = set()
     for index, unit in enumerate(units):
         old = locked.get((unit["outline_key"], unit["part"]))
-        if old is not None:
+        if old is not None and (fmt != "pptx" or old.get("target_slides") == unit.get("target_slides")):
             kept = copy.deepcopy(dict(old))
             kept.update({field: unit[field] for field in _LOCKED_PLACE})
             units[index] = kept
-    return cleaned, next_key, alloc, actual, units
+            kept_keys.add(old["key"])
+    removed_locked = [unit["key"] for unit in previous if unit.get("locked") and unit["key"] not in kept_keys]
+    return cleaned, next_key, alloc, actual, units, removed_locked
 
 
 def _tree_affected(previous: Sequence[Mapping[str, Any]], units: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -431,10 +436,16 @@ def _tree_affected(previous: Sequence[Mapping[str, Any]], units: Sequence[Mappin
             and (unit["key"] not in after or after[unit["key"]].get("status") == "pending")]
 
 
+def outline_tree_preview(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """확인 목록: affected = 다시 쓸 잠기지 않은 단위, removed_locked = 지워지거나 잠금이 풀려 다시 쓰이는 잠긴(사람이 고친) 단위."""
+    _, _, _, _, units, removed_locked = _tree_units(session, outline)
+    return {"affected": _tree_affected(session.get("units") or [], units), "removed_locked": removed_locked}
+
+
 def outline_tree_impact(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> list[str]:
-    """목차 세션(WO-N12): 이미 쓴(대기 아님) 잠기지 않은 단위 중 잎이 지워졌거나 제목·쪽수·1단계 상위가 바뀌어 다시 쓸 단위 키."""
-    _, _, _, _, units = _tree_units(session, outline)
-    return _tree_affected(session.get("units") or [], units)
+    """목차 세션(WO-N12): 이미 쓴(대기 아님) 잠기지 않은 단위 중 잎이 지워졌거나 제목·쪽수·1단계 상위가 바뀌어 다시 쓸 단위 키.
+    잃는 잠긴 단위는 outline_tree_preview의 removed_locked."""
+    return outline_tree_preview(session, outline)["affected"]
 
 
 def apply_outline_tree(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -442,7 +453,7 @@ def apply_outline_tree(session: Mapping[str, Any], outline: Sequence[Mapping[str
     요구사항 연결은 다음 작성 작업이 다시 한다(requirements_for = None)."""
     if session["state"] != "paused":
         raise AuthoringError("AUTHORING_STATE_INVALID", 409)
-    cleaned, next_key, alloc, actual, units = _tree_units(session, outline)
+    cleaned, next_key, alloc, actual, units, removed_locked = _tree_units(session, outline)
     previous = session.get("units") or []
     affected = set(_tree_affected(previous, units))
     removed = {unit["key"] for unit in previous} - {unit["key"] for unit in units}
@@ -450,7 +461,7 @@ def apply_outline_tree(session: Mapping[str, Any], outline: Sequence[Mapping[str
     updated.update({"outline": cleaned, "outline_meta": {**updated["outline_meta"], "next_key": next_key, "requirements_for": None},
                     "outline_alloc": alloc, "target_pages": actual, "units": units,
                     "plan": {**updated.get("plan", {}), "sections": plan_from_outline(cleaned)}})
-    _allow_terms_recheck(updated, affected | removed)
+    _allow_terms_recheck(updated, affected | removed | set(removed_locked))
     return updated
 
 

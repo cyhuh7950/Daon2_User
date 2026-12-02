@@ -305,16 +305,19 @@ class AuthoringService:
             raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
         if current.get("mode") != "agent" or current["state"] != "paused":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
+        change: Sequence[Mapping[str, Any]]
         if outline is not None:
-            impact, apply = S.outline_tree_impact, S.apply_outline_tree
-            change: Sequence[Mapping[str, Any]] = outline
+            # 목차째 바꾸기: 잃는 잠긴(사람이 고친) 단위는 removed_locked로 따로 보인다.
+            preview: dict[str, Any] = S.outline_tree_preview(current, outline)
+            apply, change = S.apply_outline_tree, outline
         else:
-            impact, apply, change = S.outline_impact, S.apply_outline, units or []
-        affected = impact(current, change)
+            change = units or []
+            preview = {"affected": S.outline_impact(current, change)}
+            apply = S.apply_outline
         if not confirm:
-            return {"output_id": output_id, "affected": affected, "applied": False}
+            return {"output_id": output_id, **preview, "applied": False}
         result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: apply(content, change))
-        return {"output_id": output_id, "affected": affected, "applied": True, **result}
+        return {"output_id": output_id, **preview, "applied": True, **result}
 
 
 class AuthoringGenerator:

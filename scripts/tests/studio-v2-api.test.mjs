@@ -240,6 +240,17 @@ test("멈춘 상태 목차 바꾸기는 units와 outline 중 하나만 보낸다
   assert.equal(calls.length, 2);
 });
 
+test("목차 바꾸기 응답의 removed_locked(잃는 잠긴 단위)를 돌려주고 모양을 검사한다(WO-N12 작업 10)", async () => {
+  const outline = [{ key: "o1", level: 1, title: "사업 이해", pages: null }];
+  const good = recorder(() => reply({ output_id: OID, affected: ["o3__u501"], removed_locked: ["o3__u401"], applied: false }));
+  const data = await updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, outline, fetchImpl: good.fetchImpl });
+  assert.deepEqual(data.removed_locked, ["o3__u401"]);
+  for (const bad of [{ removed_locked: "o3__u401" }, { affected: [1] }]) {
+    const { fetchImpl } = recorder(() => reply({ output_id: OID, applied: false, ...bad }));
+    await assert.rejects(updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, outline, fetchImpl }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
+  }
+});
+
 test("작성 확인 요청은 바꾼 쓸 템플릿 선택지를 template_id로 보낸다(WO-N11 ③-0)", async () => {
   const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, revision_no: 4, state: "generating", queued: true }));
   await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["pptx"], templateId: "notebook:sv-tpl", confirm: true, fetchImpl });
