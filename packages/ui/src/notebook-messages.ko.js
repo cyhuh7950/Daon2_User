@@ -134,6 +134,11 @@ export const NOTEBOOK_MESSAGES = {
   "notebook.question_tools.reason.no_scope_selected": "승인 지식 범위가 선택되지 않았습니다.",
   "notebook.question_tools.reason.connector_not_ready": "연결이 아직 준비되지 않았습니다.",
   "notebook.question_tools.reason.connector_disabled": "관리자가 끈 연결입니다.",
+  // 승인 지식이 찾는 범위(서버 coverage). Daon2-RAG·Daon2 연결은 승인 지식 스위치 하나로 켜고 끈다.
+  "notebook.question_tools.coverage.documents_ontology_rules": "문서 근거·온톨로지·규칙을 함께 찾습니다.",
+  "notebook.question_tools.coverage.documents_only": "문서 근거만 찾습니다.",
+  "notebook.question_tools.coverage.not_connected": "Daon 지식 연결이 아직 준비되지 않았습니다.",
+  "notebook.question_tools.coverage.off": "꺼 두면 승인 지식을 찾지 않습니다.",
   // Citation 출처 라벨(NB2-U1). 소스는 소스 이름을 쓰고, 이름을 모를 때만 raw_source 문구를 쓴다.
   "notebook.question_tools.origin.daon_knowledge": "승인 지식",
   "notebook.question_tools.origin.mcp_daon_rag": "문서 근거",

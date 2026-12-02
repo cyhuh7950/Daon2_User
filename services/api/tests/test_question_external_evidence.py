@@ -892,6 +892,23 @@ class QuestionToolServiceTests(unittest.TestCase):
         self.assertEqual(len(service._external_evidence(CTX, QUESTION, _state(disabled=("kc-daon2",)))), 1)  # noqa: SLF001
         self.assertEqual(len(self.planner.prepared), 2)
 
+    def test_legacy_daon_connector_choices_do_not_stop_the_knowledge_call(self):
+        # 실제 질문 도구 저장소: 예전에 Daon2-RAG·Daon2를 꺼 둔 값이 남아 있어도 승인 지식이 켜져 있으면 연결을 쓴다.
+        from test_question_tools import DAON2, LAW, RAG, FakeConnectors, FakeDb
+        from daon2_user_api.question_tools import QuestionToolsService
+
+        db = FakeDb()
+        db.notebooks.add("nb-a")
+        db.scopes.add("nb-a")
+        db.rows[("nb-a", "actor-a")] = {"connector:kc-rag": False, "connector:kc-daon2": False}
+        tools = QuestionToolsService(db, FakeConnectors((RAG, DAON2, LAW)))
+        service = self.service(None)
+        service.set_question_tools_reader(tools.read_state)
+        self.ask(service)
+        self.assertEqual(self.planner.prepared, [{}])
+        self.assertEqual(self.transport.calls, 2)
+        self.assertEqual(self.repository.persisted["process"]["scope"]["tools"], ["Daon 승인 지식"])
+
     def test_unreadable_tools_stop_the_question_before_any_call(self):
         service = self.service(RuntimeError("db down"))
         with self.assertRaises(QuestionAnsweringError) as caught:

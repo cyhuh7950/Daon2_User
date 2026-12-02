@@ -10090,7 +10090,7 @@
         }
       },
       "QuestionTool": {
-        "description": "질문 도구 하나(WO-N1 N1-2). connector_kind는 kind=connector일 때만, reason은 available=false일 때만 있다.",
+        "description": "질문 도구 하나(WO-N1 N1-2). connector_kind는 kind=connector일 때만, reason은 available=false일 때만 있다. Daon2-RAG(daon2_rag)·Daon2(daon2) 연결은 승인 지식 하나로 묶여 따로 오지 않고(2026-12-02), 승인 지식 항목의 coverage가 두 연결의 준비 상태를 요약한다(kind=approved_knowledge일 때만): documents_ontology_rules=문서 근거·온톨로지·규칙, documents_only=문서 근거만, not_connected=연결 준비 안 됨.",
         "type": "object", "additionalProperties": false, "required": ["id", "kind", "label", "available", "enabled"],
         "properties": {
           "id": { "type": "string", "pattern": "^(?:approved_knowledge|connector:[A-Za-z0-9][A-Za-z0-9._:-]{0,245})$" },
@@ -10099,7 +10099,8 @@
           "label": { "type": "string", "minLength": 1, "maxLength": 120 },
           "available": { "type": "boolean" },
           "enabled": { "type": "boolean" },
-          "reason": { "type": "string", "enum": ["NO_SCOPE_SELECTED", "CONNECTOR_NOT_READY", "CONNECTOR_DISABLED"] }
+          "reason": { "type": "string", "enum": ["NO_SCOPE_SELECTED", "CONNECTOR_NOT_READY", "CONNECTOR_DISABLED"] },
+          "coverage": { "type": "string", "enum": ["documents_ontology_rules", "documents_only", "not_connected"] }
         }
       },
       "QuestionTools": {

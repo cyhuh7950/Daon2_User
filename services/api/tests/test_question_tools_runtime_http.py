@@ -56,7 +56,7 @@ class QuestionToolsRuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_and_put_round_trip_with_audit_of_enabled_ids_only(self):
         with self.authenticated():
             got = await self.client.get(PATH, cookies=self.cookies)
-            put = await self.client.put(PATH, cookies=self.cookies, json={"enabled": {"connector:kc-rag": False}})
+            put = await self.client.put(PATH, cookies=self.cookies, json={"enabled": {"approved_knowledge": False}})
             again = await self.client.get(PATH, cookies=self.cookies)
         self.assertEqual((got.status_code, put.status_code, again.status_code), (200, 200, 200))
         self.assertEqual(got.headers["cache-control"], "no-store")
@@ -64,14 +64,14 @@ class QuestionToolsRuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(put.headers["etag"], again.headers["etag"])
         self.assertNotEqual(got.headers["etag"], put.headers["etag"])
         self.assertEqual([item["id"] for item in got.json()["data"]["tools"]],
-                         ["approved_knowledge", "connector:kc-rag", "connector:kc-daon2", "connector:kc-law"])
+                         ["approved_knowledge", "connector:kc-law"])
         self.assertEqual(put.json()["data"], again.json()["data"])
-        self.assertFalse(next(t for t in put.json()["data"]["tools"] if t["id"] == "connector:kc-rag")["enabled"])
+        self.assertFalse(next(t for t in put.json()["data"]["tools"] if t["id"] == "approved_knowledge")["enabled"])
         self.assertEqual(put.json()["meta"]["workspace_id"], "workspace-001")
         events = self.events()
         self.assertEqual(len(events), 1)
         self.assertEqual((events[0].target_type, events[0].target_id), ("notebook", "notebook-1"))
-        self.assertEqual(list(events[0].metadata["enabled"]), ["approved_knowledge", "connector:kc-daon2"])
+        self.assertEqual(list(events[0].metadata["enabled"]), [])
         # 저장 키는 인증된 사용자 기준이다.
         self.assertEqual(list(self.db.rows), [("notebook-1", "user-001")])
 
@@ -99,6 +99,12 @@ class QuestionToolsRuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_tool_is_422_without_audit(self):
         with self.authenticated():
             response = await self.client.put(PATH, cookies=self.cookies, json={"enabled": {"web": True}})
+        self.assertEqual((response.status_code, response.json()["error"]["code"]), (422, "QUESTION_TOOL_UNKNOWN"))
+        self.assertEqual((self.db.rows, self.events()), ({}, []))
+
+    async def test_daon_connector_id_is_422_without_audit(self):
+        with self.authenticated():
+            response = await self.client.put(PATH, cookies=self.cookies, json={"enabled": {"connector:kc-daon2": False}})
         self.assertEqual((response.status_code, response.json()["error"]["code"]), (422, "QUESTION_TOOL_UNKNOWN"))
         self.assertEqual((self.db.rows, self.events()), ({}, []))
 

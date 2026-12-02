@@ -111,6 +111,7 @@
 .studio-card-face { display: flex; align-items: center; justify-content: center; min-height: 200px; padding: 24px; border: 1px solid var(--studio-border); border-radius: 16px;
   background: var(--studio-tile); text-align: center; font-size: 18px; width: 100%; }
 .studio-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.studio-pages-input { width: 6em; }
 .studio-btn { min-height: 40px; padding: 0 16px; border: 1px solid var(--studio-border); border-radius: 20px; background: var(--studio-tile); }
 .studio-btn--primary { background: var(--studio-primary); border-color: transparent; color: var(--studio-primary-text); }
 .studio-option { display: block; width: 100%; margin: 4px 0; padding: 10px 12px; border: 1px solid var(--studio-border); border-radius: 12px; background: var(--studio-tile); text-align: left; }
