@@ -196,7 +196,8 @@ def test_view_has_outline_and_estimate():
     assert estimate["pages"] == 20 and sum(estimate["alloc"].values()) == 15
     assert estimate["units"] == 4
     assert estimate["calls"] == 4 + 2 * sum(-(-pages // 3) for pages in estimate["alloc"].values())
-    assert estimate["minutes"] == -(-estimate["calls"] * 20 // 60)
+    batches = sum(-(-pages // 3) for pages in estimate["alloc"].values())
+    assert estimate["minutes"] == -(-(len(estimate["alloc"]) * 150 + batches * 45) // 60)  # 기획 150초·묶음 45초
     # 목표가 너무 작으면 올린 목표를 보여 준다
     review(service, studio, target_pages=4)
     estimate = service.get(CTX, "sv2-x")["outline_estimate"]

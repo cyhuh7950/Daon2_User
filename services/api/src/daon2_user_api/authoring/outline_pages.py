@@ -16,7 +16,11 @@ AGENDA_PER_SLIDE = 8
 TOC_LINES_PER_PAGE = 40
 DEFAULT_LEAF_PAGES = {"pptx": 3, "docx": 2}
 SLIDE_BATCH = 3
-SECONDS_PER_CALL = 20
+# 확인 단계 예상 시간: 호출 종류별 가중치(실서버 1차 실측 — 장표 기획 잎마다 약 120~180초, 장표 3장 묶음(자료 계획 + 작성)
+# 약 40~50초, 워드 단위(자료 계획 + 작성) 약 20~25초). 화면 packages/ui/src/authoring-outline.js의 ESTIMATE_SECONDS와 같은 값.
+PLAN_SECONDS = 150
+SLIDE_BATCH_SECONDS = 45
+DOCX_UNIT_SECONDS = 25
 MAX_OUTLINE_UNITS = 400
 MAX_PARTS = 99
 
@@ -216,11 +220,14 @@ def estimate(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, 
     pages = body + sum(fixed_pages(outline, fmt, excludes).values())
     if fmt == "pptx":
         units = len(alloc)
-        calls = units + 2 * sum(ceil(count / SLIDE_BATCH) for count in alloc.values())
+        groups = sum(ceil(count / SLIDE_BATCH) for count in alloc.values())
+        calls = units + 2 * groups
+        seconds = units * PLAN_SECONDS + groups * SLIDE_BATCH_SECONDS
     else:
         units = sum(_parts_of(count) for count in alloc.values())
         calls = 2 * units
-    return {"pages": pages, "units": units, "calls": calls, "minutes": ceil(calls * SECONDS_PER_CALL / 60)}
+        seconds = units * DOCX_UNIT_SECONDS
+    return {"pages": pages, "units": units, "calls": calls, "minutes": ceil(seconds / 60)}
 
 
 PROGRESS_UNIT = {"pptx": "장표", "docx": "부분"}

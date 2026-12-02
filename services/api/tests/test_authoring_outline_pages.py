@@ -169,10 +169,17 @@ class EstimateTests(unittest.TestCase):
     def test_estimate_ppt_and_docx(self):
         outline = _outline([(1, "장", None), (2, "가", None), (2, "나", None)])
         alloc = {"o2": 4, "o3": 4}
+        # 호출 종류별 가중치(실서버 실측): 장표 기획 150초 × 잎 2 + 장표 3장 묶음 45초 × 4 = 480초 → 8분
         ppt = estimate(outline, alloc, fmt="pptx", excludes=NONE)
-        self.assertEqual(ppt, {"pages": 8 + 1 + 1 + 1, "units": 2, "calls": 10, "minutes": 4})
+        self.assertEqual(ppt, {"pages": 8 + 1 + 1 + 1, "units": 2, "calls": 10, "minutes": 8})
+        # 워드 단위 25초 × 6 = 150초 → 3분(모델 호출 수는 그대로 단위 × 2)
         docx = estimate(outline, alloc, fmt="docx", excludes=NONE)
-        self.assertEqual(docx, {"pages": 8 + 2, "units": 6, "calls": 12, "minutes": 4})
+        self.assertEqual(docx, {"pages": 8 + 2, "units": 6, "calls": 12, "minutes": 3})
+
+    def test_estimate_weights_shared_with_screen(self):
+        from daon2_user_api.authoring import outline_pages
+        # 화면 packages/ui/src/authoring-outline.js와 같은 값(공용 시험 값)
+        self.assertEqual((outline_pages.PLAN_SECONDS, outline_pages.SLIDE_BATCH_SECONDS, outline_pages.DOCX_UNIT_SECONDS), (150, 45, 25))
 
 
 if __name__ == "__main__":
