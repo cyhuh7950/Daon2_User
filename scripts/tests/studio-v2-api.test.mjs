@@ -5,7 +5,7 @@ import {
   StudioV2Error, cancelStudioOutput, createStudioMemo, createStudioOutput, deleteStudioOutput, downloadStudioExport, getStudioCustomization,
   applyStudioEditTurn, createStudioEditTurn, discardStudioEditTurn, listStudioEditTurns,
   getStudioEvidenceContent, getStudioOutput, listStudioOutputs, listStudioTypes, regenerateStudioOutput, renameStudioOutput, saveStudioCustomization,
-  createMemoSource, reflectMemoSource, reviewAuthoringSession,
+  createMemoSource, reflectMemoSource, reviewAuthoringSession, updateAuthoringOutline,
 } from "../../apps/web/lib/studio-v2-api.js";
 
 const OID = `sv2-${"a".repeat(32)}`;
@@ -70,6 +70,12 @@ test("오류는 안전한 코드만 노출하고 모양이 다르면 거부한�
   await assert.rejects(createStudioOutput("ws-1", { notebookId: "nb-1", typeId: "report", fetchImpl: conflict }), (e) => e.code === "STUDIO_NO_READY_SOURCE" && e.status === 409 && !e.message.includes("secret"));
   const weird = async () => new Response("not json", { status: 500 });
   await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: weird }), (e) => e.code === "STUDIO_REQUEST_FAILED");
+  const paused = async () => reply({ items: [{ ...ITEM, status: "completed", progress: null, authoring_paused: true }], next_cursor: null });
+  assert.equal((await listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: paused })).items[0].authoring_paused, true);
+  const pausedBad = async () => reply({ items: [{ ...ITEM, authoring_paused: "yes" }], next_cursor: null });
+  await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: pausedBad }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
+  const extra = async () => reply({ items: [{ ...ITEM, surprise: 1 }], next_cursor: null });
+  await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: extra }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
   const bad = async () => reply({ items: [{ ...ITEM, status: "weird" }], next_cursor: null });
   await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: bad }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
   await assert.rejects(getStudioOutput("ws-1", "not-an-id", { notebookId: "nb-1", fetchImpl: bad }), (e) => e.code === "STUDIO_INPUT_INVALID");
@@ -209,6 +215,46 @@ test("작성 확인 요청은 출력 형식 하나와 틀 학습 문서를 보�
   assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 3, confirm: true, output_formats: ["pptx"], style_source_version_id: "sv-p2" });
   await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["docx"], fetchImpl });
   assert.equal("style_source_version_id" in JSON.parse(calls[1].init.body), false);
+});
+
+test("작성 확인 요청은 고친 목차와 목표 분량을 보내고 범위를 검사한다(WO-N12)", async () => {
+  const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, revision_no: 4, state: "review", queued: false }));
+  const outline = [{ key: "o1", level: 1, title: "사업 이해", pages: null }, { level: 2, title: "추진 배경", pages: 3 }];
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outline, targetPages: 120, fetchImpl });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 3, confirm: false, outline, target_pages: 120 });
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, fetchImpl });
+  const plain = JSON.parse(calls[1].init.body);
+  assert.equal("outline" in plain || "target_pages" in plain, false);
+  for (const bad of [{ targetPages: 0 }, { targetPages: 301 }, { targetPages: 2.5 }, { outline: "o1" }, { outline: Array.from({ length: 401 }, () => ({ level: 1, title: "장" })) }]) {
+    await assert.rejects(reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, ...bad, fetchImpl }), (e) => e.code === "STUDIO_INPUT_INVALID");
+  }
+  assert.equal(calls.length, 2);
+});
+
+test("멈춘 상태 목차 바꾸기는 units와 outline 중 하나만 보낸다(WO-N12 작업 10)", async () => {
+  const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, affected: ["o3__u401"], applied: false }));
+  const outline = [{ key: "o1", level: 1, title: "사업 이해", pages: null }, { level: 2, title: "추진 배경", pages: 3 }];
+  await updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, outline, fetchImpl });
+  assert.equal(calls[0].init.method, "PUT");
+  assert.ok(calls[0].url.endsWith(`/authoring/sessions/${OID}/outline`));
+  assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 5, outline, confirm: false });
+  await updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, units: [{ key: "s1__u1", title: "새 제목" }], confirm: true, fetchImpl });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { expected_revision: 5, units: [{ key: "s1__u1", title: "새 제목" }], confirm: true });
+  for (const bad of [{}, { units: [{ key: "s1__u1" }], outline }, { outline: "o1" }, { outline: Array.from({ length: 401 }, () => ({ level: 1, title: "장" })) }]) {
+    await assert.rejects(updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, ...bad, fetchImpl }), (e) => e.code === "STUDIO_INPUT_INVALID");
+  }
+  assert.equal(calls.length, 2);
+});
+
+test("목차 바꾸기 응답의 removed_locked(잃는 잠긴 단위)를 돌려주고 모양을 검사한다(WO-N12 작업 10)", async () => {
+  const outline = [{ key: "o1", level: 1, title: "사업 이해", pages: null }];
+  const good = recorder(() => reply({ output_id: OID, affected: ["o3__u501"], removed_locked: ["o3__u401"], applied: false }));
+  const data = await updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, outline, fetchImpl: good.fetchImpl });
+  assert.deepEqual(data.removed_locked, ["o3__u401"]);
+  for (const bad of [{ removed_locked: "o3__u401" }, { affected: [1] }]) {
+    const { fetchImpl } = recorder(() => reply({ output_id: OID, applied: false, ...bad }));
+    await assert.rejects(updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, outline, fetchImpl }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
+  }
 });
 
 test("작성 확인 요청은 바꾼 쓸 템플릿 선택지를 template_id로 보낸다(WO-N11 ③-0)", async () => {

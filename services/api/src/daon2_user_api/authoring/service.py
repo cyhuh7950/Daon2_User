@@ -10,22 +10,46 @@ from . import output_format as O
 from . import session as S
 from . import template_choice as TC
 from .pipeline import AuthoringPipeline
-from .agent import GENERAL_TEMPLATE_ID, reconcile_units
+from .agent import GENERAL_TEMPLATE_ID, reconcile_units, scale_units
 from .export import result_document
+from .storyline import expand_document
+from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline
+from .outline_pages import FORMAT_UNIT, estimate, outline_units, session_allocate
 from .templates import AuthoringError, TemplateRegistry
 
 TYPE_ID = "authored_document"
+LEGACY_TARGET_MAX = 70  # 목차 세션이 아닌 세션의 확인 단계 목표 분량(쪽)
+
+
+def _outline_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, Any], fmt: str,
+                      target: int | None) -> tuple[dict[str, int], int]:
+    return session_allocate(outline, meta, fmt, target)
+
+
+def _outline_estimate(content: Mapping[str, Any]) -> dict[str, Any]:
+    """확인 단계 안내: 저장된 목표·형식으로 쪽수를 나눠 본 예상(형식 미정이면 pptx). 서버가 목표를 올렸으면 raised가 참이다."""
+    outline, meta = content["outline"], content["outline_meta"]
+    formats = content.get("output_formats") or []
+    fmt = formats[0] if len(formats) == 1 and formats[0] in FORMAT_UNIT else "pptx"
+    target = content.get("target_pages")
+    alloc, actual = _outline_allocate(outline, meta, fmt, target)
+    requested = target if target is not None else meta.get("page_limit")
+    return {**estimate(outline, alloc, fmt=fmt, excludes=meta.get("excludes") or NO_EXCLUDES), "format": fmt, "unit_label": FORMAT_UNIT[fmt],
+            "target_pages": actual, "requested_pages": requested, "raised": requested is not None and actual > requested, "alloc": alloc}
 
 
 def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, Any]:
     keys = ("template_id", "analysis", "style", "output_choices", "state", "request_text", "inputs", "assumptions", "pending_questions", "requests", "requirements", "plan", "output_formats",
             "error_code", "document", "analysis_warnings", "mode", "units", "pause_requested", "pause_reason", "target_pages", "confirm_material", "terms_review",
-            "format_decision", "style_source_version_id", "template_source_version_id", "reference_files", "template_choice")
+            "format_decision", "style_source_version_id", "template_source_version_id", "reference_files", "template_choice",
+            "outline", "outline_meta", "outline_alloc", "progress")
     data = {k: content.get(k) for k in keys}
+    if content.get("outline") and isinstance(content.get("outline_meta"), Mapping):
+        data["outline_estimate"] = _outline_estimate(content)
     data["template_options"] = []
     data["format_question"] = O.question(content)
     if isinstance(data["document"], Mapping):
-        data["document"] = result_document(data["document"])
+        data["document"] = result_document(expand_document(content))  # 목차 PPT 문서: 섹션 문단을 장표에서 채운다
     data["knowledge_count"] = len(content.get("knowledge") or [])
     data["revision_no"] = revision
     data["job_status"] = status
@@ -139,15 +163,33 @@ class AuthoringService:
 
     def review(self, context: StudioContext, output_id: str, expected_revision: int, *, requirements: Sequence[Mapping[str, Any]] | None,
                plan_sections: Sequence[Mapping[str, Any]] | None, output_formats: Sequence[str] | None, confirm: bool,
-               style_source_version_id: str | None = None, template_id: str | None = None) -> dict[str, Any]:
+               style_source_version_id: str | None = None, template_id: str | None = None,
+               outline: Sequence[Mapping[str, Any]] | None = None, target_pages: int | None = None) -> dict[str, Any]:
         _, _, current = self._studio.latest_content(context, output_id)
         if current["state"] != "review":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
         template = self._registry.get(current["template_id"], context.tenant_id, current.get("template_version"))
+        # 목차 세션(WO-N12)은 outline_meta로 가른다. 배포 전 세션은 장(plan_sections)·작성 단위 그대로 확정한다.
+        outline_meta = current.get("outline_meta") if isinstance(current.get("outline_meta"), Mapping) else None
+        if outline is not None and outline_meta is None:
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+        target_max = PAGES_MAX if outline_meta is not None else LEGACY_TARGET_MAX
+        if target_pages is not None and (isinstance(target_pages, bool) or not isinstance(target_pages, int) or not 1 <= target_pages <= target_max):
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+        outline_fields: dict[str, Any] = {}
+        if outline_meta is not None:
+            stored = current.get("outline") or []
+            cleaned_outline, next_key = validate_outline(outline if outline is not None else stored, previous=stored,
+                                                         next_key=int(outline_meta.get("next_key") or 1))
+            outline_fields = {"outline": cleaned_outline, "outline_meta": {**outline_meta, "next_key": next_key},
+                              "target_pages": target_pages if target_pages is not None else current.get("target_pages")}
         cleaned = S.validate_review_edit(requirements) if requirements is not None else current["requirements"]
         ids = {r["id"] for r in cleaned}
         plan = dict(current["plan"])
-        if plan_sections is not None:
+        if outline_meta is not None:
+            # 목차가 장을 정한다. 지금 화면이 함께 보내는 plan_sections는 쓰지 않는다. 요구사항 연결은 작성 시작 때 한다(작업 4).
+            plan["sections"] = plan_from_outline(outline_fields["outline"])
+        elif plan_sections is not None:
             by_key = {s["key"]: s for s in plan["sections"]}
             new_sections = []
             for item in plan_sections:
@@ -189,15 +231,27 @@ class AuthoringService:
             choice = TC.selected(option, format_fields["output_formats"][0], {**current, **format_fields})
         if confirm and choice is not None:
             format_fields = {**format_fields, "template_choice": choice}
-        if confirm:
+        if confirm and outline_meta is None:
             assigned = {r for s in plan["sections"] for r in s["requirement_ids"]}
             if ids - assigned and plan["sections"]:
                 plan["sections"][0]["requirement_ids"] = list(dict.fromkeys(plan["sections"][0]["requirement_ids"] + sorted(ids - assigned)))
+        if confirm and outline_meta is not None:
+            # 고른 형식으로 쪽수를 나누고 잎마다 작성 단위를 만든다. 서버가 올린 목표(고정 쪽 + 정한 합 등)를 실제 목표로 저장한다.
+            fmt = format_fields["output_formats"][0]
+            if fmt not in FORMAT_UNIT:
+                raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+            alloc, actual = _outline_allocate(outline_fields["outline"], outline_meta, fmt, outline_fields["target_pages"])
+            outline_fields.update({"outline_alloc": alloc, "target_pages": actual,
+                                   "units": outline_units(outline_fields["outline"], alloc, fmt=fmt, previous_units=current.get("units") or [])})
 
         def mutate(content: dict[str, Any]) -> dict[str, Any]:
-            content.update({"requirements": cleaned, "plan": plan, **format_fields})
-            if content.get("mode") == "agent":
+            content.update({"requirements": cleaned, "plan": plan, **format_fields, **outline_fields})
+            if outline_meta is None and content.get("mode") == "agent":
                 content["units"] = reconcile_units(content["units"], plan["sections"])
+                if target_pages is not None:
+                    content["target_pages"] = target_pages
+                    if confirm:
+                        content["units"] = scale_units(content["units"], target_pages)
             return S.transition(content, "generating") if confirm else content
 
         versions = S.generation_versions(template, current)
@@ -210,8 +264,10 @@ class AuthoringService:
         template = self._registry.get(current["template_id"], context.tenant_id, current.get("template_version"))
         return S.generation_versions(template, current)
 
-    def control(self, context: StudioContext, output_id: str, action: str, expected_revision: int | None, unit_key: str | None = None, material_refs: Sequence[str] | None = None) -> dict[str, Any]:
-        """pause는 작업 중에도 받는다. 진행 중인 소목차까지 쓰고 멈춘다. resume은 다음 미완료 소목차부터 잇는다."""
+    def control(self, context: StudioContext, output_id: str, action: str, expected_revision: int | None, unit_key: str | None = None,
+                material_refs: Sequence[str] | None = None, slide_no: int | None = None) -> dict[str, Any]:
+        """pause는 작업 중에도 받는다. 진행 중인 소목차까지 쓰고 멈춘다. resume은 다음 미완료 소목차부터 잇는다.
+        목차 PPT 세션(WO-N12): redo에 slide_no가 있으면 그 장표만, replan은 잎 하나를 다시 기획한다(둘 다 멈춤 상태, 이어 쓰기로 반영)."""
         _, _, current = self._studio.latest_content(context, output_id)
         if current.get("mode") != "agent":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
@@ -227,6 +283,10 @@ class AuthoringService:
             return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.set_material(content, unit_key, material_refs))}
         if action == "reopen" and expected_revision is not None:
             return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, S.reopen)}
+        if action == "redo" and expected_revision is not None and unit_key and slide_no is not None:
+            return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.redo_slide(content, unit_key, slide_no))}
+        if action == "replan" and expected_revision is not None and unit_key:
+            return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.replan_unit(content, unit_key))}
         if action == "redo" and expected_revision is not None and unit_key:
             return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.redo_unit(content, unit_key))}
         raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
@@ -235,16 +295,30 @@ class AuthoringService:
         result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.edit_unit(content, key, paragraphs))
         return {"output_id": output_id, **result}
 
-    def outline(self, context: StudioContext, output_id: str, expected_revision: int, units: Sequence[Mapping[str, Any]], *, confirm: bool) -> dict[str, Any]:
-        """구조 변경의 영향 범위를 먼저 보여 주고, confirm일 때만 적용한다."""
+    def outline(self, context: StudioContext, output_id: str, expected_revision: int, units: Sequence[Mapping[str, Any]] | None = None, *,
+                confirm: bool, outline: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        """구조 변경의 영향 범위를 먼저 보여 주고, confirm일 때만 적용한다.
+        units(소목차 단위 바꾸기, 지금 동작)와 outline(목차 세션의 목차째 바꾸기, WO-N12) 중 정확히 하나를 받는다."""
+        if (units is None) == (outline is None):
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
         _, _, current = self._studio.latest_content(context, output_id)
+        if outline is not None and not isinstance(current.get("outline_meta"), Mapping):
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
         if current.get("mode") != "agent" or current["state"] != "paused":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
-        affected = S.outline_impact(current, units)
+        change: Sequence[Mapping[str, Any]]
+        if outline is not None:
+            # 목차째 바꾸기: 잃는 잠긴(사람이 고친) 단위는 removed_locked로 따로 보인다.
+            preview: dict[str, Any] = S.outline_tree_preview(current, outline)
+            apply, change = S.apply_outline_tree, outline
+        else:
+            change = units or []
+            preview = {"affected": S.outline_impact(current, change)}
+            apply = S.apply_outline
         if not confirm:
-            return {"output_id": output_id, "affected": affected, "applied": False}
-        result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.apply_outline(content, units))
-        return {"output_id": output_id, "affected": affected, "applied": True, **result}
+            return {"output_id": output_id, **preview, "applied": False}
+        result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: apply(content, change))
+        return {"output_id": output_id, **preview, "applied": True, **result}
 
 
 class AuthoringGenerator:

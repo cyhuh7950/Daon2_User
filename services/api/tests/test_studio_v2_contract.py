@@ -38,6 +38,47 @@ class StudioV2ContractTests(unittest.TestCase):
         declared = {(method, path) for path, item in contract["paths"].items() for method in item}
         self.assertEqual(actual, declared)
 
+    def test_authoring_review_request_matches_review_body(self):
+        # WO-N12 작업 3: 확인 단계 목차·목표 분량. 만든 OpenAPI의 요청 모양이 라우트 본문(ReviewBody)과 같아야 한다.
+        from daon2_user_api.studio_v2_routes import ReviewBody
+
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        schema = contract["components"]["schemas"]["StudioV2AuthoringReviewRequest"]
+        self.assertEqual(set(schema["properties"]), set(ReviewBody.model_fields))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["properties"]["outline"]["maxItems"], 400)
+        self.assertEqual((schema["properties"]["target_pages"]["minimum"], schema["properties"]["target_pages"]["maximum"]), (1, 300))
+        session = contract["components"]["schemas"]["StudioV2AuthoringSession"]["properties"]
+        self.assertLessEqual({"outline", "outline_meta", "outline_alloc", "outline_estimate", "progress", "target_pages"}, set(session))
+        self.assertIn("raised", session["outline_estimate"]["properties"])
+
+    def test_authoring_control_request_matches_control_body(self):
+        # WO-N12 작업 7: 장표 하나 다시 쓰기(slide_no)·잎 다시 기획(replan). 요청 모양이 라우트 본문(ControlBody)과 같아야 한다.
+        from daon2_user_api.studio_v2_routes import ControlBody
+
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        schema = contract["components"]["schemas"]["StudioV2AuthoringControlRequest"]
+        self.assertEqual(set(schema["properties"]), set(ControlBody.model_fields))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["properties"]["action"]["enum"], ["pause", "resume", "reopen", "redo", "material", "replan"])
+        self.assertEqual((schema["properties"]["slide_no"]["minimum"], schema["properties"]["slide_no"]["maximum"]), (1, 300))
+        self.assertIn("glossary", contract["components"]["schemas"]["StudioV2AuthoringSession"]["properties"])
+
+    def test_authoring_outline_request_matches_outline_body(self):
+        # WO-N12 작업 10: 멈춘 상태 목차 바꾸기. units(지금 동작)와 outline(목차 세션) 중 정확히 하나.
+        from daon2_user_api.studio_v2_routes import OutlineBody
+
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        schema = contract["components"]["schemas"]["StudioV2AuthoringOutlineRequest"]
+        self.assertEqual(set(schema["properties"]), set(OutlineBody.model_fields))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["required"], ["expected_revision"])
+        self.assertEqual(schema["properties"]["units"]["maxItems"], 60)
+        self.assertEqual(schema["properties"]["outline"]["maxItems"], 400)
+        self.assertEqual(len(schema["oneOf"]), 2)
+        receipt = contract["components"]["schemas"]["StudioV2AuthoringControlReceipt"]["properties"]
+        self.assertEqual(receipt["removed_locked"], {"type": "array", "items": {"type": "string"}})
+
 
 if __name__ == "__main__":
     unittest.main()

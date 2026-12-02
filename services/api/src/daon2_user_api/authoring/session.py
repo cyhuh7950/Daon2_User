@@ -10,6 +10,8 @@ import copy
 import re
 from typing import Any, Mapping, Sequence
 
+from .outline import OUTLINE_TEMPLATES, plan_from_outline, validate_outline
+from .outline_pages import FORMAT_UNIT, outline_units, session_allocate
 from .templates import AuthoringError, AuthoringTemplate
 
 SESSION_SCHEMA = "studio.authoring_session.v1"
@@ -24,8 +26,10 @@ REFERENCE_INPUTS = {
 }
 STYLE_REFERENCES = {"key": "style_references", "question": "양식으로 삼을 기존 문서를 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 5}
 DOCUMENT_TEMPLATE = {"key": "document_template", "question": "문서 템플릿 파일이 있으면 노트북에서 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 1}
+OUTLINE_DOCUMENT = {"key": "outline_document", "question": "목차 파일이 있으면 노트북에서 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 1}
 # 노트북 소스 경로에서 _inputs가 붙이는 선택 입력. 질문 수 한도(MAX_QUESTIONS)에 세지 않고, 건너뛰어도 미결 항목으로 남기지 않는다.
-INJECTED_INPUTS = ("document_template", "style_references")
+INJECTED_INPUTS = ("document_template", "style_references", "outline_document")
+_DROP_ON_SKIP = ("document_template", "outline_document")
 GROUNDING_WARNINGS = {"ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _TRANSITIONS = {"collecting": {"analyzing", "cancelled"}, "analyzing": {"review", "failed", "cancelled"}, "review": {"generating", "analyzing", "cancelled"},
@@ -56,6 +60,8 @@ def _inputs(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[Map
     defined = {item["key"] for item in template.inputs}
     # 템플릿이 같은 키를 이미 정의했으면 붙이지 않는다(템플릿 데이터에는 두지 않는다).
     extra = [dict(DOCUMENT_TEMPLATE)] if "document_template" not in defined else []
+    if template.template_id in OUTLINE_TEMPLATES and "outline_document" not in defined:  # 목차 파일(WO-N12)
+        extra.append(dict(OUTLINE_DOCUMENT))
     reference_key = REFERENCE_INPUTS.get(template.template_id)
     if reference_key is None:  # 학습 문서 입력이 없는 템플릿에는 선택 입력을 끝에 붙인다
         return [*template.inputs, *extra, *([dict(STYLE_REFERENCES)] if "style_references" not in defined else [])]
@@ -128,9 +134,19 @@ def template_version(session: Mapping[str, Any]) -> str | None:
     return versions[0] if versions else None
 
 
+def outline_version(session: Mapping[str, Any]) -> str | None:
+    """노트북에서 고른 목차 파일 버전. 목차 파일은 학습 문서가 아니다."""
+    if not session.get("notebook_references"):
+        return None
+    value = session["inputs"].get("outline_document")
+    versions = source_versions(value) if isinstance(value, Mapping) else []
+    return versions[0] if versions else None
+
+
 def generation_versions(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[str]:
     primary = session["inputs"].get(template.source_input) if template.source_input else None
-    return list(dict.fromkeys([*(source_versions(primary) if primary else []), *reference_versions(template, session)]))
+    outline = outline_version(session)
+    return list(dict.fromkeys([*(source_versions(primary) if primary else []), *reference_versions(template, session), *([outline] if outline else [])]))
 
 
 def validate_value(item: Mapping[str, Any], answer: Mapping[str, Any]) -> Any:
@@ -176,7 +192,7 @@ def apply_answers(template: AuthoringTemplate, session: Mapping[str, Any], answe
             if item["required"]:
                 raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
             updated["assumptions"].append({"key": key, "reason": "user_skipped", "default": "[작성 필요]"})
-            if key == "document_template":  # 고른 문서 템플릿을 건너뛰면 해제한다(뗀 소스로 세션이 막히지 않게)
+            if key in _DROP_ON_SKIP:  # 고른 문서 템플릿·목차 파일을 건너뛰면 해제한다(뗀 소스로 세션이 막히지 않게)
                 updated["inputs"].pop(key, None)
             continue
         # 변경 전 화면을 열어 둔 세션도 기존 실손보험 명칭으로 제출할 수 있다.
@@ -190,6 +206,11 @@ def apply_answers(template: AuthoringTemplate, session: Mapping[str, Any], answe
                 updated["assumptions"].append({"key": item["key"], "reason": "user_skipped", "default": "[작성 필요]"})
     if template.analysis == "rfp_requirements" and template.source_input in updated["inputs"]:
         if set(source_versions(updated["inputs"][template.source_input])).intersection(reference_versions(template, updated)):
+            raise AuthoringError("AUTHORING_SOURCE_ROLE_CONFLICT", 422)
+    outline = outline_version(updated)
+    if outline is not None:  # 목차 파일은 RFP·학습 문서와 같은 판일 수 없다
+        primary = updated["inputs"].get(template.source_input) if template.source_input else None
+        if outline in {*(source_versions(primary) if isinstance(primary, Mapping) else []), *reference_versions(template, updated)}:
             raise AuthoringError("AUTHORING_SOURCE_ROLE_CONFLICT", 422)
     questions = pending(template, updated)
     if any(q["required"] for q in questions):
@@ -233,6 +254,9 @@ def resume(session: Mapping[str, Any]) -> dict[str, Any]:
             unit.update({"status": "pending", "material_approved": True})
         elif unit["status"] == "failed":
             unit.update({"status": "pending", "error_code": None})
+        for row in unit.get("slides") or []:  # 목차 PPT 단위: 묶음 호출이 실패한 장표만 다시 쓴다
+            if isinstance(row, dict) and row.get("status") == "failed":
+                _pending_slide(row)
     return updated
 
 
@@ -267,7 +291,43 @@ def redo_unit(session: Mapping[str, Any], key: str) -> dict[str, Any]:
     if unit["locked"]:
         raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
     unit.update({"status": "pending", "paragraphs": [], "summary": "", "terms": [], "open_items": [], "warnings": [], "error_code": None})
+    for row in unit.get("slides") or []:  # 목차 PPT 단위: 기획은 두고 장표를 모두 다시 쓴다
+        _pending_slide(row)
     _allow_terms_recheck(updated, {key})
+    return updated
+
+
+def _pending_slide(row: dict[str, Any]) -> None:
+    row.update({"status": "pending", "slide": None, "flags": [f for f in row.get("flags") or [] if f == "STORYLINE_FALLBACK"]})
+
+
+def _slide_unit(session: Mapping[str, Any], key: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(복사한 세션, 그 안의 목차 PPT 단위). 멈춤 상태·잠기지 않은 장표 단위만."""
+    if session["state"] != "paused":
+        raise AuthoringError("AUTHORING_STATE_INVALID", 409)
+    updated = copy.deepcopy(dict(session))
+    unit = updated["units"][_unit_index(updated, key)]
+    if unit.get("locked") or "target_slides" not in unit:
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+    return updated, unit
+
+
+def redo_slide(session: Mapping[str, Any], key: str, slide_no: int) -> dict[str, Any]:
+    """목차 PPT 단위의 장표 하나만 다시 쓴다(기획 헤드라인·유형은 그대로). 이어 쓰기가 그 장표만 쓴다."""
+    updated, unit = _slide_unit(session, key)
+    row = next((row for row in unit.get("slides") or [] if row.get("slide_no") == slide_no), None)
+    if row is None or isinstance(slide_no, bool):
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+    _pending_slide(row)
+    unit.update({"status": "pending", "error_code": None})
+    return updated
+
+
+def replan_unit(session: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """목차 PPT 단위를 다시 기획한다: 기획·장표·문단을 비워 이어 쓰기가 기획부터 다시 한다."""
+    updated, unit = _slide_unit(session, key)
+    unit.update({"status": "pending", "storyline": [], "slides": [], "paragraphs": [], "summary": "", "terms": [], "open_items": [],
+                 "warnings": [], "error_code": None})
     return updated
 
 
@@ -280,6 +340,8 @@ def edit_unit(session: Mapping[str, Any], key: str, paragraphs: Sequence[str]) -
         raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
     updated = copy.deepcopy(dict(session))
     unit = updated["units"][_unit_index(updated, key)]
+    if "target_slides" in unit:  # 목차 PPT 단위: 문단을 고쳐도 덱(slides에서 조립)에 반영되지 않는다 → 다시 쓰기·다시 기획만(최종 검토 M1)
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
     original = [paragraph["text"] for paragraph in unit["paragraphs"]]
     for warning in _grounding_warnings(unit):
         path = warning.get("path") or ""
@@ -338,8 +400,75 @@ def apply_outline(session: Mapping[str, Any], change: Sequence[Mapping[str, Any]
     return updated
 
 
+# 잠긴 단위를 새 목차 자리로 옮길 때 새 목차에서 가져오는 필드(내용·분량은 사람이 고정한 그대로 둔다)
+_LOCKED_PLACE = ("key", "section_key", "section_title", "title", "purpose", "outline_key", "part", "parts")
+
+
+def _tree_units(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int, dict[str, int], int, list[dict[str, Any]], list[str]]:
+    """목차 세션의 새 목차를 정리하고 저장된 형식·목표로 다시 나눈다. (목차, next_key, 잎 쪽수, 실제 목표, 작성 단위, 잃는 잠긴 단위 키).
+    바뀌지 않은 잎의 단위는 outline_units가 그대로 두고, 잠긴 단위는 같은 잎·같은 부분이 남아 있으면 내용을 유지한다.
+    잠긴 단위의 잎·부분이 없어지거나 PPT 잎의 장수가 바뀌면 그 단위는 지키지 않는다(잠금을 풀고 바꾼 장수대로 다시 쓴다).
+    사람이 고친 내용을 잃으므로 확인 목록(removed_locked)에 따로 보인다."""
+    meta = session.get("outline_meta")
+    formats = session.get("output_formats") or []
+    if not isinstance(meta, Mapping) or len(formats) != 1 or formats[0] not in FORMAT_UNIT:
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+    fmt = formats[0]
+    cleaned, next_key = validate_outline(outline, previous=session.get("outline") or [], next_key=int(meta.get("next_key") or 1))
+    target = session.get("target_pages")
+    alloc, actual = session_allocate(cleaned, meta, fmt, target if isinstance(target, int) and not isinstance(target, bool) else None)
+    previous = session.get("units") or []
+    units = outline_units(cleaned, alloc, fmt=fmt, previous_units=previous)
+    locked = {(unit.get("outline_key"), unit.get("part")): unit for unit in previous if unit.get("locked") and unit.get("outline_key")}
+    kept_keys: set[str] = set()
+    for index, unit in enumerate(units):
+        old = locked.get((unit["outline_key"], unit["part"]))
+        if old is not None and (fmt != "pptx" or old.get("target_slides") == unit.get("target_slides")):
+            kept = copy.deepcopy(dict(old))
+            kept.update({field: unit[field] for field in _LOCKED_PLACE})
+            units[index] = kept
+            kept_keys.add(old["key"])
+    removed_locked = [unit["key"] for unit in previous if unit.get("locked") and unit["key"] not in kept_keys]
+    return cleaned, next_key, alloc, actual, units, removed_locked
+
+
+def _tree_affected(previous: Sequence[Mapping[str, Any]], units: Sequence[Mapping[str, Any]]) -> list[str]:
+    after = {unit["key"]: unit for unit in units}
+    return [unit["key"] for unit in previous if not unit.get("locked") and unit.get("status") != "pending"
+            and (unit["key"] not in after or after[unit["key"]].get("status") == "pending")]
+
+
+def outline_tree_preview(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """확인 목록: affected = 다시 쓸 잠기지 않은 단위, removed_locked = 지워지거나 잠금이 풀려 다시 쓰이는 잠긴(사람이 고친) 단위."""
+    _, _, _, _, units, removed_locked = _tree_units(session, outline)
+    return {"affected": _tree_affected(session.get("units") or [], units), "removed_locked": removed_locked}
+
+
+def outline_tree_impact(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> list[str]:
+    """목차 세션(WO-N12): 이미 쓴(대기 아님) 잠기지 않은 단위 중 잎이 지워졌거나 제목·쪽수·1단계 상위가 바뀌어 다시 쓸 단위 키.
+    잃는 잠긴 단위는 outline_tree_preview의 removed_locked."""
+    return outline_tree_preview(session, outline)["affected"]
+
+
+def apply_outline_tree(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """목차 세션(WO-N12)을 멈춘 상태에서 목차째 바꾼다. 바뀐 잎만 대기(PPT는 기획부터)로 두고 나머지는 그대로 둔다.
+    요구사항 연결은 다음 작성 작업이 다시 한다(requirements_for = None)."""
+    if session["state"] != "paused":
+        raise AuthoringError("AUTHORING_STATE_INVALID", 409)
+    cleaned, next_key, alloc, actual, units, removed_locked = _tree_units(session, outline)
+    previous = session.get("units") or []
+    affected = set(_tree_affected(previous, units))
+    removed = {unit["key"] for unit in previous} - {unit["key"] for unit in units}
+    updated = copy.deepcopy(dict(session))
+    updated.update({"outline": cleaned, "outline_meta": {**updated["outline_meta"], "next_key": next_key, "requirements_for": None},
+                    "outline_alloc": alloc, "target_pages": actual, "units": units,
+                    "plan": {**updated.get("plan", {}), "sections": plan_from_outline(cleaned)}})
+    _allow_terms_recheck(updated, affected | removed | set(removed_locked))
+    return updated
+
+
 def unresolved_inputs(assumptions: Sequence[Mapping[str, Any]]) -> list[str]:
-    # 건너뛴 학습 문서·문서 템플릿은 본문에 채울 내용이 아니므로 미결 항목으로 남기지 않는다.
+    # 건너뛴 학습 문서·문서 템플릿·목차 파일은 본문에 채울 내용이 아니므로 미결 항목으로 남기지 않는다.
     return [f"{item['key']}: [작성 필요]" for item in assumptions if item.get("default") == "[작성 필요]" and item.get("key") not in INJECTED_INPUTS]
 
 

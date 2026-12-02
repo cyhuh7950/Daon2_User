@@ -4066,6 +4066,9 @@
                 "type": "null"
               }
             ]
+          },
+          "authoring_paused": {
+            "type": "boolean"
           }
         }
       },
@@ -5131,7 +5134,8 @@
               "resume",
               "reopen",
               "redo",
-              "material"
+              "material",
+              "replan"
             ]
           },
           "expected_revision": {
@@ -5148,6 +5152,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "slide_no": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
           }
         }
       },
@@ -5177,8 +5186,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "expected_revision",
-          "units"
+          "expected_revision"
         ],
         "properties": {
           "expected_revision": {
@@ -5193,10 +5201,29 @@
               "type": "object"
             }
           },
+          "outline": {
+            "type": "array",
+            "maxItems": 400,
+            "items": {
+              "type": "object"
+            }
+          },
           "confirm": {
             "type": "boolean"
           }
-        }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "units"
+            ]
+          },
+          {
+            "required": [
+              "outline"
+            ]
+          }
+        ]
       },
       "StudioV2AuthoringControlReceipt": {
         "type": "object",
@@ -5221,6 +5248,12 @@
             "type": "boolean"
           },
           "affected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed_locked": {
             "type": "array",
             "items": {
               "type": "string"
@@ -5314,6 +5347,94 @@
               "null"
             ]
           },
+          "target_pages": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outline": {
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "outline_meta": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "outline_alloc": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "glossary": {
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "outline_estimate": {
+            "type": "object",
+            "required": [
+              "pages",
+              "units",
+              "calls",
+              "minutes",
+              "format",
+              "target_pages",
+              "raised",
+              "alloc"
+            ],
+            "properties": {
+              "pages": {
+                "type": "integer"
+              },
+              "units": {
+                "type": "integer"
+              },
+              "calls": {
+                "type": "integer"
+              },
+              "minutes": {
+                "type": "integer"
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "pptx",
+                  "docx"
+                ]
+              },
+              "unit_label": {
+                "type": "string"
+              },
+              "target_pages": {
+                "type": "integer"
+              },
+              "requested_pages": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "raised": {
+                "type": "boolean"
+              },
+              "alloc": {
+                "type": "object"
+              }
+            }
+          },
           "terms_review": {
             "type": [
               "array",
@@ -5399,6 +5520,18 @@
             "minLength": 1,
             "maxLength": 300,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$"
+          },
+          "outline": {
+            "type": "array",
+            "maxItems": 400,
+            "items": {
+              "type": "object"
+            }
+          },
+          "target_pages": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
           }
         }
       },

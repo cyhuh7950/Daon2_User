@@ -14,6 +14,9 @@ export const MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 const LIST_KEYS = ["output_id", "type_id", "format_id", "title", "status", "error_code", "source_count", "current_revision", "created_at", "updated_at", "stale"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isKeyList = (value) => value === undefined || (Array.isArray(value) && value.every((key) => typeof key === "string"));
+// 목차 바꾸기 응답: affected(다시 쓸 단위), removed_locked(목차째 바꾸기에서 잃는 잠긴 단위, WO-N12)
+const isOutlineReceipt = (data) => isObject(data) && isKeyList(data.affected) && isKeyList(data.removed_locked);
 const exact = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
 export class StudioV2Error extends Error {
@@ -75,7 +78,12 @@ const validType = (t) => isObject(t) && typeof t.type_id === "string" && typeof 
 // 진행 중인 생성 작업의 진행률·진행 문구(WO-N1 NB4-F2). 진행 중이 아니면 null. 이전 서버 응답(키 없음)도 받는다.
 const validProgress = (p) => p === null || (exact(p, ["pct", "note"]) && Number.isSafeInteger(p.pct) && p.pct >= 0 && p.pct <= 100
   && (p.note === null || (typeof p.note === "string" && p.note.length <= 200)));
-export const validOutput = (o) => (exact(o, LIST_KEYS) || (exact(o, [...LIST_KEYS, "progress"]) && validProgress(o.progress)))
+// 덧붙는 키: progress(진행 중 작업), authoring_paused(멈춘 목차 작성 세션, WO-N12). 이전 서버 응답(키 없음)도 받는다.
+const OPTIONAL_LIST_KEYS = ["progress", "authoring_paused"];
+const listKeys = (o) => isObject(o) && LIST_KEYS.every((key) => Object.hasOwn(o, key))
+  && Object.keys(o).every((key) => LIST_KEYS.includes(key) || OPTIONAL_LIST_KEYS.includes(key));
+export const validOutput = (o) => listKeys(o) && (!Object.hasOwn(o, "progress") || validProgress(o.progress))
+  && (!Object.hasOwn(o, "authoring_paused") || typeof o.authoring_paused === "boolean")
   && OUTPUT_ID.test(o.output_id) && STATUSES.has(o.status)
   && typeof o.title === "string" && (o.error_code === null || ERROR_CODE.test(o.error_code))
   && Number.isSafeInteger(o.source_count) && Number.isSafeInteger(o.current_revision) && typeof o.stale === "boolean";
@@ -629,7 +637,13 @@ export async function answerAuthoringSession(workspaceId, outputId, { notebookId
   return data;
 }
 
-export async function reviewAuthoringSession(workspaceId, outputId, { notebookId, expectedRevision, requirements, planSections, outputFormats, styleSourceVersionId, templateId, confirm = false, signal, fetchImpl } = {}) {
+// 목차 세션(WO-N12) 확인 단계: 고친 목차(최대 400항목)와 목표 분량(PPT 장·워드 쪽, 1~300). 서버가 목차 세션이 아니면 목표를 70쪽까지만 받는다.
+const OUTLINE_MAX_ITEMS = 400;
+const TARGET_PAGES_MAX = 300;
+
+export async function reviewAuthoringSession(workspaceId, outputId, { notebookId, expectedRevision, requirements, planSections, outputFormats, styleSourceVersionId, templateId, outline, targetPages, confirm = false, signal, fetchImpl } = {}) {
+  if (outline !== undefined && outline !== null && (!Array.isArray(outline) || outline.length > OUTLINE_MAX_ITEMS || !outline.every(isObject))) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
+  if (targetPages !== undefined && targetPages !== null && (!Number.isSafeInteger(targetPages) || targetPages < 1 || targetPages > TARGET_PAGES_MAX)) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
   const body = { expected_revision: expectedRevision, confirm };
   if (requirements) body.requirements = requirements;
   if (planSections) body.plan_sections = planSections;
@@ -637,13 +651,16 @@ export async function reviewAuthoringSession(workspaceId, outputId, { notebookId
   if (styleSourceVersionId) body.style_source_version_id = styleSourceVersionId;
   // 쓸 템플릿(WO-N11 ③-0): 확인 단계에서 바꾼 선택지 id. 서버는 확정 때만 저장한다.
   if (templateId) body.template_id = templateId;
+  if (Array.isArray(outline)) body.outline = outline;
+  if (Number.isSafeInteger(targetPages)) body.target_pages = targetPages;
   const { data } = await json(await request("PUT", `${base(workspaceId, notebookId)}/authoring/sessions/${outputId}/review`, { body, signal, fetchImpl }),
     (d) => isObject(d) && Number.isSafeInteger(d.revision_no));
   return data;
 }
 
-export async function controlAuthoringSession(workspaceId, outputId, { notebookId, action, expectedRevision, unitKey, materialRefs, signal, fetchImpl } = {}) {
+export async function controlAuthoringSession(workspaceId, outputId, { notebookId, action, expectedRevision, unitKey, materialRefs, slideNo, signal, fetchImpl } = {}) {
   const body = { action };
+  if (slideNo) body.slide_no = slideNo;
   if (materialRefs) body.material_refs = materialRefs;
   if (unitKey) body.unit_key = unitKey;
   if (expectedRevision) body.expected_revision = expectedRevision;
@@ -657,9 +674,15 @@ export async function editAuthoringUnit(workspaceId, outputId, unitKey, { notebo
   return data;
 }
 
-export async function updateAuthoringOutline(workspaceId, outputId, { notebookId, expectedRevision, units, confirm = false, signal, fetchImpl } = {}) {
+// units(소목차 단위 바꾸기)와 outline(목차 세션의 목차째 바꾸기, WO-N12) 중 정확히 하나를 보낸다.
+export async function updateAuthoringOutline(workspaceId, outputId, { notebookId, expectedRevision, units, outline, confirm = false, signal, fetchImpl } = {}) {
+  const hasUnits = units !== undefined && units !== null;
+  const hasOutline = outline !== undefined && outline !== null;
+  if (hasUnits === hasOutline) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
+  if (hasOutline && (!Array.isArray(outline) || outline.length > OUTLINE_MAX_ITEMS || !outline.every(isObject))) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
+  const body = hasOutline ? { expected_revision: expectedRevision, outline, confirm } : { expected_revision: expectedRevision, units, confirm };
   const { data } = await json(await request("PUT", `${base(workspaceId, notebookId)}/authoring/sessions/${outputId}/outline`,
-    { body: { expected_revision: expectedRevision, units, confirm }, signal, fetchImpl }), isObject);
+    { body, signal, fetchImpl }), isOutlineReceipt);
   return data;
 }
 

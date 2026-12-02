@@ -352,7 +352,7 @@ class FakeQueue:
     def retry(self, job, worker, *, error_code):  # type: ignore[no-untyped-def]
         return self.retries
 
-    def finish(self, job, worker, *, state, error_code=None):  # type: ignore[no-untyped-def]
+    def finish(self, job, worker, *, state, error_code=None, after=None):  # type: ignore[no-untyped-def]
         self.finished.append((state, error_code))
 
 

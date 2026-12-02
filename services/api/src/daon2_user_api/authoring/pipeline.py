@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import html
 import json
 import logging
 import re
+import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
@@ -32,13 +34,22 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
     render_options, validate_docx_plan
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
-from .slide_plan import _business_name, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
-from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
+from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
+from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
+from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
+    MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
+    rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
+from .outline_pages import RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
+from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, storyline_chunks, unit_paragraphs, \
+    slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
+from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
 
 MAX_KNOWLEDGE_PASSAGES = 40
+OUTLINE_FILE_UNUSABLE = "OUTLINE_FILE_UNUSABLE"
+RFP_OUTLINE_NOT_FOUND = "RFP_OUTLINE_NOT_FOUND"
 # 본문 근거 표기: [S1], [S1, S2], 위치가 붙은 [S1: 2, S2: 3-4]. 위치 숫자가 본문에 남으면 숫자 검증에 걸린다.
 _REF_PAGE = r"(?:p\.?[ \t]*)?[0-9]+(?:[ \t]*[-~][ \t]*[0-9]+)?(?:[ \t]*(?:쪽|페이지|p))?"
 _REF_LOC = rf"(?:(?:[ \t]*[:：][ \t]*|[ \t]+(?=p\.?[ \t]*[0-9]))(?:{_REF_PAGE})(?:[ \t]*,[ \t]*{_REF_PAGE})*)?"
@@ -50,6 +61,13 @@ _NAMED_INLINE_REFS = re.compile(
 PASSAGE_CHARS = 1200
 PLACEHOLDER = "[작성 필요]"
 UNIT_REQUIREMENT_CHARS = 8000  # 소목차 하나를 쓰는 요청이 모델 호출 제한을 넘지 않게 한다.
+UNIT_OUTPUT_TOKENS = 1800  # 소목차 출력 토큰 상한(지금 경로)
+OUTLINE_UNIT_OUTPUT_TOKENS = 3600  # 목차 세션 단위(최대 2,400자) 출력 토큰 상한(WO-N12 작업 5)
+MAX_REVISION_BYTES = 2 * 1024 * 1024  # 리비전 크기 상한(studio_v2_postgres.MAX_REVISION_BYTES와 같다, 시험으로 고정)
+SIZE_LIMIT_CODE = "STUDIO_REVISION_TOO_LARGE"
+SIZE_LIMIT_WARNING = "REVISION_SIZE_LIMIT"  # 목차 세션이 리비전 크기 상한에 닿아 멈췄다(최종 검토 I3)
+KNOWLEDGE_TEXT_CHARS = 600  # 목차 세션이 저장하는 근거 지식 본문 상한(인용한 것만 남긴다)
+CHAIN_SECONDS = 600  # 목차 세션: 작업 하나가 이만큼 지나면 잎(워드는 단위) 끝에서 다음 작업을 이어 건다(WO-N12 작업 9)
 _CURRENT_FACT = re.compile(r"(?<![가-힣])(?:현행|현재)\s(?!\s*미결(?:로|\s+상태로)\s*(?:둔|두|남긴|남겨))|발주\s*배경")
 _UNSTATED_BACKGROUND = re.compile(r"^(?:다만\s+)?발주\s*배경(?:은|이)\s+명시(?:돼|되어)\s+있지\s+않(?:다|으며)[,.。\s]*")
 _PROPOSED_ACTION = re.compile(r"(?:제안한다|제안합니다|검토할\s*예정이다|개선할\s*계획이다)[.!?]?$")
@@ -114,6 +132,8 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 
 _LOG = logging.getLogger(__name__)
 SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
+SLIDE_MISMATCH_WARNING = "SLIDE_COUNT_MISMATCH"  # 목차 PPT 세션: 조립한 장 수가 배정 잎 장수 + 고정 쪽(제외 포함)과 다르다
+SLIDE_OVERFLOW_CODE = "slide_overflow"  # 목차 PPT 세션: 장수를 지키느라 나누지 않고 남은 넘침(③ overflow 대신)
 SLIDE_COUNT_WARNING = "SLIDE_COUNT_OVER_TARGET"  # 다시 물은 뒤에도 내용 슬라이드가 목표 장 수의 1.5배를 넘는다
 SLIDE_FALLBACK_WARNING = "SLIDE_PLAN_FALLBACK"  # 모델 구성을 쓸 수 없어 서버 구성(fallback_slides)으로 만들었다
 SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 묻기 1회 + 호출 실패 다시 부르기 1회)
@@ -231,15 +251,101 @@ def rule_document_label(template: AuthoringTemplate) -> str:
     return template.title.removesuffix(" 초안")
 
 
+def _outline_unit_heading(outline: Sequence[Mapping[str, Any]], unit: Mapping[str, Any]) -> tuple[str, str]:
+    """목차 세션 단위 프롬프트의 [절]·[목적]. [절] = 상위 경로("Ⅲ. 기술 부문 > Ⅲ-1 시스템 구성", 1단계 잎은 그 장 자신).
+    부분이 여럿이면 목적 끝에 "(2/3부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)"(첫 부분은 "(1/3부분, 제목을 다시 쓰지 마세요)")."""
+    key = str(unit["outline_key"])
+    labels = outline_labels(outline)
+    leaf = next((item for item in outline if item.get("key") == key), None)
+    chain = outline_ancestors(outline, key) or ([leaf] if leaf is not None else [])
+    path = " > ".join(f"{labels.get(row['key'], '')}{'.' if row['level'] == 1 else ''} {row['title']}".strip() for row in chain)
+    purpose = str(unit.get("purpose") or "")
+    part, parts = int(unit.get("part") or 1), int(unit.get("parts") or 1)
+    if parts > 1:
+        note = (f"({part}/{parts}부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)" if part > 1
+                else f"({part}/{parts}부분, 제목을 다시 쓰지 마세요)")
+        purpose = f"{purpose} {note}".strip()
+    return path or str(unit.get("section_title") or ""), purpose
+
+
+def _template_chapter(template: AuthoringTemplate, unit: Mapping[str, Any]) -> str:
+    """단위가 속한 템플릿 절 key. 목차 세션(WO-N12) 단위는 장 제목이 템플릿 절 제목(번호 뗀 것)과 같을 때 그 절로 본다."""
+    key = unit["section_key"]
+    if any(section["key"] == key for section in template.sections):
+        return key
+    title = strip_numbering(unit.get("section_title") or "")
+    return next((section["key"] for section in template.sections if strip_numbering(section["title"]) == title), key)
+
+
+def _revision_bytes(content: Mapping[str, Any]) -> int:
+    """저장소(`studio_v2_postgres.canonical`)와 같은 방식으로 잰 리비전 크기."""
+    return len(json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def _bounded_knowledge(units: Sequence[Mapping[str, Any]], knowledge: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """목차 세션이 저장하는 근거 지식(최종 검토 I3): 묶음마다 늘어나지 않게, 단위가 인용한 K 근거(장표 refs·문단 refs·자료 확인
+    목록)만 번호 중복 없이 남기고 본문은 KNOWLEDGE_TEXT_CHARS까지. 법령(L) 등 다른 근거는 그대로 둔다."""
+    cited: set[str] = set()
+    for unit in units:
+        for row in unit.get("slides") or []:
+            slide = row.get("slide") if isinstance(row, Mapping) else None
+            if isinstance(slide, Mapping):
+                cited.update(str(ref) for ref in slide.get("refs") or [])
+        for paragraph in unit.get("paragraphs") or []:
+            if isinstance(paragraph, Mapping):
+                cited.update(str(ref) for ref in paragraph.get("refs") or [])
+        for item in unit.get("material") or []:
+            if isinstance(item, Mapping):
+                cited.add(str(item.get("ref")))
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in knowledge:
+        ref = str(row.get("ref"))
+        is_k = ref.startswith("K")
+        if ref in seen or (is_k and ref not in cited):
+            continue
+        seen.add(ref)
+        out.append({**row, "text": str(row.get("text") or "")[:KNOWLEDGE_TEXT_CHARS]} if is_k else dict(row))
+    return out
+
+
+class _RevisionFull(Exception):
+    """체크포인트가 리비전 크기 상한에 걸렸다. session은 마지막으로 저장된 세션."""
+
+    def __init__(self, session: Mapping[str, Any]) -> None:
+        super().__init__(SIZE_LIMIT_CODE)
+        self.session = session
+
+
+def _outline_slide_unit(session: Mapping[str, Any], unit: Mapping[str, Any]) -> bool:
+    """목차 PPT 세션의 잎 단위인가(작업 1 `outline_units`가 PPT 단위에 target_slides를 둔다)."""
+    return bool(session.get("outline_meta")) and session.get("output_formats") == ["pptx"] and "target_slides" in unit
+
+
+def _slide_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """(같은 1단계 장 안 앞 잎들의 장표 유형 순서, 덱 안 다른 잎의 헤드라인). 장이 바뀌면 장 구분 장표가 끼므로 연속으로 세지 않는다."""
+    units = list(session.get("units") or [])
+    position = next((i for i, other in enumerate(units) if other.get("key") == unit.get("key")), len(units))
+    types = [str((row.get("slide") or {}).get("visual") or row.get("type") or "")
+             for other in units[:position] if other.get("section_key") == unit.get("section_key")
+             for row in other.get("slides") or [] if isinstance(row, Mapping)]
+    used = [str(row["headline"]) for other in units if other.get("key") != unit.get("key")
+            for row in other.get("slides") or [] if isinstance(row, Mapping) and row.get("headline")]
+    return [kind for kind in types if kind], used
+
+
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None,
-                 templates: Any = None, original_reader: Any = None) -> None:
+                 templates: Any = None, original_reader: Any = None, clock: Callable[[], float] = time.monotonic) -> None:
         self._registry, self._reader, self._llm, self._connectors = registry, reader, llm, connectors
+        self._clock = clock  # 긴 작성의 경과·단위 시간(이어 걸기·남은 시간)
         self._templates, self._original_reader = templates, original_reader  # 문서 템플릿 저장소·원본 리더(③-0)
         self._get_session = get_session
         self._evidence, self._checkpoint = evidence, checkpoint
         self._context_chars = context_chars
+        self._pattern_cache: dict[tuple[str, str], dict[str, int]] = {}  # 목차 PPT 세션: 작업마다 틀 패턴 유형 수(잎마다 틀을 다시 읽지 않게)
+        self._slide_providers: dict[str, tuple[str, str, str]] = {}
 
     def _connector_ctx(self, ctx: GenerationContext) -> ConnectorContext:
         return ConnectorContext(ctx.context.tenant_id, ctx.context.actor_id, ctx.context.trace_id, ctx.context.workspace_id, ctx.context.policy_version)
@@ -247,10 +353,14 @@ class AuthoringPipeline:
     def _rfp_pack(self, ctx: GenerationContext, session: Mapping[str, Any], *, budget_chars: int | None = None) -> ContextPack:
         return build_pack(self._reader.read(ctx.context, source_versions(session["inputs"]["rfp_document"])), budget_chars=budget_chars or self._context_chars)
 
-    def _scan_rfp(self, ctx: GenerationContext, session: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-        """요구사항은 파일 전체를 구간별로 읽어 뽑는다."""
+    def _rfp_sources(self, ctx: GenerationContext, session: Mapping[str, Any]) -> tuple[SourceText, ...]:
         versions = source_versions(session["inputs"]["rfp_document"])
-        sources = self._reader.read(ctx.context, versions, max_chars_per_source=MAX_WINDOWS * self._context_chars)
+        return self._reader.read(ctx.context, versions, max_chars_per_source=MAX_WINDOWS * self._context_chars)
+
+    def _scan_rfp(self, ctx: GenerationContext, session: Mapping[str, Any],
+                  sources: Sequence[SourceText] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+        """요구사항은 파일 전체를 구간별로 읽어 뽑는다."""
+        sources = self._rfp_sources(ctx, session) if sources is None else sources
         return scan_requirements(sources, self._llm, ctx.context, budget_chars=self._context_chars, progress=ctx.progress, cancel_check=ctx.cancel_check)
 
     def _reference_sources(self, ctx: GenerationContext, template: AuthoringTemplate, session: Mapping[str, Any]) -> tuple[SourceText, ...]:
@@ -290,17 +400,47 @@ class AuthoringPipeline:
         return transition(updated, "review")
 
     def _analyze_units(self, ctx: GenerationContext, session: dict[str, Any], template: AuthoringTemplate) -> dict[str, Any]:
-        """LLM이 이번 문서에 맞는 소목차를 정한다(K-3, K-4). 사람은 review 상태에서 확정한다."""
+        """LLM이 이번 문서에 맞는 소목차를 정한다(K-3, K-4). 사람은 review 상태에서 확정한다.
+
+        목차 템플릿(WO-N12)은 소목차 대신 목차를 읽어 둔다: 목차 파일 → RFP 작성 요령 → 기본 장 6개. 작성 단위는 확정 때 만든다."""
         requirements: list[dict[str, Any]] = []
         scan_warnings: list[str] = []
+        rfp_sources: tuple[SourceText, ...] = ()
         reference_sources = self._reference_sources(ctx, template, session)
         if template.analysis == "rfp_requirements":
             ctx.progress(15, "RFP 읽기")
             requirements = session["requirements"]
             if not requirements:
-                requirements, scan_warnings = self._scan_rfp(ctx, session)
+                rfp_sources = self._rfp_sources(ctx, session)
+                requirements, scan_warnings = self._scan_rfp(ctx, session, rfp_sources)
         ctx.cancel_check()
-        ctx.progress(55, "목차 설계")
+        learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
+        if template.template_id in OUTLINE_TEMPLATES:
+            updated = self._analyze_outline(ctx, session, template, requirements, rfp_sources, reference_sources, learning_headings)
+        else:
+            ctx.progress(55, "목차 설계")
+            pages = session.get("target_pages")
+            notebook_terms = template.style == "terms" and bool(reference_sources)
+            outline = self._design_outline(ctx, session, template, requirements, reference_sources, learning_headings)
+            units = build_units(template, outline, target_pages=pages, one_unit_per_section=notebook_terms)
+            plan = plan_sections(units)
+            assign_requirements_to_plan(requirements, plan)
+            updated = copy.deepcopy(session)
+            updated.update({"requirements": requirements, "plan": {"sections": plan, "assumptions": []}, "units": units, "knowledge": []})
+        updated["analysis_warnings"] = scan_warnings
+        updated.pop("style_profile", None)
+        if reference_sources:
+            ctx.cancel_check()
+            ctx.progress(70, "문체 분석")
+            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample),
+                                    outline_lines=learning_headings)
+            if profile is not None:
+                updated["style_profile"] = profile
+        return transition(updated, "review")
+
+    def _design_outline(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, requirements: Sequence[Mapping[str, Any]],
+                        reference_sources: Sequence[SourceText], learning_headings: Sequence[str]) -> Mapping[str, Any]:
+        """목차 설계 호출(OUTLINE_SCHEMA). 실패하면 빈 응답 — 템플릿 절을 그대로 쓴다."""
         goal = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
         sections = "\n".join(f"- {s['key']}: {s['title']} ({s.get('guidance', '')})" for s in template.sections)
         pages = session.get("target_pages")
@@ -311,7 +451,6 @@ class AuthoringPipeline:
             if template.style == "proposal":
                 sample = replace(sample, passages=tuple(_reference_proposal_passage(p) for p in sample.passages))
             reference_outline = f"\n[참고 문서 또는 기준 약관]\n{sample.render()}\n"
-        learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
         heading_block = outline_prompt_block(learning_headings) if template.style != "terms" else ""
         prompt = StudioPrompt(system=OUTLINE_SYSTEM, user=(
             f"[요청] {session.get('request_text') or ''}\n[입력] {goal or '없음'}\n[목표 분량] {str(pages) + '페이지' if pages else '지정 없음'}\n"
@@ -321,23 +460,93 @@ class AuthoringPipeline:
                                  if notebook_terms else "\n각 절의 소목차(subsections)를 정하고 소목차별 목표 글자 수(target_chars)를 정하세요. 소목차 하나는 1500자 이내로 하고, 목표 분량을 채우도록 필요한 만큼 나누세요.")),
             json_schema=OUTLINE_SCHEMA, max_output_tokens=2000, prompt_version="authoring-outline-v1", schema_name="authoring_outline")
         try:
-            outline = self._llm.generate(ctx.context, prompt).data
+            return self._llm.generate(ctx.context, prompt).data
         except (StudioError, ValueError, KeyError, TypeError):
-            outline = {}  # 설계 호출이 실패하면 템플릿 절을 그대로 소목차로 쓴다.
-        units = build_units(template, outline, target_pages=pages, one_unit_per_section=notebook_terms)
-        plan = plan_sections(units)
-        assign_requirements_to_plan(requirements, plan)
-        updated = copy.deepcopy(session)
-        updated.update({"requirements": requirements, "plan": {"sections": plan, "assumptions": []}, "units": units, "knowledge": [], "analysis_warnings": scan_warnings})
-        updated.pop("style_profile", None)
-        if reference_sources:
+            return {}  # 설계 호출이 실패하면 템플릿 절을 그대로 소목차로 쓴다.
+
+    def _extract_outline(self, ctx: GenerationContext, text: str, origin: str) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+        """목차 읽기 모델 1회 + 원문 대조. 못 쓰면 None."""
+        text = text[:self._context_chars]
+        if not text.strip():
+            return None
+        ctx.cancel_check()
+        try:
+            data = self._llm.generate(ctx.context, outline_extract_prompt(text, origin=origin), cancel_check=ctx.cancel_check).data
+        except (StudioError, ValueError, KeyError, TypeError):
+            return None
+        return validate_extracted(data, text, origin=origin)
+
+    def _outline_file_text(self, ctx: GenerationContext, version: str) -> str:
+        try:
+            sources = self._reader.read(ctx.context, [version], require_body=True)
+        except StudioError:  # 노트북에서 뗐거나 본문을 읽을 수 없다 → 목차 파일을 못 쓴다는 경고로 계속
+            return ""
+        return "\n".join(section.text for source in sources for section in source.sections)
+
+    def _analyze_outline(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
+                         requirements: Sequence[Mapping[str, Any]], rfp_sources: tuple[SourceText, ...],
+                         reference_sources: Sequence[SourceText], learning_headings: Sequence[str]) -> dict[str, Any]:
+        """목차 읽기: 목차 파일 → RFP 작성 요령 → RFP '제안서 목차' 범주 → 기본 장 6개. RFP 목차는 쪽수 제한·제외 규정·배점용으로 따로 둔다."""
+        ctx.progress(50, "목차 읽기")
+        warnings: list[str] = []
+        version = outline_version(session)
+        from_file = self._extract_outline(ctx, self._outline_file_text(ctx, version), "file") if version else None
+        from_rfp = None
+        if template.analysis == "rfp_requirements":
             ctx.cancel_check()
-            ctx.progress(70, "문체 분석")
-            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample),
-                                    outline_lines=learning_headings)
-            if profile is not None:
-                updated["style_profile"] = profile
-        return transition(updated, "review")
+            window = rfp_outline_window(rfp_sources or self._rfp_sources(ctx, session), self._context_chars)
+            from_rfp = self._extract_outline(ctx, window, "rfp") if window else None
+        section_items, requirements = outline_from_requirements(requirements)
+        if from_rfp is not None:
+            rfp_items, rfp_meta = from_rfp
+            rfp_outline = [{"key": item["key"], "level": item["level"], "title": item["title"], "pages": item["pages"],
+                            "score": rfp_meta["scores"].get(item["key"])} for item in rfp_items]
+        else:
+            rfp_meta = {"page_limit": None, "excludes": dict(NO_EXCLUDES), "scores": {}}
+            rfp_outline = [{"key": f"r{number}", "level": 1, "title": item["title"], "pages": None, "score": None}
+                           for number, item in enumerate(section_items, 1)]
+        rfp_outline = rfp_outline[:MAX_OUTLINE_ITEMS]
+        by_title = {}
+        for row in rfp_outline:
+            by_title.setdefault(row["title"], row["key"])
+        outline: list[dict[str, Any]] | None = None
+        origin, next_key = "default", 1
+        if from_file is not None:
+            linked = [{**item, **({"rfp_ref": by_title[item["title"]]} if item["title"] in by_title else {})} for item in from_file[0]]
+            try:
+                outline, next_key = validate_outline(linked, next_key=1)
+                origin = "file"
+            except AuthoringError:  # 항목·잎이 너무 많다
+                outline = None
+        if version and outline is None:
+            warnings.append(OUTLINE_FILE_UNUSABLE)
+        if outline is None and rfp_outline:
+            items = [{"key": f"o{number}", "level": row["level"], "title": row["title"], "pages": row["pages"], "source": "rfp", "rfp_ref": row["key"]}
+                     for number, row in enumerate(rfp_outline, 1)]
+            try:
+                outline, next_key = validate_outline(items, next_key=1)
+                origin = "rfp"
+            except AuthoringError:
+                outline = None
+        if outline is None:
+            if template.analysis == "rfp_requirements":
+                warnings.append(RFP_OUTLINE_NOT_FOUND)
+            ctx.cancel_check()
+            ctx.progress(55, "목차 설계")
+            # 기본 목차의 1단계는 템플릿 절 그대로, 목차 설계 호출은 2단계(하위 항목) 제안에만 쓴다.
+            # 학습 문서는 목차가 아니라 내용 참고다(§3-3): 설계 호출에 학습 문서 표본·제목을 넣지 않는다(문체 분석은 그대로 쓴다).
+            design = self._design_outline(ctx, session, template, requirements, (), ())
+            outline, next_key = validate_outline(default_outline(template, design), next_key=1)
+            origin = "default"
+        file_meta = from_file[1] if from_file is not None and origin == "file" else None
+        page_limit = rfp_meta["page_limit"] if rfp_meta["page_limit"] is not None else (file_meta or {}).get("page_limit")
+        excludes = rfp_meta["excludes"] if from_rfp is not None else (file_meta or {}).get("excludes", dict(NO_EXCLUDES))
+        meta = {"origin": origin, "page_limit": page_limit, "excludes": dict(excludes), "rfp_outline": rfp_outline, "warnings": warnings,
+                "next_key": next_key, "requirements_for": None}
+        updated = copy.deepcopy(dict(session))
+        updated.update({"requirements": requirements, "outline": outline, "outline_meta": meta,
+                        "plan": {"sections": plan_from_outline(outline), "assumptions": []}, "units": [], "knowledge": []})
+        return updated
 
     def _style_guide(self, ctx: GenerationContext, stats: Mapping[str, Any], sample: str) -> list[str]:
         """문체 지침 5~10줄을 모델에 한 번 묻는다. 실패하면 빈 목록으로 두고 작성은 계속한다."""
@@ -405,10 +614,13 @@ class AuthoringPipeline:
                     refs = tuple(_reference_proposal_passage(p) for p in refs)
             reference_role += ", ".join(reference_refs) or "없음"
             pack = ContextPack(pack.passages + refs, pack.truncated or reference_pack.truncated, pack.total_sections + reference_pack.total_sections)
-        done = [other for other in session["units"] if other["status"] in ("done", "needs_review") and other["key"] != unit["key"]]
+        done = [other for other in session["units"] if other["status"] in ("done", "needs_review", "flagged") and other["key"] != unit["key"]]
         inputs = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
         requirements = {r["id"]: r for r in session["requirements"]}
-        section_ids = next((s["requirement_ids"] for s in session["plan"]["sections"] if s["key"] == unit["section_key"]), [])
+        if session.get("outline_meta") and isinstance(unit.get("requirement_ids"), list):
+            section_ids = unit["requirement_ids"]  # 목차 세션: 작성 시작 때 이 잎에 이은 요구사항만
+        else:
+            section_ids = next((s["requirement_ids"] for s in session["plan"]["sections"] if s["key"] == unit["section_key"]), [])
         requirement_lines = "\n".join(f"- {requirements[r]['text']}" for r in section_ids if r in requirements)[:UNIT_REQUIREMENT_CHARS]
         earlier = "\n".join(f"- {other['title']}: {other.get('summary') or ' '.join(p['text'] for p in other['paragraphs'])[:200]}" for other in done[-6:]) or "없음"
         terms = ", ".join(dict.fromkeys(term for other in done for term in other.get("terms", []))) or "없음"
@@ -442,11 +654,16 @@ class AuthoringPipeline:
         if rendered:
             system += "\n" + STYLE_SYSTEM_SENTENCE
             style_block = rendered + "\n\n"
+        section_label, purpose = unit["section_title"], unit["purpose"]
+        token_cap = UNIT_OUTPUT_TOKENS
+        if session.get("outline_meta") and unit.get("outline_key"):
+            section_label, purpose = _outline_unit_heading(session.get("outline") or [], unit)
+            token_cap = OUTLINE_UNIT_OUTPUT_TOKENS
         prompt = StudioPrompt(system=system, user=(
-            f"[작성할 소목차] {unit['title']}\n[절] {unit['section_title']}\n[목적] {unit['purpose']}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
+            f"[작성할 소목차] {unit['title']}\n[절] {section_label}\n[목적] {purpose}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
             f"{style_block}{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
-            json_schema=UNIT_SCHEMA, max_output_tokens=min(1800, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
+            json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
         if written > unit["target_chars"] * OVERSIZE_RATIO:
@@ -516,7 +733,8 @@ class AuthoringPipeline:
                     result_data = corrected_data
                     break
         lacking = warnings.items or any(NO_MATERIAL in p["text"] for p in paragraphs)
-        if lacking and rfp_passages and unit["section_key"] == "schedule":
+        chapter = _template_chapter(template, unit)
+        if lacking and rfp_passages and chapter == "schedule":
             for passage in rfp_passages:
                 text = schedule_prose(passage.text)
                 if text is None:
@@ -531,7 +749,7 @@ class AuthoringPipeline:
                 lacking = bool(warnings.items)
                 break
         if (lacking and template.template_id in {"rfp_response_proposal", "reference_proposal_draft"}
-                and unit["section_key"] == "price" and not section_ids
+                and chapter == "price" and not section_ids
                 and f"price_schedule: {PLACEHOLDER}" in unresolved_inputs(session["assumptions"])):
             # 사용자가 가격 입력을 건너뛴 경우에만, 확인할 수 없는 금액이나 산정 근거를 본문에 남기지 않는다.
             text = f"사업비와 세부 산정 조건: {PLACEHOLDER}"
@@ -542,7 +760,9 @@ class AuthoringPipeline:
             lacking = False
         compared = reference_refs if any(set(p["refs"]).intersection(reference_refs) for p in paragraphs) else []
         open_items = [text_field(item, 300) for item in result_data.get("open_items", []) if isinstance(item, str) and item.strip()]
-        return {"status": "needs_review" if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
+        # 목차 세션(WO-N12 §3-8): 근거 불일치는 멈추지 않고 flagged로 표시한 채 계속한다. 약관·계약서·범용 문서 등은 지금처럼 needs_review로 멈춘다.
+        flag_only = bool(session.get("outline_meta")) and template.template_id in OUTLINE_TEMPLATES
+        return {"status": ("flagged" if flag_only else "needs_review") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
                 "terms": [text_field(t, 60) for t in result_data.get("terms", []) if isinstance(t, str) and t.strip()][:20],
                 "open_items": list(dict.fromkeys([*pending, *open_items]))[:10],
                 "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
@@ -694,9 +914,37 @@ class AuthoringPipeline:
         return sum(len(str(item.get("text", ""))) for item in data.get("paragraphs", []) if isinstance(item, Mapping))
 
     def generate_units(self, ctx: GenerationContext, session: dict[str, Any]) -> GenerationResult:
-        """소목차마다 묻고, 찾고, 쓰고, 검증하고, 저장한다. 멈췄다가도 저장소의 다음 미완료 소목차부터 이어진다(K-7)."""
+        """소목차마다 묻고, 찾고, 쓰고, 검증하고, 저장한다. 멈췄다가도 저장소의 다음 미완료 소목차부터 이어진다(K-7).
+        목차 세션의 저장이 리비전 크기 상한에 걸리면 작업 실패 대신 마지막 저장 세션을 paused(size_limit)로 둔다(최종 검토 I3)."""
+        try:
+            return self._generate_units(ctx, session)
+        except _RevisionFull as full:
+            _LOG.warning("AUTHORING_REVISION_SIZE_LIMIT checkpoint=1")
+            return self._size_paused(full.session)
+
+    def _size_paused(self, session: Mapping[str, Any]) -> GenerationResult:
+        result = self._paused(session, "size_limit")
+        warnings = [str(code) for code in result.content.get("analysis_warnings") or []]
+        result.content["analysis_warnings"] = list(dict.fromkeys([*warnings, SIZE_LIMIT_WARNING]))
+        return result
+
+    def _store(self, ctx: GenerationContext, session: Mapping[str, Any], merge: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+        """체크포인트 저장. 목차 세션이 리비전 크기 상한(STUDIO_REVISION_TOO_LARGE)에 걸리면 _RevisionFull(마지막 저장 세션)."""
+        if self._checkpoint is None:
+            return merge(copy.deepcopy(dict(session)))
+        try:
+            return self._checkpoint(ctx.context, ctx.output_id, merge)
+        except StudioError as error:
+            if error.code == SIZE_LIMIT_CODE and session.get("outline_meta"):
+                raise _RevisionFull(session) from None
+            raise
+
+    def _generate_units(self, ctx: GenerationContext, session: dict[str, Any]) -> GenerationResult:
+        started = self._clock()  # 이어 걸기 기준: 작업 시작(작성 준비·요구사항 잇기 포함)
         template = self._registry.get(session["template_id"], ctx.context.tenant_id, session.get("template_version"))
         session = self._prepare_template(ctx, session)
+        if session.get("outline_meta"):
+            session = self._link_requirements(ctx, session)
         reference_sources = self._reference_sources(ctx, template, session)
         pack = (self._rfp_pack(ctx, session, budget_chars=self._context_chars // 2 if reference_sources else None)
                 if template.source_input else ContextPack((), False, 0))
@@ -704,12 +952,26 @@ class AuthoringPipeline:
         total = max(1, len(session["units"]))
         current = session
         provider: tuple[str, str, str] = ("", "", "")
+        outlined = bool(session.get("outline_meta"))
+        recent = [float(v) for v in list((session.get("progress") or {}).get("recent_seconds") or [])][-RECENT_UNITS:] if outlined else []
         for index in range(total):
             ctx.cancel_check()
             unit = current["units"][index]
             if unit["status"] != "pending":
                 continue
-            ctx.progress(5 + int(85 * index / total), f"소목차 작성 {index + 1}/{total}: {unit['title']}")
+            if _outline_slide_unit(current, unit):  # 목차 PPT 세션(WO-N12 작업 7): 잎마다 장표 기획 → 3장씩 작성·저장
+                current = self._write_outline_slides(ctx, current, template, unit, pack, reference_sources, ref_offset, recent=recent)
+                provider = self._slide_providers.pop(ctx.output_id, provider)
+                if current.get("pause_requested"):
+                    return self._paused(current, "user")
+                if self._should_chain(current, started):
+                    return self._chained(current)
+                continue
+            mark = self._clock()
+            if outlined:
+                self._report(ctx, self._outline_progress(current, unit, recent))
+            else:
+                ctx.progress(5 + int(85 * index / total), f"소목차 작성 {index + 1}/{total}: {unit['title']}")
             knowledge = copy.deepcopy(current.get("knowledge") or [])
             reference_pack = None
             if reference_sources:
@@ -728,11 +990,19 @@ class AuthoringPipeline:
                     provider = result.pop("provider")
             except (ExternalEvidenceError, StudioError) as error:
                 result = {"status": "failed", "error_code": getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")}
-            current = self._save_unit(ctx, current, unit["key"], result, knowledge)
+            progress = None
+            if outlined:  # 목차 워드 세션: 단위 하나 = 남은 시간 표본 하나, 진행은 체크포인트와 함께 저장
+                recent[:] = [*recent, round(self._clock() - mark, 2)][-RECENT_UNITS:]
+                progress = lambda content, key=unit["key"]: self._outline_progress(content, next(u for u in content["units"] if u["key"] == key), recent)  # noqa: E731
+            current = self._save_unit(ctx, current, unit["key"], result, knowledge, progress=progress)
+            if outlined:
+                self._report(ctx, current.get("progress"))
             if current.get("pause_requested"):
                 return self._paused(current, "user")
             if result["status"] in ("needs_review", "material_review"):
                 return self._paused(current, result["status"])
+            if outlined and self._should_chain(current, started):
+                return self._chained(current)
         if any(unit["status"] == "failed" for unit in current["units"]):
             return self._paused(current, "unit_failed")
         changes = current["inputs"].get("changes")
@@ -756,7 +1026,287 @@ class AuthoringPipeline:
         if reference_sources:
             references = build_pack(reference_sources, budget_chars=sum(len(section.text) for source in reference_sources for section in source.sections),
                                     stable_ref_offset=ref_offset)
-        return self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
+        result = self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
+        if outlined and _revision_bytes(result.content) > MAX_REVISION_BYTES:  # 완료 문서가 상한을 넘으면 실패 대신 멈춤
+            _LOG.warning("AUTHORING_REVISION_SIZE_LIMIT final=1")
+            return self._size_paused(current)
+        return result
+
+    # ------------------------------------------------------------------ 긴 작성: 진행 문구·이어 걸기(WO-N12 작업 9)
+    def _should_chain(self, current: Mapping[str, Any], started: float) -> bool:
+        """작업 경과가 CHAIN_SECONDS 이상이고 대기 단위가 남았고 멈춤 요청이 없으면 다음 작업으로 넘긴다."""
+        return (self._clock() - started >= CHAIN_SECONDS and not current.get("pause_requested")
+                and any(unit.get("status") == "pending" for unit in current["units"]))
+
+    @staticmethod
+    def _chained(current: Mapping[str, Any]) -> GenerationResult:
+        return GenerationResult(content={**current, "language": "ko", "warnings": []}, generated_with={"prompt_version": "authoring-unit-v1"},
+                                next_step="generate")
+
+    @staticmethod
+    def _outline_progress(content: Mapping[str, Any], unit: Mapping[str, Any], recent: Sequence[float]) -> dict[str, Any]:
+        """세션 progress. PPT는 장표(전체 = 잎 장수 합), 워드는 부분(전체 = 단위 수)을 센다. 남은 시간 = 최근 10단위 평균 × 남은 수."""
+        pptx = content.get("output_formats") == ["pptx"]
+        units = content.get("units") or []
+        if pptx:  # 실패한 장표는 "끝남"에 넣지 않는다. 남은 시간은 이번에 더 쓸 장표(대기)로 잰다
+            def slides(row: Mapping[str, Any], statuses: set[str]) -> int:
+                if row.get("slides"):
+                    return sum(1 for slide in row["slides"] if slide.get("status") in statuses)
+                return max(1, int(row.get("target_slides") or 1)) if row.get("status") in statuses else 0
+            finished = {"done", "flagged"}
+            total = sum(max(1, int(row.get("target_slides") or 1)) for row in units)
+            done = sum(slides(row, finished) for row in units)
+            waiting = sum(slides(row, {"pending"}) for row in units)
+            in_unit, unit_total = slides(unit, finished), max(1, int(unit.get("target_slides") or 1))
+        else:
+            total = len(units)
+            done = sum(1 for row in units if row.get("status") not in ("pending", "failed"))
+            waiting = sum(1 for row in units if row.get("status") == "pending")
+            in_unit, unit_total = int(unit.get("part") or 1), int(unit.get("parts") or 1)
+        if unit.get("status") == "pending" and not pptx:
+            in_unit -= 1  # 쓰기 전 표시: 앞 부분까지 끝남
+        label = outline_labels(content.get("outline") or []).get(str(unit.get("outline_key")), "")
+        eta = eta_minutes(recent, waiting)
+        return {"text": progress_text(label, str(unit.get("title") or ""), in_unit, unit_total, done, total, eta, fmt="pptx" if pptx else "docx"),
+                "done": done, "total": total, "eta_minutes": eta, "recent_seconds": list(recent)[-RECENT_UNITS:]}
+
+    @staticmethod
+    def _report(ctx: GenerationContext, progress: Mapping[str, Any] | None) -> None:
+        if progress:
+            ctx.progress(5 + 85 * int(progress["done"]) // max(1, int(progress["total"])), str(progress["text"]))
+
+    # ------------------------------------------------------------------ 목차 PPT 세션: 장표 기획·작성(WO-N12 작업 7)
+    def _write_outline_slides(self, ctx: GenerationContext, current: dict[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
+                              pack: ContextPack, reference_sources: Sequence[SourceText], ref_offset: int, *,
+                              recent: list[float] | None = None) -> dict[str, Any]:
+        """잎 하나의 장표. 기획이 비었으면 기획(위반이면 1회 다시 묻기, 그래도 안 되면 `fallback_storyline`)하고, 대기 장표를
+        3장(`SLIDE_BATCH`)씩 자료 수집 → 작성(위반이면 1회 다시 묻기) → 검사 → 묶음마다 저장(slides·glossary·paragraphs).
+        묶음 호출이 실패하면 그 장표만 failed로 두고 다음 묶음을 계속한다. 사용자 멈춤은 묶음 끝에서 받는다. 돌려주는 값은 저장한 세션."""
+        key = unit["key"]
+        recent = [] if recent is None else recent  # 장표 하나 = 남은 시간 표본 하나(작업 사이에도 세션 progress로 이어 받는다)
+        mark = self._clock()
+        self._report(ctx, self._outline_progress(current, unit, recent))
+        n = max(1, int(unit.get("target_slides") or 1))
+        labels = outline_labels(current.get("outline") or [])
+        label = f"{labels.get(str(unit.get('outline_key')), '')} {unit['title']}".strip()
+        overview = business_overview(current, sources=name_sources(template.draft_title, pack.passages))
+        requirements = {r["id"]: r for r in current.get("requirements") or []}
+        requirement_texts = [str(requirements[i].get("text") or "") for i in unit.get("requirement_ids") or [] if i in requirements]
+        inputs = [v for v in (current.get("inputs") or {}).values() if isinstance(v, str)]
+        body_numbers = set().union(*(_numbers(text) for text in [str(current.get("request_text") or ""), *inputs]))
+        knowledge = copy.deepcopy(current.get("knowledge") or [])
+        glossary = list(current.get("glossary") or [])
+        rows = copy.deepcopy(unit.get("slides") or [])
+        if not rows:
+            rows = self._plan_storyline(ctx, current, unit, n, label=label, overview=overview, glossary=glossary,
+                                        requirement_texts=requirement_texts, reference_sources=reference_sources)
+        pending = [row for row in rows if row.get("status") == "pending"]
+        if not pending:  # 기획만 있고 쓸 장표가 없다(다시 열기 뒤 이어 쓰기 등): 상태만 맞춰 저장
+            return self._save_slides(ctx, current, key, rows, glossary, knowledge, None)
+        error_code = None  # 실패 장표가 남아 있는 동안 앞 묶음의 실패 코드를 뒤 묶음 성공이 덮지 않는다
+        for batch in slide_batches(pending, SLIDE_BATCH):
+            ctx.cancel_check()
+            try:
+                written, flags, terms, provider = self._write_slide_batch(ctx, current, template, unit, batch, pack, knowledge, reference_sources,
+                                                                          ref_offset, label=label, overview=overview, glossary=glossary,
+                                                                          body_numbers=body_numbers)
+                self._slide_providers[ctx.output_id] = provider
+                for row in batch:
+                    number = row["slide_no"]
+                    if number in written:
+                        marks = list(dict.fromkeys([*row.get("flags", []), *flags[number]]))
+                        row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done"})
+                    else:
+                        row.update({"slide": None, "status": "failed"})
+                        error_code = error_code or "AUTHORING_SLIDE_MISSING"
+                glossary = merge_glossary(glossary, terms)
+            except (ExternalEvidenceError, StudioError) as error:
+                for row in batch:
+                    row.update({"slide": None, "status": "failed"})
+                error_code = error_code or getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")
+            now = self._clock()
+            recent[:] = [*recent, *[round((now - mark) / len(batch), 2)] * len(batch)][-RECENT_UNITS:]
+            mark = now
+            current = self._save_slides(ctx, current, key, rows, glossary, knowledge, error_code,
+                                        progress=lambda content: self._outline_progress(content, next(u for u in content["units"] if u["key"] == key), recent))
+            self._report(ctx, current.get("progress"))
+            if current.get("pause_requested"):
+                break
+        return current
+
+    def _plan_storyline(self, ctx: GenerationContext, current: Mapping[str, Any], unit: Mapping[str, Any], n: int, *, label: str,
+                        overview: str, glossary: list[dict[str, Any]], requirement_texts: Sequence[str],
+                        reference_sources: Sequence[SourceText]) -> list[dict[str, Any]]:
+        """장표 기획. 잎이 크면 STORYLINE_CHUNK(40장) 이하 묶음으로 나눠 묻고(최종 검토 I2: 한 번에 물으면 출력 토큰 상한에 잘린다),
+        앞 묶음의 헤드라인·유형을 다음 묶음에 넘겨 덱 안 중복 금지·같은 유형 연속 규칙을 잇는다. 행 번호는 잎 전체 기준."""
+        previous_types, used = _slide_neighbours(current, unit)
+        profile = slide_style(current.get("style_profile"), reference_sources, current.get("style_source_version_id"))
+        counts = self._pattern_counts(ctx, current)
+        chunks = storyline_chunks(n)
+        rows: list[dict[str, Any]] = []
+        for start, size in chunks:
+            part = (start + 1, start + size, n) if len(chunks) > 1 else None
+            planned = self._plan_storyline_chunk(
+                ctx, {**unit, "target_slides": size}, size, label=label, overview=overview, glossary=glossary,
+                requirement_texts=requirement_texts, profile=profile, counts=counts, part=part, start=start, total=n,
+                previous_types=[*previous_types, *(row["type"] for row in rows)], used=[*used, *(row["headline"] for row in rows)])
+            for offset, row in enumerate(planned):
+                row["slide_no"] = start + offset + 1
+            rows.extend(planned)
+        return rows
+
+    def _plan_storyline_chunk(self, ctx: GenerationContext, unit: Mapping[str, Any], n: int, *, label: str, overview: str,
+                              glossary: list[dict[str, Any]], requirement_texts: Sequence[str], profile: Any, counts: Mapping[str, int],
+                              part: tuple[int, int, int] | None, start: int, total: int, previous_types: list[str],
+                              used: list[str]) -> list[dict[str, Any]]:
+        """장표 기획 모델 호출 한 묶음(처음 + 위반·호출 실패 때 1회 더). 둘 다 못 쓰면 서버 기획(STORYLINE_FALLBACK 표시).
+        응답 형식 오류·잘림(STUDIO_VALIDATION_FAILED)은 "받았지만 못 씀"으로 보아 서버 기획으로 넘기고, 공급자 장애만 올린다."""
+        violations: list[str] = []
+        received, failure = False, None
+        for _ in range(2):
+            ctx.cancel_check()
+            prompt = storyline_prompt(unit, label=label, overview=overview, glossary=glossary, previous_types=previous_types,
+                                      used_headlines=used, style_profile=profile, pattern_counts=counts, violations=violations,
+                                      requirements=requirement_texts, part=part)
+            try:
+                data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except StudioError as error:
+                if error.code == "STUDIO_VALIDATION_FAILED":
+                    received = True
+                else:
+                    failure = error
+                continue
+            received = True
+            rows, violations = validate_storyline(data, n, previous_types=previous_types, used_headlines=used)
+            if not violations:
+                return rows
+        if not received and failure is not None:
+            raise failure  # 공급자 장애는 영구 대체 기획이 되지 않게 작업 실패로 둔다(다시 시도하면 기획부터 다시)
+        _LOG.warning("AUTHORING_STORYLINE_FALLBACK")
+        return fallback_storyline(unit, n, previous_types, start=start, total=total)
+
+    def _write_slide_batch(self, ctx: GenerationContext, current: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
+                           batch: Sequence[Mapping[str, Any]], pack: ContextPack, knowledge: list[dict[str, Any]],
+                           reference_sources: Sequence[SourceText], ref_offset: int, *, label: str, overview: str,
+                           glossary: Sequence[Mapping[str, Any]], body_numbers: set[str]
+                           ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], Any, tuple[str, str, str]]:
+        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 위반이 줄지 않았거나 장표가 덜 오면 처음 답).
+        (장표 번호 → 한 장, 장표 번호 → 표시 코드, 모델이 준 용어, provider). 첫 호출 실패는 그대로 올린다(묶음 실패)."""
+        question = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
+        material = self._gather_unit(ctx, {**unit, "purpose": question}, knowledge)
+        passages = pack.passages
+        if reference_sources:
+            reference_pack = build_pack(reference_sources, budget_chars=self._context_chars // 2, focus=f"{unit['title']} {question}",
+                                        stable_ref_offset=ref_offset)
+            refs = reference_pack.passages
+            if template.style == "proposal":
+                refs = tuple(_reference_proposal_passage(p) for p in refs)
+            passages = passages + refs
+        evidence_pack = ContextPack(passages, pack.truncated, pack.total_sections)
+        # 원문 안의 "</source>" 같은 글이 블록을 닫지 못하게 프롬프트용 글만 이스케이프한다(근거 대조용 글은 원문 그대로)
+        shown = ContextPack(tuple(replace(p, text=html.escape(p.text, quote=False)) for p in evidence_pack.passages), pack.truncated, pack.total_sections)
+        shown_material = [{**row, "heading": html.escape(str(row.get("heading") or ""), quote=True), "text": html.escape(str(row.get("text") or ""), quote=False)}
+                          for row in material]
+        evidence_block = "\n".join(part for part in (shown.render(), render_knowledge(shown_material) if shown_material else "") if part)
+        evidence_texts = {p.ref: p.text for p in evidence_pack.passages}
+        evidence_texts.update({str(row["ref"]): str(row.get("text") or "") for row in material})
+        options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block}
+        ctx.cancel_check()
+        generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
+        result = validate_written(generation.data, batch, evidence_texts, body_numbers, overview, label=label)
+        if result[2]:
+            ctx.cancel_check()
+            try:
+                again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
+                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label)
+                if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
+                    generation, result = again, second
+            except StudioError:
+                pass  # 처음 답을 쓴다
+        terms = generation.data.get("terms") if isinstance(generation.data, Mapping) else None
+        provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
+        return result[0], result[1], terms, provider
+
+    def _pattern_counts(self, ctx: GenerationContext, session: Mapping[str, Any]) -> dict[str, int]:
+        """학습 틀 패턴 유형별 장 수(③ `_compose_slides`와 같이 `load_template` 정보에서). 같은 작업·같은 틀이면 다시 읽지 않는다."""
+        choice = session.get("template_choice")
+        cache_key = (str(ctx.output_id), json.dumps(choice, ensure_ascii=False, sort_keys=True, default=str))
+        if cache_key not in self._pattern_cache:
+            if len(self._pattern_cache) >= 16:
+                self._pattern_cache.clear()
+            loaded = load_template(ctx.context, choice, store=self._templates, reader=self._original_reader)
+            counts: dict[str, int] = {}
+            for pattern in (loaded.info if loaded is not None else {}).get("patterns") or []:
+                counts[pattern["type"]] = max(counts.get(pattern["type"], 0), int(pattern.get("count") or 0))
+            self._pattern_cache[cache_key] = counts
+        return dict(self._pattern_cache[cache_key])
+
+    def _save_slides(self, ctx: GenerationContext, session: dict[str, Any], key: str, rows: Sequence[Mapping[str, Any]],
+                     glossary: Sequence[Mapping[str, Any]], knowledge: Sequence[Mapping[str, Any]], error_code: str | None, *,
+                     progress: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
+        """장표 묶음 체크포인트: 단위의 장표(slides = 기획 헤드라인·유형·목적·필요 자료 + 쓴 장표)·상태와 세션 용어집·지식.
+        장표 내용은 slides에만 둔다(기획 storyline·문단 paragraphs를 따로 저장하지 않고 읽을 때 `unit_paragraphs`로 만든다 —
+        300장 덱도 리비전 상한 안에 두려고, 최종 검토 I3). 지식은 인용한 근거만(`_bounded_knowledge`).
+        단위 상태: 대기 장표가 남았으면 pending, 실패 장표가 있으면 failed, 표시가 있으면 flagged, 아니면 done."""
+        statuses = {row.get("status") for row in rows}
+        status = next((name for name in ("pending", "failed", "flagged") if name in statuses), "done")
+        result = {"storyline": [], "slides": copy.deepcopy(list(rows)), "paragraphs": [], "status": status,
+                  "summary": str(rows[0]["headline"])[:300] if rows else "", "warnings": [],
+                  "error_code": (error_code or "STUDIO_JOB_PROCESSING_FAILED") if status == "failed" else None}
+
+        def merge(content: dict[str, Any]) -> dict[str, Any]:
+            content["glossary"] = [dict(row) for row in glossary]
+            for unit in content["units"]:
+                if unit["key"] == key:
+                    unit.update(copy.deepcopy(result))
+            content["knowledge"] = _bounded_knowledge(content["units"], knowledge) if content.get("outline_meta") else list(knowledge)
+            if progress is not None:
+                content["progress"] = progress(content)
+            return content
+
+        return self._store(ctx, session, merge)
+
+    def _link_requirements(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
+        """목차 세션: 요구사항·배점을 목차 잎에 잇는다. 목차 서명이 그대로면 다시 하지 않는다(이어 쓰기·이어 걸기는 모델 호출 없음).
+        모델 1회, 실패하면 낱말 겹침(≥ 0.12)으로 대신한다. 결과는 체크포인트로 저장한다."""
+        outline = session.get("outline") or []
+        signature = outline_signature(outline)
+        if session["outline_meta"].get("requirements_for") == signature:
+            return session
+        requirements = session.get("requirements") or []
+        rows = requirement_leaves(outline)
+        mapping: dict[str, list[str]] = {}
+        unmapped = [str(row["id"]) for row in requirements]
+        if requirements and rows:
+            ctx.cancel_check()
+            if all(unit.get("status") == "pending" for unit in session.get("units") or []):  # 다시 이을 때 진행률을 되돌리지 않는다
+                ctx.progress(5, "요구사항을 목차에 잇기")
+            sent, rest = requirements[:MAP_REQUIREMENTS_MAX], requirements[MAP_REQUIREMENTS_MAX:]
+            try:
+                data = self._llm.generate(ctx.context, requirement_map_prompt(sent, rows, outline_labels(outline)),
+                                          cancel_check=ctx.cancel_check).data
+                mapping, unmapped = validate_requirement_map(data, sent, rows)
+                failed = not mapping
+            except StudioError:
+                failed = True
+            if failed:
+                mapping, unmapped = lexical_requirement_map(requirements, rows)
+            elif rest:  # 모델에 보내지 않은 요구사항은 낱말 겹침으로 잇는다
+                mapping, unmapped = merge_requirement_maps(requirements, rows, mapping, lexical_requirement_map(rest, rows)[0])
+
+        def merge(content: dict[str, Any]) -> dict[str, Any]:
+            content["outline_requirements"] = {key: list(ids) for key, ids in mapping.items()}
+            content["unmapped_requirements"] = list(unmapped)
+            for unit in content.get("units") or []:
+                if unit.get("outline_key"):
+                    unit["requirement_ids"] = list(mapping.get(unit["outline_key"], []))
+            plan = dict(content.get("plan") or {"assumptions": []})
+            plan["sections"] = plan_from_outline(content.get("outline") or outline, mapping)
+            content["plan"] = plan
+            content["outline_meta"] = {**content["outline_meta"], "requirements_for": signature}
+            return content
+
+        return self._store(ctx, session, merge)
 
     def _prepare_template(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
         """템플릿 준비(③-0): 쓸 템플릿을 확정해 세션에 저장한다. 실패해도 작성은 계속한다(고정 서식 + 경고)."""
@@ -776,7 +1326,7 @@ class AuthoringPipeline:
                 content["analysis_warnings"] = warnings
             return content
 
-        return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))
+        return self._store(ctx, session, merge)
 
     def _repair_terms_units(self, ctx, current, template, pack, reference_sources, ref_offset, issues):
         issues_by_key = {issue["unit_key"]: issue for issue in issues}
@@ -802,15 +1352,19 @@ class AuthoringPipeline:
                 current = self._save_unit(ctx, current, unit["key"], result, knowledge)
         return current
 
-    def _save_unit(self, ctx: GenerationContext, session: dict[str, Any], key: str, result: Mapping[str, Any], knowledge: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def _save_unit(self, ctx: GenerationContext, session: dict[str, Any], key: str, result: Mapping[str, Any], knowledge: Sequence[Mapping[str, Any]], *,
+                   progress: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
         def merge(content: dict[str, Any]) -> dict[str, Any]:
-            content["knowledge"] = list(knowledge)
             for unit in content["units"]:
                 if unit["key"] == key:
                     unit.update(result)
+            # 목차 세션: 인용한 근거만 남겨 묶음마다 늘지 않게(최종 검토 I3)
+            content["knowledge"] = _bounded_knowledge(content["units"], knowledge) if content.get("outline_meta") else list(knowledge)
+            if progress is not None:  # 목차 세션: 진행을 체크포인트와 함께 저장(WO-N12 작업 9)
+                content["progress"] = progress(content)
             return content
 
-        return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))
+        return self._store(ctx, session, merge)
 
     @staticmethod
     def _paused(session: Mapping[str, Any], reason: str) -> GenerationResult:
@@ -847,7 +1401,14 @@ class AuthoringPipeline:
                       references: ContextPack | None = None, reference_sources: Sequence[SourceText] = ()) -> GenerationResult:
         ctx.progress(92, "점검")
         knowledge = session.get("knowledge") or []
-        document_sections = [{"key": u["key"], "title": u["title"], "paragraphs": u["paragraphs"], "open_items": u["open_items"]} for u in session["units"]]
+        document_sections = [{"key": u["key"], "title": u["title"], "paragraphs": unit_paragraphs(u), "open_items": u["open_items"]} for u in session["units"]]
+        outline_meta = session.get("outline_meta")
+        if outline_meta:  # 목차 세션: 섹션이 어느 잎의 몇째 부분인지(④ 렌더러 제목 2·3, 쪽수 점검)
+            for section, unit in zip(document_sections, session["units"]):
+                if unit.get("outline_key"):
+                    section.update({"outline_key": unit["outline_key"], "part": int(unit.get("part") or 1)})
+                if unit.get("status") == "flagged":
+                    section["flagged_paragraphs"] = flagged_paragraph_indexes(unit)
         coverage = self._check_rfp_coverage(ctx, session, document_sections) if template.analysis == "rfp_requirements" else []
         checks: list[dict[str, Any]] = []
         if references is not None:
@@ -857,7 +1418,12 @@ class AuthoringPipeline:
                                pack.total_sections + references.total_sections)
         if coverage:
             checks.append({"id": "rfp_requirement_coverage", "title": "요구사항 대응표", "status": "done", "summary": {s: sum(1 for c in coverage if c["status"] == s) for s in ("covered", "partial", "missing")}})
-        checks.append(self.ruleset(ctx, template, document_sections))
+        if outline_meta and template.analysis == "rfp_requirements":
+            checks.append(rfp_missing_check(session.get("outline") or [], outline_meta.get("rfp_outline") or [], origin=outline_meta.get("origin")))
+            checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
+        if outline_meta:
+            checks.append(flagged_check(session))
+        checks.append(self.ruleset(ctx, template, document_sections, outline=session.get("outline") if outline_meta else None))
         checks.append(evidence_integrity(document_sections, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
         checks.append(style_match_check(session.get("style_profile"), document_sections))
         checks.append(self._terms_units(ctx, session, document_sections))
@@ -871,15 +1437,21 @@ class AuthoringPipeline:
         document = {"template_id": template.template_id, "analysis": template.analysis, "title": template.draft_title,
                     "sections": document_sections, "requirements": session["requirements"], "coverage": coverage,
                     "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
+        if outline_meta:  # 목차 세션: 렌더러(작성 단계 점검·내보내기 공용)가 1·2·3단계를 제목 1·2·3으로 그린다
+            outline = session.get("outline") or []
+            document["outline"] = [{"key": item["key"], "level": item["level"], "title": item["title"]} for item in outline]
+            alloc = session.get("outline_alloc")
+            if session.get("output_formats") == ["docx"] and isinstance(alloc, Mapping) and alloc:
+                checks.append(docx_length_check(document, alloc, outline_labels(outline)))
         slide_warnings: list[str] = []
         if session.get("output_formats") == ["pptx"]:
             ctx.progress(95, "슬라이드 구성")
-            slides, slide_checks, slide_warnings = self._compose_slides(ctx, session, template, document, pack, knowledge,
-                                                                        reference_sources)
+            compose = self._compose_outline_deck if outline_meta else self._compose_slides  # 목차 세션: 장수 고정 덱 조립(작업 8)
+            slides, slide_checks, slide_warnings = compose(ctx, session, template, document, pack, knowledge, reference_sources)
             if slides is not None:
                 document["slides"] = slides
             checks.extend(slide_checks)
-        used = [ref for unit in session["units"] for p in unit["paragraphs"] for ref in p["refs"]]
+        used = [ref for section in document_sections for p in section["paragraphs"] for ref in p["refs"]]
         if references is not None and template.style == "terms":
             used.extend(ref for unit in session["units"] for ref in unit.get("reference_refs", []))
         if session.get("output_formats") == ["docx"]:
@@ -893,6 +1465,10 @@ class AuthoringPipeline:
             final["analysis_warnings"] = list(dict.fromkeys([*(final.get("analysis_warnings") or []), SLIDE_COMPOSE_WARNING]))
         if slide_warnings:
             final["analysis_warnings"] = list(dict.fromkeys([*(final.get("analysis_warnings") or []), *slide_warnings]))
+        if outline_meta and session.get("output_formats") == ["pptx"] and "slides" in document:
+            # 목차 PPT 문서: 섹션 문단은 단위 장표와 같은 내용이라 비워 저장하고 읽을 때 채운다(`expand_document`, 최종 검토 I3)
+            document["sections"] = [{**section, "paragraphs": []} for section in document_sections]
+            document[SECTIONS_FROM_SLIDES] = True
         final["document"] = document
         sources = [{"source_version_id": version} for version in generation_versions(template, session)]
         return GenerationResult(content={**final, "language": "ko", "warnings": warnings}, warnings=warnings, sources=sources, evidence=evidence_for(used, pack, knowledge),
@@ -981,6 +1557,81 @@ class AuthoringPipeline:
         if loaded is not None:
             checks.append(cleanup_check(info))
         return fitted, checks, slide_warnings
+
+    def _compose_outline_deck(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
+                              document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
+                              reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], list[str]]:
+        """목차 PPT 세션의 덱(WO-N12 작업 8): 작성 단위에 저장한 장표를 표지·목차·장 구분과 함께 조립(`assemble_deck`)하고
+        나누지 않고(`fit_and_check(split=False)`, 줄이기 모델은 한 번) 틀 → 고정 Daon2 테마 순으로 그린다(서버 구성 대체 없음).
+        둘 다 못 그리면 (None, [], [])(세션 경고 SLIDE_COMPOSE_UNAVAILABLE은 `_finish_units`가). 남은 넘침은 코드 slide_overflow로,
+        작성 때 줄인 장표(행 표시 slide_overflow)도 같은 점검 목록에 넣고, 모든 항목에 목차 위치("Ⅲ-1 · 5/15")를 붙인다.
+        조립 장 수가 배정 잎 장수 합 + 고정 쪽(제외된 것 포함)과 다르면 경고 SLIDE_COUNT_MISMATCH. 취소는 그대로 올린다."""
+        outline = session.get("outline") or []
+        units = session.get("units") or []
+        sources = name_sources(template.draft_title, pack.passages)
+        business = _business_name(str(session.get("request_text") or ""), list(sources), titles=getattr(sources, "titles", None))
+        slides, locations = assemble_deck(outline, units, title=template.draft_title, business=business)
+        loaded = load_template(ctx.context, session.get("template_choice"), store=self._templates, reader=self._original_reader)
+        content, info = (loaded.content, loaded.info) if loaded is not None else (None, {})
+        evidence = {p.ref: p.text for p in pack.passages}
+        evidence.update({str(k["ref"]): str(k.get("text") or "") for k in knowledge})
+        asked: list[bool] = []
+
+        def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
+            if asked:  # 덱 전체에서 한 번(고정 테마로 다시 그릴 때도 다시 묻지 않는다)
+                return None
+            asked.append(True)
+            try:
+                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except (StudioError, ValueError, KeyError, TypeError):
+                return None  # 줄이지 못하면 남은 넘침으로 둔다
+
+        removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        body = [document.get("title") or ""] + [text for slide in slides for text in [slide["headline"], *(_merged(i) for i in slide["items"])]]
+        banned = old_text_banned(removed, body, list(evidence.values()))
+        latest = [slides]
+        options = {"shorten": shorten, "banned_texts": banned, "title": template.draft_title, "closing_note": NOTICES[template.style],
+                   "cancel_check": ctx.cancel_check, "keep": lambda fitted: latest.append(fitted), "split": False}
+        fitted: list[dict[str, Any]] | None = None
+        issues: list[dict[str, Any]] = []
+        for attempt in (["template"] if content is not None else []) + ["fixed"]:
+            if attempt != "template":
+                loaded = None
+            try:
+                fitted, issues = fit_and_check(slides if attempt == "template" else latest[-1],
+                                               content if attempt == "template" else None, **options)
+                break
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001 — 고정 테마로 다시 그린다(작성 전체를 실패시키지 않는다)
+                _LOG.warning("AUTHORING_PPTX_RENDER_FAILED attempt=%s outline=1", attempt)
+        if fitted is None:
+            return None, [], []
+        issues = [{**issue, "code": SLIDE_OVERFLOW_CODE} if issue["code"] == "overflow" else dict(issue) for issue in issues]
+        marked = {issue["slide"] for issue in issues if issue["code"] == SLIDE_OVERFLOW_CODE}
+        labels = outline_labels(outline)
+        reduced = set()  # 작성 때 글자 예산을 넘어 줄인 장표(행 표시 slide_overflow)의 위치
+        for unit in units:
+            rows = [row for row in unit.get("slides") or [] if isinstance(row, Mapping)]
+            reduced.update(leaf_location(labels, unit, number, len(rows)) for number, row in enumerate(rows, 1)
+                           if SLIDE_OVERFLOW_CODE in (row.get("flags") or []))
+        for number, location in enumerate(locations[:len(fitted)], 1):
+            if location in reduced and number not in marked:
+                issues.append({"slide": number, "code": SLIDE_OVERFLOW_CODE, "detail": "글자 예산을 넘어 줄였습니다"})
+        issues.sort(key=lambda issue: issue["slide"])
+        check = slide_check(fitted, issues)
+        check["items"] = [{**item, "location": locations[item["slide"] - 1] if 0 < item["slide"] <= len(locations) else ""}
+                          for item in check["items"]]
+        checks = [check]
+        if loaded is not None:
+            checks.append(cleanup_check(info))
+        warnings: list[str] = []
+        alloc = session.get("outline_alloc") if isinstance(session.get("outline_alloc"), Mapping) else {}
+        expected = sum(int(pages) for pages in alloc.values()) + sum(fixed_pages(outline, "pptx", NO_EXCLUDES).values())
+        if len(fitted) != expected:
+            _LOG.warning("AUTHORING_SLIDE_COUNT_MISMATCH expected=%s actual=%s", expected, len(fitted))
+            warnings.append(SLIDE_MISMATCH_WARNING)
+        return fitted, checks, warnings
 
     def _plan_slides(self, ctx: GenerationContext, document: Mapping[str, Any], profile: Mapping[str, Any] | None,
                      counts: Mapping[str, int], evidence: Mapping[str, str],
@@ -1434,11 +2085,25 @@ class AuthoringPipeline:
                     break
         return rows
 
-    def ruleset(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def ruleset(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]], *,
+                outline: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        """필수 항목 점검. 목차 세션(outline)은 고정 장 대신 목차 1단계 묶음으로 대조하고 결과에 basis "outline"을 붙인다
+        (실패 규칙은 참고로만 보이고 목차는 바꾸지 않는다)."""
+        if outline:
+            return {**self._ruleset(ctx, template, sections, outline_ruleset_draft(outline, sections)), "basis": "outline"}
+        return self._ruleset(ctx, template, sections, None)
+
+    def _ruleset(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]],
+                 outline_draft: list[dict[str, Any]] | None) -> dict[str, Any]:
         spec = next((c for c in template.checks if c["kind"] == "ruleset"), None)
         if spec is None:
             return {"id": "required_clauses", "title": "필수 항목 점검", "status": "skipped", "reason": "no_ruleset"}
-        draft = {"sections": [{"id": s["key"], "title": s["title"], "text": " ".join(p["text"] for p in s["paragraphs"])[:20000]} for s in sections]}
+        if outline_draft is not None:
+            draft = {"sections": outline_draft}
+            sections = [{"key": row["id"], "title": row["title"], "paragraphs": [{"text": row["text"]}] if row["text"] else []}
+                        for row in outline_draft]
+        else:
+            draft = {"sections": [{"id": s["key"], "title": s["title"], "text": " ".join(p["text"] for p in s["paragraphs"])[:20000]} for s in sections]}
         try:
             connector = self._ops_connector(ctx)
             if connector is None:

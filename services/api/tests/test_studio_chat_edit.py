@@ -230,5 +230,28 @@ class AuthoredTests(unittest.TestCase):
         self.assertEqual(CHAT_EDIT_TYPES, {"report", "slides", "flashcards", "quiz", "authored_document", "web_page"})
 
 
+
+class OutlineSlidesChatEditTests(unittest.TestCase):
+    """재검토 2: 목차 PPT 문서는 장표 내용을 slides에만 두므로 대화로 고치지 않는다(장표는 다시 열어 다시 쓰기)."""
+
+    def content(self):
+        slide = {"visual": "cards", "headline": "결론 장표", "items": [{"title": "가", "text": "보안 대책"}], "refs": ["K3", "S1"]}
+        unit = {"key": "o1__u200", "title": "시스템 구성", "target_slides": 1, "paragraphs": [], "status": "done",
+                "slides": [{"slide_no": 1, "headline": "결론 장표", "type": "cards", "status": "done", "slide": slide, "flags": []}]}
+        return {"mode": "agent", "state": "completed", "outline_meta": {"origin": "file"}, "units": [unit], "knowledge": []}
+
+    def test_flatten_refuses_outline_slide_document(self):
+        with self.assertRaises(ChatEditInvalid):
+            flatten("authored_document", self.content())
+
+    def test_apply_refuses_change_to_slide_unit(self):
+        change = {"id": "o1__u200.p1", "op": "replace", "content": {"type": "paragraph", "text": "고친 문단", "refs": []}}
+        with self.assertRaises(ChatEditInvalid):
+            apply_changes("authored_document", self.content(), [change], {"K3"})
+
+    def test_known_refs_include_slide_refs(self):
+        self.assertTrue({"K3", "S1"} <= authored_known_refs(self.content()))
+
+
 if __name__ == "__main__":
     unittest.main()

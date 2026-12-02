@@ -512,7 +512,7 @@ class FakeQueue:
             self.notes.append((progress_pct, note))
         return self.cancel_on is not None and note is not None and note.startswith(self.cancel_on)
 
-    def finish(self, job, worker, *, state, error_code=None):
+    def finish(self, job, worker, *, state, error_code=None, after=None):
         self.finished.append((state, error_code))
 
     def retry(self, job, worker, *, error_code):

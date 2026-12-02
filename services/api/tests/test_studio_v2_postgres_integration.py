@@ -11,7 +11,7 @@ import unittest
 import uuid
 
 from daon2_user_api.cloud_storage import PostgresCloudStore
-from daon2_user_api.studio_v2_generation import GeneratorRegistry
+from daon2_user_api.studio_v2_generation import GenerationResult, GeneratorRegistry
 from daon2_user_api.studio_v2_postgres import PostgresStudioV2Repository
 from daon2_user_api.studio_v2_queue import PostgresStudioV2Queue
 from daon2_user_api.studio_v2_worker import StudioV2Worker
@@ -149,6 +149,154 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         self.repo.request_cancel(self.ctx, created["output_id"])
         self.assertEqual(self.repo.get_output(self.ctx, created["output_id"])["status"], "cancelled")
         self.assertIsNone(self.queue.claim("it-worker-cancel"))
+
+    def test_chained_authoring_job_runs_and_cancel_clears_queue(self):
+        """WO-N12 작업 9: 이어 걸기는 같은 거래에서 다음 작업을 넣고 출력을 queued로 둔다. 취소는 이어 건 작업까지 멈추고,
+        목차 세션은 paused(cancelled)가 되어 이어 쓸 수 있다(Ruling 8). 목차 세션이 아닌 출력의 취소 규칙은 그대로."""
+        from daon2_user_api.authoring import session as S
+        from daon2_user_api.cloud_storage import CloudAccessContext
+
+        class Chaining:
+            type_id = "report"
+
+            def generate(self, ctx):
+                step = ctx.settings.get("step")
+                return GenerationResult(content={"schema": "studio.report.v1", "body": {"step": step}},
+                                        generated_with={"prompt_version": "chain-it"}, next_step=None if step == "generate" else "generate")
+
+        class LongAuthoring:
+            type_id = "authored_document"
+
+            def __init__(self):
+                self.finish = False
+
+            def generate(self, ctx):
+                _, _, session = ctx_repo.latest_content(ctx.context, ctx.output_id)
+                if not self.finish:
+                    return GenerationResult(content=dict(session), next_step="generate")
+                return GenerationResult(content={**dict(session), "state": "completed", "language": "ko", "warnings": []})
+
+        def jobs(oid):
+            with self.store._transaction(CloudAccessContext(self.tenant, self.workspace, "it-actor", "studio.v2.read")) as c:
+                return c.execute("SELECT state,request_json->'settings'->>'step' FROM studio_v2_jobs WHERE tenant_id=%s AND workspace_id=%s "
+                                 "AND output_id=%s ORDER BY created_at", (self.tenant, self.workspace, oid)).fetchall()
+
+        ctx_repo = self.repo
+        self.drain()
+        registry = GeneratorRegistry()
+        registry.register(Chaining())
+        authoring = LongAuthoring()
+        registry.register(authoring)
+        worker = StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-chain")
+        # 1) 이어 건 작업이 끝까지 돈다(이어 걸 때는 리비전을 다시 쌓지 않는다)
+        done = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.repo.get_output(self.ctx, done)["status"], "queued")  # 화면은 계속 작성 중
+        self.assertEqual([tuple(r) for r in jobs(done)], [("completed", None), ("queued", "generate")])
+        self.assertTrue(worker.run_once())
+        detail = self.repo.get_output(self.ctx, done)
+        self.assertEqual(detail["status"], "completed")
+        self.assertEqual(detail["current_revision"], 1)
+        # 2) 목차 세션이 아닌 출력: 대기 중인 이어 건 작업 취소 → 기존 규칙(리비전 없음 → cancelled)
+        waiting = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
+        self.assertTrue(worker.run_once())
+        self.repo.request_cancel(self.ctx, waiting)
+        self.assertEqual([r[0] for r in jobs(waiting)], ["completed", "cancelled"])
+        self.assertEqual(self.repo.get_output(self.ctx, waiting)["status"], "cancelled")
+        self.assertIsNone(self.queue.claim("it-worker-chain"))
+        # 3) 목차 세션: 이어 건 작업 사이 취소 → 새 작업 없음, 세션 paused(cancelled), 이어 쓰기로 계속
+        content = {"state": "generating", "mode": "agent", "outline_meta": {"origin": "file"}, "terms_review": None,
+                   "units": [{"key": "o1__u201", "status": "done"}, {"key": "o1__u301", "status": "pending"}]}
+        long_doc = self.repo.create_authoring_session(self.ctx, "긴 제안서", content, self.key())["output_id"]
+        self.repo.authoring_apply(self.ctx, long_doc, 1, lambda c: c, enqueue_step="generate")
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.repo.get_output(self.ctx, long_doc)["status"], "queued")
+        self.repo.request_cancel(self.ctx, long_doc)
+        self.assertEqual([r[0] for r in jobs(long_doc)], ["completed", "cancelled"])
+        revision, status, session = self.repo.latest_content(self.ctx, long_doc)
+        self.assertEqual((session["state"], session["pause_reason"]), ("paused", "cancelled"))
+        self.assertEqual(status, "completed")  # 출력은 멈춤과 같은 규칙(리비전이 있으면 completed)
+        listed = {i["output_id"]: i for i in self.repo.list_outputs(self.ctx, limit=50)["items"]}
+        self.assertTrue(listed[long_doc]["authoring_paused"])  # 목록 카드가 완성처럼 보이지 않게(작업 12)
+        self.assertFalse(listed[waiting]["authoring_paused"])
+        self.assertIsNone(self.queue.claim("it-worker-chain"))
+        self.repo.authoring_apply(self.ctx, long_doc, revision, S.resume, enqueue_step="generate")
+        authoring.finish = True
+        self.assertTrue(worker.run_once())
+        _, status, session = self.repo.latest_content(self.ctx, long_doc)
+        self.assertEqual((status, session["state"]), ("completed", "completed"))
+        # 4) 이어 걸기 직전 취소 요청: 다음 작업을 넣지 않고 지금 작업을 취소로 끝낸다
+        racing = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
+        job = self.queue.start(self.queue.claim("it-worker-chain"), "it-worker-chain")
+        self.assertEqual(job.output_id, racing)
+        self.repo.request_cancel(self.ctx, racing)
+        self.assertFalse(self.queue.chain(job, "it-worker-chain", settings={"step": "generate"}))
+        self.assertEqual([r[0] for r in jobs(racing)], ["cancelled"])
+        self.assertEqual(self.repo.get_output(self.ctx, racing)["status"], "cancelled")
+
+    def test_outline_session_final_failure_and_sweep_pause(self):
+        """WO-N12 최종 검토 I1·I4: 최종 실패·sweep 정리(취소·dead-letter)는 목차 세션을 같은 거래에서 paused로 둔다(이어 쓰기 가능).
+        작성 리비전의 generated_with에 상태 표시가 들어가고 목록은 그 표시로 멈춤을 알린다."""
+        import psycopg
+        from daon2_user_api.authoring import session as S
+        from daon2_user_api.cloud_storage import CloudAccessContext
+
+        class Failing:
+            type_id = "authored_document"
+
+            def generate(self, ctx):
+                raise StudioError("STUDIO_VALIDATION_FAILED", 502)  # 다시 시도하지 않는 오류 = 최종 실패
+
+        def marker(oid):
+            with self.store._transaction(CloudAccessContext(self.tenant, self.workspace, "it-actor", "studio.v2.read")) as c:
+                return c.execute("SELECT r.generated_with->>'authoring_state' FROM studio_v2_revisions r JOIN studio_v2_outputs o "
+                                 "ON o.tenant_id=r.tenant_id AND o.workspace_id=r.workspace_id AND o.output_id=r.output_id "
+                                 "AND o.current_revision=r.revision_no WHERE o.tenant_id=%s AND o.workspace_id=%s AND o.output_id=%s",
+                                 (self.tenant, self.workspace, oid)).fetchone()[0]
+
+        def expire(job_id):
+            with psycopg.connect(SEED, autocommit=True) as seed:
+                seed.execute("UPDATE studio_v2_jobs SET lease_until=now()-interval '1 minute',attempt=max_attempts WHERE job_id=%s", (job_id,))
+
+        self.drain()
+        registry = GeneratorRegistry()
+        registry.register(Failing())
+        worker = StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-fail")
+        content = {"state": "generating", "mode": "agent", "outline_meta": {"origin": "file"}, "terms_review": None,
+                   "units": [{"key": "o1__u201", "status": "pending"}]}
+        # 1) 최종 실패 → 출력 failed, 세션 paused(unit_failed), 이어 쓰기 가능
+        doc = self.repo.create_authoring_session(self.ctx, "긴 제안서", content, self.key())["output_id"]
+        self.repo.authoring_apply(self.ctx, doc, 1, lambda c: c, enqueue_step="generate")
+        self.assertTrue(worker.run_once())
+        revision, status, session = self.repo.latest_content(self.ctx, doc)
+        self.assertEqual((status, session["state"], session["pause_reason"]), ("failed", "paused", "unit_failed"))
+        self.assertEqual(marker(doc), "paused")
+        # 2) 이어 쓰기 → 작업자가 취소를 받기 전에 죽음 → sweep이 취소로 정리 → 세션 paused(cancelled), 목록은 멈춤 표시
+        self.repo.authoring_apply(self.ctx, doc, revision, S.resume, enqueue_step="generate")
+        job = self.queue.start(self.queue.claim("it-worker-dead", lease_seconds=60), "it-worker-dead")
+        self.assertEqual(job.output_id, doc)
+        self.repo.request_cancel(self.ctx, doc)  # 실행 중 → cancel_requested만
+        expire(job.job_id)
+        StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-sweep")._sweep_if_due()  # noqa: SLF001
+        revision, status, session = self.repo.latest_content(self.ctx, doc)
+        self.assertEqual((status, session["state"], session["pause_reason"]), ("completed", "paused", "cancelled"))
+        listed = {i["output_id"]: i for i in self.repo.list_outputs(self.ctx, limit=50)["items"]}
+        self.assertTrue(listed[doc]["authoring_paused"])
+        # 3) 이어 쓰기 → 작업자가 죽고 시도를 다 씀 → sweep dead-letter → 세션 paused(unit_failed)
+        self.repo.authoring_apply(self.ctx, doc, revision, S.resume, enqueue_step="generate")
+        job = self.queue.start(self.queue.claim("it-worker-dead", lease_seconds=60), "it-worker-dead")
+        expire(job.job_id)
+        StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-sweep")._sweep_if_due()  # noqa: SLF001
+        _, status, session = self.repo.latest_content(self.ctx, doc)
+        self.assertEqual((status, session["state"], session["pause_reason"]), ("failed", "paused", "unit_failed"))
+        # 4) 목차 세션이 아닌 출력의 sweep dead-letter는 지금 규칙 그대로(리비전 없음 → failed)
+        plain = self.repo.enqueue(self.ctx, {"type_id": "flashcards"}, self.key())["output_id"]
+        job = self.queue.claim("it-worker-dead", lease_seconds=60)
+        self.assertEqual(job.output_id, plain)
+        expire(job.job_id)
+        StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-sweep")._sweep_if_due()  # noqa: SLF001
+        detail = self.repo.get_output(self.ctx, plain)
+        self.assertEqual((detail["status"], detail["error_code"], detail["current_revision"]), ("failed", "STUDIO_DEAD_LETTER", 0))
 
     def test_per_user_concurrency_limit_and_other_user(self):
         self.drain()

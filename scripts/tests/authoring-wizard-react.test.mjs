@@ -831,49 +831,465 @@ test("템플릿을 쓰지 못한 경고는 실제로 쓴 템플릿 이름으로 
   } finally { await view.close(); }
 });
 
-// 목표 분량(신산님 2026-12-02): 지정 안 함·10·30·50·70페이지·직접 입력(1~70). 지금 구조로 낼 수 있는 분량이 약 70쪽이다.
-const pageSelect = (view) => findElements(view.container, (node) => node.tagName === "SELECT")[0];
-const pageInput = (view) => findElements(view.container, (node) => node.tagName === "INPUT" && reactProps(node).type === "number")[0];
-const choosePages = (view, value) => view.act(async () => reactProps(pageSelect(view)).onChange({ target: { value } }));
-const typePages = (view, value) => view.act(async () => reactProps(pageInput(view)).onChange({ target: { value } }));
+// ---- 확인 단계 목차 편집 칸·목표 분량·예상(WO-N12 작업 11) ----
+const NO_EXCLUDES = { cover: false, toc: false, divider: false };
+const OUTLINE = [{ key: "o1", level: 1, title: "Ⅰ. 사업 이해", pages: null, source: "rfp" }, { key: "o2", level: 2, title: "1. 배경", pages: null, source: "rfp" },
+  { key: "o3", level: 2, title: "2. 목표", pages: 4, source: "file" }, { key: "o4", level: 1, title: "Ⅱ. 수행 방안", pages: null, source: "default" }];
+const OUTLINE_META = { origin: "rfp", page_limit: 20, excludes: NO_EXCLUDES, rfp_outline: [], warnings: [], next_key: 5, requirements_for: null };
+// PPT 목표 20: 고정 4(표지 1 + 목차 1 + 장 구분 2), 정한 4, 남은 12를 o2·o4에 6·6.
+const OUTLINE_REVIEW = { ...base, mode: "agent", state: "review", pending_questions: [], requests: [], revision_no: 3, output_choices: ["docx", "pptx"], output_formats: ["pptx"],
+  requirements: [{ id: "REQ-001", text: "다중 인증", mandatory: true, category: "", refs: [] }],
+  plan: { sections: [{ key: "o1", title: "Ⅰ. 사업 이해", purpose: "", knowledge_refs: [], requirement_ids: [] }, { key: "o4", title: "Ⅱ. 수행 방안", purpose: "", knowledge_refs: [], requirement_ids: [] }] },
+  units: [], target_pages: null, outline: OUTLINE, outline_meta: OUTLINE_META, outline_alloc: null,
+  outline_estimate: { pages: 20, units: 3, calls: 15, minutes: 5, format: "pptx", unit_label: "장", target_pages: 20, requested_pages: 20, raised: false, alloc: { o2: 6, o3: 4, o4: 6 } } };
+const byLabel = (view, label) => findElements(view.container, (n) => n.getAttribute?.("aria-label") === label)[0];
+const targetInput = (view) => findElements(view.container, (n) => n.tagName === "INPUT" && String(n.getAttribute?.("aria-label") ?? "").startsWith("목표 분량"))[0];
+const typeInto = (view, node, value) => view.act(async () => reactProps(node).onChange({ target: { value } }));
+const outlineRows = (view) => findElements(view.container, (n) => n.tagName === "TR" && n.getAttribute?.("data-outline-row") !== null);
+const rowAttr = (view, name) => outlineRows(view).map((row) => row.getAttribute(name));
 
-test("목표 분량은 지정 안 함·10·30·50·70페이지·직접 입력이고 최대 분량 안내가 보인다", async () => {
-  const studio = fakeStudio([{ ...base, state: "collecting", pending_questions: REQUIRED }]);
-  const view = await mount(studio);
+test("목차 편집 칸: 출처·합계/목표·버튼", async () => {
+  const session = { ...OUTLINE_REVIEW, outline_meta: { ...OUTLINE_META, warnings: ["RFP_OUTLINE_NOT_FOUND"] } };
+  const view = await mount(fakeStudio([session]), { outputId: OID });
   try {
     await view.flush();
-    assert.deepEqual(pageSelect(view).options.map((node) => node.textContent), ["지정 안 함", "10페이지", "30페이지", "50페이지", "70페이지", "직접 입력"]);
-    assert.ok(text(view).includes("현재 최대 70쪽 안팎까지 작성합니다"));
-    assert.equal(pageInput(view), undefined);
-    await choosePages(view, "30");
-    await view.click(buttonByText(view.container, "시작"));
-    assert.deepEqual(studio.calls[0], ["create", { templateId: "rfp_response_proposal", targetPages: 30 }]);
+    assert.ok(text(view).includes("합계 8장 / 목표 20장"), text(view));
+    assert.ok(!text(view).includes("작성 계획"), "목차 세션은 예전 계획 목록 대신 목차 편집 칸");
+    assert.deepEqual(rowAttr(view, "data-source-label"), ["RFP", "RFP", "목차 파일", "기본"]);
+    assert.ok(text(view).includes("제안요청서에서 목차를 찾지 못해"));
+    assert.deepEqual(rowAttr(view, "data-level"), ["1", "2", "2", "1"]);
+    // 쪽수를 비운 칸은 나누기 미리보기를 흐리게(placeholder) 보인다.
+    assert.equal(reactProps(byLabel(view, "1. 배경 쪽수")).placeholder, "6");
+    assert.equal(reactProps(byLabel(view, "1. 배경 쪽수")).value, "");
+    assert.equal(reactProps(byLabel(view, "2. 목표 쪽수")).value, "4");
+    for (const label of ["1. 배경 위로", "1. 배경 아래로", "1. 배경 들여쓰기", "1. 배경 내어쓰기", "1. 배경 아래에 추가", "1. 배경 삭제"]) assert.ok(byLabel(view, label), label);
+    assert.equal(byLabel(view, "1. 배경 위로").disabled, true, "첫 하위는 위로 못 감");
+    assert.equal(byLabel(view, "Ⅰ. 사업 이해 들여쓰기").disabled, true);
+    await view.click(byLabel(view, "2. 목표 위로"));
+    assert.deepEqual(rowAttr(view, "data-title"), ["Ⅰ. 사업 이해", "2. 목표", "1. 배경", "Ⅱ. 수행 방안"]);
+    await view.click(byLabel(view, "Ⅰ. 사업 이해 아래에 추가"));
+    assert.deepEqual(rowAttr(view, "data-title"), ["Ⅰ. 사업 이해", "2. 목표", "1. 배경", "새 항목", "Ⅱ. 수행 방안"]);
+    assert.equal(outlineRows(view)[3].getAttribute("data-source-label"), "작성자");
+    await view.click(byLabel(view, "새 항목 들여쓰기"));
+    assert.equal(outlineRows(view)[3].getAttribute("data-level"), "2");
+    await view.click(byLabel(view, "Ⅰ. 사업 이해 삭제"));
+    assert.deepEqual(rowAttr(view, "data-title"), ["Ⅱ. 수행 방안"]);
+    assert.equal(byLabel(view, "Ⅱ. 수행 방안 삭제").disabled, true, "마지막 항목은 지울 수 없다");
+    // 창 안 스크롤: 목차 표는 높이 제한 + overflow:auto 칸 안에 있다.
+    assert.equal(findElements(view.container, (n) => n.getAttribute?.("class") === "studio-outline-editor__scroll").length, 1);
+    const { readFile } = await import("node:fs/promises");
+    const css = await readFile(path.resolve(import.meta.dirname, "../../packages/ui/src/studio-panel.css"), "utf8");
+    assert.match(css, /\.studio-outline-editor__scroll\s*\{[^}]*max-height:[^}]*overflow:\s*auto/u);
   } finally { await view.close(); }
 });
 
-test("직접 입력은 1~70 정수만 받고, 벗어나면 안내하고 시작을 막는다", async () => {
+test("확정 때 outline·targetPages 보냄", async () => {
+  const studio = fakeStudio([OUTLINE_REVIEW]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    await typeInto(view, byLabel(view, "2번 항목 이름, 2단계"), "1. 추진 배경");
+    assert.ok(byLabel(view, "2번 항목 이름, 2단계"), "이름 칸 라벨은 입력 중 바뀌지 않는다");
+    await typeInto(view, byLabel(view, "Ⅱ. 수행 방안 쪽수"), "5");
+    await typeInto(view, targetInput(view), "24");
+    await view.click(byLabel(view, "2. 목표 아래에 추가"));
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.equal(input.confirm, true);
+    assert.equal(input.targetPages, 24);
+    assert.equal("planSections" in input, false, "목차 세션은 plan_sections 대신 outline");
+    assert.deepEqual(input.outputFormats, ["pptx"]);
+    assert.deepEqual(input.outline, [OUTLINE[0], { ...OUTLINE[1], title: "1. 추진 배경" }, OUTLINE[2], { level: 2, title: "새 항목", pages: null, source: "user" }, { ...OUTLINE[3], pages: 5 }]);
+  } finally { await view.close(); }
+});
+
+test("RFP 쪽수 제한이 목표 기본값", async () => {
+  let view = await mount(fakeStudio([OUTLINE_REVIEW]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(reactProps(targetInput(view)).value, "20");
+    assert.equal(String(reactProps(targetInput(view)).max), "300");
+    // 칸을 비우면 자리 글자는 실제로 쓰일 목표(RFP 쪽수 제한)와 같다.
+    await typeInto(view, targetInput(view), "");
+    assert.equal(reactProps(targetInput(view)).placeholder, "20");
+  } finally { await view.close(); }
+  // Ruling 10: 저장된 목표가 있으면 RFP 값이 덮지 않는다(작성자 지정 우선, 서버와 같음).
+  const kept = fakeStudio([{ ...OUTLINE_REVIEW, target_pages: 30, outline_estimate: { ...OUTLINE_REVIEW.outline_estimate, requested_pages: 30 } }]);
+  view = await mount(kept, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(reactProps(targetInput(view)).value, "30");
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    assert.equal(kept.calls.find((c) => c[0] === "review")[1].targetPages, 30);
+  } finally { await view.close(); }
+  view = await mount(fakeStudio([{ ...OUTLINE_REVIEW, target_pages: 30, outline_meta: { ...OUTLINE_META, page_limit: null }, outline_estimate: null }]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(reactProps(targetInput(view)).value, "30");
+  } finally { await view.close(); }
+  // 둘 다 없으면 칸은 비우고 합계(기본 나누기, PPT 잎마다 3장)를 보이며 targetPages를 보내지 않는다.
+  const studio = fakeStudio([{ ...OUTLINE_REVIEW, outline_meta: { ...OUTLINE_META, page_limit: null }, outline_estimate: null }]);
+  view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(reactProps(targetInput(view)).value, "");
+    assert.equal(reactProps(targetInput(view)).placeholder, String(4 + 3 + 4 + 3));
+    await typeInto(view, targetInput(view), "301");
+    assert.ok(text(view).includes("목표 분량은 1부터 300 사이의 숫자로 입력해 주세요."));
+    assert.equal(buttonByText(view.container, "확정하고 초안 만들기").disabled, true);
+    await typeInto(view, targetInput(view), "");
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.equal("targetPages" in input, false);
+  } finally { await view.close(); }
+});
+
+test("예상 문구(PPT 장·워드 쪽)", async () => {
+  const view = await mount(fakeStudio([OUTLINE_REVIEW]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("장표 20장, 예상 모델 호출 약 15회, 예상 시간 약 5분"), text(view));
+    await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
+    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 부분 5 + 3 + 5 = 13, 호출 26.
+    assert.ok(text(view).includes("합계 6쪽 / 목표 20쪽"), text(view));
+    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 26회, 예상 시간 약 9분"), text(view));
+    assert.ok(!text(view).includes("장표 20장"));
+  } finally { await view.close(); }
+});
+
+test("정한 쪽수 합이 목표보다 크면 올린 목표를 안내한다", async () => {
+  const view = await mount(fakeStudio([OUTLINE_REVIEW]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(!text(view).includes("목표를"));
+    await typeInto(view, targetInput(view), "5");
+    // 고정 4 + 정한 4 + 남은 잎 2개 최소 1장씩 = 10
+    assert.ok(text(view).includes("정한 쪽수 합이 목표보다 커서 목표를 10장으로 맞췄습니다."), text(view));
+  } finally { await view.close(); }
+  const bigger = OUTLINE.map((row) => (row.title === "Ⅱ. 수행 방안" ? { ...row, pages: 40 } : row));
+  const raised = { ...OUTLINE_REVIEW, target_pages: 30, outline: bigger,
+    outline_estimate: { ...OUTLINE_REVIEW.outline_estimate, target_pages: 49, requested_pages: 30, raised: true, alloc: { o2: 1, o3: 4, o4: 40 } } };
+  const again = await mount(fakeStudio([raised]), { outputId: OID });
+  try {
+    await again.flush();
+    assert.ok(text(again).includes("정한 쪽수 합이 목표보다 커서 목표를 49장으로 맞췄습니다."), text(again));
+  } finally { await again.close(); }
+});
+
+test("목차 편집 칸 접근성: 단계 알림·옮긴 뒤 포커스 유지", async () => {
+  const view = await mount(fakeStudio([OUTLINE_REVIEW]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(byLabel(view, "1번 항목 이름, 1단계"));
+    assert.ok(byLabel(view, "3번 항목 이름, 2단계"));
+    await view.click(byLabel(view, "2. 목표 위로"));
+    // 맨 위가 되어 위로 버튼이 잠기면 같은 행의 다른 버튼으로 포커스가 간다.
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 아래로");
+    await view.click(byLabel(view, "2. 목표 아래로"));
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 위로");
+    // 지우면 그 자리에 온 다음 행의 같은 버튼으로.
+    await view.click(byLabel(view, "1. 배경 삭제"));
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 삭제");
+    await view.click(byLabel(view, "Ⅱ. 수행 방안 삭제"));
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 삭제", "마지막 행을 지우면 앞 행으로");
+  } finally { await view.close(); }
+});
+
+test("범위 밖 쪽수는 버리지 않고 안내하며 확정을 막는다", async () => {
+  const studio = fakeStudio([OUTLINE_REVIEW]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    await typeInto(view, byLabel(view, "1. 배경 쪽수"), "301");
+    assert.equal(reactProps(byLabel(view, "1. 배경 쪽수")).value, "301");
+    assert.equal(byLabel(view, "1. 배경 쪽수").getAttribute("aria-invalid"), "true");
+    assert.ok(text(view).includes("쪽수는 1부터 300 사이의 숫자로 넣어 주세요."));
+    assert.equal(buttonByText(view.container, "확정하고 초안 만들기").disabled, true);
+    await typeInto(view, byLabel(view, "1. 배경 쪽수"), "3");
+    assert.ok(!text(view).includes("쪽수는 1부터 300 사이의 숫자로 넣어 주세요."));
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    assert.equal(studio.calls.find((c) => c[0] === "review")[1].outline[1].pages, 3);
+  } finally { await view.close(); }
+});
+
+test("항목이 400개면 더 추가할 수 없다", async () => {
+  const many = Array.from({ length: 400 }, (_, i) => ({ key: `o${i + 1}`, level: 1, title: `장 ${i + 1}`, pages: 1, source: "rfp" }));
+  const view = await mount(fakeStudio([{ ...OUTLINE_REVIEW, outline: many, outline_meta: { ...OUTLINE_META, next_key: 401 }, outline_estimate: null }]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(byLabel(view, "장 1 아래에 추가").disabled, true);
+    assert.ok(text(view).includes("목차 항목은 400개까지 넣을 수 있습니다."));
+    await view.click(byLabel(view, "장 400 삭제"));
+    assert.equal(byLabel(view, "장 1 아래에 추가").disabled, false);
+    assert.ok(!text(view).includes("목차 항목은 400개까지 넣을 수 있습니다."));
+  } finally { await view.close(); }
+});
+
+test("다시 열면 쪽수 미리보기는 서버 나누기(outline_estimate.alloc)를 쓴다", async () => {
+  const session = { ...OUTLINE_REVIEW, outline_alloc: { o2: 1, o3: 1, o4: 1 }, outline_estimate: { ...OUTLINE_REVIEW.outline_estimate, alloc: { o2: 7, o3: 4, o4: 5 } } };
+  const view = await mount(fakeStudio([session]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(reactProps(byLabel(view, "1. 배경 쪽수")).placeholder, "7");
+    await typeInto(view, byLabel(view, "2. 목표 쪽수"), "2");
+    // 고치면 화면에서 다시 나눈다: 본문 16 - 정한 2 = 14 → 7·7
+    assert.equal(reactProps(byLabel(view, "1. 배경 쪽수")).placeholder, "7");
+    assert.equal(reactProps(byLabel(view, "Ⅱ. 수행 방안 쪽수")).placeholder, "7");
+  } finally { await view.close(); }
+});
+
+test("예전 세션은 예전 계획 목록", async () => {
+  const legacy = { ...OUTLINE_REVIEW, outline: null, outline_meta: null, outline_estimate: null };
+  const studio = fakeStudio([legacy]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("작성 계획"));
+    assert.ok(!text(view).includes("합계"));
+    assert.equal(outlineRows(view).length, 0);
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.deepEqual(input.planSections.map((s) => s.key), ["o1", "o4"]);
+    assert.equal("outline" in input, false);
+  } finally { await view.close(); }
+});
+
+test("시작 화면에 목표 분량 선택 없음", async () => {
   const studio = fakeStudio([{ ...base, state: "collecting", pending_questions: REQUIRED }]);
   const view = await mount(studio);
   try {
     await view.flush();
-    await choosePages(view, "custom");
-    assert.ok(pageInput(view));
-    assert.equal(reactProps(pageInput(view)).style, undefined, "인라인 style 대신 CSS 클래스");
-    assert.equal(String(reactProps(pageInput(view)).min), "1");
-    assert.equal(String(reactProps(pageInput(view)).max), "70");
-    // 고른 직후 빈 칸에는 경고를 띄우지 않고 시작만 막는다.
-    assert.ok(!text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."));
-    assert.equal(buttonByText(view.container, "시작").disabled, true);
-    await view.act(async () => reactProps(pageInput(view)).onBlur?.({ target: { value: "" } }));
-    assert.ok(text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."), "칸을 벗어나면 경고");
-    for (const bad of ["0", "71", "100", "12.5", "abc", ""]) {
-      await typePages(view, bad);
-      assert.ok(text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."), bad);
-      assert.equal(buttonByText(view.container, "시작").disabled, true, bad);
-    }
-    await typePages(view, "45");
-    assert.ok(!text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."));
+    assert.equal(findElements(view.container, (node) => node.tagName === "SELECT").length, 0);
+    assert.equal(findElements(view.container, (node) => node.tagName === "INPUT" && reactProps(node).type === "number").length, 0);
+    assert.ok(!text(view).includes("목표 분량"));
+    assert.ok(!text(view).includes("최대 70쪽"));
     await view.click(buttonByText(view.container, "시작"));
-    assert.deepEqual(studio.calls[0], ["create", { templateId: "rfp_response_proposal", targetPages: 45 }]);
+    assert.deepEqual(studio.calls[0], ["create", { templateId: "rfp_response_proposal" }]);
+  } finally { await view.close(); }
+});
+
+test("목차 세션이 아니면 목표 1~70", async () => {
+  const legacy = { ...FMT_REVIEW, target_pages: null };
+  const studio = fakeStudio([legacy]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(targetInput(view));
+    assert.equal(String(reactProps(targetInput(view)).min), "1");
+    assert.equal(String(reactProps(targetInput(view)).max), "70");
+    assert.equal(reactProps(targetInput(view)).value, "");
+    for (const bad of ["0", "71", "12.5", "abc"]) {
+      await typeInto(view, targetInput(view), bad);
+      assert.ok(text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."), bad);
+      assert.equal(confirmButton(view).disabled, true, bad);
+    }
+    await typeInto(view, targetInput(view), "40");
+    assert.ok(!text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."));
+    await view.click(confirmButton(view));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.equal(input.targetPages, 40);
+  } finally { await view.close(); }
+  const kept = await mount(fakeStudio([{ ...FMT_REVIEW, target_pages: 30 }]), { outputId: OID });
+  try {
+    await kept.flush();
+    assert.equal(reactProps(targetInput(kept)).value, "30");
+  } finally { await kept.close(); }
+});
+
+// WO-N12 작업 12: 작성 중 목차 트리·다시 쓰기·점검 탭
+const TREE_OUTLINE = [...OUTLINE, { key: "o5", level: 1, title: "Ⅲ. 사업 관리", pages: null, source: "rfp" }];
+const slideRow = (slide_no, headline, status, flags = []) => ({ slide_no, headline, type: "text", purpose: "", needs: "", status, slide: status === "pending" ? null : {}, flags });
+const TREE_UNITS = [
+  { key: "o1__u200", outline_key: "o2", section_key: "o1", title: "1. 배경", status: "done", locked: false, target_slides: 2, paragraphs: [],
+    slides: [slideRow(1, "배경은 이렇게 바뀌었다", "done"), slideRow(2, "현장 요구가 커졌다", "done")] },
+  { key: "o1__u300", outline_key: "o3", section_key: "o1", title: "2. 목표", status: "flagged", locked: false, target_slides: 2, paragraphs: [],
+    slides: [slideRow(1, "목표는 세 가지다", "done"), slideRow(2, "성과를 30% 높인다", "flagged", ["ANCHOR_MISMATCH"])] },
+  { key: "o4__u400", outline_key: "o4", section_key: "o4", title: "Ⅱ. 수행 방안", status: "pending", locked: false, target_slides: 2, paragraphs: [],
+    slides: [slideRow(1, "단계별로 수행한다", "done"), slideRow(2, "수행 체계를 갖춘다", "pending")] },
+  { key: "o5__u500", outline_key: "o5", section_key: "o5", title: "Ⅲ. 사업 관리", status: "pending", locked: false, target_slides: 2, paragraphs: [], slides: [] },
+];
+const PROGRESS_TEXT = "Ⅱ 수행 방안 · 장표 1/2 · 전체 5/8 · 남은 약 2분";
+const treeSession = (state, extra = {}) => ({ ...base, mode: "agent", state, output_formats: ["pptx"], units: TREE_UNITS, outline: TREE_OUTLINE,
+  outline_meta: OUTLINE_META, outline_alloc: { o2: 2, o3: 2, o4: 2, o5: 2 }, target_pages: 14, pause_requested: false, pause_reason: null,
+  progress: { text: PROGRESS_TEXT, done: 5, total: 8, eta_minutes: 2, recent_seconds: [30] }, ...extra });
+const leafStates = (view) => Object.fromEntries(findElements(view.container, (n) => typeof n.getAttribute?.("data-outline-leaf") === "string")
+  .map((n) => [n.getAttribute("data-outline-leaf"), n.getAttribute("data-leaf-state")]));
+
+test("목차 트리 진행 문구와 잎 상태", async () => {
+  const view = await mount(withControls(fakeStudio([treeSession("generating", { job_status: "generating" })])), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes(PROGRESS_TEXT), "서버 진행 문구를 그대로 보인다");
+    assert.deepEqual(leafStates(view), { o2: "done", o3: "flagged", o4: "writing", o5: "pending" });
+    for (const label of ["완료", "확인 필요", "작성 중", "대기"]) assert.ok(text(view).includes(label), label);
+    assert.ok(!text(view).includes("소목차 완료"), "목차 세션은 예전 소목차 진행 대신 트리");
+    // 1단계 항목 아래에 2단계 잎을 묶는다.
+    const group = findElements(view.container, (n) => n.getAttribute?.("data-outline-group") === "o1")[0];
+    assert.ok(group && group.textContent.includes("1. 배경") && group.textContent.includes("2. 목표") && !group.textContent.includes("Ⅱ. 수행 방안"));
+    // PPT 잎은 장표 목록(번호·헤드라인·상태).
+    assert.ok(text(view).includes("성과를 30% 높인다"));
+    // 화면 읽기 프로그램: 진행 문구는 알림 영역에 넣지 않고, 잎이 끝날 때만 바뀌는 짧은 알림을 둔다.
+    const live = findElements(view.container, (n) => n.getAttribute?.("role") === "status" || typeof n.getAttribute?.("aria-live") === "string");
+    assert.ok(!live.some((n) => n.textContent.includes(PROGRESS_TEXT)), "진행 문구는 자주 바뀌므로 알림 영역 밖");
+    assert.ok(live.some((n) => n.textContent.includes("4개 항목 중 2개 끝남")));
+    // 작성 중에는 다시 쓰기·다시 기획·목차 바꾸기가 없다.
+    assert.equal(findElements(view.container, (n) => n.tagName === "BUTTON" && /다시 쓰기|다시 기획|목차 바꾸기/u.test(n.textContent)).length, 0);
+  } finally { await view.close(); }
+});
+
+test("PPT 잎 장표 목록과 다시 쓰기(slideNo)", async () => {
+  const studio = withControls(fakeStudio([treeSession("paused", { pause_reason: "user", revision_no: 9 })]));
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(byLabel(view, "2번 장표 다시 쓰기: 성과를 30% 높인다"));
+    assert.equal(byLabel(view, "2번 장표 다시 쓰기: 수행 체계를 갖춘다"), undefined, "아직 쓰지 않은 장표는 다시 쓰기 없음");
+    await view.click(byLabel(view, "2번 장표 다시 쓰기: 성과를 30% 높인다"));
+    assert.deepEqual(studio.calls.at(-1), ["control", { action: "redo", expectedRevision: 9, unitKey: "o1__u300", slideNo: 2 }]);
+  } finally { await view.close(); }
+});
+
+test("잎 다시 기획", async () => {
+  const studio = withControls(fakeStudio([treeSession("paused", { pause_reason: "cancelled", revision_no: 9 })]));
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("작성을 취소해 멈췄습니다"), "취소로 멈춘 세션은 이어 쓰기 안내");
+    await view.click(byLabel(view, "2. 목표 다시 기획"));
+    assert.deepEqual(studio.calls.at(-1), ["control", { action: "replan", expectedRevision: 9, unitKey: "o1__u300" }]);
+  } finally { await view.close(); }
+});
+
+test("크기 상한·최종 실패로 멈춘 목차 세션은 이어 쓰기 안내", async () => {
+  for (const [reason, phrase] of [["size_limit", "문서가 너무 커져"], ["unit_failed", "일부 소목차를 쓰지 못했습니다"]]) {
+    const view = await mount(withControls(fakeStudio([treeSession("paused", { pause_reason: reason, revision_no: 9 })])), { outputId: OID });
+    try {
+      await view.flush();
+      assert.ok(text(view).includes(phrase), reason);
+      assert.ok(byLabel(view, "이어서 작성") || text(view).includes("이어서 작성"), "이어 쓰기 버튼");
+    } finally { await view.close(); }
+  }
+});
+
+test("목차 PPT 완성 문서는 대화 수정 대신 장표 다시 쓰기 안내", async () => {
+  const studio = withControls(fakeStudio([treeSession("completed", { revision_no: 9, document: DOCUMENT })]));
+  studio.listEditTurns = async () => [];
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(findElements(view.container, (n) => n.getAttribute?.("aria-label") === "대화로 수정 입력")[0], undefined);
+    assert.ok(text(view).includes("장표는 다시 열어"), "다시 쓰기 안내");
+  } finally { await view.close(); }
+});
+
+test("멈춤 상태 목차 바꾸기 보냄", async () => {
+  const studio = withControls(fakeStudio([treeSession("paused", { pause_reason: "user", revision_no: 9 })]));
+  studio.authoring.outline = async (id, input) => { studio.calls.push(["outline", input]); return { affected: ["o1__u200"], removed_locked: ["o1__u300"], applied: input.confirm }; };
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "목차 바꾸기"));
+    assert.equal(outlineRows(view).length, 5, "확인 단계 목차 편집 칸을 다시 쓴다");
+    assert.equal(targetInput(view), undefined, "멈춘 상태에서는 목표 분량을 바꾸지 않는다");
+    await typeInto(view, byLabel(view, "2번 항목 이름, 2단계"), "1. 추진 배경");
+    await view.click(buttonByText(view.container, "영향 확인"));
+    const [, preview] = studio.calls.find((c) => c[0] === "outline");
+    assert.equal(preview.confirm, false);
+    assert.equal(preview.expectedRevision, 9);
+    assert.equal("units" in preview, false, "목차 세션은 목차 경로");
+    assert.deepEqual(preview.outline[1], { ...TREE_OUTLINE[1], title: "1. 추진 배경" });
+    assert.ok(text(view).includes("다시 쓸 항목: 1. 배경"));
+    const alert = findElements(view.container, (n) => n.getAttribute?.("role") === "alert" && n.textContent.includes("손으로 고친 내용이 지워집니다"))[0];
+    assert.ok(alert && alert.textContent.includes("2. 목표"));
+    const apply = buttonByText(view.container, "바꾼 목차 적용");
+    assert.equal(apply.disabled, true, "지워지는 것을 확인하기 전에는 적용할 수 없다");
+    const agree = findElements(view.container, (n) => n.tagName === "INPUT" && reactProps(n)?.type === "checkbox")[0];
+    await view.act(async () => reactProps(agree).onChange({ target: { checked: true } }));
+    await view.click(buttonByText(view.container, "바꾼 목차 적용"));
+    const last = studio.calls.at(-1);
+    assert.equal(last[0], "outline");
+    assert.equal(last[1].confirm, true);
+    assert.deepEqual(last[1].outline, preview.outline);
+  } finally { await view.close(); }
+});
+
+test("점검 탭 flagged_review·outline_rfp_missing·outline_requirements·docx_length", async () => {
+  const checks = [
+    { id: "rfp_requirement_coverage", title: "요구사항 대응표", status: "done", summary: { covered: 1, partial: 0, missing: 1 } },
+    { id: "proposal_required_sections", title: "제안서 필수 섹션 점검", status: "done", basis: "outline", results: [{ rule_id: "r1", status: "fail", message: "가격 장 없음" }] },
+    { id: "flagged_review", title: "확인 필요 장표", status: "done", summary: { items: 2 },
+      items: [{ location: "Ⅰ-2 · 2/2", unit_key: "o1__u300", slide_no: 2, title: "성과를 30% 높인다", codes: ["ANCHOR_MISMATCH"] },
+        { location: "Ⅱ 수행 방안", unit_key: "o4__u400", slide_no: null, title: "Ⅱ. 수행 방안", codes: ["NO_MATERIAL", "BRAND_NEW"] }] },
+    { id: "outline_rfp_missing", title: "RFP 목차 대비 빠진 항목", status: "done", summary: { missing: 1 }, items: [{ label: "Ⅳ", title: "Ⅳ. 지원 계획" }] },
+    { id: "outline_requirements", title: "목차에 연결하지 못한 요구사항", status: "done", summary: { unmapped: 1 }, items: [{ id: "REQ-007", text: "교육 지원" }] },
+    { id: "docx_length", title: "쪽수 점검", status: "done", summary: { target_pages: 20, actual_pages: 15.2, issues: 2 },
+      items: [{ location: "Ⅰ-1 1. 배경", target_pages: 6, actual_pages: 3.1 }, { location: "전체", target_pages: 20, actual_pages: 15.2 }] },
+  ];
+  const done = { ...base, mode: "agent", output_formats: ["docx"], state: "completed", pending_questions: [], requests: [], revision_no: 5, outline: TREE_OUTLINE, outline_meta: OUTLINE_META,
+    document: { ...DOCUMENT, checks } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "점검"));
+    for (const needle of ["확인 필요 2곳", "다시 열어 고치기", "Ⅰ-2 · 2/2 · 성과를 30% 높인다 — 근거와 다른 숫자·날짜", "Ⅱ 수행 방안 · Ⅱ. 수행 방안 — 쓸 자료 없음, 기타 확인 항목",
+      "RFP 목차 중 내 목차에 없는 항목 1개", "Ⅳ. 지원 계획", "목차에 연결하지 못한 요구사항 1개", "REQ-007 교육 지원",
+      "목표 20쪽 · 실제 약 15.2쪽", "Ⅰ-1 1. 배경 · 목표 6쪽 / 실제 약 3.1쪽", "목차 기준 참고"]) assert.ok(text(view).includes(needle), needle);
+    assert.ok(!text(view).includes("대응 0 · 부분 0 · 누락 0"), "새 점검을 요구사항 대응 요약으로 잘못 보이지 않는다");
+    assert.ok(!text(view).includes("BRAND_NEW") && !text(view).includes("authoring.flag_code"));
+  } finally { await view.close(); }
+});
+
+test("slide_overflow 위치 표시", async () => {
+  const slide = { id: "slide_check", title: "슬라이드 점검", status: "done", summary: { slides: 15, issues: 2 },
+    items: [{ slide: 7, code: "slide_overflow", detail: "글자 예산을 넘어 줄였습니다", location: "Ⅲ-1 · 5/15" }, { slide: 2, code: "low_contrast", detail: "", location: "" }] };
+  const done = { ...base, output_formats: ["pptx"], state: "completed", pending_questions: [], requests: [], revision_no: 5, analysis_warnings: ["SLIDE_COUNT_MISMATCH"],
+    document: { ...DOCUMENT, checks: [...DOCUMENT.checks, slide] } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("만든 장표 수가 목표와 다릅니다"));
+    await view.click(buttonByText(view.container, "점검"));
+    assert.ok(text(view).includes("Ⅲ-1 · 5/15 · 글자가 많아 줄임(장수 유지) (글자 예산을 넘어 줄였습니다)"), text(view));
+    assert.ok(!text(view).includes("슬라이드 7"), "위치가 있으면 번호 대신 위치");
+    assert.ok(text(view).includes("슬라이드 2 · 글자 대비 부족"), "위치가 없으면 번호");
+  } finally { await view.close(); }
+});
+
+test("예전 세션 진행 목록 그대로", async () => {
+  const view = await mount(withControls(fakeStudio([agent("paused", { pause_reason: "user", revision_no: 9, progress: null, units: UNITS.map((unit) => ({ ...unit, warnings: [] })) })])), { outputId: OID });
+  try {
+    await view.flush();
+    assert.match(text(view), /2\/3 소목차 완료/u);
+    assert.deepEqual(leafStates(view), {});
+    assert.ok(byLabel(view, "1.1 배경 제목"), "예전 세션은 소목차 제목 칸");
+    assert.ok(!text(view).includes("목차 바꾸기"));
+    assert.ok(findElements(view.container, (node) => node.tagName === "BUTTON" && node.textContent === "이 소목차 다시 쓰기").length > 0);
+  } finally { await view.close(); }
+});
+
+test("워드 잎은 멈춘 동안 단위 고치기·다시 쓰기, 나무는 칸 안 스크롤", async () => {
+  const units = [
+    { key: "o1__u201", outline_key: "o2", title: "1. 배경", part: 1, parts: 2, status: "done", locked: false, paragraphs: [{ text: "배경 앞부분", refs: [] }] },
+    { key: "o1__u202", outline_key: "o2", title: "1. 배경", part: 2, parts: 2, status: "flagged", locked: false, paragraphs: [{ text: "배경 뒷부분", refs: [] }] },
+    { key: "o1__u300", outline_key: "o3", title: "2. 목표", part: 1, parts: 1, status: "pending", locked: false, paragraphs: [] },
+    { key: "o4__u400", outline_key: "o4", title: "Ⅱ. 수행 방안", part: 1, parts: 1, status: "pending", locked: false, paragraphs: [] },
+    { key: "o5__u500", outline_key: "o5", title: "Ⅲ. 사업 관리", part: 1, parts: 1, status: "pending", locked: false, paragraphs: [] },
+  ];
+  const studio = withControls(fakeStudio([treeSession("paused", { output_formats: ["docx"], units, pause_reason: "user", revision_no: 9 })]));
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(leafStates(view).o2, "flagged");
+    assert.ok(text(view).includes("부분 2/2"));
+    assert.equal(byLabel(view, "2. 목표 다시 기획"), undefined, "워드 잎은 다시 기획 대신 단위 다시 쓰기");
+    await view.click(findElements(view.container, (n) => n.tagName === "BUTTON" && n.getAttribute?.("aria-label") === "1. 배경 다시 쓰기")[1]);
+    assert.deepEqual(studio.calls.at(-1), ["control", { action: "redo", expectedRevision: 9, unitKey: "o1__u202" }]);
+    await view.click(findElements(view.container, (n) => n.tagName === "BUTTON" && n.getAttribute?.("aria-label") === "1. 배경 본문 수정")[0]);
+    await view.click(buttonByText(view.container, "저장"));
+    assert.deepEqual(studio.calls.at(-1), ["edit", "o1__u201", { expectedRevision: 9, paragraphs: ["배경 앞부분"] }]);
+    assert.equal(findElements(view.container, (n) => n.getAttribute?.("class") === "studio-outline-progress__scroll").length, 1);
+    const { readFile } = await import("node:fs/promises");
+    const css = await readFile(path.resolve(import.meta.dirname, "../../packages/ui/src/studio-panel.css"), "utf8");
+    assert.match(css, /\.studio-outline-progress__scroll\s*\{[^}]*max-height:[^}]*overflow:\s*auto/u);
   } finally { await view.close(); }
 });

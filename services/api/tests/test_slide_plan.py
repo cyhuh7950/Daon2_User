@@ -109,6 +109,20 @@ def test_fit_plan_shortens_once_then_splits() -> None:
     assert sum(len(s["items"]) for s in slides[1:]) == 4
 
 
+def test_fit_plan_default_still_splits() -> None:
+    long_text = ("가나다라마바사 아자차카타파하 " * 10).strip()
+    slide = {**cards("네 가지 준비 사항이 있습니다", 4, long_text), "table": None, "chart": None, "notes": "", "continued": False}
+    slides, remaining = fit_plan([slide], None)  # 기본값(split=True)은 지금처럼 나눈다
+    assert len(slides) == 2 and slides[1]["continued"] is True and remaining == []
+    kept, remaining = fit_plan([slide], None, split=False)  # 장수 고정: 나누지도 유형을 바꾸지도 않고 넘침만 알린다
+    assert len(kept) == 1 and kept[0]["visual"] == "cards" and not kept[0]["continued"]
+    assert remaining and remaining[0][0] == 1
+    fixed, issues = fit_and_check([slide], None, shorten=None, banned_texts=[], title="t", closing_note="", split=False)
+    assert len(fixed) == 1 and any(issue["code"] == "overflow" for issue in issues)
+    split, _ = fit_and_check([slide], None, shorten=None, banned_texts=[], title="t", closing_note="")
+    assert len(split) == 2
+
+
 def test_fit_plan_keeps_headline_text_and_reports_remaining_overflow() -> None:
     headline = "세 단계로 전환해 민원 처리 시간을 크게 줄이고 운영 부담도 낮춥니다 " * 2  # 제목 세 줄(약 66자)을 넘는다
     slide = {**cards(headline), "table": None, "chart": None, "notes": "", "continued": False}

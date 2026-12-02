@@ -56,6 +56,8 @@ const schemas = {
     current_revision: { type: "integer", minimum: 0 }, created_at: time, updated_at: time, stale: { type: "boolean" },
     // 진행 중(leased·generating) 생성 작업의 진행률·진행 문구(WO-N1 NB4-F2). 진행 중이 아니면 null. 심층 조사: "계획" → "찾기 n/m" → "작성".
     progress: { oneOf: [exact({ pct: { type: "integer", minimum: 0, maximum: 100 }, note: nullable({ type: "string", maxLength: 200 }) }), { type: "null" }] },
+    // 목록에서만: 지금 리비전이 멈춘(paused) 목차 작성 세션(WO-N12). 출력 상태가 completed여도 카드는 완성·내려받기가 아니라 멈춤으로 보인다.
+    authoring_paused: { type: "boolean" },
   }, ["output_id", "type_id", "format_id", "title", "status", "error_code", "source_count", "current_revision", "created_at", "updated_at", "stale"]),
   StudioV2OutputPage: exact({ items: { type: "array", maxItems: 50, items: ref("StudioV2Output") }, next_cursor: nullable({ type: "string" }) }),
   StudioV2Evidence: exact({
@@ -147,22 +149,38 @@ const schemas = {
 Object.assign(schemas, {
   StudioV2AuthoringTemplates: exact({ templates: { type: "array", items: { type: "object" } } }),
   StudioV2AuthoringCreateRequest: exact({ template_id: { type: "string", maxLength: 64 }, request_text: { type: "string", maxLength: 500 }, target_pages: { type: "integer", minimum: 1, maximum: 100 }, confirm_material: { type: "boolean" } }, []),
-  StudioV2AuthoringControlRequest: exact({ action: { type: "string", enum: ["pause", "resume", "reopen", "redo", "material"] }, expected_revision: { type: "integer", minimum: 1 }, unit_key: { type: "string", maxLength: 128 }, material_refs: { type: "array", maxItems: 40, items: { type: "string" } } }, ["action"]),
+  StudioV2AuthoringControlRequest: exact({ action: { type: "string", enum: ["pause", "resume", "reopen", "redo", "material", "replan"] }, expected_revision: { type: "integer", minimum: 1 }, unit_key: { type: "string", maxLength: 128 }, material_refs: { type: "array", maxItems: 40, items: { type: "string" } },
+    // 목차 PPT 세션(WO-N12): redo + slide_no = 장표 하나만 다시 쓰기, replan = 잎 하나 다시 기획
+    slide_no: { type: "integer", minimum: 1, maximum: 300 } }, ["action"]),
   StudioV2AuthoringUnitEditRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, paragraphs: { type: "array", minItems: 1, maxItems: 40, items: { type: "string" } } }, ["expected_revision", "paragraphs"]),
-  StudioV2AuthoringOutlineRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, units: { type: "array", minItems: 1, maxItems: 60, items: { type: "object" } }, confirm: { type: "boolean" } }, ["expected_revision", "units"]),
-  StudioV2AuthoringControlReceipt: { type: "object", required: ["output_id"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" }, pause_requested: { type: "boolean" }, affected: { type: "array", items: { type: "string" } }, applied: { type: "boolean" } } },
+  // units = 소목차 단위 바꾸기(지금 동작), outline = 목차 세션의 목차째 바꾸기(WO-N12 작업 10, 멈춤 상태만). 둘 중 정확히 하나.
+  StudioV2AuthoringOutlineRequest: { ...exact({ expected_revision: { type: "integer", minimum: 1 }, units: { type: "array", minItems: 1, maxItems: 60, items: { type: "object" } },
+    outline: { type: "array", maxItems: 400, items: { type: "object" } }, confirm: { type: "boolean" } }, ["expected_revision"]),
+    oneOf: [{ required: ["units"] }, { required: ["outline"] }] },
+  StudioV2AuthoringControlReceipt: { type: "object", required: ["output_id"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" }, pause_requested: { type: "boolean" }, affected: { type: "array", items: { type: "string" } },
+    // 목차째 바꾸기(WO-N12): 지워지거나 잠금이 풀려 다시 쓰이는 잠긴(사람이 고친) 단위 키
+    removed_locked: { type: "array", items: { type: "string" } }, applied: { type: "boolean" } } },
   StudioV2AuthoringSession: { type: "object", required: ["state", "template_id", "revision_no"], properties: {
     output_id: id, template_id: { type: "string" }, analysis: { type: ["string", "null"] }, style: { type: ["string", "null"] }, state: { type: "string", enum: ["collecting", "analyzing", "review", "generating", "paused", "completed", "failed", "cancelled"] },
     inputs: { type: "object" }, assumptions: { type: "array" }, pending_questions: { type: "array", description: "노트북 소스 선택 질문의 kind는 source_ref이다. 기준 약관 질문은 max_sources=1을 함께 반환한다." }, requests: { type: "array" }, requirements: { type: "array" },
     plan: { type: ["object", "null"] }, output_formats: { type: "array" }, document: { type: ["object", "null"] }, revision_no: { type: "integer" }, job_status: { type: "string" },
-    pause_reason: { type: ["string", "null"] },
+    pause_reason: { type: ["string", "null"] }, target_pages: { type: ["integer", "null"] },
+    // 목차 세션(WO-N12). outline_estimate는 목차가 있을 때만: 저장된 목표·형식으로 나눈 예상(서버가 올린 목표는 target_pages, raised)
+    outline: { type: ["array", "null"] }, outline_meta: { type: ["object", "null"] }, outline_alloc: { type: ["object", "null"] }, progress: { type: ["object", "null"] },
+    // 목차 PPT 세션: 문서 전체 용어집 [{term, value}](먼저 정한 것 우선, JSON 2KB 이하)
+    glossary: { type: ["array", "null"] },
+    outline_estimate: { type: "object", required: ["pages", "units", "calls", "minutes", "format", "target_pages", "raised", "alloc"], properties: {
+      pages: { type: "integer" }, units: { type: "integer" }, calls: { type: "integer" }, minutes: { type: "integer" }, format: { type: "string", enum: ["pptx", "docx"] },
+      unit_label: { type: "string" }, target_pages: { type: "integer" }, requested_pages: { type: ["integer", "null"] }, raised: { type: "boolean" }, alloc: { type: "object" } } },
     terms_review: { type: ["array", "null"], items: exact({ unit_key: id, quote: { type: "string", maxLength: 600 }, reason: { type: "string", maxLength: 300 } }, ["unit_key", "quote", "reason"]) } } },
   StudioV2AuthoringAnswersRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, answers: { type: "array", maxItems: 10,
     description: "소스 답변은 key와 source_version_ids를 보낸다. rfp_document는 제안요청서, reference_proposals는 기존 제안서, base_terms는 기준 약관 한 건이다. 기존 knowledge_ref 답변은 해당 템플릿·세션에서 계속 지원한다." }, skip_remaining: { type: "boolean" } }, ["expected_revision", "answers"]),
   StudioV2AuthoringReviewRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, requirements: { type: "array" }, plan_sections: { type: "array" },
     output_formats: { type: "array" }, confirm: { type: "boolean" },
     // 틀 학습 문서와 쓸 템플릿 선택지(WO-N11 ③-0: "notebook:<판>"·"dt-…"·"generate:<판>"·"none")
-    style_source_version_id: id, template_id: { type: "string", minLength: 1, maxLength: 300, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$" } }, ["expected_revision"]),
+    style_source_version_id: id, template_id: { type: "string", minLength: 1, maxLength: 300, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$" },
+    // 목차 세션(WO-N12): 고친 목차와 목표 분량(PPT 장·워드 쪽, 목차 세션 1~300, 그 밖 1~70). 목차가 없는 세션에 outline을 보내면 422
+    outline: { type: "array", maxItems: 400, items: { type: "object" } }, target_pages: { type: "integer", minimum: 1, maximum: 300 } }, ["expected_revision"]),
   StudioV2AuthoringReceipt: { type: "object", required: ["output_id", "revision_no"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" } } },
 });
 

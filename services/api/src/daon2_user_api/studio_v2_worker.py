@@ -19,6 +19,7 @@ from .studio_workspace import StudioContext, StudioError
 _LOGGER = logging.getLogger(__name__)
 RETRYABLE = frozenset({"STUDIO_DATABASE_UNAVAILABLE", "OBJECT_STORAGE_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "TTS_TIMEOUT", "TTS_ENGINE_UNREACHABLE", "TTS_ENGINE_UNAVAILABLE"})
 _SWEEP_SECONDS = 60.0
+SIZE_LIMIT_CODE = "STUDIO_REVISION_TOO_LARGE"  # 리비전 크기 상한(studio_v2_postgres.MAX_REVISION_BYTES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,8 +99,13 @@ class StudioV2Worker:
         if now - self._last_sweep < _SWEEP_SECONDS:
             return
         self._last_sweep = now
+
+        def pause(connection, tenant: str, workspace: str, actor: str, output_id: str, state: str) -> None:  # type: ignore[no-untyped-def]
+            context = StudioContext(tenant, workspace, actor, "studio-v2-sweep", "studio-v2")
+            self._pause_authoring(connection, context, output_id, "cancelled" if state == "cancelled" else "unit_failed")
+
         try:
-            self._queue.sweep()
+            self._queue.sweep(on_output=pause)
         except Exception:
             _LOGGER.warning("STUDIO_V2_SWEEP_FAILED")
 
@@ -135,6 +141,10 @@ class StudioV2Worker:
                 language=str(settings.get("language", "ko")), mode=str(request.get("mode", "create")),
                 progress=progress, cancel_check=cancel_check))
             cancel_check()
+            if result.next_step:  # 긴 작성(WO-N12 작업 9): 내용은 마지막 체크포인트다. 다시 쌓으면 그 사이 저장된 멈춤 요청을 덮는다
+                # 이어 걸기 직전 취소면 같은 거래에서 세션을 멈춘다
+                self._queue.chain(job, worker, settings={**settings, "step": result.next_step}, on_cancel=self._pause_in(job, "cancelled"))
+                return
             self._repository.add_revision(
                 context, job.output_id, "regenerated" if request.get("mode") == "regenerate" else "generated",
                 result.content, warnings=list(result.warnings), generated_with=result.generated_with,
@@ -148,13 +158,34 @@ class StudioV2Worker:
                     _LOGGER.warning("STUDIO_V2_TITLE_FAILED")  # 제목은 부가 기능이다. 실패해도 산출물은 완료한다.
             self._queue.finish(job, worker, state="completed")
         except StudioCancelled:
-            self._queue.finish(job, worker, state="cancelled")
+            self._queue.finish(job, worker, state="cancelled", after=self._pause_in(job, "cancelled"))
         except StudioV2QueueError:
             raise
         except StudioError as error:
             self._fail(job, error.code, retryable=error.code in RETRYABLE)
         except Exception:
             self._fail(job, "STUDIO_JOB_PROCESSING_FAILED", retryable=True)
+
+    def _pause_in(self, job: StudioV2Job, reason: str):  # type: ignore[no-untyped-def]
+        """작업 종결 거래 안에서 부를 목차 세션 멈춤(WO-N12 Ruling 8, 최종 검토 I1). 큐가 그 거래의 연결로 부른다."""
+        context = self._context(job)
+        return lambda connection: self._pause_authoring(connection, context, job.output_id, reason)
+
+    def _pause_authoring(self, connection, context: StudioContext, output_id: str, reason: str) -> None:  # type: ignore[no-untyped-def]
+        """작성 중(generating)인 목차 세션을 paused(reason)로 둔다. 목차 세션이 아니면 저장소가 그대로 둔다.
+        저장점(savepoint) 안에서 해 멈춤 저장이 실패해도 같은 거래의 작업 종결·출력 상태는 남긴다."""
+        pause = getattr(self._repository, "pause_authoring", None)
+        if pause is None:
+            return
+        nested = getattr(connection, "transaction", None)
+        try:
+            if callable(nested):
+                with nested():
+                    pause(connection, context, output_id, reason)
+            else:
+                pause(connection, context, output_id, reason)
+        except Exception:
+            _LOGGER.warning("STUDIO_V2_AUTHORING_PAUSE_FAILED")
 
     def _process_chat_edit(self, job: StudioV2Job) -> None:
         """수정안만 만든다. 리비전과 자료 상태는 건드리지 않는다(WO-K5 §5.4)."""
@@ -188,9 +219,13 @@ class StudioV2Worker:
         self._repository.fail_edit_turn(context, turn_id, final)
 
     def _fail(self, job: StudioV2Job, code: str, *, retryable: bool) -> None:
+        """재시도할 수 없으면 실패로 끝내고, 목차 세션이면 같은 거래에서 paused로 둔다(이어 쓰기 가능, 최종 검토 I1).
+        리비전 크기 상한(STUDIO_REVISION_TOO_LARGE)은 사유 size_limit, 그 밖은 unit_failed."""
         if retryable and self._queue.retry(job, self._worker_id, error_code=code):
             return
-        self._queue.finish(job, self._worker_id, state="failed", error_code="STUDIO_DEAD_LETTER" if retryable else code)
+        reason = "size_limit" if code == SIZE_LIMIT_CODE else "unit_failed"
+        self._queue.finish(job, self._worker_id, state="failed", error_code="STUDIO_DEAD_LETTER" if retryable else code,
+                           after=self._pause_in(job, reason))
 
     def run_forever(self, stop: threading.Event, *, poll_seconds: float = 0.5) -> None:
         if not 0 < poll_seconds <= 60:

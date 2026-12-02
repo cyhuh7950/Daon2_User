@@ -21,6 +21,8 @@ from .studio_workspace import StudioContext, StudioError
 from .studio_workspace_postgres import PostgresStudioWorkspaceRepository
 
 MAX_REVISION_BYTES = 2 * 1024 * 1024
+SIZE_LIMIT_WARNING = "REVISION_SIZE_LIMIT"  # 목차 세션이 리비전 크기 상한에 닿아 멈춤(WO-N12 최종 검토 I3)
+_PAUSE_REASONS = frozenset({"cancelled", "unit_failed", "size_limit"})
 MAX_ASSET_BYTES = 32 * 1024 * 1024  # 10분 mp3(128kbps) 약 10 MiB의 여유
 MAX_LIST_LIMIT = 50
 TYPE_LABELS = {
@@ -82,6 +84,28 @@ _PROGRESS_SQL = """(SELECT jsonb_build_object('pct',j.progress_pct,'note',j.prog
   ORDER BY j.updated_at DESC LIMIT 1)"""
 
 
+# 멈춘 목차 작성 세션(WO-N12 작업 12): 지금 리비전이 paused인 목차 세션. 출력 상태는 completed라 목록 카드가 완성처럼 보이지 않게 따로 알린다.
+# 비용(최종 검토 I4, DB 구조 변경 없음): 작성 리비전은 저장할 때 작은 열 generated_with에 상태 표시(`authoring_marker`)를 함께 넣고
+# 목록은 그 열만 읽는다. 표시가 없는 예전 리비전만 content_json으로 판정하며, CASE로 작성 문서이면서 completed이고 리비전이 있는
+# 행에서만 계산한다(PostgreSQL CASE는 고른 갈래만 계산하므로 표시가 있으면 content_json을 읽지 않는다).
+_AUTHORING_PAUSED_SQL = """(CASE WHEN o.type_id='authored_document' AND o.status='completed' AND o.current_revision>0 THEN COALESCE(
+  (SELECT CASE WHEN r.generated_with ? 'authoring_state'
+      THEN r.generated_with->>'authoring_state'='paused' AND COALESCE(r.generated_with->>'authoring_outline','false')='true'
+      ELSE r.content_json #>> '{state}' = 'paused' AND jsonb_typeof(r.content_json -> 'outline_meta') = 'object' END
+    FROM studio_v2_revisions r
+    WHERE r.tenant_id=o.tenant_id AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision),
+  false) ELSE false END)"""
+
+
+def authoring_marker(content: Mapping[str, object]) -> dict[str, object]:
+    """작성 세션 리비전의 상태 표시(generated_with에 합친다): {"authoring_state", "authoring_outline"}. 작성 세션이 아니면 {}.
+    작성 세션 = 문자열 state와 함께 세션 스키마·units·outline_meta 중 하나가 있는 내용."""
+    state = content.get("state")
+    if not isinstance(state, str) or not (content.get("schema") == "studio.authoring_session.v1" or "units" in content or "outline_meta" in content):
+        return {}
+    return {"authoring_state": state[:40], "authoring_outline": isinstance(content.get("outline_meta"), Mapping)}
+
+
 def _progress(value: object) -> dict[str, object] | None:
     if not isinstance(value, Mapping):
         return None
@@ -94,7 +118,8 @@ def _item(row: Sequence[object]) -> dict[str, object]:
     return {"output_id": row[0], "type_id": row[1], "format_id": row[2], "title": row[3], "status": row[4],
             "error_code": row[5], "source_count": int(row[6]), "current_revision": int(row[7]),
             "created_at": _iso(row[8]), "updated_at": _iso(row[9]), "stale": bool(row[10]),
-            "progress": _progress(row[11]) if len(row) > 11 else None}
+            "progress": _progress(row[11]) if len(row) > 11 else None,
+            **({"authoring_paused": bool(row[12])} if len(row) > 12 else {})}
 
 
 # 노트북의 준비된 소스 버전: 연결된 버전이 최신이고 떼어지지 않았으며 삭제되지 않았고 이해 결과나 근거 구간이 있다.
@@ -334,7 +359,8 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         params.append(limit + 1)
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             rows = connection.execute(
-                f"SELECT {_OUTPUT_COLUMNS}{_STALE_SQL} AS stale,{_PROGRESS_SQL} AS progress FROM studio_v2_outputs o "
+                f"SELECT {_OUTPUT_COLUMNS}{_STALE_SQL} AS stale,{_PROGRESS_SQL} AS progress,{_AUTHORING_PAUSED_SQL} AS authoring_paused "
+                "FROM studio_v2_outputs o "
                 "WHERE o.tenant_id=%s AND o.workspace_id=%s AND o.notebook_id=%s AND o.deleted_at IS NULL"
                 f"{keyset} ORDER BY o.created_at DESC,o.output_id DESC LIMIT %s", tuple(params)).fetchall()
         page = rows[:limit]
@@ -444,11 +470,45 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 "SELECT 1 FROM studio_v2_jobs WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND state IN ('leased','generating')",
                 (context.tenant_id, context.workspace_id, output_id)).fetchone()
             if running is None:
+                self._pause_cancelled_authoring(connection, context, output_id)  # 대기 중 작업만 지웠다(이어 건 작업 등)
                 connection.execute(
                     "UPDATE studio_v2_outputs SET status=CASE WHEN current_revision>0 THEN 'completed' ELSE 'cancelled' END,"
                     "error_code=NULL,updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s",
                     (context.tenant_id, context.workspace_id, output_id))
         return {"output_id": output_id, "cancel_requested": True}
+
+    def pause_cancelled_authoring(self, context: StudioContext, output_id: str) -> bool:
+        """작업자가 취소를 받은 뒤 부른다. `_pause_cancelled_authoring` 참고."""
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
+            return self._pause_cancelled_authoring(connection, context, output_id)
+
+    def _pause_cancelled_authoring(self, connection, context: StudioContext, output_id: str) -> bool:
+        """목차 세션 작성 도중(이어 건 작업 사이 포함) 취소되면 세션을 paused(pause_reason "cancelled")로 쌓는다(WO-N12 Ruling 8)."""
+        return self.pause_authoring(connection, context, output_id, "cancelled")
+
+    def pause_authoring(self, connection, context: StudioContext, output_id: str, reason: str) -> bool:
+        """작업 종결 거래(connection) 안에서 작성 중인 목차 세션을 paused(pause_reason = reason)로 쌓는다.
+        사유: cancelled(취소·sweep 취소), unit_failed(최종 실패·sweep dead-letter), size_limit(리비전 크기 상한, 경고
+        REVISION_SIZE_LIMIT도 남김) — WO-N12 Ruling 8·최종 검토 I1·I3. 작성자가 멈춤 때처럼 이어 쓰거나 다시 열 수 있다.
+        목차 세션이 아니거나 작성 중(generating)이 아니면 그대로 둔다(False)."""
+        if reason not in _PAUSE_REASONS:
+            raise ValueError("STUDIO_V2_PAUSE_REASON_INVALID")
+        row = connection.execute(
+            "SELECT o.type_id,r.content_json FROM studio_v2_outputs o JOIN studio_v2_revisions r ON r.tenant_id=o.tenant_id "
+            "AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision "
+            "WHERE o.tenant_id=%s AND o.workspace_id=%s AND o.output_id=%s AND o.deleted_at IS NULL",
+            (context.tenant_id, context.workspace_id, output_id)).fetchone()
+        if row is None or row[0] != "authored_document" or not isinstance(row[1], Mapping):
+            return False
+        content = row[1]
+        if not content.get("outline_meta") or content.get("state") != "generating":
+            return False
+        paused = {**dict(content), "state": "paused", "pause_requested": False, "pause_reason": reason}
+        if reason == "size_limit":
+            warnings = [str(code) for code in content.get("analysis_warnings") or []]
+            paused["analysis_warnings"] = list(dict.fromkeys([*warnings, SIZE_LIMIT_WARNING]))
+        self.add_revision(context, output_id, "generated", paused, connection=connection)
+        return True
 
     # -- 리비전 ---------------------------------------------------------------
     def add_revision(self, context: StudioContext, output_id: str, revision_type: str, content: Mapping[str, object], *,
@@ -479,7 +539,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             "INSERT INTO studio_v2_revisions(tenant_id,workspace_id,output_id,revision_no,revision_type,content_json,content_sha256,"
             "warnings_json,generated_with,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (context.tenant_id, context.workspace_id, output_id, number, revision_type, Jsonb(content), digest,
-             Jsonb(list(warnings)), Jsonb(dict(generated_with or {})), context.actor_id))
+             Jsonb(list(warnings)), Jsonb({**dict(generated_with or {}), **authoring_marker(content)}), context.actor_id))
         for source in sources:
             connection.execute(
                 "INSERT INTO studio_v2_sources(tenant_id,workspace_id,output_id,revision_no,source_version_id,source_id,content_digest_sha256) "

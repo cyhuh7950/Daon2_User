@@ -77,6 +77,7 @@
 .studio-card__title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .studio-card__subtitle { color: var(--studio-muted); font-size: 12px; }
 .studio-card[data-state="failed"] .studio-card__subtitle { color: var(--studio-danger); }
+.studio-card[data-state="paused"] .studio-card__subtitle { color: var(--studio-muted); font-style: italic; }
 .studio-progress { height: 4px; margin-top: 4px; border-radius: 2px; background: var(--studio-border); overflow: hidden; }
 .studio-progress > span { display: block; height: 100%; background: var(--studio-primary); }
 .studio-chip { padding: 0 8px; border-radius: 10px; background: var(--studio-tile-hover); font-size: 12px; }
@@ -285,3 +286,36 @@
   .studio-web-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); }
   .studio-aggregation { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 1fr); }
 }
+/* 확인 단계 목차 편집 칸(WO-N12): 요약·안내는 위에 고정하고, 표는 칸 안에서 스크롤한다(페이지 전체 스크롤 없음). */
+.studio-outline-editor { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.studio-outline-editor h3 { margin: 8px 0 0; }
+.studio-outline-editor__summary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.studio-outline-editor__note, .studio-outline-editor__estimate { margin: 0; }
+.studio-outline-editor__note { color: var(--studio-muted); }
+.studio-outline-editor__scroll { max-height: 50vh; min-height: 0; overflow: auto; border: 1px solid var(--studio-border); border-radius: 12px; }
+.studio-outline-editor__table { margin: 0; }
+.studio-outline-editor__table th { position: sticky; top: 0; z-index: 1; background: var(--studio-tile); }
+.studio-outline-editor__table input { width: 100%; min-width: 0; box-sizing: border-box; }
+.studio-outline-editor__title--l1 input { font-weight: 600; }
+.studio-outline-editor__title--l2 { padding-left: 24px; }
+.studio-outline-editor__title--l3 { padding-left: 44px; }
+/* 작성 중 목차 나무(WO-N12): 진행 문구·버튼은 위에, 나무는 칸 안에서 스크롤한다(페이지 전체 스크롤 없음). */
+.studio-outline-progress { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.studio-outline-progress__text { margin: 0; font-weight: 600; }
+.studio-outline-progress__scroll { max-height: 50vh; min-height: 0; overflow: auto; border: 1px solid var(--studio-border); border-radius: 12px; padding: 4px 8px; }
+.studio-outline-progress__tree, .studio-outline-progress__tree ul { list-style: none; margin: 0; padding-left: 0; }
+.studio-outline-progress__tree ul { padding-left: 20px; }
+.studio-outline-progress__tree li { padding: 3px 0; }
+.studio-outline-progress__tree [data-leaf-state="flagged"] > .studio-badge, .studio-outline-progress__tree [data-leaf-state="failed"] > .studio-badge { color: var(--studio-danger); }
+.studio-outline-progress__slides { margin: 4px 0 0; padding-left: 20px; color: var(--studio-muted); }
+.studio-outline-progress__slides .studio-btn, .studio-outline-progress__tree li > .studio-btn { margin-left: 6px; }
+.studio-outline-progress__part { margin: 4px 0 0 12px; }
+.studio-outline-editor__pages { max-width: 72px; }
+.studio-outline-editor__pages::placeholder { color: var(--studio-muted); opacity: 0.7; }
+.studio-outline-editor__source { white-space: nowrap; color: var(--studio-muted); }
+.studio-outline-editor__actions { white-space: nowrap; }
+.studio-outline-editor__action { width: 28px; height: 28px; }
+.studio-outline-editor__action:disabled { opacity: 0.35; }
+.studio-outline-editor__icon--up { transform: rotate(180deg); }
+.studio-outline-editor__icon--left { transform: rotate(180deg); }
+.studio-outline-editor__invalid { display: block; color: var(--studio-danger); }

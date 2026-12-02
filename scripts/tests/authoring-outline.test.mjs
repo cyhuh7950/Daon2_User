@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { addAfter, allocateOutline, estimateOutline, indent, moveItem, outdent, outlineTotals, removeItem, renameItem, setPages } from "../../packages/ui/src/authoring-outline.js";
+
+const NONE = { cover: false, toc: false, divider: false };
+const META = { origin: "rfp", page_limit: null, excludes: NONE, rfp_outline: [], warnings: [], next_key: 10, requirements_for: null };
+let counter = 0;
+const outline = (rows) => rows.map(([level, title, pages = null]) => ({ key: `o${++counter}`, level, title, pages, source: "rfp" }));
+const titles = (items) => items.map((item) => `${item.level}:${item.title}`);
+
+test("moveItem 하위째", () => {
+  const items = outline([[1, "가"], [2, "가1"], [2, "가2"], [1, "나"], [2, "나1"]]);
+  assert.deepEqual(titles(moveItem(items, 3, -1)), ["1:나", "2:나1", "1:가", "2:가1", "2:가2"]);
+  assert.deepEqual(titles(moveItem(items, 0, 1)), ["1:나", "2:나1", "1:가", "2:가1", "2:가2"]);
+  assert.deepEqual(titles(moveItem(items, 2, -1)), ["1:가", "2:가2", "2:가1", "1:나", "2:나1"]);
+  // 같은 부모 안에서만 움직인다(첫 하위는 위로 못 감, 마지막 하위는 아래로 못 감).
+  assert.equal(moveItem(items, 1, -1), items);
+  assert.equal(moveItem(items, 2, 1), items);
+  assert.equal(moveItem(items, 0, -1), items);
+});
+
+test("indent 한도", () => {
+  const items = outline([[1, "가"], [2, "가1"], [3, "가1a"], [1, "나"], [2, "나1"]]);
+  assert.equal(indent(items, 0), items, "첫 항목은 들여쓸 수 없다");
+  assert.equal(indent(items, 1), items, "앞 항목보다 2단계 깊어지지 않는다");
+  assert.equal(indent(items, 2), items, "3단계보다 깊어지지 않는다");
+  // 하위째 들여쓴다. 하위가 3단계를 넘으면 못 한다.
+  assert.deepEqual(titles(indent(items, 3)), ["1:가", "2:가1", "3:가1a", "2:나", "3:나1"]);
+  const deep = outline([[1, "가"], [1, "나"], [2, "나1"], [3, "나1a"]]);
+  assert.equal(indent(deep, 1), deep);
+  assert.deepEqual(titles(outdent(items, 2)), ["1:가", "2:가1", "2:가1a", "1:나", "2:나1"]);
+  assert.deepEqual(titles(outdent(items, 1)), ["1:가", "1:가1", "2:가1a", "1:나", "2:나1"]);
+  assert.equal(outdent(items, 0), items, "1단계는 내어쓸 수 없다");
+});
+
+test("removeItem 하위째", () => {
+  const items = outline([[1, "가"], [2, "가1"], [3, "가1a"], [2, "가2"], [1, "나"]]);
+  assert.deepEqual(titles(removeItem(items, 1)), ["1:가", "2:가2", "1:나"]);
+  assert.deepEqual(titles(removeItem(items, 0)), ["1:나"]);
+  const one = outline([[1, "하나"], [2, "아래"]]);
+  assert.equal(removeItem(one, 0), one, "목차가 비지 않게 한다");
+});
+
+test("addAfter·renameItem·setPages", () => {
+  const items = outline([[1, "가"], [2, "가1"], [1, "나"]]);
+  const added = addAfter(items, 0, "새 항목");
+  assert.deepEqual(titles(added), ["1:가", "2:가1", "1:새 항목", "1:나"]);
+  assert.deepEqual(added[2], { level: 1, title: "새 항목", pages: null, source: "user" });
+  assert.equal("key" in added[2], false);
+  assert.equal(renameItem(items, 2, "다른 이름")[2].title, "다른 이름");
+  assert.equal(setPages(items, 1, 5)[1].pages, 5);
+  assert.equal(setPages(items, 1, null)[1].pages, null);
+  assert.equal(items[1].pages, null, "원본은 바꾸지 않는다");
+});
+
+test("outlineTotals 고정 쪽 포함", () => {
+  // 고정: PPT 표지 1 + 목차 1 + 장 구분 2 = 4. 정한 쪽 5 + 3.
+  const items = outline([[1, "가"], [2, "가1", 5], [2, "가2"], [1, "나", 3]]);
+  assert.deepEqual(outlineTotals(items, 30, "pptx", META), { sum: 4 + 8, target: 30, unit: "장", fixed: 4 });
+  // 워드: 표지 1 + 목차 1. 목표가 없으면 RFP 쪽수 제한.
+  assert.deepEqual(outlineTotals(items, null, "docx", { ...META, page_limit: 20 }), { sum: 2 + 8, target: 20, unit: "쪽", fixed: 2 });
+  // 정한 합이 목표보다 크면 목표를 고정 + 정한 합(+ 남은 잎 최소 1)으로 올린다.
+  assert.equal(outlineTotals(items, 5, "pptx", META).target, 4 + 8 + 1);
+  // 제외 규정이 있는 고정 쪽은 세지 않는다.
+  assert.equal(outlineTotals(items, 30, "pptx", { ...META, excludes: { cover: true, toc: true, divider: false } }).fixed, 2);
+});
+
+test("estimateOutline 서버 예와 같음", () => {
+  // 작업 1 test_estimate_ppt_and_docx: 장 > 가(4) · 나(4)
+  const items = outline([[1, "장"], [2, "가", 4], [2, "나", 4]]);
+  assert.deepEqual(estimateOutline(items, null, "pptx", META), { pages: 8 + 1 + 1 + 1, calls: 10, minutes: 4 });
+  assert.deepEqual(estimateOutline(items, null, "docx", META), { pages: 8 + 2, calls: 12, minutes: 4 });
+});
+
+test("allocateOutline 서버 allocate 예와 같음", () => {
+  counter = 0;
+  const items = outline([[1, "A", 5], [1, "B"], [1, "C"]]);
+  const meta = { ...META, rfp_outline: [{ key: "r2", level: 1, title: "B", pages: null, score: 30 }, { key: "r3", level: 1, title: "C", pages: null, score: 10 }] };
+  const scored = items.map((item, index) => (index ? { ...item, rfp_ref: `r${index + 1}` } : item));
+  assert.deepEqual(allocateOutline(scored, 20, "pptx", meta), { alloc: { o1: 5, o2: 8, o3: 2 }, target: 20 });
+  const plain = outline([[1, "A"], [1, "B"]]);
+  assert.deepEqual(allocateOutline(plain, 3, "pptx", META), { alloc: { o4: 1, o5: 1 }, target: 1 + 1 + 2 + 2 });
+  assert.deepEqual(allocateOutline(plain, null, "docx", META), { alloc: { o4: 2, o5: 2 }, target: 2 + 4 });
+});

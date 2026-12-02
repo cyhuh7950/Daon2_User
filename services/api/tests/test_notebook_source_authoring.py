@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from daon2_user_api import runtime
 from daon2_user_api.authoring import session
+from daon2_user_api.authoring.agent import NO_MATERIAL
 from daon2_user_api.authoring.export import authored_elements
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.service import AuthoringGenerator, AuthoringService, _view
@@ -104,6 +105,71 @@ def test_rfp_cannot_also_be_its_own_reference():
         session.apply_answers(template, current, answers)
 
 
+def _input_keys(template_id, notebook_references=True):
+    template = TemplateRegistry().get(template_id)
+    current = session.new_session(template, mode="agent", notebook_references=notebook_references)
+    return [item["key"] for item in session._inputs(template, current)]
+
+
+def test_outline_document_injected_for_proposal_templates_only():
+    for template_id in ("rfp_response_proposal", "reference_proposal_draft"):
+        assert _input_keys(template_id).count("outline_document") == 1
+        assert "outline_document" not in _input_keys(template_id, notebook_references=False)
+    for template_id in ("insurance_terms_draft", "general_document"):
+        assert "outline_document" not in _input_keys(template_id)
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    entry = next(item for item in session._inputs(template, current) if item["key"] == "outline_document")
+    assert entry == session.OUTLINE_DOCUMENT
+    assert entry["question"] == "목차 파일이 있으면 노트북에서 선택해 주세요."
+    offered = session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]}])
+    keys = [question["key"] for question in offered["pending_questions"]]
+    # 질문 수 한도(3)에 세지 않는 붙인 입력이라 일반 선택 질문 뒤에 함께 나온다.
+    assert "outline_document" in keys and "document_template" in keys
+    assert len([key for key in keys if key not in session.INJECTED_INPUTS]) <= session.MAX_QUESTIONS
+
+
+def test_outline_document_skip_is_not_open_item():
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    chosen = session.apply_answers(template, current, [{"key": "outline_document", "source_version_ids": ["outline-v1"]}])
+    assert session.outline_version(chosen) == "outline-v1"
+    skipped = session.apply_answers(template, chosen, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                       {"key": "outline_document", "skip": True}], skip_remaining=True)
+    assert skipped["state"] == "analyzing"
+    assert "outline_document" not in skipped["inputs"]
+    assert session.outline_version(skipped) is None
+    assert not [item for item in session.unresolved_inputs(skipped["assumptions"]) if item.startswith("outline_document")]
+
+
+def test_outline_document_same_as_rfp_conflicts():
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    with pytest.raises(AuthoringError, match="AUTHORING_SOURCE_ROLE_CONFLICT"):
+        session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                  {"key": "outline_document", "source_version_ids": ["rfp-v1"]}])
+    with pytest.raises(AuthoringError, match="AUTHORING_SOURCE_ROLE_CONFLICT"):
+        session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                  {"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
+                                                  {"key": "outline_document", "source_version_ids": ["proposal-v1"]}])
+    reference = TemplateRegistry().get("reference_proposal_draft")
+    with pytest.raises(AuthoringError, match="AUTHORING_SOURCE_ROLE_CONFLICT"):
+        session.apply_answers(reference, session.new_session(reference, mode="agent", notebook_references=True),
+                              [{"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
+                               {"key": "outline_document", "source_version_ids": ["proposal-v1"]}])
+
+
+def test_generation_versions_include_outline_document():
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    updated = session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                        {"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
+                                                        {"key": "outline_document", "source_version_ids": ["outline-v1"]}], skip_remaining=True)
+    assert session.generation_versions(template, updated) == ["rfp-v1", "proposal-v1", "outline-v1"]
+    # 목차 파일은 학습 문서가 아니다.
+    assert session.reference_versions(template, updated) == ["proposal-v1"]
+
+
 PROPOSAL = "시범 운영에서는 단계별 인수 목록을 사용한다."
 GROUNDED_PROPOSAL = "시범 운영 기간에는 각 단계에서 인수할 항목을 목록으로 확인한다."
 RFP = "서비스 전환 계획을 제출해야 한다."
@@ -177,6 +243,11 @@ class FixtureModel:
                 if "요구서.pdf" in prompt.user:
                     paragraphs.append({"text": RFP, "refs": [ref(RFP)]})
             data = {"paragraphs": paragraphs, "summary": "작성 완료", "terms": []}
+        elif name == "authoring_outline_requirements":
+            # 목차 세션(WO-N12): 요구사항을 모두 첫 잎에 잇는다.
+            leaf = re.search(r"^- \[(o[0-9]+)\]", prompt.user, re.M).group(1)
+            requirements = prompt.user.split("<requirements>\n", 1)[1].split("</requirements>", 1)[0]
+            data = {"rows": [{"requirement_id": rid, "leaf_key": leaf} for rid in re.findall(r"^- ([^:\n]+):", requirements, re.M)]}
         elif name == "authoring_terms_body_review":
             if self.review_unavailable:
                 raise StudioError("STUDIO_VALIDATION_FAILED", 502)
@@ -270,13 +341,20 @@ def writing(monkeypatch):
     generators.register(AuthoringGenerator(pipeline))
     register_authoring_routes(app, dependencies, AuthoringService(repository, templates))
 
-    def finish(job, worker_id, *, state, error_code=None):
+    def finish(job, worker_id, *, state, error_code=None, after=None):
         repository.status, repository.error_code = state, error_code
 
     queue = SimpleNamespace(start=lambda job, worker_id: job, heartbeat=lambda *args, **kwargs: False, finish=finish)
     worker = StudioV2Worker(queue, repository, generators, SimpleNamespace(_transaction=lambda _: nullcontext()), worker_id="test-worker")
     with TestClient(app, headers={"Idempotency-Key": "test-authoring-flow-key"}) as client:
         yield client, repository, model, worker
+
+
+def _chapter(outline, title=None):
+    """목차에서 장 하나(1단계 항목과 그 하위)만 남긴다. 목차 세션(WO-N12)은 확인 단계에서 목차를 고쳐 확정한다."""
+    start = next(index for index, item in enumerate(outline) if item["level"] == 1 and (title is None or item["title"] == title))
+    end = next((index for index in range(start + 1, len(outline)) if outline[index]["level"] == 1), len(outline))
+    return outline[start:end]
 
 
 @pytest.mark.parametrize(("template", "answers", "versions"), [
@@ -301,12 +379,17 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
 
     review = client.get(output).json()["data"]
     assert review["state"] == "review", review["error_code"]
-    assert FixtureSources.documents[versions[-1]][1] in next(prompt.user for prompt in model.prompts if prompt.schema_name == "authoring_outline")
+    outline_prompt = next(prompt.user for prompt in model.prompts if prompt.schema_name == "authoring_outline")
+    # 학습 문서는 목차가 아니라 내용 참고다(WO-N12 §3-3): 제안서 목차 설계에는 학습 문서 글을 넣지 않는다.
+    assert (FixtureSources.documents[versions[-1]][1] in outline_prompt) == (template == "insurance_terms_draft")
     assert bool(review["requirements"]) == (template == "rfp_response_proposal")
-    plan_sections = review["plan"]["sections"]
-    selected = [section for section in plan_sections if section["key"] == "payment"] if template == "insurance_terms_draft" else plan_sections[:1]
+    if template == "insurance_terms_draft":
+        assert review["outline"] is None
+        selected = {"plan_sections": [section for section in review["plan"]["sections"] if section["key"] == "payment"]}
+    else:
+        selected = {"outline": _chapter(review["outline"])}
     receipt = client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
-                                                 "plan_sections": selected, "output_formats": ["docx"]})
+                                                 **selected, "output_formats": ["docx"]})
     assert receipt.status_code == 202, receipt.text
     job = repo.jobs.pop()
     assert job.request_json["source_version_ids"] == versions
@@ -338,6 +421,7 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
         if template == "rfp_response_proposal":
             coverage = completed["document"]["coverage"]
             assert coverage
+            # 목차 세션은 작성 시작 때 요구사항을 목차 잎에 잇는다(WO-N12 작업 4). 가짜 모델이 요구사항을 모두 첫 잎에 이으므로 대응표 행이 모두 작성 단위를 가리킨다(연결 못 한 요구사항이면 section_key None이 정상).
             assert {row["section_key"] for row in coverage} <= {section["key"] for section in completed["document"]["sections"]}
 
 
@@ -376,23 +460,27 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
     ]}).status_code == 202
     worker._process(repo.jobs.pop())
     review = client.get(output).json()["data"]
+    # 목차 세션(WO-N12): 1단계 두 장만 남기고 각 1쪽(작성 단위 하나씩)으로 확정한다.
+    chapters = [{**item, "pages": 1} for item in review["outline"] if item["level"] == 1][:2]
     assert client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
-                                                "plan_sections": review["plan"]["sections"][:2]}).status_code == 202
+                                                "outline": chapters}).status_code == 202
     worker._process(repo.jobs.pop())
     current = client.get(output).json()["data"]
     assert len(calls) >= 2
     if warning is None:
         assert current["state"] == "completed"
         return
-    assert current["state"] == "paused"
+    # 목차 세션(WO-N12 §3-8): 근거 불일치는 멈추지 않고 flagged로 표시한 채 끝까지 쓴다.
+    assert current["state"] == "completed"
     assert current["units"][0]["status"] == "done"
     unit = current["units"][1]
-    assert unit["status"] == "needs_review"
+    assert unit["status"] == "flagged"
     assert [item["code"] for item in unit["warnings"]] == [warning]
+    flagged = next(check for check in current["document"]["checks"] if check["id"] == "flagged_review")
+    assert flagged["summary"] == {"items": 1} and flagged["items"][0]["unit_key"] == unit["key"]
     control = output + "/control"
-    assert client.post(control, json={"action": "resume", "expected_revision": current["revision_no"]}).status_code == 409
-    assert not repo.jobs
-    assert client.get(output).json()["data"] == current
+    assert client.post(control, json={"action": "reopen", "expected_revision": current["revision_no"]}).status_code == 202
+    current = client.get(output).json()["data"]
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
                                                               "paragraphs": [claim, "다른 문장 추가"]}).status_code == 422
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
@@ -549,8 +637,12 @@ def test_proposal_last_recovery_rejects_unverified_prose(writing, monkeypatch, i
                                               "plan_sections": review["plan"]["sections"][:1]}).status_code == 202
     worker._process(repo.jobs.pop())
     result = client.get(path).json()["data"]
-    assert result["state"] == "paused"
-    assert result["document"] is None
+    assert result["state"] == "completed"  # 목차 세션: 검증을 통과하지 못한 본문은 flagged로 표시하고 계속한다(WO-N12)
+    unit = result["units"][0]
+    assert unit["status"] == "flagged"
+    adopted = " ".join(item["text"] for item in unit["paragraphs"])
+    assert "인수 항목 999건" not in adopted and PROPOSAL not in adopted  # 거부한 복구 문장은 본문에 채택되지 않는다
+    assert unit["warnings"] or NO_MATERIAL in adopted
 
 
 def test_proposal_grounding_recognizes_model_written_inline_reference_spellings():
@@ -633,9 +725,8 @@ def test_skipped_proposal_price_remains_open_when_automatic_grounding_fails(writ
     ]}).status_code == 202
     worker._process(repo.jobs.pop())
     review = client.get(output).json()["data"]
-    price = next(section for section in review["plan"]["sections"] if section["key"] == "price")
     assert client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
-                                                "plan_sections": [price]}).status_code == 202
+                                                "outline": _chapter(review["outline"], "사업비")}).status_code == 202
     worker._process(repo.jobs.pop())
     result = client.get(output).json()["data"]
     assert result["state"] == "completed"

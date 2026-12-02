@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .audit import ActorType, AuditEventDraft, AuditOutcome
 from .authorization import Action
@@ -493,10 +493,11 @@ class AnswersBody(_Strict):
 
 
 class ControlBody(_Strict):
-    action: str = Field(pattern="^(pause|resume|reopen|redo|material)$")
+    action: str = Field(pattern="^(pause|resume|reopen|redo|material|replan)$")
     expected_revision: int | None = Field(default=None, ge=1)
     unit_key: str | None = Field(default=None, max_length=128)
     material_refs: list[str] | None = Field(default=None, max_length=40)
+    slide_no: int | None = Field(None, ge=1, le=300)  # 목차 PPT 세션: redo할 장표 번호(WO-N12 작업 7)
 
 
 class UnitEditBody(_Strict):
@@ -506,8 +507,16 @@ class UnitEditBody(_Strict):
 
 class OutlineBody(_Strict):
     expected_revision: int = Field(ge=1)
-    units: list[dict[str, Any]] = Field(min_length=1, max_length=60)
+    # units = 소목차 단위 바꾸기(지금 동작), outline = 목차 세션의 목차째 바꾸기(WO-N12). 둘 중 정확히 하나.
+    units: list[dict[str, Any]] | None = Field(None, min_length=1, max_length=60)
+    outline: list[dict[str, Any]] | None = Field(None, max_length=400)
     confirm: bool = False
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "OutlineBody":
+        if (self.units is None) == (self.outline is None):
+            raise ValueError("units 또는 outline 중 하나만 보냅니다.")
+        return self
 
 
 class ReviewBody(_Strict):
@@ -518,6 +527,9 @@ class ReviewBody(_Strict):
     style_source_version_id: str | None = Field(default=None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
     # 확인 단계에서 고른 문서 템플릿(③-0). 저장소 id "dt-…" 또는 노트북 템플릿 "notebook:<소스 판>".
     template_id: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$")
+    # 목차 세션(WO-N12): 확인 단계에서 고친 목차와 목표 분량(PPT 장·워드 쪽). 목차 세션이 아니면 목표는 1~70쪽만 받는다.
+    outline: list[dict[str, Any]] | None = Field(None, max_length=400)
+    target_pages: int | None = Field(None, ge=1, le=300)
     confirm: bool = False
 
 
@@ -596,7 +608,7 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
     async def authoring_control(id: str, notebook_id: str, output_id: str, body: ControlBody, request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
-        data = await asyncio.to_thread(authoring.control, ctx, _out(output_id), body.action, body.expected_revision, body.unit_key, body.material_refs)
+        data = await asyncio.to_thread(authoring.control, ctx, _out(output_id), body.action, body.expected_revision, body.unit_key, body.material_refs, body.slide_no)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)
 
     @app.put(base + "/sessions/{output_id}/units/{unit_key}", status_code=202)
@@ -610,7 +622,8 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
     async def authoring_outline(id: str, notebook_id: str, output_id: str, body: OutlineBody, request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
-        data = await asyncio.to_thread(authoring.outline, ctx, _out(output_id), body.expected_revision, body.units, confirm=body.confirm)
+        data = await asyncio.to_thread(authoring.outline, ctx, _out(output_id), body.expected_revision, body.units,
+                                       confirm=body.confirm, outline=body.outline)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)
 
     @app.put(base + "/sessions/{output_id}/review", status_code=202)
@@ -619,5 +632,6 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         data = await asyncio.to_thread(authoring.review, ctx, _out(output_id), body.expected_revision, requirements=body.requirements,
                                        plan_sections=body.plan_sections, output_formats=body.output_formats, confirm=body.confirm,
-                                       style_source_version_id=body.style_source_version_id, template_id=body.template_id)
+                                       style_source_version_id=body.style_source_version_id, template_id=body.template_id,
+                                       outline=body.outline, target_pages=body.target_pages)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)

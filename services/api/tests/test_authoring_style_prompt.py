@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 
 from daon2_user_api.authoring import session as S
+from daon2_user_api.authoring.outline import NO_EXCLUDES
+from daon2_user_api.authoring.outline_pages import allocate, outline_units
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.style_profile import render_style_block
 from daon2_user_api.authoring.templates import TemplateRegistry
@@ -60,7 +62,12 @@ SOURCE = Passage("S1", "p-v1", "p-v1", "근거.docx", None, "section", "1", None
 
 
 def written_prompt(llm, template, session, pack=None):
-    unit = session["units"][0]
+    units = session["units"]
+    if session.get("outline_meta"):
+        # 목차 세션(WO-N12)은 확인 단계 확정 때 목차의 잎마다 작성 단위를 만든다(service.review와 같은 길).
+        alloc, _ = allocate(session["outline"], fmt="docx", target=None, scores={}, excludes=NO_EXCLUDES)
+        units = outline_units(session["outline"], alloc, fmt="docx")
+    unit = units[0]
     pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
     pipeline._gather_unit = lambda *_: []
     llm.prompts.clear()
@@ -95,12 +102,14 @@ class StylePromptTests(unittest.TestCase):
         self.assertTrue(block.rstrip().endswith("</style_guide>"))
         self.assertIn("예: 보고합니다.", block)
 
-    def test_outline_prompt_lists_learning_headings(self):
+    def test_proposal_outline_prompt_has_no_learning_headings(self):
+        # WO-N12 §3-3: 제안서(목차 템플릿)는 학습 문서를 목차에 쓰지 않는다. 학습 문서 제목은 문체 프로필에만 남는다.
         llm = Llm()
-        analyzed(llm, "reference_proposal_draft", PROPOSAL)
+        _, session = analyzed(llm, "reference_proposal_draft", PROPOSAL)
         outline_prompt = next(p for p in llm.prompts if p.schema_name == "authoring_outline")
-        self.assertIn(OUTLINE_LINE, outline_prompt.user)
-        self.assertIn("- 제1장 사업 개요", outline_prompt.user)
+        self.assertNotIn(OUTLINE_LINE, outline_prompt.user)
+        self.assertNotIn("- 제1장 사업 개요", outline_prompt.user)
+        self.assertEqual(session["style_profile"]["outline"], ["제1장 사업 개요"])
 
     def test_outline_list_equals_profile_outline(self):
         llm = Llm()

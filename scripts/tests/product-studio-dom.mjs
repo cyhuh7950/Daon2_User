@@ -6,8 +6,9 @@ export class MinimalEvent {
 
 class MinimalNode {
   constructor(nodeType, nodeName, ownerDocument = null) { this.nodeType = nodeType; this.nodeName = nodeName; this.ownerDocument = ownerDocument; this.parentNode = null; this.childNodes = []; this.listeners = new Map(); }
-  appendChild(child) { child.parentNode = this; this.childNodes.push(child); return child; }
-  insertBefore(child, before) { child.parentNode = this; const index = this.childNodes.indexOf(before); if (index < 0) this.childNodes.push(child); else this.childNodes.splice(index, 0, child); return child; }
+  // 실제 DOM처럼 이미 붙은 노드를 옮기면 원래 자리에서 뗀다(React가 key 순서를 바꿀 때 쓰임).
+  appendChild(child) { child.parentNode?.removeChild(child); child.parentNode = this; this.childNodes.push(child); return child; }
+  insertBefore(child, before) { child.parentNode?.removeChild(child); child.parentNode = this; const index = this.childNodes.indexOf(before); if (index < 0) this.childNodes.push(child); else this.childNodes.splice(index, 0, child); return child; }
   removeChild(child) { const index = this.childNodes.indexOf(child); if (index >= 0) this.childNodes.splice(index, 1); child.parentNode = null; return child; }
   get firstChild() { return this.childNodes[0] ?? null; }
   get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((child) => child.textContent).join(""); }

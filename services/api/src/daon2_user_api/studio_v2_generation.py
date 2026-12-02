@@ -35,6 +35,7 @@ class GenerationResult:
     sources: Sequence[Mapping[str, object]] = ()
     evidence: Sequence[Mapping[str, object]] = ()
     assets: Sequence[Mapping[str, object]] = ()   # [{kind, content_type, content(bytes), duration_ms}] — 리비전과 함께 저장
+    next_step: str | None = None  # 이어 걸 작업의 step(WO-N12 작업 9). 있으면 작업자가 finish 대신 chain
 
 
 class StudioGenerator(Protocol):
