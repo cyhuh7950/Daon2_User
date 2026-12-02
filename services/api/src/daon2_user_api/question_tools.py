@@ -1,6 +1,9 @@
 """노트북·사용자별 질문 도구 켜고 끄기(WO-N1 N1-2). 결정 D-02: 웹 도구는 없다(내부 도구만).
 
-도구는 승인 지식(`approved_knowledge`)과 지식 연결(`connector:<connector_id>`, 종류 daon2_rag·daon2·law)이다.
+도구는 Daon 승인 지식(`approved_knowledge`)과 법령 지식 연결(`connector:<connector_id>`, 종류 law)이다.
+Daon2-RAG(daon2_rag)와 Daon2(daon2) 연결은 승인 지식 하나로 묶는다(신산님 2026-12-02): 승인 지식을 끄면 둘 다 쓰지 않고,
+Daon2-RAG 없이는 승인 패키지를 읽지 못해 Daon2도 쓰지 못하므로 따로 켜고 끄는 스위치를 두지 않는다.
+예전에 저장한 `connector:<daon2_rag·daon2 id>` 값은 남아 있어도 읽지 않는다. 승인 지식 항목의 coverage가 두 연결의 준비 상태를 요약한다.
 저장값은 사용자가 직접 바꾼 도구만 담는다. 저장값이 없는 도구는 켜짐이 기본이므로, 행이 없으면 지금까지와 같은 동작이다.
 질문 처리 경로는 화면이 보낸 값이 아니라 `read_state`로 서버 저장값을 읽어 적용한다.
 """
@@ -27,7 +30,9 @@ from .knowledge_connector_service import KINDS, ConnectorContext, ConnectorError
 
 APPROVED_KNOWLEDGE = "approved_knowledge"
 CONNECTOR_PREFIX = "connector:"
-APPROVED_LABEL = "승인 지식"
+APPROVED_LABEL = "Daon 승인 지식"
+# 승인 지식에 묶인 연결 종류. 질문 도구로 따로 내놓지 않는다.
+DAON_KINDS = frozenset({"daon2_rag", "daon2"})
 # 관리자가 붙인 연결 이름이 주소처럼 보이면(답변 과정 블록에 남길 수 없으면) 종류 이름을 쓴다.
 KIND_LABELS: Mapping[str, str] = {"daon2_rag": "문서 근거", "daon2": "Daon2 지식", "law": "법령"}
 MAX_TOOL_CHANGES = 64
@@ -67,7 +72,8 @@ class QuestionToolState:
     """질문 처리에 적용할 상태.
 
     approved_knowledge: 승인 지식을 꺼 두지 않았는가(저장값, 없으면 켬). 범위가 없어도 지식 패키지 입력은 지금처럼 쓴다.
-    disabled_connectors: 사용자가 끈 지식 연결 ID. 이 연결은 질문 경로에서 호출하지 않는다.
+        끄면 Daon2-RAG·Daon2 연결도 쓰지 않는다(질문 경로가 처리).
+    disabled_connectors: 사용자가 끈 법령 지식 연결 ID. 이 연결은 질문 경로에서 호출하지 않는다. Daon2-RAG·Daon2는 넣지 않는다.
     labels: 답변 과정 scope.tools에 남길 켜진 도구 라벨(조회 응답의 enabled=true와 같은 목록).
     """
 
@@ -103,6 +109,14 @@ class QuestionToolsService:
         return [row for row in rows if row.get("kind") in KINDS and not row.get("virtual")]
 
     @staticmethod
+    def _coverage(connectors: Sequence[Mapping[str, Any]]) -> str:
+        """승인 지식이 찾는 범위. Daon2-RAG가 승인 패키지를 읽어야 Daon2(온톨로지·규칙)도 쓸 수 있다."""
+        ready = {str(row.get("kind")) for row in connectors if row.get("status") == "verified"}
+        if "daon2_rag" not in ready:
+            return "not_connected"
+        return "documents_ontology_rules" if "daon2" in ready else "documents_only"
+
+    @staticmethod
     def _tools(connectors: Sequence[Mapping[str, Any]], has_scope: bool, stored: Mapping[str, Any]) -> list[dict[str, Any]]:
         def item(tool_id: str, kind: str, label: str, reason: str | None, **extra: Any) -> dict[str, Any]:
             chosen = stored.get(tool_id, True) is True
@@ -112,8 +126,11 @@ class QuestionToolsService:
                 entry["reason"] = reason
             return entry
 
-        tools = [item(APPROVED_KNOWLEDGE, APPROVED_KNOWLEDGE, APPROVED_LABEL, None if has_scope else "NO_SCOPE_SELECTED")]
+        tools = [item(APPROVED_KNOWLEDGE, APPROVED_KNOWLEDGE, APPROVED_LABEL, None if has_scope else "NO_SCOPE_SELECTED",
+                      coverage=QuestionToolsService._coverage(connectors))]
         for row in connectors:
+            if row.get("kind") in DAON_KINDS:
+                continue
             status = row.get("status")
             reason = None if status == "verified" else "CONNECTOR_DISABLED" if status == "disabled" else "CONNECTOR_NOT_READY"
             tools.append(item(CONNECTOR_PREFIX + str(row["connector_id"]), "connector", _label(row), reason, connector_kind=row["kind"]))
@@ -153,7 +170,7 @@ class QuestionToolsService:
                 or any(not isinstance(key, str) or type(value) is not bool for key, value in enabled.items())):
             raise QuestionToolsError("QUESTION_TOOLS_INVALID", 422)
         connectors = self._connectors_for(context)
-        known = {APPROVED_KNOWLEDGE, *(CONNECTOR_PREFIX + str(row["connector_id"]) for row in connectors)}
+        known = {APPROVED_KNOWLEDGE, *(CONNECTOR_PREFIX + str(row["connector_id"]) for row in connectors if row.get("kind") not in DAON_KINDS)}
         if any(key not in known for key in enabled):
             raise QuestionToolsError("QUESTION_TOOL_UNKNOWN", 422)
         try:
@@ -183,8 +200,8 @@ class QuestionToolsService:
         tools = self._tools(connectors, has_scope, stored)
         return QuestionToolState(
             approved_knowledge=stored.get(APPROVED_KNOWLEDGE, True) is True,
-            disabled_connectors=frozenset(str(row["connector_id"]) for row in connectors
-                                          if stored.get(CONNECTOR_PREFIX + str(row["connector_id"]), True) is not True),
+            disabled_connectors=frozenset(str(row["connector_id"]) for row in connectors if row.get("kind") not in DAON_KINDS
+                                          and stored.get(CONNECTOR_PREFIX + str(row["connector_id"]), True) is not True),
             labels=tuple(item["label"] for item in tools if item["enabled"]),
         )
 

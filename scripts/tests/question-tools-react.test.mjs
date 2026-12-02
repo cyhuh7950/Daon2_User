@@ -40,8 +40,9 @@ test.after(async () => { if (built) await rm(built.output, { recursive: true, fo
 const deferred = () => { let resolve; let reject; const promise = new Promise((ok, no) => { resolve = ok; reject = no; }); return { promise, resolve, reject }; };
 const failure = (code, status) => Object.assign(new Error(code), { code, status });
 
-const KNOWLEDGE = { id: "approved_knowledge", kind: "approved_knowledge", label: "승인 지식", available: true, enabled: true };
-const RAG = { id: "connector:kc-rag", kind: "connector", connector_kind: "daon2_rag", label: "Daon2-RAG 문서", available: true, enabled: true };
+const KNOWLEDGE = { id: "approved_knowledge", kind: "approved_knowledge", label: "Daon 승인 지식", coverage: "documents_ontology_rules", available: true, enabled: true };
+// Daon2-RAG·Daon2 연결은 승인 지식 하나로 묶였다(2026-12-02). 따로 켜고 끄는 연결은 법령 종류뿐이다.
+const RAG = { id: "connector:kc-law2", kind: "connector", connector_kind: "law", label: "판례 검색", available: true, enabled: true };
 const LAW = { id: "connector:kc-law", kind: "connector", connector_kind: "law", label: "법령 검색", available: true, enabled: true };
 
 // 노트북별 저장값을 가진 가짜 서버. 저장은 바꾼 도구만 합치고, 사용할 수 없는 도구는 저장해도 응답에서 꺼짐이다.
@@ -135,7 +136,7 @@ test("정상: 도구 3개가 모두 켜져 있으면 배지는 3이고, 버튼�
     assert.equal(items.length, 3);
     assert.deepEqual(items.map((item) => item.checked), [true, true, true]);
     assert.ok(switchFor(view.container, "승인 지식"));
-    assert.ok(switchFor(view.container, "Daon2-RAG 문서"));
+    assert.ok(switchFor(view.container, "판례 검색"));
     assert.ok(switchFor(view.container, "법령 검색"));
     assert.doesNotMatch(view.container.textContent, /소스만으로 답합니다/u);
     assert.doesNotMatch(view.container.textContent, /웹/u, "웹 도구는 없다(D-02)");
@@ -153,7 +154,7 @@ test("사용할 수 없는 도구는 흐리게(스위치 잠금) 이유 문구�
   try {
     assert.equal(badge(view.container), "2");
     await openMenu(view);
-    const rag = switchFor(view.container, "Daon2-RAG 문서");
+    const rag = switchFor(view.container, "판례 검색");
     assert.equal(rag.disabled, true);
     assert.equal(rag.checked, false);
     assert.match(view.container.textContent, /연결이 아직 준비되지 않았습니다/u);
@@ -189,12 +190,12 @@ test("스위치를 끄면 바로 저장하고 바꾼 도구 하나만 보내며 
   const view = await mountMenu(server.studioFor("nb-1"));
   try {
     await openMenu(view);
-    await toggle(view, switchFor(view.container, "Daon2-RAG 문서"));
-    assert.deepEqual(server.calls.filter(([kind]) => kind === "save"), [["save", "nb-1", { "connector:kc-rag": false }]]);
-    assert.equal(switchFor(view.container, "Daon2-RAG 문서").checked, false);
+    await toggle(view, switchFor(view.container, "판례 검색"));
+    assert.deepEqual(server.calls.filter(([kind]) => kind === "save"), [["save", "nb-1", { "connector:kc-law2": false }]]);
+    assert.equal(switchFor(view.container, "판례 검색").checked, false);
     assert.equal(badge(view.container), "2");
-    await toggle(view, switchFor(view.container, "Daon2-RAG 문서"));
-    assert.deepEqual(server.calls.filter(([kind]) => kind === "save").at(-1), ["save", "nb-1", { "connector:kc-rag": true }]);
+    await toggle(view, switchFor(view.container, "판례 검색"));
+    assert.deepEqual(server.calls.filter(([kind]) => kind === "save").at(-1), ["save", "nb-1", { "connector:kc-law2": true }]);
     assert.equal(badge(view.container), "3");
   } finally { await view.close(); }
 });
@@ -310,5 +311,49 @@ test("목록을 열 때마다 서버의 최신 도구 상태를 다시 읽는다
     assert.equal(switchFor(view.container, "승인 지식")?.checked, true);
     assert.equal(badge(view.container), "2", "배지도 최신 값으로 바뀐다");
     assert.equal(server.calls.filter(([kind]) => kind === "get").length, 2, "열 때 한 번 더 읽는다");
+  } finally { await view.close(); }
+});
+
+// 신산님 2026-12-02: 승인 지식과 Daon2-RAG는 같은 것이다. 스위치는 "Daon 승인 지식" 하나, 그 아래에 찾는 범위를 짧게 보인다.
+const OLD_RAG = { id: "connector:kc-rag", kind: "connector", connector_kind: "daon2_rag", label: "Daon2-RAG", available: true, enabled: true };
+const OLD_DAON2 = { id: "connector:kc-daon2", kind: "connector", connector_kind: "daon2", label: "Daon2", available: true, enabled: true };
+
+test("승인 지식 스위치 아래에 서버가 준 찾는 범위를 짧은 글로 보인다", async () => {
+  const cases = [["documents_ontology_rules", /문서 근거·온톨로지·규칙을 함께 찾습니다/u], ["documents_only", /문서 근거만 찾습니다/u],
+    ["not_connected", /Daon 지식 연결이 아직 준비되지 않았습니다/u]];
+  for (const [coverage, pattern] of cases) {
+    const server = fakeServer({ "nb-1": [{ ...KNOWLEDGE, coverage }, LAW] });
+    const view = await mountMenu(server.studioFor("nb-1"));
+    try {
+      await openMenu(view);
+      assert.match(view.container.textContent, pattern, coverage);
+      const describedBy = switchFor(view.container, "Daon 승인 지식").getAttribute("aria-describedby");
+      assert.ok(describedBy, "승인 지식 스위치가 상태 글을 가리킨다");
+      assert.match(findElements(view.container, (node) => node.getAttribute?.("id") === describedBy)[0].textContent, pattern);
+      assert.doesNotMatch(view.container.textContent, new RegExp(coverage, "u"), "값 이름을 그대로 보이지 않는다");
+    } finally { await view.close(); }
+  }
+});
+
+test("Daon2-RAG·Daon2 연결은 따로 스위치로 보이지 않고 승인 지식 스위치 하나와 상태 글만 보인다", async () => {
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, OLD_RAG, OLD_DAON2] });
+  const view = await mountMenu(server.studioFor("nb-1"));
+  try {
+    assert.equal(badge(view.container), "1");
+    await openMenu(view);
+    assert.equal(switches(view.container).length, 1);
+    assert.ok(switchFor(view.container, "Daon 승인 지식"));
+    assert.doesNotMatch(view.container.textContent, /Daon2-RAG/u);
+    assert.match(view.container.textContent, /문서 근거·온톨로지·규칙을 함께 찾습니다/u);
+  } finally { await view.close(); }
+});
+
+test("승인 지식을 쓸 수 없으면 상태 글 대신 이유를 보인다", async () => {
+  const server = fakeServer({ "nb-1": [{ ...KNOWLEDGE, available: false, enabled: false, reason: "NO_SCOPE_SELECTED" }, LAW] });
+  const view = await mountMenu(server.studioFor("nb-1"));
+  try {
+    await openMenu(view);
+    assert.match(view.container.textContent, /승인 지식 범위가 선택되지 않았습니다/u);
+    assert.doesNotMatch(view.container.textContent, /함께 찾습니다/u);
   } finally { await view.close(); }
 });

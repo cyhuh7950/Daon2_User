@@ -93,18 +93,30 @@ class QuestionToolsListTests(unittest.TestCase):
         self.service = QuestionToolsService(self.db, self.connectors, shared_connector_tenant="shared-tenant")
 
     def test_default_without_row_matches_current_behavior(self):
+        # Daon2-RAG·Daon2 연결은 승인 지식 하나로 묶는다(신산님 2026-12-02). 법령 연결만 따로 보인다.
         data = self.service.get(CTX, "notebook-1")
-        self.assertEqual([item["id"] for item in data["tools"]], ["approved_knowledge", "connector:kc-rag", "connector:kc-daon2", "connector:kc-law"])
+        self.assertEqual([item["id"] for item in data["tools"]], ["approved_knowledge", "connector:kc-law"])
         tools = by_id(data)
-        self.assertEqual(tools["approved_knowledge"], {"id": "approved_knowledge", "kind": "approved_knowledge", "label": "승인 지식",
-                                                       "available": True, "enabled": True})
-        self.assertEqual(tools["connector:kc-rag"], {"id": "connector:kc-rag", "kind": "connector", "connector_kind": "daon2_rag",
-                                                     "label": "Daon2-RAG", "available": True, "enabled": True})
-        self.assertTrue(tools["connector:kc-daon2"]["enabled"])
+        self.assertEqual(tools["approved_knowledge"], {"id": "approved_knowledge", "kind": "approved_knowledge", "label": "Daon 승인 지식",
+                                                       "coverage": "documents_ontology_rules", "available": True, "enabled": True})
         self.assertEqual(tools["connector:kc-law"], {"id": "connector:kc-law", "kind": "connector", "connector_kind": "law", "label": "법령 연결",
                                                      "available": False, "enabled": False, "reason": "CONNECTOR_NOT_READY"})
         self.assertEqual(self.db.rows, {})
         self.assertEqual(self.connectors.calls, 0)
+
+    def test_approved_knowledge_coverage_follows_daon_connectors(self):
+        # Daon2(온톨로지·규칙)가 없으면 문서 근거만, Daon2-RAG가 준비되지 않으면 승인 패키지를 읽지 못한다.
+        self.connectors.items[1]["status"] = "disabled"
+        self.assertEqual(by_id(self.service.get(CTX, "notebook-1"))["approved_knowledge"]["coverage"], "documents_only")
+        self.connectors.items[0]["status"] = "failed"
+        self.connectors.items[1]["status"] = "verified"
+        self.assertEqual(by_id(self.service.get(CTX, "notebook-1"))["approved_knowledge"]["coverage"], "not_connected")
+        self.connectors.items = [dict(RAG), dict(LAW)]
+        self.assertEqual(by_id(self.service.get(CTX, "notebook-1"))["approved_knowledge"]["coverage"], "documents_only")
+
+    def test_virtual_daon_connectors_do_not_count_for_coverage(self):
+        self.connectors.items = [{**RAG, "virtual": True}, dict(DAON2)]
+        self.assertEqual(by_id(self.service.get(CTX, "notebook-1"))["approved_knowledge"]["coverage"], "not_connected")
 
     def test_no_web_tool_is_offered(self):
         ids = [item["id"] for item in self.service.get(CTX, "notebook-1")["tools"]]
@@ -115,25 +127,25 @@ class QuestionToolsListTests(unittest.TestCase):
         self.assertEqual((tool["available"], tool["enabled"], tool["reason"]), (False, False, "NO_SCOPE_SELECTED"))
 
     def test_disabled_connector_reason(self):
-        self.connectors.items[1]["status"] = "disabled"
-        tool = by_id(self.service.get(CTX, "notebook-1"))["connector:kc-daon2"]
+        self.connectors.items[2]["status"] = "disabled"
+        tool = by_id(self.service.get(CTX, "notebook-1"))["connector:kc-law"]
         self.assertEqual((tool["available"], tool["enabled"], tool["reason"]), (False, False, "CONNECTOR_DISABLED"))
 
     def test_failed_connector_is_not_ready(self):
-        self.connectors.items[0]["status"] = "failed"
-        tool = by_id(self.service.get(CTX, "notebook-1"))["connector:kc-rag"]
+        self.connectors.items[2]["status"] = "failed"
+        tool = by_id(self.service.get(CTX, "notebook-1"))["connector:kc-law"]
         self.assertEqual((tool["available"], tool["reason"]), (False, "CONNECTOR_NOT_READY"))
 
     def test_virtual_and_unknown_kind_connectors_are_not_tools(self):
-        self.connectors.items.append({"connector_id": "kc-virtual", "kind": "daon2_rag", "name": "가상", "status": "verified", "virtual": True})
+        self.connectors.items.append({"connector_id": "kc-virtual", "kind": "law", "name": "가상", "status": "verified", "virtual": True})
         self.connectors.items.append({"connector_id": "kc-other", "kind": "other", "name": "기타", "status": "verified", "virtual": False})
         ids = [item["id"] for item in self.service.get(CTX, "notebook-1")["tools"]]
         self.assertNotIn("connector:kc-virtual", ids)
         self.assertNotIn("connector:kc-other", ids)
 
     def test_unsafe_connector_name_falls_back_to_kind_label(self):
-        self.connectors.items[0]["name"] = "rag.example.com 연결"
-        self.assertEqual(by_id(self.service.get(CTX, "notebook-1"))["connector:kc-rag"]["label"], "문서 근거")
+        self.connectors.items[2]["name"] = "law.example.com 연결"
+        self.assertEqual(by_id(self.service.get(CTX, "notebook-1"))["connector:kc-law"]["label"], "법령")
 
     def test_connectors_are_read_with_the_shared_connector_tenant(self):
         self.service.get(CTX, "notebook-1")
@@ -143,6 +155,7 @@ class QuestionToolsListTests(unittest.TestCase):
     def test_without_connector_service_only_approved_knowledge(self):
         data = QuestionToolsService(self.db, None).get(CTX, "notebook-1")
         self.assertEqual([item["id"] for item in data["tools"]], ["approved_knowledge"])
+        self.assertEqual(data["tools"][0]["coverage"], "not_connected")
 
     def test_unknown_notebook(self):
         with self.assertRaises(QuestionToolsError) as caught:
@@ -159,27 +172,45 @@ class QuestionToolsListTests(unittest.TestCase):
 class QuestionToolsSaveTests(unittest.TestCase):
     def setUp(self):
         self.db, self.connectors = FakeDb(), FakeConnectors()
+        self.connectors.items[2]["status"] = "verified"  # 법령 연결을 켜고 끌 수 있게 준비된 상태로 둔다
         self.service = QuestionToolsService(self.db, self.connectors)
 
     def test_save_and_read_back(self):
-        data = self.service.put(CTX, "notebook-1", {"connector:kc-rag": False})
-        self.assertFalse(by_id(data)["connector:kc-rag"]["enabled"])
+        data = self.service.put(CTX, "notebook-1", {"connector:kc-law": False})
+        self.assertFalse(by_id(data)["connector:kc-law"]["enabled"])
         self.assertTrue(by_id(data)["approved_knowledge"]["enabled"])
-        self.assertEqual(self.db.rows[("notebook-1", "actor-1")], {"connector:kc-rag": False})
-        self.assertFalse(by_id(self.service.get(CTX, "notebook-1"))["connector:kc-rag"]["enabled"])
+        self.assertEqual(self.db.rows[("notebook-1", "actor-1")], {"connector:kc-law": False})
+        self.assertFalse(by_id(self.service.get(CTX, "notebook-1"))["connector:kc-law"]["enabled"])
 
     def test_save_merges_with_earlier_choices(self):
-        self.service.put(CTX, "notebook-1", {"connector:kc-rag": False})
+        self.service.put(CTX, "notebook-1", {"connector:kc-law": False})
         data = self.service.put(CTX, "notebook-1", {"approved_knowledge": False})
-        self.assertEqual(self.db.rows[("notebook-1", "actor-1")], {"connector:kc-rag": False, "approved_knowledge": False})
-        self.assertFalse(by_id(data)["connector:kc-rag"]["enabled"])
+        self.assertEqual(self.db.rows[("notebook-1", "actor-1")], {"connector:kc-law": False, "approved_knowledge": False})
+        self.assertFalse(by_id(data)["connector:kc-law"]["enabled"])
         self.assertFalse(by_id(data)["approved_knowledge"]["enabled"])
 
     def test_choices_are_per_notebook_and_per_actor(self):
-        self.service.put(CTX, "notebook-1", {"connector:kc-rag": False})
-        self.assertTrue(by_id(self.service.get(CTX, "notebook-2"))["connector:kc-rag"]["enabled"])
+        self.service.put(CTX, "notebook-1", {"connector:kc-law": False})
+        self.assertTrue(by_id(self.service.get(CTX, "notebook-2"))["connector:kc-law"]["enabled"])
         other = QuestionToolsContext("tenant-1", "workspace-1", "actor-2", "trace-1", "policy-1")
-        self.assertTrue(by_id(self.service.get(other, "notebook-1"))["connector:kc-rag"]["enabled"])
+        self.assertTrue(by_id(self.service.get(other, "notebook-1"))["connector:kc-law"]["enabled"])
+
+    def test_daon_connector_ids_are_rejected_without_saving(self):
+        # 스위치가 없어진 Daon2-RAG·Daon2 연결은 따로 켜고 끌 수 없다(승인 지식 하나로 정한다).
+        for tool in ("connector:kc-rag", "connector:kc-daon2"):
+            with self.subTest(tool=tool), self.assertRaises(QuestionToolsError) as caught:
+                self.service.put(CTX, "notebook-1", {tool: False})
+            self.assertEqual((caught.exception.code, caught.exception.status), ("QUESTION_TOOL_UNKNOWN", 422))
+        with self.assertRaises(QuestionToolsError):
+            self.service.put(CTX, "notebook-1", {"approved_knowledge": False, "connector:kc-rag": True})
+        self.assertEqual(self.db.rows, {})
+
+    def test_legacy_daon_connector_choices_are_ignored_in_the_list(self):
+        self.db.rows[("notebook-1", "actor-1")] = {"connector:kc-rag": False, "connector:kc-daon2": False}
+        data = self.service.get(CTX, "notebook-1")
+        self.assertEqual([item["id"] for item in data["tools"]], ["approved_knowledge", "connector:kc-law"])
+        self.assertTrue(by_id(data)["approved_knowledge"]["enabled"])
+        self.assertEqual(by_id(data)["approved_knowledge"]["coverage"], "documents_ontology_rules")
 
     def test_unknown_tool_is_rejected_without_saving(self):
         for tool in ("web", "connector:kc-missing", "connector:", "APPROVED_KNOWLEDGE"):
@@ -189,12 +220,13 @@ class QuestionToolsSaveTests(unittest.TestCase):
         self.assertEqual(self.db.rows, {})
 
     def test_virtual_connector_cannot_be_saved(self):
-        self.connectors.items.append({"connector_id": "kc-virtual", "kind": "daon2_rag", "name": "가상", "status": "verified", "virtual": True})
+        self.connectors.items.append({"connector_id": "kc-virtual", "kind": "law", "name": "가상", "status": "verified", "virtual": True})
         with self.assertRaises(QuestionToolsError) as caught:
             self.service.put(CTX, "notebook-1", {"connector:kc-virtual": True})
         self.assertEqual(caught.exception.code, "QUESTION_TOOL_UNKNOWN")
 
     def test_turning_on_an_unavailable_tool_is_saved_but_reported_off(self):
+        self.connectors.items[2]["status"] = "unverified"
         data = self.service.put(CTX, "notebook-1", {"connector:kc-law": True})
         self.assertEqual(self.db.rows[("notebook-1", "actor-1")], {"connector:kc-law": True})
         tool = by_id(data)["connector:kc-law"]
@@ -216,8 +248,10 @@ class QuestionToolsSaveTests(unittest.TestCase):
         self.assertEqual(self.db.rows, {})
 
     def test_enabled_ids_for_audit(self):
-        data = self.service.put(CTX, "notebook-1", {"connector:kc-rag": False})
-        self.assertEqual(question_tools.enabled_ids(data), ["approved_knowledge", "connector:kc-daon2"])
+        data = self.service.put(CTX, "notebook-1", {"connector:kc-law": False})
+        self.assertEqual(question_tools.enabled_ids(data), ["approved_knowledge"])
+        data = self.service.put(CTX, "notebook-1", {"connector:kc-law": True})
+        self.assertEqual(question_tools.enabled_ids(data), ["approved_knowledge", "connector:kc-law"])
 
 
 class QuestionToolStateTests(unittest.TestCase):
@@ -231,20 +265,30 @@ class QuestionToolStateTests(unittest.TestCase):
         state = self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1")
         self.assertTrue(state.approved_knowledge)
         self.assertEqual(state.disabled_connectors, frozenset())
-        self.assertEqual(state.labels, ("승인 지식", "Daon2-RAG", "Daon2 지식"))
+        self.assertEqual(state.labels, ("Daon 승인 지식",))
 
     def test_saved_choices_turn_tools_off(self):
-        self.service.put(CTX, "notebook-1", {"approved_knowledge": False, "connector:kc-daon2": False})
+        self.connectors.items[2]["status"] = "verified"
+        self.service.put(CTX, "notebook-1", {"approved_knowledge": False, "connector:kc-law": False})
         state = self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1")
         self.assertFalse(state.approved_knowledge)
-        self.assertEqual(state.disabled_connectors, frozenset({"kc-daon2"}))
-        self.assertEqual(state.labels, ("Daon2-RAG",))
+        self.assertEqual(state.disabled_connectors, frozenset({"kc-law"}))
+        self.assertEqual(state.labels, ())
+
+    def test_legacy_daon_connector_choices_no_longer_turn_connectors_off(self):
+        # 예전에 Daon2-RAG·Daon2를 꺼 둔 저장값이 남아 있어도 이제 승인 지식 하나로만 정한다.
+        self.connectors.items[2]["status"] = "verified"
+        self.db.rows[("notebook-1", "actor-1")] = {"connector:kc-rag": False, "connector:kc-daon2": False}
+        state = self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1")
+        self.assertTrue(state.approved_knowledge)
+        self.assertEqual(state.disabled_connectors, frozenset())
+        self.assertEqual(state.labels, ("Daon 승인 지식", "법령 연결"))
 
     def test_approved_knowledge_without_scope_still_applies_daon_knowledge_by_default(self):
         # 범위가 없어 '사용할 수 없음'으로 보여도, 꺼 두지 않았다면 지식 패키지 입력은 지금처럼 쓴다(기본값 = 현재 동작).
         state = self.service.read_state("tenant-1", "workspace-1", "notebook-2", "actor-1")
         self.assertTrue(state.approved_knowledge)
-        self.assertNotIn("승인 지식", state.labels)
+        self.assertNotIn("Daon 승인 지식", state.labels)
 
     def test_state_read_is_bound_to_the_actor(self):
         self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1")

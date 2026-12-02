@@ -10,9 +10,10 @@ const ORIGIN = "https://app.example.com";
 const URL_PATH = `${ORIGIN}/bff/api/workspaces/workspace-1/notebooks/notebook-1/question-tools`;
 const SEGMENTS = ["workspaces", "workspace-1", "notebooks", "notebook-1", "question-tools"];
 
+// Daon2-RAG·Daon2 연결은 승인 지식 하나로 묶여 coverage로만 온다(신산님 2026-12-02). 법령 연결만 따로 온다.
 const TOOLS = [
-  { id: "approved_knowledge", kind: "approved_knowledge", label: "승인 지식", available: true, enabled: true },
-  { id: "connector:kc-rag", kind: "connector", connector_kind: "daon2_rag", label: "Daon2-RAG", available: true, enabled: false },
+  { id: "approved_knowledge", kind: "approved_knowledge", label: "Daon 승인 지식", coverage: "documents_ontology_rules", available: true, enabled: true },
+  { id: "connector:kc-law-2", kind: "connector", connector_kind: "law", label: "법령 2", available: true, enabled: false },
   { id: "connector:kc-law", kind: "connector", connector_kind: "law", label: "법령", available: false, enabled: false, reason: "CONNECTOR_NOT_READY" },
 ];
 
@@ -61,6 +62,16 @@ function respond(data, status = 200) {
   return { calls, fetchImpl };
 }
 
+test("승인 지식 coverage 세 값과 coverage 없는 예전 응답을 받는다", async () => {
+  for (const coverage of ["documents_ontology_rules", "documents_only", "not_connected"]) {
+    const { fetchImpl } = respond({ tools: [{ ...TOOLS[0], coverage }] });
+    assert.equal((await getQuestionTools("workspace-1", { notebookId: "notebook-1", fetchImpl })).tools[0].coverage, coverage);
+  }
+  const { coverage: _omit, ...legacy } = TOOLS[0];
+  const { fetchImpl } = respond({ tools: [legacy] });
+  assert.deepEqual((await getQuestionTools("workspace-1", { notebookId: "notebook-1", fetchImpl })).tools, [legacy]);
+});
+
 test("getQuestionTools는 도구 목록을 그대로 돌려준다", async () => {
   const { calls, fetchImpl } = respond({ tools: TOOLS });
   const data = await getQuestionTools("workspace-1", { notebookId: "notebook-1", fetchImpl });
@@ -92,6 +103,8 @@ test("모양이 다른 응답은 받지 않는다", async () => {
     { tools: [{ ...TOOLS[2], reason: "SOMETHING_ELSE" }] },
     { tools: [{ ...TOOLS[1], connector_kind: "web" }] },
     { tools: [{ ...TOOLS[0], connector_kind: "daon2_rag" }] },
+    { tools: [{ ...TOOLS[0], coverage: "everything" }] },
+    { tools: [{ ...TOOLS[1], coverage: "documents_only" }] },
     { tools: [{ ...TOOLS[0], available: true, enabled: true, reason: "NO_SCOPE_SELECTED" }] },
     { tools: [{ ...TOOLS[2], enabled: true }] },
     { tools: TOOLS, extra: true },
@@ -111,11 +124,11 @@ test("서버 오류 코드는 그대로 전달된다", async () => {
 test("답변 과정 scope.tools의 켜진 도구 라벨 목록(빈 목록 포함)을 웹 검사가 받는다", async () => {
   const { validateAnswerProcess } = await import("../../apps/web/lib/answer-process.js");
   const base = {
-    version: 1, scope: { source_count: 0, knowledge_packages: [], tools: ["승인 지식", "Daon2-RAG"] }, evidence: null,
+    version: 1, scope: { source_count: 0, knowledge_packages: [], tools: ["Daon 승인 지식", "법령"] }, evidence: null,
     egress: { decision: "not_needed", masked: false, redacted: false, policy_ref: null }, model: null,
     verification: { citations: 0, valid: true, insufficient: true, retried: false },
   };
-  assert.deepEqual(validateAnswerProcess(structuredClone(base)).scope.tools, ["승인 지식", "Daon2-RAG"]);
+  assert.deepEqual(validateAnswerProcess(structuredClone(base)).scope.tools, ["Daon 승인 지식", "법령"]);
   assert.deepEqual(validateAnswerProcess({ ...structuredClone(base), scope: { ...base.scope, tools: [] } }).scope.tools, []);
 });
 
@@ -135,6 +148,8 @@ test("OpenAPI는 질문 도구 GET·PUT과 정확한 항목 모양을 공개하�
   assert.deepEqual(tool.properties.kind.enum, ["approved_knowledge", "connector"]);
   assert.deepEqual(tool.properties.connector_kind.enum, ["daon2_rag", "daon2", "law"]);
   assert.deepEqual(tool.properties.reason.enum, ["NO_SCOPE_SELECTED", "CONNECTOR_NOT_READY", "CONNECTOR_DISABLED"]);
+  assert.deepEqual(tool.properties.coverage.enum, ["documents_ontology_rules", "documents_only", "not_connected"]);
+  assert.ok(!tool.required.includes("coverage"));
   for (const code of ["QUESTION_TOOL_UNKNOWN", "QUESTION_TOOLS_INVALID", "QUESTION_TOOLS_UNAVAILABLE"]) {
     assert.ok(contract.components.schemas.SafeErrorCode.enum.includes(code), code);
   }

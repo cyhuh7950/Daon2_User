@@ -150,13 +150,15 @@ function MemoSourceHarness({ state }) {
 }
 
 // 질문 도구(NB2-U1) 상태: 입력창 아래 모델 선택 옆 "도구" 버튼. 목록은 버튼을 눌러 연다. 저장 실패는 스위치를 눌러 만든다(503으로 답한다).
-const QT_KNOWLEDGE = { id: "approved_knowledge", kind: "approved_knowledge", label: "승인 지식", available: true, enabled: true };
-const QT_RAG = { id: "connector:kc-rag", kind: "connector", connector_kind: "daon2_rag", label: "Daon2-RAG 문서", available: true, enabled: true };
+// Daon2-RAG·Daon2 연결은 승인 지식 하나로 묶였다(2026-12-02). 따로 켜고 끄는 연결은 법령 종류뿐이다.
+const QT_KNOWLEDGE = { id: "approved_knowledge", kind: "approved_knowledge", label: "Daon 승인 지식", coverage: "documents_ontology_rules", available: true, enabled: true };
+const QT_RAG = { id: "connector:kc-law2", kind: "connector", connector_kind: "law", label: "판례 검색", available: true, enabled: true };
 const QT_LAW = { id: "connector:kc-law", kind: "connector", connector_kind: "law", label: "법령 검색", available: true, enabled: true };
 const QT_STATES = {
   "tools-loading": { label: "질문 도구: 불러오는 중", load: () => new Promise(() => {}) },
   "tools-ready": { label: "질문 도구: 정상 3개", tools: [QT_KNOWLEDGE, QT_RAG, QT_LAW] },
-  "tools-unavailable": { label: "질문 도구: 사용 불가 포함", tools: [{ ...QT_KNOWLEDGE, available: false, enabled: false, reason: "NO_SCOPE_SELECTED" }, { ...QT_RAG, available: false, enabled: false, reason: "CONNECTOR_NOT_READY" }, QT_LAW, { id: "connector:kc-off", kind: "connector", connector_kind: "daon2", label: "Daon2 지식", available: false, enabled: false, reason: "CONNECTOR_DISABLED" }] },
+  "tools-unavailable": { label: "질문 도구: 사용 불가 포함", tools: [{ ...QT_KNOWLEDGE, available: false, enabled: false, reason: "NO_SCOPE_SELECTED" }, { ...QT_RAG, available: false, enabled: false, reason: "CONNECTOR_NOT_READY" }, { ...QT_LAW, available: false, enabled: false, reason: "CONNECTOR_DISABLED" }] },
+  "tools-documents-only": { label: "질문 도구: 승인 지식 문서 근거만", tools: [{ ...QT_KNOWLEDGE, coverage: "documents_only" }, QT_LAW] },
   "tools-off": { label: "질문 도구: 모두 꺼짐", tools: [{ ...QT_KNOWLEDGE, enabled: false }, { ...QT_RAG, enabled: false }, { ...QT_LAW, enabled: false }] },
   "tools-save-failed": { label: "질문 도구: 저장 실패(스위치 누르기)", tools: [QT_KNOWLEDGE, QT_RAG, QT_LAW], save: async () => { throw Object.assign(new Error("QUESTION_TOOLS_UNAVAILABLE"), { code: "QUESTION_TOOLS_UNAVAILABLE", status: 503 }); } },
 };
