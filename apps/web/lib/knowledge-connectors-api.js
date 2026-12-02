@@ -9,7 +9,7 @@ const CONNECTOR_ID = /^kc-[0-9a-f]{32}$/u;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/u;
 export const CONNECTOR_KINDS = Object.freeze({
   daon2_rag: { label: "Daon2-RAG", tools: ["search_document_evidence", "get_document_evidence", "list_documents", "get_document_outline", "read_document_section", "get_document_version_status", "list_knowledge_scopes"] },
-  daon2: { label: "Daon2", tools: ["ontology_search_concepts", "ontology_get_concept", "ruleset_list", "ruleset_get", "ruleset_evaluate", "approved_knowledge_search"] },
+  daon2: { label: "Daon2", tools: ["ontology_search_concepts", "ontology_get_concept", "ruleset_list", "ruleset_get", "ruleset_evaluate", "answerability_check", "approved_knowledge_search"] },
   law: { label: "법령", tools: ["search_law", "get_law_text"] },
 });
 
