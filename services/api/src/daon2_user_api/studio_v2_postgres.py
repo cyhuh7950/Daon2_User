@@ -83,9 +83,13 @@ _PROGRESS_SQL = """(SELECT jsonb_build_object('pct',j.progress_pct,'note',j.prog
 
 
 # 멈춘 목차 작성 세션(WO-N12 작업 12): 지금 리비전이 paused인 목차 세션. 출력 상태는 completed라 목록 카드가 완성처럼 보이지 않게 따로 알린다.
-_AUTHORING_PAUSED_SQL = """(o.type_id='authored_document' AND EXISTS(SELECT 1 FROM studio_v2_revisions r
-  WHERE r.tenant_id=o.tenant_id AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision
-    AND r.content_json->>'state'='paused' AND jsonb_typeof(r.content_json->'outline_meta')='object'))"""
+# 비용: 리비전에는 상태를 담은 작은 열이 없어(0074: content_json·warnings_json·generated_with뿐) content_json을 읽을 수밖에 없다.
+# 그래서 CASE로 작성 문서이면서 completed이고 리비전이 있는 행에서만 계산한다(멈춤·취소 멈춤은 항상 completed, 생성 중·대기 행과
+# 다른 유형은 content_json을 건드리지 않는다). 꺼내는 값은 state 경로와 outline_meta 형식뿐이다.
+_AUTHORING_PAUSED_SQL = """(CASE WHEN o.type_id='authored_document' AND o.status='completed' AND o.current_revision>0 THEN COALESCE(
+  (SELECT r.content_json #>> '{state}' = 'paused' AND jsonb_typeof(r.content_json -> 'outline_meta') = 'object' FROM studio_v2_revisions r
+    WHERE r.tenant_id=o.tenant_id AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision),
+  false) ELSE false END)"""
 
 
 def _progress(value: object) -> dict[str, object] | None:

@@ -20,7 +20,7 @@ const SCREENS = [
 ];
 const PARTS = ["기능·목적", "쓸 수 있는 사람", "사용 순서", "화면 구성", "주의·오류", "관련"];
 // 굵게 쓰지만 화면 문구가 아닌 것(이유와 함께). 비어 있는 것이 정상이다.
-const NOT_UI_TEXT = new Set([]);
+const NOT_UI_TEXT = new Set(["대형 제안서"]);  // 설명서 단락 제목(화면 문구가 아님)
 
 function section(text, number) {
   const start = text.search(new RegExp(`^### ${number} `, "mu"));

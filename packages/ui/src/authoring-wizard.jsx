@@ -545,7 +545,7 @@ function OutlineProgress({ session, busy, onPause, onResume, onEdit, onOutline, 
       <ul>{node.children.map(treeNode)}</ul>
     </li>);
 
-  return <div className="studio-outline-progress" aria-label={msg("authoring.tree")}>
+  return <section className="studio-outline-progress" aria-label={msg("authoring.tree")}>
     {session.progress?.text && <p className="studio-outline-progress__text">{session.progress.text}</p>}
     <p className="sr-only" role="status">{msg("authoring.tree.done_sr", { done: leavesDone, total: leaves.length })}</p>
     {paused && session.pause_reason && <p role="status">{REASON_LABEL[session.pause_reason] ?? REASON_LABEL.user}</p>}
@@ -572,7 +572,7 @@ function OutlineProgress({ session, busy, onPause, onResume, onEdit, onOutline, 
     </div> : <div className="studio-outline-progress__scroll">
       <ul className="studio-outline-progress__tree">{outlineTree(session.outline).map(treeNode)}</ul>
     </div>}
-  </div>;
+  </section>;
 }
 
 /** 작성 마법사: 세션을 만들거나 이어서 열고, 상태에 맞는 화면을 보여 준다. authoring = adapter.studioV2.authoring */
