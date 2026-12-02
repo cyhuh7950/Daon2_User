@@ -82,12 +82,23 @@ test("멈춘 목차 작성 세션 카드는 완성·내려받기가 아니라 �
   const paused = out({ type_id: "authored_document", status: "completed", current_revision: 7, authoring_paused: true });
   assert.equal(cardState(paused), "paused");
   const menu = menuItems(paused);
-  assert.equal(menu.find((i) => i.id === "download").disabled, true);
-  assert.equal(menu.find((i) => i.id === "share").disabled, true);
+  // 멈춘 세션은 이어 쓰기만: 공유·내려받기·다시 만들기는 숨긴다(WO-N12 후속)
+  assert.deepEqual(menu.map((i) => i.id), ["rename", "provenance", "delete"]);
   assert.equal(menu.find((i) => i.id === "rename").disabled, false);
   assert.equal(cardState(out({ type_id: "authored_document", status: "completed", authoring_paused: false })), "ready");
   assert.equal(cardState(out({ type_id: "authored_document", status: "completed" })), "ready", "예전 서버 응답(키 없음)");
   assert.equal(msg("studio.card.paused"), "멈춤 · 열어서 이어서 작성할 수 있습니다");
+});
+
+test("끝내 실패해 멈춘 목차 세션 카드도 실패가 아니라 멈춤", () => {
+  const failed = out({ type_id: "authored_document", status: "failed", current_revision: 3, authoring_paused: true, error_code: "STUDIO_VALIDATION_FAILED" });
+  assert.equal(cardState(failed), "paused");
+  assert.deepEqual(menuItems(failed).map((i) => i.id), ["rename", "provenance", "delete"]);
+  // 목차 세션이 아닌 실패 카드는 지금 그대로(실패 · 다시 만들기)
+  const plain = out({ type_id: "authored_document", status: "failed", current_revision: 3, authoring_paused: false });
+  assert.equal(cardState(plain), "failed");
+  assert.ok(menuItems(plain).some((i) => i.id === "regenerate"));
+  assert.equal(cardState(out({ type_id: "report", status: "failed" })), "failed", "예전 서버 응답(키 없음)");
 });
 
 test("메시지는 키로만 찾고 오류 코드는 안전한 문구로 바꾼다", () => {

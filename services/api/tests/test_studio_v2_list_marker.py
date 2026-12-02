@@ -42,4 +42,5 @@ def test_list_sql_reads_marker_and_falls_back_only_without_it():
     marker, fallback = sql.split(" ELSE ", 1)[0], sql.split(" ELSE ", 1)[1]
     assert "content_json" not in marker  # 표시가 있으면 content_json을 읽지 않는다(CASE는 갈래만 계산)
     assert "content_json" in fallback  # 예전 리비전(표시 없음)만 지금 판정
-    assert sql.startswith("(CASE WHEN o.type_id='authored_document' AND o.status='completed' AND o.current_revision>0")
+    # 끝내 실패해 paused(unit_failed)가 된 목차 세션(출력 failed)도 멈춤으로 본다(WO-N12 후속). 판정은 리비전 표시 기준 그대로.
+    assert sql.startswith("(CASE WHEN o.type_id='authored_document' AND o.status IN ('completed','failed') AND o.current_revision>0")

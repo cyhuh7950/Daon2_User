@@ -122,12 +122,15 @@ export function waitingOutputIds(outputs, limit = DEFAULT_USER_CONCURRENCY) {
 
 export function cardState(output) {
   if (output.status === "queued" || output.status === "generating") return "generating";
+  // 멈춘 목차 작성 세션(WO-N12): 멈춤·취소(출력 completed)나 끝내 실패해 멈춘 세션(출력 failed)은 완성·실패가 아니라
+  // 멈춤과 이어 쓰기 안내로 보인다(실패 카드의 다시 만들기 대신 열어서 이어 쓰기).
+  if (output.authoring_paused === true && (output.status === "completed" || output.status === "failed")) return "paused";
   if (output.status === "failed") return "failed";
   if (output.status === "cancelled") return "cancelled";
-  // 멈춘(멈춤·취소) 목차 작성 세션(WO-N12): 출력 상태는 completed지만 완성·내려받기가 아니라 멈춤과 이어 쓰기 안내로 보인다.
-  if (output.authoring_paused === true) return "paused";
   return output.stale ? "stale" : "ready";
 }
+
+const PAUSED_HIDDEN = new Set(["share", "download", "regenerate", "regenerate_with_settings"]);
 
 export function menuItems(output) {
   const state = cardState(output);
@@ -142,6 +145,8 @@ export function menuItems(output) {
   if (output.type_id !== "memo") {
     items.splice(4, 0, { id: "regenerate", disabled: state === "generating" }, { id: "regenerate_with_settings", disabled: state === "generating" });
   }
+  // 멈춘 목차 작성 세션은 열어서 이어 쓰기만 한다: 공유·내려받기·다시 만들기는 숨긴다.
+  if (state === "paused") return items.filter((item) => !PAUSED_HIDDEN.has(item.id));
   return items;
 }
 

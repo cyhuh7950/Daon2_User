@@ -271,6 +271,8 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         revision, status, session = self.repo.latest_content(self.ctx, doc)
         self.assertEqual((status, session["state"], session["pause_reason"]), ("failed", "paused", "unit_failed"))
         self.assertEqual(marker(doc), "paused")
+        listed = {i["output_id"]: i for i in self.repo.list_outputs(self.ctx, limit=50)["items"]}
+        self.assertTrue(listed[doc]["authoring_paused"])  # 출력은 failed여도 목록 카드는 멈춤(WO-N12 후속)
         # 2) 이어 쓰기 → 작업자가 취소를 받기 전에 죽음 → sweep이 취소로 정리 → 세션 paused(cancelled), 목록은 멈춤 표시
         self.repo.authoring_apply(self.ctx, doc, revision, S.resume, enqueue_step="generate")
         job = self.queue.start(self.queue.claim("it-worker-dead", lease_seconds=60), "it-worker-dead")

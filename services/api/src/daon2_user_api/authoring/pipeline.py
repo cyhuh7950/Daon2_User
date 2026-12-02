@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import html
+import io
 import json
 import logging
 import re
@@ -12,6 +13,8 @@ import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
+
+from pptx import Presentation
 
 from ..knowledge_connector_service import ConnectorContext, ConnectorError, KnowledgeConnectorService
 from ..mcp_client import McpError
@@ -23,7 +26,7 @@ from ..studio_v2_queue import StudioV2QueueError
 from ..studio_validation import Warnings, check_anchors, text_field
 from ..studio_workspace import StudioError
 from ..question_external_evidence import ExternalEvidenceError, build_plan_prompt, default_requests, parse_plan, run_planned
-from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
+from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, UNDERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
 from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
@@ -40,7 +43,7 @@ from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLA
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
 from .outline_pages import RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
-from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, storyline_chunks, unit_paragraphs, \
+from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, budget_scale, storyline_chunks, unit_paragraphs, \
     slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
@@ -344,6 +347,7 @@ class AuthoringPipeline:
         self._get_session = get_session
         self._evidence, self._checkpoint = evidence, checkpoint
         self._context_chars = context_chars
+        self._width_cache: dict[tuple[str, str], int | None] = {}  # 목차 PPT 세션: 틀 슬라이드 폭(글자 예산 비율)
         self._pattern_cache: dict[tuple[str, str], dict[str, int]] = {}  # 목차 PPT 세션: 작업마다 틀 패턴 유형 수(잎마다 틀을 다시 읽지 않게)
         self._slide_providers: dict[str, tuple[str, str, str]] = {}
 
@@ -666,7 +670,20 @@ class AuthoringPipeline:
             json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
-        if written > unit["target_chars"] * OVERSIZE_RATIO:
+        if session.get("outline_meta") and unit.get("outline_key") and 0 < written < unit["target_chars"] * UNDERSIZE_RATIO:
+            # 워드 목차 세션: 모델이 목표보다 크게 짧게 쓰는 경향(실서버 약 60%) — 1회만 앞 답을 이어 늘려 달라고 하고,
+            # 실패하거나 더 늘지 않으면 처음 답을 쓴다.
+            previous = json.dumps({"paragraphs": generation.data.get("paragraphs", [])}, ensure_ascii=False)
+            longer = replace(prompt, user=(f"{prompt.user}\n\n[분량 부족] 앞 답변이 {written}자로 목표보다 크게 짧습니다. 근거와 앞 답변 내용을 "
+                                           f"유지하면서 근거 구간의 내용을 더 풀어 이어 써 약 {unit['target_chars']}자로 늘린 전체 JSON을 다시 쓰세요. "
+                                           f"근거에 없는 내용을 지어내지 마세요.\n[앞 답변]\n{previous}"))
+            try:
+                again = self._llm.generate(ctx.context, longer, cancel_check=ctx.cancel_check)
+                if self._written_chars(again.data) > written:
+                    generation = again
+            except (StudioError, ValueError, KeyError, TypeError):
+                pass
+        elif written > unit["target_chars"] * OVERSIZE_RATIO:
             # 분량은 제품이 관리한다. 넘치면 1회만 줄여 달라고 하고, 실패하면 처음 답을 쓴다.
             shorter = replace(prompt, user=f"{prompt.user}\n\n[분량 초과] 앞 답변이 {written}자였습니다. 근거를 유지하면서 약 {unit['target_chars']}자로 줄여 다시 쓰세요.")
             try:
@@ -1190,7 +1207,8 @@ class AuthoringPipeline:
                            reference_sources: Sequence[SourceText], ref_offset: int, *, label: str, overview: str,
                            glossary: Sequence[Mapping[str, Any]], body_numbers: set[str]
                            ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], Any, tuple[str, str, str]]:
-        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 위반이 줄지 않았거나 장표가 덜 오면 처음 답).
+        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 위반이 줄지 않았거나 장표가 덜 오면 처음 답.
+        글자 예산 위반만 있으면 넘은 장표만 줄여 다시 묻고 줄어든 장표만 바꾼다).
         (장표 번호 → 한 장, 장표 번호 → 표시 코드, 모델이 준 용어, provider). 첫 호출 실패는 그대로 올린다(묶음 실패)."""
         question = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
         material = self._gather_unit(ctx, {**unit, "purpose": question}, knowledge)
@@ -1210,22 +1228,58 @@ class AuthoringPipeline:
         evidence_block = "\n".join(part for part in (shown.render(), render_knowledge(shown_material) if shown_material else "") if part)
         evidence_texts = {p.ref: p.text for p in evidence_pack.passages}
         evidence_texts.update({str(row["ref"]): str(row.get("text") or "") for row in material})
-        options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block}
+        options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block,
+                   "scale": budget_scale(self._slide_width(ctx, current))}  # 틀 폭에 비례한 글자 예산(4:3이면 0.75)
+        scale = options["scale"]
         ctx.cancel_check()
         generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
-        result = validate_written(generation.data, batch, evidence_texts, body_numbers, overview, label=label)
-        if result[2]:
+        data = generation.data
+        result = validate_written(data, batch, evidence_texts, body_numbers, overview, label=label, scale=scale)
+        over = over_budget(data, batch, scale)
+        budget_issues = list(dict.fromkeys(issue for number in sorted(over) for issue in over[number]))
+        if over and result[2] and all(issue in budget_issues for issue in result[2]):
+            # 예산만 넘었으면 그 장표만 한 번 줄여 다시 묻고, 예산 위반이 줄어든 장표만 바꾼다(실패하면 처음 답 — 줄여 자르고 표시)
+            ctx.cancel_check()
+            asked = [row for row in batch if int(row["slide_no"]) in over]
+            notes = [*budget_issues, "글자 예산(budget) 안으로 줄여 다시 쓰세요. 근거와 숫자는 유지합니다."]
+            try:
+                again = self._llm.generate(ctx.context, slide_write_prompt(asked, **options, violations=notes), cancel_check=ctx.cancel_check)
+                merged = merge_shortened(data, again.data, over, asked, scale)
+                if merged is not None:
+                    second = validate_written(merged, batch, evidence_texts, body_numbers, overview, label=label, scale=scale)
+                    if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):
+                        data, result = merged, second
+            except StudioError:
+                pass  # 처음 답을 쓴다
+        elif result[2]:
             ctx.cancel_check()
             try:
                 again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
-                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label)
+                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label, scale=scale)
                 if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
-                    generation, result = again, second
+                    generation, result, data = again, second, again.data
             except StudioError:
                 pass  # 처음 답을 쓴다
-        terms = generation.data.get("terms") if isinstance(generation.data, Mapping) else None
+        terms = data.get("terms") if isinstance(data, Mapping) else None
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return result[0], result[1], terms, provider
+
+    def _slide_width(self, ctx: GenerationContext, session: Mapping[str, Any]) -> int | None:
+        """학습 틀 슬라이드 폭(EMU). 틀이 없으면 None(고정 테마 16:9). 같은 작업·같은 틀이면 다시 읽지 않는다."""
+        choice = session.get("template_choice")
+        cache_key = (str(ctx.output_id), json.dumps(choice, ensure_ascii=False, sort_keys=True, default=str))
+        if cache_key not in self._width_cache:
+            if len(self._width_cache) >= 16:
+                self._width_cache.clear()
+            width = None
+            loaded = load_template(ctx.context, choice, store=self._templates, reader=self._original_reader) if choice else None
+            if loaded is not None and loaded.content:
+                try:
+                    width = int(Presentation(io.BytesIO(loaded.content)).slide_width or 0) or None
+                except Exception:  # noqa: BLE001 — 폭을 모르면 예산을 줄이지 않는다
+                    width = None
+            self._width_cache[cache_key] = width
+        return self._width_cache[cache_key]
 
     def _pattern_counts(self, ctx: GenerationContext, session: Mapping[str, Any]) -> dict[str, int]:
         """학습 틀 패턴 유형별 장 수(③ `_compose_slides`와 같이 `load_template` 정보에서). 같은 작업·같은 틀이면 다시 읽지 않는다."""

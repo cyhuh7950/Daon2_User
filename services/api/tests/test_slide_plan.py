@@ -1016,3 +1016,32 @@ def test_business_name_title_search_scope_and_body_lines() -> None:
     cut = "다온시 행정 정보\n시스템 고도화 사업 제안요청서"
     assert _business_name("다온시 행정 정보 시스템 고도화 사업 제안서", name_sources("제목", [], [cut], titles=[cut])) \
         == "다온시 행정 정보 시스템 고도화 사업"
+
+
+# ---------------------------------------------------------------- WO-N12 후속: 장수 고정 경로의 넘친 패턴 장표는 내장 틀로
+
+def _six_steps_template() -> bytes:
+    from pptx.enum.shapes import MSO_SHAPE
+    from test_pptx_patterns import TOKEN, _shape, _slide
+
+    prs = Presentation()
+    slide = _slide(prs, "단계")
+    for index in range(6):  # 칸이 작은 6단계 갈매기형(3 + 3으로 나눌 수 있는 단계)
+        _shape(slide, MSO_SHAPE.CHEVRON, 0.4 + index * 1.55, 2.3, 1.45, 1.0, f"{TOKEN} 단계 {index}")
+    return make_template(save(prs), "pptx").content
+
+
+def test_fit_plan_no_split_draws_overflowing_pattern_with_builtin() -> None:
+    """목차 PPT(split=False): 나눌 수 있는 장표라도 패턴 칸이 넘치면 나누지 않고 같은 유형 내장 틀로 그린다(장수 그대로)."""
+    from daon2_user_api.authoring.slide_plan import _measure
+
+    template = _six_steps_template()
+    steps = {"visual": "steps", "headline": "여섯 단계로 옮깁니다", "table": None, "chart": None, "notes": "", "refs": [],
+             "continued": False, "items": [{"title": f"{n}단계 준비", "text": "신규 환경을 병행 운영으로 설계", "value": None}
+                                           for n in range(1, 7)]}
+    found, used = _measure([steps], template)
+    assert used == ["pattern:steps"] and found  # 패턴으로 그리면 넘친다
+    slides, remaining = fit_plan([steps], template, split=False)
+    assert len(slides) == 1 and slides[0]["visual"] == "steps" and slides[0].get("render") == "builtin"
+    assert remaining == [] and slides[0]["items"] == steps["items"]  # 글은 그대로, 넘침 없음
+    assert len(fit_plan([steps], template)[0]) == 2  # 기본(split=True)은 지금처럼 나눈다

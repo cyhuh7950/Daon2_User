@@ -744,3 +744,101 @@ def test_large_leaf_both_chunks_fallback_have_unique_headlines():
     assert len({r["headline"] for r in rows}) == 80
     _, violations = validate_storyline({"slides": rows}, 80, previous_types=[], used_headlines=[])
     assert violations == []
+
+
+
+# ---------------------------------------------------------------- WO-N12 후속: 장표 글자 예산
+
+def test_slide_write_prompt_gives_numeric_budget_per_slide():
+    rows = [{**row(1, "이중화로 서비스 중단을 막습니다", "cards")}, {**row(2, "관제 절차를 세 단계로 운영합니다", "steps")},
+            {**row(3, "처리 현황을 표로 봅니다", "table")}]
+    prompt = slide_write_prompt(rows, unit={"title": "시스템 구성"}, label="Ⅰ-1 시스템 구성", overview="", glossary=[],
+                                evidence_block="")
+    plan = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", prompt.user, re.S).group(1))
+    assert plan[0]["budget"] == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"
+    assert plan[1]["budget"] == "항목 3~6개, 항목 제목 16자 이하, 항목 설명 50자 이하"
+    assert plan[2]["budget"] == "표 열 5개 이하, 행 8개 이하, 칸 30자 이하"
+    assert "budget" in prompt.system  # 장표마다 준 예산을 지키라는 지시
+
+
+def test_over_budget_slide_alone_is_asked_once_to_shorten():
+    """한 장표만 예산을 넘으면 그 장표만 한 번 줄여 다시 묻고, 줄어든 답으로 바꾼다(줄여 자르기·slide_overflow 없음)."""
+    long_text = "보안 대책을 단계별로 적용해 업무 공백 없이 전환하고 장애를 줄이는 운영 체계를 만듭니다 " * 2  # 80자 초과
+
+    def long_first(n, data):
+        if n == 1:
+            data["slides"][0]["items"][0]["text"] = long_text
+        return data
+    llm = Scripted(write=long_first)
+    store = run(ppt_session(), llm)
+    writes = [p for p in llm.prompts if p.schema_name == "authoring_slide_write"]
+    assert len(writes) == 5  # 4 + 줄여 다시 묻기 1
+    shorten = writes[1]
+    asked = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", shorten.user, re.S).group(1))
+    assert [r["slide_no"] for r in asked] == [1]  # 그 장표만
+    assert "<violations>" in shorten.user and "80자" in shorten.user
+    first = store.session["units"][0]["slides"][0]
+    assert "slide_overflow" not in first["flags"] and first["slide"]["items"][0]["text"] == "보안 대책"
+    assert [s["status"] for s in store.session["units"][0]["slides"]] == ["done"] * 7
+
+
+def test_merge_shortened_dedupes_terms():
+    from daon2_user_api.authoring.storyline import merge_shortened
+
+    first = written({"slide_no": 1, "items": []}, terms=[{"term": "관제", "value": "24시간"}])
+    again = written({"slide_no": 1, "visual": "cards", "headline": "x", "items": [item("가", "나")]},
+                    terms=[{"term": "관제", "value": "24시간"}, {"term": "이중화", "value": "2식"}])
+    merged = merge_shortened(first, again, {1: ["a", "b"]}, [row(1, "이중화로 서비스 중단을 막습니다", "cards")])
+    assert merged["terms"] == [{"term": "관제", "value": "24시간"}, {"term": "이중화", "value": "2식"}]  # 용어 중복 없음
+
+
+def test_shorten_reask_that_does_not_help_keeps_first_and_clips():
+    long_text = "보안 대책을 단계별로 적용해 업무 공백 없이 전환하고 장애를 줄이는 운영 체계를 만듭니다 " * 2
+
+    def always_long(n, data):
+        if n <= 2:
+            data["slides"][0]["items"][0]["text"] = long_text
+        return data
+    llm = Scripted(write=always_long)
+    store = run(ppt_session(), llm)
+    assert llm.calls["authoring_slide_write"] == 5
+    first = store.session["units"][0]["slides"][0]
+    assert "slide_overflow" in first["flags"] and len(first["slide"]["items"][0]["text"]) <= 80  # 그래도 길면 줄여 자르고 표시
+
+
+
+# ---------------------------------------------------------------- WO-N12 후속 1회차: 틀 폭 비례 글자 예산
+
+def test_budget_scales_with_template_width():
+    from daon2_user_api.authoring.storyline import budget_scale, over_budget, slide_budget
+
+    assert budget_scale(9_144_000) == 0.75 and budget_scale(12_192_000) == 1.0 and budget_scale(None) == 1.0
+    assert budget_scale(14_000_000) == 1.0  # 16:9보다 넓어도 늘리지 않는다
+    # 4:3: 제목·설명·칸 상한만 0.75배(항목 수·값·헤드라인은 그대로)
+    assert slide_budget("cards", 0.75) == "항목 2~4개, 항목 제목 15자 이하, 항목 설명 60자 이하"
+    assert slide_budget("kpi", 0.75) == "항목 1~4개, 값 8자 이하, 항목 제목 15자 이하"
+    assert slide_budget("table", 0.75) == "표 열 5개 이하, 행 8개 이하, 칸 22자 이하"
+    assert slide_budget("cards") == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"  # 16:9 그대로
+    assert slide_budget("requirements") == "요구사항 대응표 행 10개 이하"
+    rows = [row(1, "이중화로 서비스 중단을 막습니다", "cards")]
+    data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": [item("가", "나" * 70), item("다", "라")],
+                    "table": None, "chart": None, "notes": ""})
+    assert over_budget(data, rows) == {}
+    assert over_budget(data, rows, 0.75) == {1: ["1번 장표: cards 항목 text가 60자를 넘습니다"]}
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), scale=0.75)
+    assert len(slides[1]["items"][0]["text"]) <= 60 and "slide_overflow" in flags[1] and violations
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
+    assert "slide_overflow" not in flags[1] and violations == []
+
+
+def test_four_by_three_template_shrinks_prompt_budget(monkeypatch):
+    llm = SlideLlm()
+    store = Store(ppt_session())
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: []
+    pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
+    pipeline._slide_width = lambda ctx, session: 9_144_000  # 4:3 학습 틀
+    pipeline.generate_units(ctx(), store.session)
+    write = next(p for p in llm.prompts if p.schema_name == "authoring_slide_write")
+    plan = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", write.user, re.S).group(1))
+    assert plan[0]["budget"] == "항목 2~4개, 항목 제목 15자 이하, 항목 설명 60자 이하"
