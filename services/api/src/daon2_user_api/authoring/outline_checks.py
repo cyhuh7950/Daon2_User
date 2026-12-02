@@ -1,8 +1,9 @@
-"""목차 세션(WO-N12) 점검: RFP 목차 대비 빠진 항목, 목차에 연결하지 못한 요구사항. 모델을 부르지 않는 순수 함수."""
+"""목차 세션(WO-N12) 점검: RFP 목차 대비 빠진 항목, 목차에 연결하지 못한 요구사항, 워드 쪽수. 모델을 부르지 않는 순수 함수."""
 from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from .agent import CHARS_PER_PAGE
 from .outline import outline_labels, strip_numbering
 from .rfp import overlap
 
@@ -30,3 +31,34 @@ def unmapped_check(requirements: Sequence[Mapping[str, Any]], unmapped: Sequence
     left = set(unmapped)
     items = [{"id": row["id"], "text": row.get("text", "")} for row in requirements if row["id"] in left]
     return {"id": "outline_requirements", "title": "목차에 연결하지 못한 요구사항", "status": "done", "summary": {"unmapped": len(items)}, "items": items}
+
+
+DOCX_LENGTH_TOLERANCE = 0.10  # 워드 분량 판정 ±10%(넘으면 경고만, 다시 쓰지 않음)
+
+
+def _pages(chars: int) -> float:
+    return round(chars / CHARS_PER_PAGE, 1)
+
+
+def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], labels: Mapping[str, str]) -> dict[str, Any]:
+    """워드 쪽수 점검: 잎마다(목차 순서)와 전체에서 |실제 − 목표| / 목표 > 10%인 것만. 실제 쪽 = 본문 글자 수 ÷ 1,500(소수 한 자리)."""
+    chars: dict[str, int] = {}
+    for section in document.get("sections") or []:
+        key = section.get("outline_key")
+        if key:
+            chars[key] = chars.get(key, 0) + sum(len(str(p.get("text") or "")) for p in section.get("paragraphs") or [])
+    titles = {str(item["key"]): str(item.get("title") or "") for item in document.get("outline") or []}
+    order = [key for key in titles if key in alloc] + [key for key in alloc if key not in titles]
+    items: list[dict[str, Any]] = []
+
+    def judge(location: str, target: int, written: int) -> None:
+        if target > 0 and abs(written / CHARS_PER_PAGE - target) / target > DOCX_LENGTH_TOLERANCE:
+            items.append({"location": location, "target_pages": target, "actual_pages": _pages(written)})
+
+    for key in order:
+        judge(f"{labels.get(key, '')} {titles.get(key, '')}".strip(), int(alloc[key]), chars.get(key, 0))
+    target_total = sum(int(pages) for pages in alloc.values())
+    written_total = sum(chars.get(key, 0) for key in alloc)
+    judge("전체", target_total, written_total)
+    return {"id": "docx_length", "title": "쪽수 점검", "status": "done",
+            "summary": {"target_pages": target_total, "actual_pages": _pages(written_total), "issues": len(items)}, "items": items}

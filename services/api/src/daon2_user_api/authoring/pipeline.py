@@ -36,8 +36,8 @@ from .slide_plan import _business_name, cleanup_check, name_sources, fallback_sl
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
-    rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map
-from .outline_checks import rfp_missing_check, unmapped_check
+    rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
+from .outline_checks import docx_length_check, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -56,6 +56,8 @@ _NAMED_INLINE_REFS = re.compile(
 PASSAGE_CHARS = 1200
 PLACEHOLDER = "[작성 필요]"
 UNIT_REQUIREMENT_CHARS = 8000  # 소목차 하나를 쓰는 요청이 모델 호출 제한을 넘지 않게 한다.
+UNIT_OUTPUT_TOKENS = 1800  # 소목차 출력 토큰 상한(지금 경로)
+OUTLINE_UNIT_OUTPUT_TOKENS = 3600  # 목차 세션 단위(최대 2,400자) 출력 토큰 상한(WO-N12 작업 5)
 _CURRENT_FACT = re.compile(r"(?<![가-힣])(?:현행|현재)\s(?!\s*미결(?:로|\s+상태로)\s*(?:둔|두|남긴|남겨))|발주\s*배경")
 _UNSTATED_BACKGROUND = re.compile(r"^(?:다만\s+)?발주\s*배경(?:은|이)\s+명시(?:돼|되어)\s+있지\s+않(?:다|으며)[,.。\s]*")
 _PROPOSED_ACTION = re.compile(r"(?:제안한다|제안합니다|검토할\s*예정이다|개선할\s*계획이다)[.!?]?$")
@@ -235,6 +237,23 @@ def rule_document_label(template: AuthoringTemplate) -> str:
     if template.style == "proposal":
         return "RFP 대응 제안서" if template.analysis == "rfp_requirements" else "제안서"
     return template.title.removesuffix(" 초안")
+
+
+def _outline_unit_heading(outline: Sequence[Mapping[str, Any]], unit: Mapping[str, Any]) -> tuple[str, str]:
+    """목차 세션 단위 프롬프트의 [절]·[목적]. [절] = 상위 경로("Ⅲ. 기술 부문 > Ⅲ-1 시스템 구성", 1단계 잎은 그 장 자신).
+    부분이 여럿이면 목적 끝에 "(2/3부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)"(첫 부분은 "(1/3부분, 제목을 다시 쓰지 마세요)")."""
+    key = str(unit["outline_key"])
+    labels = outline_labels(outline)
+    leaf = next((item for item in outline if item.get("key") == key), None)
+    chain = outline_ancestors(outline, key) or ([leaf] if leaf is not None else [])
+    path = " > ".join(f"{labels.get(row['key'], '')}{'.' if row['level'] == 1 else ''} {row['title']}".strip() for row in chain)
+    purpose = str(unit.get("purpose") or "")
+    part, parts = int(unit.get("part") or 1), int(unit.get("parts") or 1)
+    if parts > 1:
+        note = (f"({part}/{parts}부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)" if part > 1
+                else f"({part}/{parts}부분, 제목을 다시 쓰지 마세요)")
+        purpose = f"{purpose} {note}".strip()
+    return path or str(unit.get("section_title") or ""), purpose
 
 
 def _template_chapter(template: AuthoringTemplate, unit: Mapping[str, Any]) -> str:
@@ -563,11 +582,16 @@ class AuthoringPipeline:
         if rendered:
             system += "\n" + STYLE_SYSTEM_SENTENCE
             style_block = rendered + "\n\n"
+        section_label, purpose = unit["section_title"], unit["purpose"]
+        token_cap = UNIT_OUTPUT_TOKENS
+        if session.get("outline_meta") and unit.get("outline_key"):
+            section_label, purpose = _outline_unit_heading(session.get("outline") or [], unit)
+            token_cap = OUTLINE_UNIT_OUTPUT_TOKENS
         prompt = StudioPrompt(system=system, user=(
-            f"[작성할 소목차] {unit['title']}\n[절] {unit['section_title']}\n[목적] {unit['purpose']}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
+            f"[작성할 소목차] {unit['title']}\n[절] {section_label}\n[목적] {purpose}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
             f"{style_block}{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
-            json_schema=UNIT_SCHEMA, max_output_tokens=min(1800, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
+            json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
         if written > unit["target_chars"] * OVERSIZE_RATIO:
@@ -1014,6 +1038,11 @@ class AuthoringPipeline:
         ctx.progress(92, "점검")
         knowledge = session.get("knowledge") or []
         document_sections = [{"key": u["key"], "title": u["title"], "paragraphs": u["paragraphs"], "open_items": u["open_items"]} for u in session["units"]]
+        outline_meta = session.get("outline_meta")
+        if outline_meta:  # 목차 세션: 섹션이 어느 잎의 몇째 부분인지(④ 렌더러 제목 2·3, 쪽수 점검)
+            for section, unit in zip(document_sections, session["units"]):
+                if unit.get("outline_key"):
+                    section.update({"outline_key": unit["outline_key"], "part": int(unit.get("part") or 1)})
         coverage = self._check_rfp_coverage(ctx, session, document_sections) if template.analysis == "rfp_requirements" else []
         checks: list[dict[str, Any]] = []
         if references is not None:
@@ -1023,7 +1052,6 @@ class AuthoringPipeline:
                                pack.total_sections + references.total_sections)
         if coverage:
             checks.append({"id": "rfp_requirement_coverage", "title": "요구사항 대응표", "status": "done", "summary": {s: sum(1 for c in coverage if c["status"] == s) for s in ("covered", "partial", "missing")}})
-        outline_meta = session.get("outline_meta")
         if outline_meta and template.analysis == "rfp_requirements":
             checks.append(rfp_missing_check(session.get("outline") or [], outline_meta.get("rfp_outline") or [], origin=outline_meta.get("origin")))
             checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
@@ -1041,6 +1069,12 @@ class AuthoringPipeline:
         document = {"template_id": template.template_id, "analysis": template.analysis, "title": template.draft_title,
                     "sections": document_sections, "requirements": session["requirements"], "coverage": coverage,
                     "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
+        if outline_meta:  # 목차 세션: 렌더러(작성 단계 점검·내보내기 공용)가 1·2·3단계를 제목 1·2·3으로 그린다
+            outline = session.get("outline") or []
+            document["outline"] = [{"key": item["key"], "level": item["level"], "title": item["title"]} for item in outline]
+            alloc = session.get("outline_alloc")
+            if session.get("output_formats") == ["docx"] and isinstance(alloc, Mapping) and alloc:
+                checks.append(docx_length_check(document, alloc, outline_labels(outline)))
         slide_warnings: list[str] = []
         if session.get("output_formats") == ["pptx"]:
             ctx.progress(95, "슬라이드 구성")

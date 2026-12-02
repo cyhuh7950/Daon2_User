@@ -12,6 +12,8 @@
 - 장 제목: divider 패턴 → title_band 패턴 → 학습 문서 직접 서식(`info["heading_format"]`, 틀에서 제목 1 스타일을 쓰지 않았을 때)
   → 제목 1 스타일. 약관·계약서(style terms·contract)는 제목 1·2 스타일만 쓰고 요약 상자·블록을 넣지 않는다(스타일 충실형).
 - 자동 번호가 걸린 제목 스타일이면 제목 글자 앞 번호를 뗀다(`strip_heading_number`).
+- 목차 세션(WO-N12, 문서에 `outline`이 있음): 소목차 제목 대신 `outline_headings`로 잎의 첫 부분 앞에 2단계 상위(제목 2)·잎
+  (제목 2·3)을 넣고, 목차 줄은 2단계 제목까지. 틀에 제목 3이 없으면 "Heading3"을 더한다. `outline`이 없으면 지금 그대로(같은 바이트).
 - 블록: callout·kpi_row·table 패턴을 복제해 채우고, 패턴이 없거나 채우기가 False면 같은 자리에 내장 블록.
 - 부록: `export.authored_appendix`(지금 내용) 요소를 틀 스타일·표 스타일로.
 - 끝에 패턴 원본 블록(북마크 `daon_pattern_<유형>_<n>`으로 감싼 것)을 지운다.
@@ -40,6 +42,7 @@ from .docx_layouts import add_builtin_callout, add_builtin_cover, add_builtin_kp
 from .docx_patterns import _Styles, _paragraph_breaks, _paragraph_style, cover_roles, pattern_blocks, pattern_spans
 from .docx_styles import strip_heading_number, style_map
 from .export import DIFF_LABEL, authored_appendix, result_document
+from .outline import ancestors as outline_ancestors
 from .pptx_render import _normalize_zip
 from .pptx_template_source import TEMPLATE_MISSING_NOTE
 
@@ -79,6 +82,23 @@ def _chapters(sections: list[Mapping[str, Any]], titles: Mapping[str, str]) -> l
         title = str(titles.get(chapter) or "").strip() or str(section.get("title") or "")
         chapters.append({"key": chapter, "title": title, "unit": bool(match), "sections": [section]})
     return chapters
+
+
+def outline_headings(outline: list[Mapping[str, Any]], section: Mapping[str, Any],
+                     previous_key: str | None) -> list[tuple[int, str]]:
+    """목차 세션(WO-N12) 섹션 앞에 넣을 (단계, 제목). 잎의 첫 부분 앞에서만: 앞 섹션 잎과 다른 2단계 상위(제목 2) → 잎
+    (2단계 잎은 제목 2, 3단계 잎은 제목 3). 1단계 잎은 장 제목만(빈 목록). 같은 잎의 다음 부분도 빈 목록."""
+    key = section.get("outline_key")
+    if not key or key == previous_key or int(section.get("part") or 1) > 1:
+        return []
+    leaf = next((row for row in outline if row.get("key") == key), None)
+    if leaf is None or int(leaf.get("level") or 1) <= 1:
+        return []
+    before = {row["key"] for row in outline_ancestors(outline, previous_key)} if previous_key else set()
+    headings = [(2, str(row.get("title") or "")) for row in outline_ancestors(outline, str(key))
+                if row["level"] == 2 and row["key"] not in before]
+    headings.append((min(int(leaf["level"]), 3), str(leaf.get("title") or "")))
+    return headings
 
 
 # ---------------------------------------------------------------- 조립기
@@ -159,8 +179,23 @@ class _Builder:
         return paragraph(runs, style=self._style(self.styles.body))
 
     def heading_paragraph(self, text: str, level: int) -> Any:
-        style = self._style(self.styles.h1 if level == 1 else self.styles.h2)
+        style = self._h3() if level == 3 else self._style(self.styles.h1 if level == 1 else self.styles.h2)
         return paragraph([run(self._numbered(style, text))], style=style)
+
+    def _h3(self) -> str:
+        """제목 3 스타일(목차 세션 3단계 잎). 틀에 없으면(고정 서식 포함) 제목 2 아래 크기의 "Heading3"을 이 문서에만 더한다."""
+        found = self._style(self.styles.h3) or self._style("Heading3")
+        if found:
+            return found
+        self.doc.styles.element.append(element(
+            "w:style", {"w:type": "paragraph", "w:styleId": "Heading3"},
+            element("w:name", {"w:val": "heading 3"}), element("w:basedOn", {"w:val": self._style(self.styles.body) or "Normal"}),
+            element("w:next", {"w:val": self._style(self.styles.body) or "Normal"}), element("w:qFormat"),
+            element("w:pPr", None, element("w:keepNext"), element("w:spacing", {"w:before": 200, "w:after": 60}),
+                    element("w:outlineLvl", {"w:val": 2})),
+            element("w:rPr", None, element("w:b"), element("w:sz", {"w:val": 24}))))
+        self.style_ids.add("Heading3")
+        return "Heading3"
 
     def heading_text(self, text: str, level: int) -> str:
         return self._numbered(self._style(self.styles.h1 if level == 1 else self.styles.h2), text)
@@ -523,11 +558,23 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
 
     grouped = _chapters(list(doc_data.get("sections") or []), chapters or {})
     appendix = authored_appendix(doc_data, list(evidence or []))
+    outline = [row for row in doc_data.get("outline") or [] if isinstance(row, Mapping)]  # 목차 세션만(WO-N12)
+    leading: dict[int, list[tuple[int, str]]] = {}  # 섹션 id → 그 앞에 넣을 목차 제목(목차 세션)
+    previous: str | None = None
+    for chapter in grouped:
+        for section in chapter["sections"]:
+            if outline and section.get("outline_key"):
+                leading[id(section)] = outline_headings(outline, section, previous)
+                previous = str(section["outline_key"])
     entries: list[tuple[str, int]] = []
     for chapter in grouped:
         entries.append((builder.chapter_title_text(chapter["title"]), 1))
         if chapter["unit"]:
-            entries += [(builder.heading_text(str(section.get("title") or ""), 2), 2) for section in chapter["sections"]]
+            for section in chapter["sections"]:
+                if id(section) in leading:  # 목차 세션: 목차 줄은 2단계 제목까지
+                    entries += [(builder.heading_text(text, 2), 2) for level, text in leading[id(section)] if level == 2]
+                else:
+                    entries.append((builder.heading_text(str(section.get("title") or ""), 2), 2))
     entries += [(builder.heading_text(str(item[1]), 1), 1) for item in appendix if item[0] == "h1"]
     builder.toc(entries, notice)
     builder.page_break()
@@ -544,7 +591,10 @@ def render_document(template: bytes | None, document: Mapping[str, Any], plan: M
         blocks = [block for block in spec.get("blocks") or [] if isinstance(block, Mapping)]
         placed: set[int] = set()
         for section in chapter["sections"]:
-            if chapter["unit"]:
+            if id(section) in leading:
+                for level, text in leading[id(section)]:
+                    builder.add(builder.heading_paragraph(text, level))
+            elif chapter["unit"]:
                 builder.add(builder.heading_paragraph(str(section.get("title") or ""), 2))
             for item in section.get("paragraphs") or []:
                 text = str(item.get("text") or "")

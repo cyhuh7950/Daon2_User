@@ -1,0 +1,203 @@
+"""WO-N12 작업 5: 워드 목차 세션 — 잎 산문 프롬프트·출력 토큰, 문서의 목차·단위 표시, 쪽수 점검(docx_length)."""
+from __future__ import annotations
+
+import copy
+import re
+from types import SimpleNamespace
+
+from daon2_user_api.authoring import session as S
+from daon2_user_api.authoring.outline import NO_EXCLUDES, leaves, outline_labels, plan_from_outline
+from daon2_user_api.authoring.outline_checks import docx_length_check
+from daon2_user_api.authoring.outline_pages import allocate, fixed_pages, outline_units
+from daon2_user_api.authoring.pipeline import AuthoringPipeline
+from daon2_user_api.authoring.templates import TemplateRegistry
+from daon2_user_api.studio_context_builder import ContextPack
+from daon2_user_api.studio_source_reader import SourceSection, SourceText
+from daon2_user_api.studio_v2_generation import GenerationContext
+from daon2_user_api.studio_workspace import StudioContext
+
+CTX = StudioContext("tenant-1", "workspace-1", "actor-1", "trace-1", "policy-1", "notebook-1")
+REGISTRY = TemplateRegistry()
+
+OUTLINE = [
+    {"key": "o1", "level": 1, "title": "사업 개요", "pages": None, "source": "file"},
+    {"key": "o2", "level": 2, "title": "추진 배경", "pages": 1, "source": "file"},
+    {"key": "o3", "level": 1, "title": "사업 이해", "pages": 1, "source": "file"},
+    {"key": "o5", "level": 1, "title": "기술 부문", "pages": None, "source": "file"},
+    {"key": "o6", "level": 2, "title": "시스템 구성", "pages": None, "source": "file"},
+    {"key": "o7", "level": 3, "title": "서버 구성", "pages": 4, "source": "file"},
+    {"key": "o8", "level": 3, "title": "네트워크 구성", "pages": 1, "source": "file"},
+    {"key": "o9", "level": 2, "title": "보안 대책", "pages": 1, "source": "file"},
+]
+RFP_TEXT = "보안 대책과 시스템 구성 방안을 제시해야 한다."
+
+
+def ctx():
+    return GenerationContext(CTX, "sv2-x", "authored_document", None, {"step": "generate"}, (), "", "ko", "create",
+                             lambda p, n: None, lambda: None)
+
+
+class Reader:
+    def read(self, context, ids, **options):
+        return tuple(SourceText(v, v, "요구서.pdf", (SourceSection(v, None, "page", "1", None, RFP_TEXT),), False) for v in ids)
+
+
+class Stop(Exception):
+    pass
+
+
+class Llm:
+    """목차 잇기는 빈 줄, 단위는 목표 글자 수만큼 근거 S1 문단, 문서 구성은 빈 구성(서버 요약)."""
+
+    def __init__(self, stop_on_unit=False, scale=1.0):
+        self.prompts, self.stop_on_unit, self.scale = [], stop_on_unit, scale
+
+    def generate(self, context, prompt, cancel_check=None):
+        self.prompts.append(prompt)
+        name = prompt.schema_name
+        if name == "authoring_unit":
+            if self.stop_on_unit:
+                raise Stop
+            target = int(re.search(r"\[목표 글자 수\] 약 (\d+)자", prompt.user).group(1))
+            text = ("보안 대책" * 2000)[:int(target * self.scale)]
+            data = {"paragraphs": [{"text": text, "refs": ["S1"]}], "open_items": [], "summary": "요약", "terms": []}
+        elif name == "authoring_outline_requirements":
+            data = {"rows": []}
+        elif name == "authoring_docx_plan":
+            data = {"chapters": [], "author": None}
+        else:
+            data = {}
+        return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
+
+
+class Store:
+    def __init__(self, session):
+        self.session = session
+
+    def merge(self, context, output_id, mutate):
+        self.session = mutate(copy.deepcopy(self.session))
+        return copy.deepcopy(self.session)
+
+
+def outline_session(outline=OUTLINE, target=None):
+    template = REGISTRY.get("rfp_response_proposal")
+    session = S.new_session(template, mode="agent", notebook_references=True)
+    session = S.apply_answers(template, session, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]}], skip_remaining=True)
+    alloc, actual = allocate(outline, fmt="docx", target=target, scores={}, excludes=NO_EXCLUDES)
+    session.update({"state": "generating", "requirements": [], "output_formats": ["docx"], "target_pages": actual,
+                    "outline": copy.deepcopy(outline), "outline_alloc": alloc, "units": outline_units(outline, alloc, fmt="docx"),
+                    "outline_meta": {"origin": "file", "page_limit": None, "excludes": dict(NO_EXCLUDES), "rfp_outline": [],
+                                     "warnings": [], "next_key": 10, "requirements_for": None},
+                    "plan": {"sections": plan_from_outline(outline), "assumptions": []}})
+    return template, session
+
+
+def prompt_for(unit_key, session=None, template=None):
+    if session is None:
+        template, session = outline_session()
+    unit = next(unit for unit in session["units"] if unit["key"] == unit_key)
+    llm = Llm(stop_on_unit=True)
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+    pipeline._gather_unit = lambda *_: []
+    try:
+        pipeline._write_unit(ctx(), session, template, unit, ContextPack((), False, 0), [])
+    except Stop:
+        pass
+    return llm.prompts[-1]
+
+
+def test_docx_leaf_prompt_has_path_and_part():
+    template, session = outline_session()
+    keys = [unit["key"] for unit in session["units"] if unit["outline_key"] == "o7"]
+    assert keys == ["o5__u701", "o5__u702", "o5__u703"]  # 4쪽 = 6,000자 → 3부분
+    second = prompt_for("o5__u702", session, template).user
+    assert "[절] Ⅲ. 기술 부문 > Ⅲ-1 시스템 구성\n" in second
+    assert "[작성할 소목차] 서버 구성\n" in second
+    assert "(2/3부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)" in second
+    first = prompt_for("o5__u701", session, template).user
+    assert "(1/3부분" in first and "앞부분에 이어 씁니다" not in first
+    single = prompt_for("o5__u901", session, template).user  # 부분이 하나면 부분 표시 없음
+    assert "[절] Ⅲ. 기술 부문\n" in single and "부분" not in single.split("[목적]", 1)[1].split("\n", 1)[0]
+    top = prompt_for("o3__u301", session, template).user  # 1단계 잎: 절은 그 장 자신
+    assert "[절] Ⅱ. 사업 이해\n" in top and "[작성할 소목차] 사업 이해\n" in top
+
+
+def test_docx_outline_unit_output_tokens_raised():
+    template, session = outline_session()
+    assert prompt_for("o5__u701", session, template).max_output_tokens == 3600  # 2,000자 × 2 → 상한 3,600
+    assert prompt_for("o5__u801", session, template).max_output_tokens == 3000  # 1쪽 = 1,500자 × 2
+    legacy_template = REGISTRY.get("rfp_response_proposal")
+    legacy = copy.deepcopy(session)
+    legacy.pop("outline_meta")
+    for unit in legacy["units"]:
+        for key in ("outline_key", "part", "parts"):
+            unit.pop(key)
+    assert prompt_for("o5__u701", legacy, legacy_template).max_output_tokens == 1800  # 목차 세션이 아니면 지금 그대로
+
+
+def run_pipeline(session, llm):
+    store = Store(session)
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: []
+    return pipeline.generate_units(ctx(), store.session)
+
+
+def test_document_sections_carry_outline_key():
+    _, session = outline_session()
+    result = run_pipeline(session, Llm())
+    content = result.content
+    assert content["state"] == "completed"
+    document = content["document"]
+    assert document["outline"] == [{"key": item["key"], "level": item["level"], "title": item["title"]} for item in OUTLINE]
+    sections = document["sections"]
+    assert [(s["key"], s["outline_key"], s["part"]) for s in sections][:4] == [
+        ("o1__u201", "o2", 1), ("o3__u301", "o3", 1), ("o5__u701", "o7", 1), ("o5__u702", "o7", 2)]
+    length = next(check for check in document["checks"] if check["id"] == "docx_length")
+    assert length["summary"]["issues"] == 0 and length["items"] == []
+    assert document["docx_render"] == 1
+
+
+def test_docx_length_check_warns_beyond_10_percent():
+    outline = [{"key": "o1", "level": 1, "title": "기술 부문", "pages": None, "source": "file"},
+               {"key": "o2", "level": 2, "title": "시스템 구성", "pages": 10, "source": "file"}]
+    labels = outline_labels(outline)
+
+    def document(chars):
+        half = chars // 2
+        return {"outline": [{"key": i["key"], "level": i["level"], "title": i["title"]} for i in outline],
+                "sections": [{"key": "o1__u201", "outline_key": "o2", "part": 1, "paragraphs": [{"text": "가" * half}]},
+                             {"key": "o1__u202", "outline_key": "o2", "part": 2, "paragraphs": [{"text": "나" * (chars - half)}]}]}
+
+    over = docx_length_check(document(16_800), {"o2": 10}, labels)
+    assert over["id"] == "docx_length" and over["title"] == "쪽수 점검" and over["status"] == "done"
+    assert over["summary"] == {"target_pages": 10, "actual_pages": 11.2, "issues": 2}
+    assert over["items"] == [{"location": "Ⅰ-1 시스템 구성", "target_pages": 10, "actual_pages": 11.2},
+                             {"location": "전체", "target_pages": 10, "actual_pages": 11.2}]
+    ok = docx_length_check(document(15_600), {"o2": 10}, labels)
+    assert ok["summary"] == {"target_pages": 10, "actual_pages": 10.4, "issues": 0} and ok["items"] == []
+    short = docx_length_check(document(13_200), {"o2": 10}, labels)  # 8.8쪽: 12% 모자람도 경고
+    assert short["summary"]["issues"] == 2
+
+
+def test_docx_outline_pipeline_completes_100_page_outline():
+    outline = []
+    for chapter in range(1, 5):
+        outline.append({"key": f"o{len(outline) + 1}", "level": 1, "title": f"장 {chapter}", "pages": None, "source": "file"})
+        for leaf in range(1, 11):
+            outline.append({"key": f"o{len(outline) + 1}", "level": 2, "title": f"절 {chapter}-{leaf}", "pages": None, "source": "file"})
+    fixed = sum(fixed_pages(outline, "docx", NO_EXCLUDES).values())
+    template, session = outline_session(outline, target=fixed + 100)
+    assert len(leaves(outline)) == 40
+    assert sum(session["outline_alloc"].values()) == 100 and set(session["outline_alloc"].values()) == {2, 3}  # 잎마다 2.5쪽
+    assert len(session["units"]) == 80  # 2쪽(3,000자)·3쪽(4,500자) 모두 2부분
+    llm = Llm()
+    result = run_pipeline(session, llm)
+    content = result.content
+    assert content["state"] == "completed"
+    assert [p.schema_name for p in llm.prompts].count("authoring_unit") == 80
+    assert all(unit["status"] == "done" for unit in content["units"])
+    document = content["document"]
+    assert len(document["sections"]) == 80 and len(document["outline"]) == 44
+    length = next(check for check in document["checks"] if check["id"] == "docx_length")
+    assert length["summary"]["target_pages"] == 100 and length["summary"]["issues"] == 0
+    assert document["docx_render"] == 1

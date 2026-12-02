@@ -542,3 +542,77 @@ def test_pattern_bookmarks_at_neighbor_edges_keep_blocks():
                                  chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
         assert [k for k in result.used if k.startswith("pattern:")] == [k for k in expected.used if k.startswith("pattern:")]
         assert len(list(body(result))) == len(list(body(expected))), ends
+
+
+# ---------------------------------------------------------------- WO-N12 작업 5: 목차 세션 제목 1·2·3
+
+OUTLINE_DOC = [{"key": "o1", "level": 1, "title": "사업 이해"}, {"key": "o2", "level": 2, "title": "사업 배경"},
+               {"key": "o3", "level": 1, "title": "기술 부문"}, {"key": "o4", "level": 2, "title": "시스템 구성"},
+               {"key": "o5", "level": 3, "title": "서버 구성"}, {"key": "o6", "level": 3, "title": "네트워크 구성"},
+               {"key": "o7", "level": 1, "title": "사업 관리"}]
+
+
+def outline_document() -> dict:
+    def section(key: str, leaf: str, part: int, title: str, text: str) -> dict:
+        return {"key": key, "outline_key": leaf, "part": part, "title": title, "paragraphs": [{"text": text, "refs": []}]}
+
+    return {**document(), "outline": OUTLINE_DOC, "coverage": [], "sections": [
+        section("o1__u201", "o2", 1, "사업 배경", "배경 첫 부분입니다."),
+        section("o1__u202", "o2", 2, "사업 배경", "배경 둘째 부분입니다."),
+        section("o3__u501", "o5", 1, "서버 구성", "서버 첫 부분입니다."),
+        section("o3__u502", "o5", 2, "서버 구성", "서버 둘째 부분입니다."),
+        section("o3__u601", "o6", 1, "네트워크 구성", "네트워크 본문입니다."),
+        section("o7__u701", "o7", 1, "사업 관리", "관리 본문입니다.")]}
+
+
+def _style_of(paragraph) -> str | None:  # type: ignore[no-untyped-def]
+    found = paragraph.find(f"{qn('w:pPr')}/{qn('w:pStyle')}")
+    return found.get(qn("w:val")) if found is not None else None
+
+
+def test_render_outline_headings_levels():
+    from daon2_user_api.authoring.docx_render import outline_headings
+
+    sections = outline_document()["sections"]
+    assert outline_headings(OUTLINE_DOC, sections[0], None) == [(2, "사업 배경")]
+    assert outline_headings(OUTLINE_DOC, sections[1], "o2") == []  # 부분 2에는 제목 없음
+    assert outline_headings(OUTLINE_DOC, sections[2], "o2") == [(2, "시스템 구성"), (3, "서버 구성")]
+    assert outline_headings(OUTLINE_DOC, sections[4], "o5") == [(3, "네트워크 구성")]  # 같은 2단계 상위는 다시 쓰지 않음
+    assert outline_headings(OUTLINE_DOC, sections[5], "o6") == []  # 1단계 잎은 장 제목만
+
+    chapters = {"o1": "사업 이해", "o3": "기술 부문", "o7": "사업 관리"}
+    result = render_document(None, outline_document(), None, style="proposal", notice=NOTICE, chapters=chapters, cover=COVER,
+                             evidence=[])
+    children = list(body(result))
+    start = toc_end(children) + 1
+    headings = [(_style_of(child), text_of(child)) for child in children[start:]
+                if child.tag == qn("w:p") and (_style_of(child) or "").startswith("Heading")]
+    assert headings[:7] == [("Heading1", "사업 이해"), ("Heading2", "사업 배경"), ("Heading1", "기술 부문"),
+                            ("Heading2", "시스템 구성"), ("Heading3", "서버 구성"), ("Heading3", "네트워크 구성"),
+                            ("Heading1", "사업 관리")]
+    body_texts = [text_of(child) for child in children[start:]]
+    assert body_texts.count("사업 배경") == 1 and body_texts.count("서버 구성") == 1
+    assert body_texts.index("서버 구성") < body_texts.index("서버 첫 부분입니다.") < body_texts.index("서버 둘째 부분입니다.")
+    toc = [text_of(child) for child in children[toc_index(children):toc_end(children) + 1]]
+    assert toc[:5] == ["사업 이해", "사업 배경", "기술 부문", "시스템 구성", "사업 관리"]  # 목차 줄은 2단계까지
+    styles = Document(io.BytesIO(result.content)).styles.element
+    assert any(style.get(qn("w:styleId")) == "Heading3" for style in styles.iterchildren(qn("w:style")))
+    again = render_document(None, outline_document(), None, style="proposal", notice=NOTICE, chapters=chapters, cover=COVER,
+                            evidence=[])
+    assert again.content == result.content  # 결정적
+
+
+def test_render_without_outline_same_bytes():
+    for template in (None, learning_template(), plain_template()):
+        base = render(template)
+        content = template.content if template is not None else None
+        info = template.info if template is not None else None
+        for empty in (None, []):
+            same = render_document(content, {**document(), "outline": empty}, PLAN, style="proposal", notice=NOTICE, info=info,
+                                   chapters=CHAPTERS, cover=COVER, evidence=EVIDENCE)
+            assert same.content == base.content and same.used == base.used and same.located == base.located
+    styles = Document(io.BytesIO(render(None).content)).styles.element
+    assert not any(style.get(qn("w:styleId")) == "Heading3" for style in styles.iterchildren(qn("w:style")))
+    children = list(body(render(None)))
+    toc = [text_of(child) for child in children[toc_index(children):toc_end(children) + 1]]
+    assert toc[:3] == ["1. 사업 이해", "1.1 사업 배경", "1.2 사업 목표"]  # 목차 세션이 아니면 소목차 제목 그대로
