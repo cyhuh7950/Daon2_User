@@ -4,7 +4,7 @@
 `validate_storyline`, 안 되면 `fallback_storyline`), 같은 잎의 장표를 3장씩 묶어 근거를 찾아 내용을 쓴다
 (`slide_write_prompt` → `validate_written`). 검사는 ③ `slide_plan`의 유형·글자 예산·숫자 근거·근거 번호 규칙을 그대로 쓰되,
 장수를 지키려고 "(계속)" 나누기를 하지 않는다: 항목이 많으면 유형 범위까지만 두고 나머지는 노트로, 예산을 넘은 글은
-`_clip`으로 줄이고 표시 코드 `slide_overflow`를 남긴다. 문서 전체 용어집(`merge_glossary`)과 서버가 만든 사업 개요
+`_clip`으로 줄이고 행 표시 `slide_shortened`를 남긴다(렌더 뒤 남은 넘침 `slide_overflow`와 다름). 문서 전체 용어집(`merge_glossary`)과 서버가 만든 사업 개요
 (`business_overview`)를 프롬프트에 함께 넣어 잎 사이 용어·숫자를 맞춘다. 모델·저장소를 부르지 않는 순수 함수.
 """
 from __future__ import annotations
@@ -28,6 +28,8 @@ WIDE_SLIDE_WIDTH = 12_192_000  # 16:9 폭(EMU). ③ 글자 예산의 기준 폭
 STORYLINE_TYPES = tuple(visual for visual in VISUALS if visual not in ("cover", "agenda", "section", "requirements"))
 FALLBACK_TYPES = ("cards", "steps", "compare", "grid")
 FALLBACK_FLAG = "STORYLINE_FALLBACK"
+SHORTENED_FLAG = "slide_shortened"  # 작성 때 글자 예산을 넘어 줄인 장표(참고). 배포 전 리비전은 같은 뜻으로 "slide_overflow"
+LEGACY_SHORTENED_FLAG = "slide_overflow"
 FIELD_CHARS = 200  # 기획 purpose·needs 글자 상한
 GLOSSARY_BYTES = 2048  # 용어집 JSON(UTF-8) 상한
 TERM_CHARS, VALUE_CHARS = 40, 120
@@ -454,7 +456,7 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
                      ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
     """(장표 번호 → ③ 한 장, 장표 번호 → 표시 코드, 다시 물을 위반). visual·headline은 기획 값으로 둔다.
     표시 코드: UNKNOWN_REF(알 수 없는 근거 번호만 버림), NO_EVIDENCE(남은 근거 번호 없음), UNSUPPORTED_NUMBER(kpi·chart 숫자가
-    근거·본문에 없어 cards로), ANCHOR_MISMATCH(장표 글의 숫자·날짜·식별자가 그 장표 근거 구간에 없음), slide_overflow(예산을 넘어 줄임).
+    근거·본문에 없어 cards로), ANCHOR_MISMATCH(장표 글의 숫자·날짜·식별자가 그 장표 근거 구간에 없음), slide_shortened(예산을 넘어 줄임).
     응답에 없는 장표는 결과에 넣지 않는다(위반). label(잎 번호·제목)의 숫자는 헤드라인 숫자 대조에서 알려진 숫자로 본다."""
     raw = data.get("slides") if isinstance(data, Mapping) else None
     by_no: dict[int, Mapping[str, Any]] = {}
@@ -495,7 +497,7 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
         if _headline_numbers_missing(slide, evidence_texts, body_numbers, overview, label):
             flags.append("ANCHOR_MISMATCH")  # 헤드라인은 근거를 찾기 전에 쓴 문장 — 지어낸 숫자는 표시만 한다(다시 묻지 않음)
         if overflow:
-            flags.append("slide_overflow")
+            flags.append(SHORTENED_FLAG)
         slides[number] = slide
         flags_by_no[number] = list(dict.fromkeys(flags))
     return slides, flags_by_no, violations

@@ -198,7 +198,7 @@ def test_slide_write_no_split_clips_and_flags_overflow():
     assert slide["visual"] == "cards" and len(slide["items"]) == 4  # 나누지 않는다("(계속)" 없음)
     assert all(len(i["text"]) <= 80 for i in slide["items"]) and not slide.get("continued")
     assert "항목 사" in slide["notes"]  # 남은 항목은 노트로
-    assert flags[1] == ["slide_overflow"] and violations  # 예산 위반은 다시 묻는다
+    assert flags[1] == ["slide_shortened"] and violations  # 예산 위반은 다시 묻는다
     one = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": [item("하나", "보안 관제")],
                    "table": None, "chart": None, "notes": ""})
     slides, _, _ = validate_written(one, rows, EVIDENCE, set())
@@ -836,7 +836,7 @@ def test_over_budget_slide_alone_is_asked_once_to_shorten():
     assert [r["slide_no"] for r in asked] == [1]  # 그 장표만
     assert "<violations>" in shorten.user and "80자" in shorten.user
     first = store.session["units"][0]["slides"][0]
-    assert "slide_overflow" not in first["flags"] and first["slide"]["items"][0]["text"] == "보안 대책"
+    assert "slide_shortened" not in first["flags"] and first["slide"]["items"][0]["text"] == "보안 대책"
     assert [s["status"] for s in store.session["units"][0]["slides"]] == ["done"] * 7
 
 
@@ -861,7 +861,7 @@ def test_shorten_reask_that_does_not_help_keeps_first_and_clips():
     store = run(ppt_session(), llm)
     assert llm.calls["authoring_slide_write"] == 5
     first = store.session["units"][0]["slides"][0]
-    assert "slide_overflow" in first["flags"] and len(first["slide"]["items"][0]["text"]) <= 80  # 그래도 길면 줄여 자르고 표시
+    assert "slide_shortened" in first["flags"] and len(first["slide"]["items"][0]["text"]) <= 80  # 그래도 길면 줄여 자르고 표시
 
 
 
@@ -884,9 +884,9 @@ def test_budget_scales_with_template_width():
     assert over_budget(data, rows) == {}
     assert over_budget(data, rows, 0.75) == {1: ["1번 장표: cards 항목 text가 60자를 넘습니다"]}
     slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), scale=0.75)
-    assert len(slides[1]["items"][0]["text"]) <= 60 and "slide_overflow" in flags[1] and violations
+    assert len(slides[1]["items"][0]["text"]) <= 60 and "slide_shortened" in flags[1] and violations
     slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
-    assert "slide_overflow" not in flags[1] and violations == []
+    assert "slide_shortened" not in flags[1] and violations == []
 
 
 def test_four_by_three_template_shrinks_prompt_budget(monkeypatch):
