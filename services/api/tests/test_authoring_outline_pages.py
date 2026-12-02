@@ -117,7 +117,7 @@ class AllocateTests(unittest.TestCase):
 class UnitTests(unittest.TestCase):
     def test_docx_units_split_long_leaf(self):
         outline = _outline([(1, "장", None), (2, "절", None)])
-        units = outline_units(outline, {"o2": 4}, fmt="docx")
+        units = outline_units(outline, {"o2": 6}, fmt="docx")  # 워드 6쪽 = 6,000자(쪽당 1,000자) → 3부분
         self.assertEqual([u["key"] for u in units], ["o1__u201", "o1__u202", "o1__u203"])
         self.assertEqual([u["target_chars"] for u in units], [2000, 2000, 2000])
         self.assertEqual([(u["part"], u["parts"]) for u in units], [(1, 3), (2, 3), (3, 3)])
@@ -126,6 +126,15 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(first["status"], "pending")
         self.assertEqual(first["requirement_ids"], [])
         self.assertNotIn("target_slides", first)
+
+    def test_docx_chars_per_page_from_rendered_measurement(self):
+        from daon2_user_api.authoring import outline_pages
+        from daon2_user_api.authoring.agent import CHARS_PER_PAGE
+        # 워드 목차 세션의 1쪽 = 본문 1,000자(④ 내장·학습 틀 실측). 목차 세션이 아닌 세션·PPT 단위 글자는 1,500자 그대로.
+        self.assertEqual((outline_pages.DOCX_CHARS_PER_PAGE, CHARS_PER_PAGE), (1000, 1500))
+        outline = _outline([(1, "장", None), (2, "절", None)])
+        self.assertEqual([u["target_chars"] for u in outline_units(outline, {"o2": 2}, fmt="docx")], [2000])
+        self.assertEqual([u["target_chars"] for u in outline_units(outline, {"o2": 1}, fmt="pptx")], [1500])
 
     def test_ppt_one_unit_per_leaf_with_target_slides(self):
         outline = _outline([(1, "장", None), (2, "절", None), (1, "다음", None)])
@@ -172,9 +181,9 @@ class EstimateTests(unittest.TestCase):
         # 호출 종류별 가중치(실서버 실측): 장표 기획 150초 × 잎 2 + 장표 3장 묶음 45초 × 4 = 480초 → 8분
         ppt = estimate(outline, alloc, fmt="pptx", excludes=NONE)
         self.assertEqual(ppt, {"pages": 8 + 1 + 1 + 1, "units": 2, "calls": 10, "minutes": 8})
-        # 워드 단위 25초 × 6 = 150초 → 3분(모델 호출 수는 그대로 단위 × 2)
+        # 워드 4쪽 = 4,000자 → 잎마다 2부분, 단위 25초 × 4 = 100초 → 2분(모델 호출 수는 단위 × 2)
         docx = estimate(outline, alloc, fmt="docx", excludes=NONE)
-        self.assertEqual(docx, {"pages": 8 + 2, "units": 6, "calls": 12, "minutes": 3})
+        self.assertEqual(docx, {"pages": 8 + 2, "units": 4, "calls": 8, "minutes": 2})
 
     def test_estimate_weights_shared_with_screen(self):
         from daon2_user_api.authoring import outline_pages

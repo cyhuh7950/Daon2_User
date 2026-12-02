@@ -13,7 +13,8 @@ const DEFAULT_LEAF_PAGES = { pptx: 3, docx: 2 };
 const SLIDE_BATCH = 3;
 // 예상 시간: 호출 종류별 가중치(초) — 장표 기획(잎마다), 장표 3장 묶음, 워드 단위. 서버 outline_pages의 PLAN_SECONDS 등과 같은 값.
 export const ESTIMATE_SECONDS = Object.freeze({ plan: 150, slideBatch: 45, docxUnit: 25 });
-const CHARS_PER_PAGE = 1500;
+// 워드 목차 세션 1쪽 = 본문 1,000자(서버 outline_pages.DOCX_CHARS_PER_PAGE와 같은 값).
+const DOCX_CHARS_PER_PAGE = 1000;
 const MAX_UNIT_CHARS = 2400;
 const MAX_PARTS = 99;
 const NO_EXCLUDES = { cover: false, toc: false, divider: false };
@@ -229,7 +230,7 @@ export function outlineTotals(outline, target, fmt, meta) {
   return { sum, target: allocateOutline(outline, target, format, meta).target, unit: FORMAT_UNIT[format], fixed };
 }
 
-const partsOf = (pages) => Math.min(MAX_PARTS, Math.max(1, Math.ceil((pages * CHARS_PER_PAGE) / MAX_UNIT_CHARS)));
+const partsOf = (pages) => Math.min(MAX_PARTS, Math.max(1, Math.ceil((pages * DOCX_CHARS_PER_PAGE) / MAX_UNIT_CHARS)));
 
 /** 예상: 장표(쪽) 수, 모델 호출 수, 분. 서버 estimate와 같다. */
 export function estimateFromAlloc(outline, alloc, fmt, meta) {

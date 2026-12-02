@@ -69,9 +69,10 @@ test("outlineTotals 고정 쪽 포함", () => {
 test("estimateOutline 서버 예와 같음", () => {
   // 작업 1 test_estimate_ppt_and_docx: 장 > 가(4) · 나(4)
   const items = outline([[1, "장"], [2, "가", 4], [2, "나", 4]]);
-  // 호출 종류별 가중치: 기획 150초 × 2 + 묶음 45초 × 4 = 480초 → 8분, 워드 단위 25초 × 6 = 150초 → 3분
+  // 호출 종류별 가중치: 기획 150초 × 2 + 묶음 45초 × 4 = 480초 → 8분
   assert.deepEqual(estimateOutline(items, null, "pptx", META), { pages: 8 + 1 + 1 + 1, calls: 10, minutes: 8 });
-  assert.deepEqual(estimateOutline(items, null, "docx", META), { pages: 8 + 2, calls: 12, minutes: 3 });
+  // 워드 4쪽 = 4,000자(쪽당 1,000자) → 잎마다 2부분, 단위 25초 × 4 = 100초 → 2분
+  assert.deepEqual(estimateOutline(items, null, "docx", META), { pages: 8 + 2, calls: 8, minutes: 2 });
   assert.deepEqual(ESTIMATE_SECONDS, { plan: 150, slideBatch: 45, docxUnit: 25 }, "서버 outline_pages와 같은 값");
 });
 

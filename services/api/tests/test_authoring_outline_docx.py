@@ -14,7 +14,7 @@ from daon2_user_api.authoring.templates import TemplateRegistry
 from daon2_user_api.studio_context_builder import ContextPack
 from daon2_user_api.studio_source_reader import SourceSection, SourceText
 from daon2_user_api.studio_v2_generation import GenerationContext
-from daon2_user_api.studio_workspace import StudioContext
+from daon2_user_api.studio_workspace import StudioContext, StudioError
 
 CTX = StudioContext("tenant-1", "workspace-1", "actor-1", "trace-1", "policy-1", "notebook-1")
 REGISTRY = TemplateRegistry()
@@ -25,7 +25,7 @@ OUTLINE = [
     {"key": "o3", "level": 1, "title": "사업 이해", "pages": 1, "source": "file"},
     {"key": "o5", "level": 1, "title": "기술 부문", "pages": None, "source": "file"},
     {"key": "o6", "level": 2, "title": "시스템 구성", "pages": None, "source": "file"},
-    {"key": "o7", "level": 3, "title": "서버 구성", "pages": 4, "source": "file"},
+    {"key": "o7", "level": 3, "title": "서버 구성", "pages": 6, "source": "file"},
     {"key": "o8", "level": 3, "title": "네트워크 구성", "pages": 1, "source": "file"},
     {"key": "o9", "level": 2, "title": "보안 대책", "pages": 1, "source": "file"},
 ]
@@ -49,8 +49,9 @@ class Stop(Exception):
 class Llm:
     """목차 잇기는 빈 줄, 단위는 목표 글자 수만큼 근거 S1 문단, 문서 구성은 빈 구성(서버 요약)."""
 
-    def __init__(self, stop_on_unit=False, scale=1.0):
+    def __init__(self, stop_on_unit=False, scale=1.0, again_scale=None, fail_again=False):
         self.prompts, self.stop_on_unit, self.scale = [], stop_on_unit, scale
+        self.again_scale, self.fail_again = again_scale, fail_again
 
     def generate(self, context, prompt, cancel_check=None):
         self.prompts.append(prompt)
@@ -59,7 +60,12 @@ class Llm:
             if self.stop_on_unit:
                 raise Stop
             target = int(re.search(r"\[목표 글자 수\] 약 (\d+)자", prompt.user).group(1))
-            text = ("보안 대책" * 2000)[:int(target * self.scale)]
+            scale = self.scale
+            if "[분량 부족]" in prompt.user:
+                if self.fail_again:
+                    raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
+                scale = self.again_scale if self.again_scale is not None else scale
+            text = ("보안 대책" * 2000)[:int(target * scale)]
             data = {"paragraphs": [{"text": text, "refs": ["S1"]}], "open_items": [], "summary": "요약", "terms": []}
         elif name == "authoring_outline_requirements":
             data = {"rows": []}
@@ -109,7 +115,7 @@ def prompt_for(unit_key, session=None, template=None):
 def test_docx_leaf_prompt_has_path_and_part():
     template, session = outline_session()
     keys = [unit["key"] for unit in session["units"] if unit["outline_key"] == "o7"]
-    assert keys == ["o5__u701", "o5__u702", "o5__u703"]  # 4쪽 = 6,000자 → 3부분
+    assert keys == ["o5__u701", "o5__u702", "o5__u703"]  # 6쪽 = 6,000자(워드 쪽당 1,000자) → 3부분
     second = prompt_for("o5__u702", session, template).user
     assert "[절] Ⅲ. 기술 부문 > Ⅲ-1 시스템 구성\n" in second
     assert "[작성할 소목차] 서버 구성\n" in second
@@ -125,7 +131,7 @@ def test_docx_leaf_prompt_has_path_and_part():
 def test_docx_outline_unit_output_tokens_raised():
     template, session = outline_session()
     assert prompt_for("o5__u701", session, template).max_output_tokens == 3600  # 2,000자 × 2 → 상한 3,600
-    assert prompt_for("o5__u801", session, template).max_output_tokens == 3000  # 1쪽 = 1,500자 × 2
+    assert prompt_for("o5__u801", session, template).max_output_tokens == 2000  # 워드 1쪽 = 1,000자 × 2
     legacy_template = REGISTRY.get("rfp_response_proposal")
     legacy = copy.deepcopy(session)
     legacy.pop("outline_meta")
@@ -168,14 +174,14 @@ def test_docx_length_check_warns_beyond_10_percent():
                 "sections": [{"key": "o1__u201", "outline_key": "o2", "part": 1, "paragraphs": [{"text": "가" * half}]},
                              {"key": "o1__u202", "outline_key": "o2", "part": 2, "paragraphs": [{"text": "나" * (chars - half)}]}]}
 
-    over = docx_length_check(document(16_800), {"o2": 10}, labels)
+    over = docx_length_check(document(11_200), {"o2": 10}, labels)  # 워드 1쪽 = 본문 1,000자
     assert over["id"] == "docx_length" and over["title"] == "쪽수 점검" and over["status"] == "done"
     assert over["summary"] == {"target_pages": 10, "actual_pages": 11.2, "issues": 2}
     assert over["items"] == [{"location": "Ⅰ-1 시스템 구성", "target_pages": 10, "actual_pages": 11.2},
                              {"location": "전체", "target_pages": 10, "actual_pages": 11.2}]
-    ok = docx_length_check(document(15_600), {"o2": 10}, labels)
+    ok = docx_length_check(document(10_400), {"o2": 10}, labels)
     assert ok["summary"] == {"target_pages": 10, "actual_pages": 10.4, "issues": 0} and ok["items"] == []
-    short = docx_length_check(document(13_200), {"o2": 10}, labels)  # 8.8쪽: 12% 모자람도 경고
+    short = docx_length_check(document(8_800), {"o2": 10}, labels)  # 8.8쪽: 12% 모자람도 경고
     assert short["summary"]["issues"] == 2
 
 
@@ -189,15 +195,64 @@ def test_docx_outline_pipeline_completes_100_page_outline():
     template, session = outline_session(outline, target=fixed + 100)
     assert len(leaves(outline)) == 40
     assert sum(session["outline_alloc"].values()) == 100 and set(session["outline_alloc"].values()) == {2, 3}  # 잎마다 2.5쪽
-    assert len(session["units"]) == 80  # 2쪽(3,000자)·3쪽(4,500자) 모두 2부분
+    assert len(session["units"]) == 60  # 2쪽(2,000자) 1부분·3쪽(3,000자) 2부분
     llm = Llm()
     result = run_pipeline(session, llm)
     content = result.content
     assert content["state"] == "completed"
-    assert [p.schema_name for p in llm.prompts].count("authoring_unit") == 80
+    assert [p.schema_name for p in llm.prompts].count("authoring_unit") == 60
     assert all(unit["status"] == "done" for unit in content["units"])
     document = content["document"]
-    assert len(document["sections"]) == 80 and len(document["outline"]) == 44
+    assert len(document["sections"]) == 60 and len(document["outline"]) == 44
     length = next(check for check in document["checks"] if check["id"] == "docx_length")
     assert length["summary"]["target_pages"] == 100 and length["summary"]["issues"] == 0
     assert document["docx_render"] == 1
+
+
+def _unit_prompts(llm):
+    return [p for p in llm.prompts if p.schema_name == "authoring_unit"]
+
+
+def _extend_prompts(llm):
+    return [p for p in _unit_prompts(llm) if "[분량 부족]" in p.user]
+
+
+def test_short_docx_outline_unit_is_asked_once_to_extend():
+    """워드 목차 세션: 한 부분이 목표 글자의 70% 미만이면 한 번 늘려 쓰기를 요청한다(늘어난 답만 받는다)."""
+    _, session = outline_session(OUTLINE[:2])  # 잎 하나(1쪽 = 1,000자)
+    llm = Llm(scale=0.6, again_scale=1.0)
+    content = run_pipeline(session, llm).content
+    prompts = _unit_prompts(llm)
+    assert len(prompts) == 2 and "[분량 부족]" in prompts[1].user and "앞 답변이 600자" in prompts[1].user
+    assert "약 1000자" in prompts[1].user and "보안 대책" in prompts[1].user.split("[분량 부족]", 1)[1]  # 앞 답을 이어 늘린다
+    assert len(content["units"][0]["paragraphs"][0]["text"]) == 1000
+    # 70% 이상이면 다시 묻지 않는다
+    _, session = outline_session(OUTLINE[:2])
+    llm = Llm(scale=0.7)
+    run_pipeline(session, llm)
+    assert len(_unit_prompts(llm)) == 1
+
+
+def test_extend_failure_or_shorter_answer_keeps_first():
+    _, session = outline_session(OUTLINE[:2])
+    llm = Llm(scale=0.5, fail_again=True)
+    content = run_pipeline(session, llm).content
+    assert len(_unit_prompts(llm)) == 2 and len(content["units"][0]["paragraphs"][0]["text"]) == 500
+    _, session = outline_session(OUTLINE[:2])
+    llm = Llm(scale=0.5, again_scale=0.4)  # 더 짧아지면 처음 답
+    content = run_pipeline(session, llm).content
+    assert len(_unit_prompts(llm)) == 2 and len(content["units"][0]["paragraphs"][0]["text"]) == 500
+
+
+def test_extend_only_for_outline_sessions():
+    template, session = outline_session(OUTLINE[:2])
+    legacy = copy.deepcopy(session)
+    legacy.pop("outline_meta")
+    for unit in legacy["units"]:
+        for key in ("outline_key", "part", "parts"):
+            unit.pop(key)
+    llm = Llm(scale=0.5, again_scale=1.0)
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+    pipeline._gather_unit = lambda *_: []
+    pipeline._write_unit(ctx(), legacy, template, legacy["units"][0], ContextPack((), False, 0), [])
+    assert _extend_prompts(llm) == []  # 목차 세션이 아니면 지금 그대로

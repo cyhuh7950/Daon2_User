@@ -23,7 +23,7 @@ from ..studio_v2_queue import StudioV2QueueError
 from ..studio_validation import Warnings, check_anchors, text_field
 from ..studio_workspace import StudioError
 from ..question_external_evidence import ExternalEvidenceError, build_plan_prompt, default_requests, parse_plan, run_planned
-from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
+from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, UNDERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
 from .checks import evidence_integrity, term_consistency
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
@@ -666,7 +666,20 @@ class AuthoringPipeline:
             json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
-        if written > unit["target_chars"] * OVERSIZE_RATIO:
+        if session.get("outline_meta") and unit.get("outline_key") and 0 < written < unit["target_chars"] * UNDERSIZE_RATIO:
+            # 워드 목차 세션: 모델이 목표보다 크게 짧게 쓰는 경향(실서버 약 60%) — 1회만 앞 답을 이어 늘려 달라고 하고,
+            # 실패하거나 더 늘지 않으면 처음 답을 쓴다.
+            previous = json.dumps({"paragraphs": generation.data.get("paragraphs", [])}, ensure_ascii=False)
+            longer = replace(prompt, user=(f"{prompt.user}\n\n[분량 부족] 앞 답변이 {written}자로 목표보다 크게 짧습니다. 근거와 앞 답변 내용을 "
+                                           f"유지하면서 근거 구간의 내용을 더 풀어 이어 써 약 {unit['target_chars']}자로 늘린 전체 JSON을 다시 쓰세요. "
+                                           f"근거에 없는 내용을 지어내지 마세요.\n[앞 답변]\n{previous}"))
+            try:
+                again = self._llm.generate(ctx.context, longer, cancel_check=ctx.cancel_check)
+                if self._written_chars(again.data) > written:
+                    generation = again
+            except (StudioError, ValueError, KeyError, TypeError):
+                pass
+        elif written > unit["target_chars"] * OVERSIZE_RATIO:
             # 분량은 제품이 관리한다. 넘치면 1회만 줄여 달라고 하고, 실패하면 처음 답을 쓴다.
             shorter = replace(prompt, user=f"{prompt.user}\n\n[분량 초과] 앞 답변이 {written}자였습니다. 근거를 유지하면서 약 {unit['target_chars']}자로 줄여 다시 쓰세요.")
             try:

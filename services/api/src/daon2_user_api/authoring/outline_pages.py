@@ -23,6 +23,10 @@ SLIDE_BATCH_SECONDS = 45
 DOCX_UNIT_SECONDS = 25
 MAX_OUTLINE_UNITS = 400
 MAX_PARTS = 99
+# 워드 목차 세션의 1쪽 = 본문 1,000자(작성 목표·쪽수 점검 모두). 실서버 워드(본문 약 10,200자 → LibreOffice 약 11쪽)와
+# ④ 내장 서식·학습 틀 합성 문서 실측(요약 상자·숫자 강조·제목 포함 쪽당 약 890~1,250자)의 가운데 값. PPT 단위·목차 세션이
+# 아닌 세션은 지금 1,500자(agent.CHARS_PER_PAGE) 그대로. 화면 packages/ui/src/authoring-outline.js와 같은 값.
+DOCX_CHARS_PER_PAGE = 1000
 
 
 def _split_int(total: int, weights: Sequence[Any], minimum: int = 1) -> list[int]:
@@ -172,11 +176,11 @@ def session_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, An
 
 
 def _part_chars(pages: int, parts: int) -> list[int]:
-    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, size)) for size in _split_int(pages * CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
+    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, size)) for size in _split_int(pages * DOCX_CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
 
 
 def _parts_of(pages: int) -> int:
-    return min(MAX_PARTS, max(1, ceil(pages * CHARS_PER_PAGE / MAX_UNIT_CHARS)))
+    return min(MAX_PARTS, max(1, ceil(pages * DOCX_CHARS_PER_PAGE / MAX_UNIT_CHARS)))
 
 
 def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
