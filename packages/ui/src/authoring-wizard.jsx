@@ -442,6 +442,8 @@ function UnitProgress({ session, busy, onPause, onResume, onEdit, onOutline, onR
 
 /** 목차 세션(WO-N12)인지: 확인 단계와 같이 outline_meta와 목차 배열로 가른다. 예전 세션은 예전 소목차 진행 목록 그대로. */
 const isOutlineSession = (session) => Boolean(session.outline_meta && typeof session.outline_meta === "object" && Array.isArray(session.outline));
+// 목차 PPT 문서(WO-N12): 장표는 대화로 고치지 않고 다시 열어 다시 쓴다(서버도 CHAT_EDIT_UNSUPPORTED로 거절).
+const outlineSlides = (session) => isOutlineSession(session) && (session.output_formats ?? []).length === 1 && session.output_formats[0] === "pptx";
 const FINISHED = new Set(["done", "flagged"]);
 const SLIDE_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), flagged: msg("authoring.unit.flagged"), failed: msg("authoring.unit.failed") };
 
@@ -668,8 +670,9 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
         {session.state === "review" && <Review session={session} sources={sources} busy={busy} onConfirm={confirm} />}
         {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_formats?.length ? session.output_formats : (session.output_choices ?? [])}
           onDownload={download} onOpenEvidence={onOpenEvidence && ((ref) => onOpenEvidence(id, session.revision_no, ref))} />}
-        {session.mode === "agent" && session.state === "completed" && typeof studio.listEditTurns === "function"
+        {session.mode === "agent" && session.state === "completed" && typeof studio.listEditTurns === "function" && !outlineSlides(session)
           && <StudioChatEdit studio={studio} outputId={id} onApplied={async () => { await load(); onChanged?.(); }} />}
+        {session.mode === "agent" && session.state === "completed" && outlineSlides(session) && <p role="note">{msg("authoring.chat.slides")}</p>}
         {(session.state === "failed" || session.job_status === "failed") && <p role="alert">{studioErrorMessage(session.error_code)}</p>}
       </>}
     </div>

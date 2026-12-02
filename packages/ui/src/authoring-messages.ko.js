@@ -76,6 +76,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.pause": "일시 정지",
   "authoring.pause.requested": "진행 중인 소목차까지 쓰고 멈춥니다.",
   "authoring.resume": "이어서 작성",
+  "authoring.chat.slides": "장표는 대화로 고치지 않습니다. 장표는 다시 열어 고칠 장표를 다시 쓰거나 잎을 다시 기획하세요.",
   "authoring.reason.user": "일시 정지했습니다. 본문이나 구조를 고친 뒤 이어서 작성할 수 있습니다.",
   "authoring.reason.needs_review": "자료가 없거나 검증에 걸린 내용이 있습니다. 확인하고 고친 뒤 이어서 작성해 주세요.",
   "authoring.reason.grounding_review": "근거와 일치하지 않는 문단을 수정하거나 해당 소목차를 다시 작성해 주세요.",

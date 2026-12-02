@@ -68,9 +68,19 @@ def _flatten_quiz(content: Mapping[str, Any]) -> list[Piece]:
     return [Piece(f"q{n}", "item", question) for n, question in enumerate(_body(content).get("questions", []), 1)]
 
 
+SLIDE_UNIT_REASON = "목차 PPT 문서의 장표는 대화로 고치지 않습니다. 작성을 다시 열어 장표를 다시 쓰세요."
+
+
+def _slide_unit(unit: Any) -> bool:
+    """목차 PPT 단위(WO-N12): 장표 내용은 slides에만 있고 덱은 slides에서 조립하므로 문단 고치기가 반영되지 않는다."""
+    return isinstance(unit, Mapping) and "target_slides" in unit
+
+
 def _flatten_authored(content: Mapping[str, Any]) -> list[Piece]:
     if not isinstance(content, Mapping) or content.get("mode") != "agent" or content.get("state") != "completed":
         raise ChatEditInvalid("완성된 문서만 대화로 수정할 수 있습니다.")
+    if any(_slide_unit(unit) for unit in content.get("units", [])):
+        raise ChatEditInvalid(SLIDE_UNIT_REASON)  # 작업자는 CHAT_EDIT_UNSUPPORTED로 거절한다
     pieces: list[Piece] = []
     for unit in content.get("units", []):
         pieces.append(Piece(f"{unit['key']}.title", "text", {"text": unit.get("title", "")}))
@@ -271,9 +281,12 @@ _SIZE = {"report": _report_size, "slides": lambda body: len(body.get("slides", [
 
 
 def authored_known_refs(content: Mapping[str, Any]) -> set[str]:
-    """문서에서 쓸 수 있는 근거 번호: 모은 자료와 이미 문단에 붙은 번호."""
+    """문서에서 쓸 수 있는 근거 번호: 모은 자료와 이미 문단에 붙은 번호(목차 PPT 단위는 장표에서 만든 문단의 번호)."""
+    from .authoring.storyline import unit_paragraphs
+
     known = {str(row["ref"]) for row in content.get("knowledge") or [] if isinstance(row, Mapping) and row.get("ref")}
-    return known | {str(ref) for unit in content.get("units", []) for paragraph in unit.get("paragraphs", []) for ref in paragraph.get("refs", [])}
+    return known | {str(ref) for unit in content.get("units", []) if isinstance(unit, Mapping)
+                    for paragraph in unit_paragraphs(unit) for ref in paragraph.get("refs", [])}
 
 
 def _paragraph(change: Mapping[str, Any], known_refs: set[str]) -> dict[str, Any]:
@@ -291,6 +304,8 @@ def _apply_authored(content: Mapping[str, Any], by_id: Mapping[str, Mapping[str,
         prefix = f"{unit['key']}."
         if not any(piece_id.startswith(prefix) for piece_id in by_id):
             continue
+        if _slide_unit(unit):
+            raise ChatEditInvalid(SLIDE_UNIT_REASON)
         title = by_id.get(f"{prefix}title")
         if title is not None:
             value = title["content"].get("text")

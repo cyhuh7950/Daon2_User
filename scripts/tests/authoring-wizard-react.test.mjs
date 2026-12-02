@@ -1171,6 +1171,17 @@ test("크기 상한·최종 실패로 멈춘 목차 세션은 이어 쓰기 안�
   }
 });
 
+test("목차 PPT 완성 문서는 대화 수정 대신 장표 다시 쓰기 안내", async () => {
+  const studio = withControls(fakeStudio([treeSession("completed", { revision_no: 9, document: DOCUMENT })]));
+  studio.listEditTurns = async () => [];
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(findElements(view.container, (n) => n.getAttribute?.("aria-label") === "대화로 수정 입력")[0], undefined);
+    assert.ok(text(view).includes("장표는 다시 열어"), "다시 쓰기 안내");
+  } finally { await view.close(); }
+});
+
 test("멈춤 상태 목차 바꾸기 보냄", async () => {
   const studio = withControls(fakeStudio([treeSession("paused", { pause_reason: "user", revision_no: 9 })]));
   studio.authoring.outline = async (id, input) => { studio.calls.push(["outline", input]); return { affected: ["o1__u200"], removed_locked: ["o1__u300"], applied: input.confirm }; };

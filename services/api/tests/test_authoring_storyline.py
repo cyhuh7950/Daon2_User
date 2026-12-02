@@ -722,3 +722,25 @@ def test_edit_unit_refuses_outline_slide_unit():
     with pytest.raises(AuthoringError) as caught:
         S.edit_unit(session, session["units"][0]["key"], ["고친 문단"])
     assert (caught.value.code, caught.value.status) == ("AUTHORING_INPUT_INVALID", 422)
+
+
+
+# ---------------------------------------------------------------- 서버 기획 번호(재검토 1)
+
+
+def test_fallback_numbers_use_chunk_offset_not_type_rotation():
+    unit = {"title": "시스템 구성", "purpose": "경로"}
+    rows = fallback_storyline(unit, 40, ["cards", "steps", "grid"], start=40, total=80)
+    assert [r["headline"].rsplit(" ", 1)[1] for r in rows] == [f"{i}/80" for i in range(41, 81)]
+    small = fallback_storyline(unit, 3, ["cards"])  # 나누기 없는 작은 잎, 앞 유형 cards
+    assert [r["headline"] for r in small] == ["시스템 구성 1/3", "시스템 구성 2/3", "시스템 구성 3/3"]
+    assert small[0]["type"] != "cards"  # 유형 돌리기는 앞 유형과 잇지 않는다
+
+
+def test_large_leaf_both_chunks_fallback_have_unique_headlines():
+    llm = ChunkLlm(fail=lambda call: True)  # 두 묶음 모두 형식 오류 → 둘 다 서버 기획
+    rows = plan_big(llm)
+    assert len(rows) == 80 and all("STORYLINE_FALLBACK" in r["flags"] for r in rows)
+    assert len({r["headline"] for r in rows}) == 80
+    _, violations = validate_storyline({"slides": rows}, 80, previous_types=[], used_headlines=[])
+    assert violations == []

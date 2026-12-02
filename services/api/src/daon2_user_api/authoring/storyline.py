@@ -193,10 +193,10 @@ def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence
     title = _s(unit.get("title")) or "제안 내용"
     purpose = _s(unit.get("purpose")) or title
     last = previous_types[-1] if previous_types else None
-    start = next((i for i, kind in enumerate(FALLBACK_TYPES) if kind != last), 0)
+    rotate = next((i for i, kind in enumerate(FALLBACK_TYPES) if kind != last), 0)  # 유형 돌리기 시작(번호와 따로)
     rows = []
     for index in range(n):
-        kind = FALLBACK_TYPES[(start + index) % len(FALLBACK_TYPES)]
+        kind = FALLBACK_TYPES[(rotate + index) % len(FALLBACK_TYPES)]
         suffix = f" {start + index + 1}/{total}" if total > 1 else ""
         headline = _clip(title, HEADLINE_MAX - len(suffix)) + suffix
         rows.append(_row(index + 1, headline, kind, purpose, title, [FALLBACK_FLAG]))
