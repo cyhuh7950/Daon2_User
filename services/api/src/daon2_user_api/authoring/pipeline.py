@@ -32,11 +32,14 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
     render_options, validate_docx_plan
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
-from .slide_plan import _business_name, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
+from .slide_plan import _business_name, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
+from .outline_pages import SLIDE_BATCH
+from .storyline import batches as slide_batches, business_overview, fallback_storyline, merge_glossary, slide_paragraphs, \
+    slide_write_prompt, storyline_prompt, validate_storyline, validate_written
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -265,6 +268,23 @@ def _template_chapter(template: AuthoringTemplate, unit: Mapping[str, Any]) -> s
     return next((section["key"] for section in template.sections if strip_numbering(section["title"]) == title), key)
 
 
+def _outline_slide_unit(session: Mapping[str, Any], unit: Mapping[str, Any]) -> bool:
+    """목차 PPT 세션의 잎 단위인가(작업 1 `outline_units`가 PPT 단위에 target_slides를 둔다)."""
+    return bool(session.get("outline_meta")) and session.get("output_formats") == ["pptx"] and "target_slides" in unit
+
+
+def _slide_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """(같은 1단계 장 안 앞 잎들의 장표 유형 순서, 덱 안 다른 잎의 헤드라인). 장이 바뀌면 장 구분 장표가 끼므로 연속으로 세지 않는다."""
+    units = list(session.get("units") or [])
+    position = next((i for i, other in enumerate(units) if other.get("key") == unit.get("key")), len(units))
+    types = [str((row.get("slide") or {}).get("visual") or row.get("type") or "")
+             for other in units[:position] if other.get("section_key") == unit.get("section_key")
+             for row in other.get("slides") or [] if isinstance(row, Mapping)]
+    used = [str(row["headline"]) for other in units if other.get("key") != unit.get("key")
+            for row in other.get("slides") or [] if isinstance(row, Mapping) and row.get("headline")]
+    return [kind for kind in types if kind], used
+
+
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None,
@@ -274,6 +294,8 @@ class AuthoringPipeline:
         self._get_session = get_session
         self._evidence, self._checkpoint = evidence, checkpoint
         self._context_chars = context_chars
+        self._pattern_cache: dict[tuple[str, str], dict[str, int]] = {}  # 목차 PPT 세션: 작업마다 틀 패턴 유형 수(잎마다 틀을 다시 읽지 않게)
+        self._slide_providers: dict[str, tuple[str, str, str]] = {}
 
     def _connector_ctx(self, ctx: GenerationContext) -> ConnectorContext:
         return ConnectorContext(ctx.context.tenant_id, ctx.context.actor_id, ctx.context.trace_id, ctx.context.workspace_id, ctx.context.policy_version)
@@ -859,6 +881,12 @@ class AuthoringPipeline:
             unit = current["units"][index]
             if unit["status"] != "pending":
                 continue
+            if _outline_slide_unit(current, unit):  # 목차 PPT 세션(WO-N12 작업 7): 잎마다 장표 기획 → 3장씩 작성·저장
+                current = self._write_outline_slides(ctx, current, template, unit, pack, reference_sources, ref_offset)
+                provider = self._slide_providers.pop(ctx.output_id, provider)
+                if current.get("pause_requested"):
+                    return self._paused(current, "user")
+                continue
             ctx.progress(5 + int(85 * index / total), f"소목차 작성 {index + 1}/{total}: {unit['title']}")
             knowledge = copy.deepcopy(current.get("knowledge") or [])
             reference_pack = None
@@ -907,6 +935,156 @@ class AuthoringPipeline:
             references = build_pack(reference_sources, budget_chars=sum(len(section.text) for source in reference_sources for section in source.sections),
                                     stable_ref_offset=ref_offset)
         return self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
+
+    # ------------------------------------------------------------------ 목차 PPT 세션: 장표 기획·작성(WO-N12 작업 7)
+    def _write_outline_slides(self, ctx: GenerationContext, current: dict[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
+                              pack: ContextPack, reference_sources: Sequence[SourceText], ref_offset: int) -> dict[str, Any]:
+        """잎 하나의 장표. 기획이 비었으면 기획(위반이면 1회 다시 묻기, 그래도 안 되면 `fallback_storyline`)하고, 대기 장표를
+        3장(`SLIDE_BATCH`)씩 자료 수집 → 작성(위반이면 1회 다시 묻기) → 검사 → 묶음마다 저장(slides·glossary·paragraphs).
+        묶음 호출이 실패하면 그 장표만 failed로 두고 다음 묶음을 계속한다. 사용자 멈춤은 묶음 끝에서 받는다. 돌려주는 값은 저장한 세션."""
+        key = unit["key"]
+        n = max(1, int(unit.get("target_slides") or 1))
+        labels = outline_labels(current.get("outline") or [])
+        label = f"{labels.get(str(unit.get('outline_key')), '')} {unit['title']}".strip()
+        overview = business_overview(current, sources=name_sources(template.draft_title, pack.passages))
+        requirements = {r["id"]: r for r in current.get("requirements") or []}
+        requirement_texts = [str(requirements[i].get("text") or "") for i in unit.get("requirement_ids") or [] if i in requirements]
+        inputs = [v for v in (current.get("inputs") or {}).values() if isinstance(v, str)]
+        body_numbers = set().union(*(_numbers(text) for text in [str(current.get("request_text") or ""), *inputs]))
+        knowledge = copy.deepcopy(current.get("knowledge") or [])
+        glossary = list(current.get("glossary") or [])
+        rows = copy.deepcopy(unit.get("slides") or [])
+        if not rows:
+            rows = self._plan_storyline(ctx, current, unit, n, label=label, overview=overview, glossary=glossary,
+                                        requirement_texts=requirement_texts, reference_sources=reference_sources)
+        units = current["units"]
+        position = next((i for i, other in enumerate(units) if other["key"] == key), 0)
+        pending = [row for row in rows if row.get("status") == "pending"]
+        if not pending:  # 기획만 있고 쓸 장표가 없다(다시 열기 뒤 이어 쓰기 등): 상태만 맞춰 저장
+            return self._save_slides(ctx, current, key, rows, glossary, knowledge, None)
+        for batch in slide_batches(pending, SLIDE_BATCH):
+            ctx.cancel_check()
+            done = sum(1 for row in rows if row.get("status") != "pending")
+            ctx.progress(5 + int(85 * (position + done / n) / max(1, len(units))), f"{label} · 장표 {done + 1}/{n}")
+            error_code = None
+            try:
+                written, flags, terms, provider = self._write_slide_batch(ctx, current, template, unit, batch, pack, knowledge, reference_sources,
+                                                                          ref_offset, label=label, overview=overview, glossary=glossary,
+                                                                          body_numbers=body_numbers)
+                self._slide_providers[ctx.output_id] = provider
+                for row in batch:
+                    number = row["slide_no"]
+                    if number in written:
+                        marks = list(dict.fromkeys([*row.get("flags", []), *flags[number]]))
+                        row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done"})
+                    else:
+                        row.update({"slide": None, "status": "failed"})
+                        error_code = "AUTHORING_SLIDE_MISSING"
+                glossary = merge_glossary(glossary, terms)
+            except (ExternalEvidenceError, StudioError) as error:
+                for row in batch:
+                    row.update({"slide": None, "status": "failed"})
+                error_code = getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")
+            current = self._save_slides(ctx, current, key, rows, glossary, knowledge, error_code)
+            if current.get("pause_requested"):
+                break
+        return current
+
+    def _plan_storyline(self, ctx: GenerationContext, current: Mapping[str, Any], unit: Mapping[str, Any], n: int, *, label: str,
+                        overview: str, glossary: list[dict[str, Any]], requirement_texts: Sequence[str],
+                        reference_sources: Sequence[SourceText]) -> list[dict[str, Any]]:
+        """장표 기획 모델 호출(처음 + 위반·호출 실패 때 1회 더). 둘 다 못 쓰면 서버 기획(STORYLINE_FALLBACK 표시)."""
+        previous_types, used = _slide_neighbours(current, unit)
+        profile = slide_style(current.get("style_profile"), reference_sources, current.get("style_source_version_id"))
+        counts = self._pattern_counts(ctx, current)
+        violations: list[str] = []
+        for _ in range(2):
+            ctx.cancel_check()
+            prompt = storyline_prompt(unit, label=label, overview=overview, glossary=glossary, previous_types=previous_types,
+                                      used_headlines=used, style_profile=profile, pattern_counts=counts, violations=violations,
+                                      requirements=requirement_texts)
+            try:
+                data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except StudioError:
+                continue
+            rows, violations = validate_storyline(data, n, previous_types=previous_types, used_headlines=used)
+            if not violations:
+                return rows
+        _LOG.warning("AUTHORING_STORYLINE_FALLBACK")
+        return fallback_storyline(unit, n, previous_types)
+
+    def _write_slide_batch(self, ctx: GenerationContext, current: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
+                           batch: Sequence[Mapping[str, Any]], pack: ContextPack, knowledge: list[dict[str, Any]],
+                           reference_sources: Sequence[SourceText], ref_offset: int, *, label: str, overview: str,
+                           glossary: Sequence[Mapping[str, Any]], body_numbers: set[str]
+                           ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], Any, tuple[str, str, str]]:
+        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 장표가 덜 오면 처음 답).
+        (장표 번호 → 한 장, 장표 번호 → 표시 코드, 모델이 준 용어, provider). 첫 호출 실패는 그대로 올린다(묶음 실패)."""
+        question = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
+        material = self._gather_unit(ctx, {**unit, "purpose": question}, knowledge)
+        passages = pack.passages
+        if reference_sources:
+            reference_pack = build_pack(reference_sources, budget_chars=self._context_chars // 2, focus=f"{unit['title']} {question}",
+                                        stable_ref_offset=ref_offset)
+            refs = reference_pack.passages
+            if template.style == "proposal":
+                refs = tuple(_reference_proposal_passage(p) for p in refs)
+            passages = passages + refs
+        evidence_pack = ContextPack(passages, pack.truncated, pack.total_sections)
+        evidence_block = "\n".join(part for part in (evidence_pack.render(), render_knowledge(material) if material else "") if part)
+        evidence_texts = {p.ref: p.text for p in evidence_pack.passages}
+        evidence_texts.update({str(row["ref"]): str(row.get("text") or "") for row in material})
+        options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block}
+        ctx.cancel_check()
+        generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
+        result = validate_written(generation.data, batch, evidence_texts, body_numbers)
+        if result[2]:
+            ctx.cancel_check()
+            try:
+                again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
+                second = validate_written(again.data, batch, evidence_texts, body_numbers)
+                if len(second[0]) >= len(result[0]):
+                    generation, result = again, second
+            except StudioError:
+                pass  # 처음 답을 쓴다
+        terms = generation.data.get("terms") if isinstance(generation.data, Mapping) else None
+        provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
+        return result[0], result[1], terms, provider
+
+    def _pattern_counts(self, ctx: GenerationContext, session: Mapping[str, Any]) -> dict[str, int]:
+        """학습 틀 패턴 유형별 장 수(③ `_compose_slides`와 같이 `load_template` 정보에서). 같은 작업·같은 틀이면 다시 읽지 않는다."""
+        choice = session.get("template_choice")
+        cache_key = (str(ctx.output_id), json.dumps(choice, ensure_ascii=False, sort_keys=True, default=str))
+        if cache_key not in self._pattern_cache:
+            if len(self._pattern_cache) >= 16:
+                self._pattern_cache.clear()
+            loaded = load_template(ctx.context, choice, store=self._templates, reader=self._original_reader)
+            counts: dict[str, int] = {}
+            for pattern in (loaded.info if loaded is not None else {}).get("patterns") or []:
+                counts[pattern["type"]] = max(counts.get(pattern["type"], 0), int(pattern.get("count") or 0))
+            self._pattern_cache[cache_key] = counts
+        return dict(self._pattern_cache[cache_key])
+
+    def _save_slides(self, ctx: GenerationContext, session: dict[str, Any], key: str, rows: Sequence[Mapping[str, Any]],
+                     glossary: Sequence[Mapping[str, Any]], knowledge: Sequence[Mapping[str, Any]], error_code: str | None) -> dict[str, Any]:
+        """장표 묶음 체크포인트: 단위의 기획(storyline)·장표(slides)·문단(paragraphs = slide_paragraphs)·상태와 세션 용어집·지식.
+        단위 상태: 대기 장표가 남았으면 pending, 실패 장표가 있으면 failed, 표시가 있으면 flagged, 아니면 done."""
+        statuses = {row.get("status") for row in rows}
+        status = next((name for name in ("pending", "failed", "flagged") if name in statuses), "done")
+        result = {"storyline": [{field: row[field] for field in ("slide_no", "headline", "type", "purpose", "needs")} for row in rows],
+                  "slides": copy.deepcopy(list(rows)), "paragraphs": slide_paragraphs(rows), "status": status,
+                  "summary": str(rows[0]["headline"])[:300] if rows else "", "warnings": [],
+                  "error_code": (error_code or "STUDIO_JOB_PROCESSING_FAILED") if status == "failed" else None}
+
+        def merge(content: dict[str, Any]) -> dict[str, Any]:
+            content["knowledge"] = list(knowledge)
+            content["glossary"] = [dict(row) for row in glossary]
+            for unit in content["units"]:
+                if unit["key"] == key:
+                    unit.update(copy.deepcopy(result))
+            return content
+
+        return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))
 
     def _link_requirements(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
         """목차 세션: 요구사항·배점을 목차 잎에 잇는다. 목차 서명이 그대로면 다시 하지 않는다(이어 쓰기·이어 걸기는 모델 호출 없음).

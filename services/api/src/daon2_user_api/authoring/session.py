@@ -253,6 +253,9 @@ def resume(session: Mapping[str, Any]) -> dict[str, Any]:
             unit.update({"status": "pending", "material_approved": True})
         elif unit["status"] == "failed":
             unit.update({"status": "pending", "error_code": None})
+        for row in unit.get("slides") or []:  # 목차 PPT 단위: 묶음 호출이 실패한 장표만 다시 쓴다
+            if isinstance(row, dict) and row.get("status") == "failed":
+                _pending_slide(row)
     return updated
 
 
@@ -287,7 +290,43 @@ def redo_unit(session: Mapping[str, Any], key: str) -> dict[str, Any]:
     if unit["locked"]:
         raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
     unit.update({"status": "pending", "paragraphs": [], "summary": "", "terms": [], "open_items": [], "warnings": [], "error_code": None})
+    for row in unit.get("slides") or []:  # 목차 PPT 단위: 기획은 두고 장표를 모두 다시 쓴다
+        _pending_slide(row)
     _allow_terms_recheck(updated, {key})
+    return updated
+
+
+def _pending_slide(row: dict[str, Any]) -> None:
+    row.update({"status": "pending", "slide": None, "flags": [f for f in row.get("flags") or [] if f == "STORYLINE_FALLBACK"]})
+
+
+def _slide_unit(session: Mapping[str, Any], key: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(복사한 세션, 그 안의 목차 PPT 단위). 멈춤 상태·잠기지 않은 장표 단위만."""
+    if session["state"] != "paused":
+        raise AuthoringError("AUTHORING_STATE_INVALID", 409)
+    updated = copy.deepcopy(dict(session))
+    unit = updated["units"][_unit_index(updated, key)]
+    if unit.get("locked") or "target_slides" not in unit:
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+    return updated, unit
+
+
+def redo_slide(session: Mapping[str, Any], key: str, slide_no: int) -> dict[str, Any]:
+    """목차 PPT 단위의 장표 하나만 다시 쓴다(기획 헤드라인·유형은 그대로). 이어 쓰기가 그 장표만 쓴다."""
+    updated, unit = _slide_unit(session, key)
+    row = next((row for row in unit.get("slides") or [] if row.get("slide_no") == slide_no), None)
+    if row is None or isinstance(slide_no, bool):
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+    _pending_slide(row)
+    unit.update({"status": "pending", "error_code": None})
+    return updated
+
+
+def replan_unit(session: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """목차 PPT 단위를 다시 기획한다: 기획·장표·문단을 비워 이어 쓰기가 기획부터 다시 한다."""
+    updated, unit = _slide_unit(session, key)
+    unit.update({"status": "pending", "storyline": [], "slides": [], "paragraphs": [], "summary": "", "terms": [], "open_items": [],
+                 "warnings": [], "error_code": None})
     return updated
 
 

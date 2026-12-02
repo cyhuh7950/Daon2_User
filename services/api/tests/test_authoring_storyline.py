@@ -1,0 +1,427 @@
+"""WO-N12 작업 7: PPT 장표 기획(스토리라인)·장표 작성(3장 묶음)·장표 다시 쓰기·잎 다시 기획."""
+from __future__ import annotations
+
+import copy
+import json
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from daon2_user_api.authoring import session as S
+from daon2_user_api.authoring.outline import NO_EXCLUDES, outline_signature, plan_from_outline
+from daon2_user_api.authoring.outline_checks import flagged_check
+from daon2_user_api.authoring.outline_pages import allocate, outline_units
+from daon2_user_api.authoring.pipeline import AuthoringPipeline
+from daon2_user_api.authoring.service import AuthoringService
+from daon2_user_api.authoring.storyline import (GLOSSARY_BYTES, OVERVIEW_CHARS, STORYLINE_TYPES, business_overview, fallback_storyline,
+                                                 merge_glossary, slide_paragraphs, slide_write_prompt, storyline_prompt,
+                                                 validate_storyline, validate_written)
+from daon2_user_api.authoring.templates import AuthoringError
+from daon2_user_api.studio_workspace import StudioError
+from test_authoring_outline_docx import CTX, REGISTRY, Reader, ctx
+
+PPT_OUTLINE = [
+    {"key": "o1", "level": 1, "title": "기술 부문", "pages": None, "source": "file"},
+    {"key": "o2", "level": 2, "title": "시스템 구성", "pages": 7, "source": "file"},
+    {"key": "o3", "level": 2, "title": "보안 대책", "pages": 2, "source": "file"},
+]
+ITEMS = {"cards": 2, "icon_rows": 3, "steps": 3, "timeline": 3, "compare": 2, "grid": 4, "kpi": 1, "text": 1}
+
+
+def row(no, headline, kind="cards", purpose="목적", needs="필요 자료"):
+    return {"slide_no": no, "headline": headline, "type": kind, "purpose": purpose, "needs": needs}
+
+
+def plan(*kinds, prefix="결론"):
+    return {"slides": [row(i, f"{prefix} {i}번 장표가 업무 공백을 없앱니다", kind) for i, kind in enumerate(kinds, 1)]}
+
+
+# ---------------------------------------------------------------- 장표 기획 검사
+
+
+def test_storyline_exact_count_and_runs():
+    rows, violations = validate_storyline(plan("cards", "steps", "compare", "grid", "kpi"), 4, previous_types=[], used_headlines=[])
+    assert any("정확히 4장" in v for v in violations)
+    rows, violations = validate_storyline(plan("cards", "steps", "compare", "grid"), 4, previous_types=[], used_headlines=[])
+    assert violations == []
+    assert [r["slide_no"] for r in rows] == [1, 2, 3, 4]
+    assert rows[0] == {"slide_no": 1, "headline": "결론 1번 장표가 업무 공백을 없앱니다", "type": "cards", "purpose": "목적",
+                       "needs": "필요 자료", "status": "pending", "slide": None, "flags": []}
+    # 앞 잎 마지막 2장이 cards인데 cards 2장으로 시작 → 연속 4장(최대 3장)
+    _, violations = validate_storyline(plan("cards", "cards", "steps", "compare"), 4, previous_types=["steps", "cards", "cards"],
+                                       used_headlines=[])
+    assert any("연달아" in v for v in violations)
+    _, ok = validate_storyline(plan("cards", "steps", "cards", "compare"), 4, previous_types=["cards", "cards"], used_headlines=[])
+    assert ok == []  # 앞 2장 + 1장 = 3장까지는 허용(③ MAX_RUN)
+    _, bad_type = validate_storyline(plan("cards", "cover", "agenda", "requirements"), 4, previous_types=[], used_headlines=[])
+    assert len([v for v in bad_type if "유형" in v]) == 3
+    assert set(STORYLINE_TYPES) == {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi", "table", "chart", "text"}
+    prompt = storyline_prompt({"title": "시스템 구성", "purpose": "기술 부문 > 시스템 구성", "target_slides": 4}, label="Ⅰ-1 시스템 구성",
+                              overview="사업명: 관제", glossary=[], previous_types=["cards"], used_headlines=["앞 잎 헤드라인"],
+                              style_profile=None, pattern_counts={"kpi": 3, "cover": 1})
+    assert (prompt.prompt_version, prompt.schema_name) == ("authoring-storyline-v1", "authoring_storyline")
+    patterns = prompt.user.split("[우선 쓸 구성 유형", 1)[1].split("\n", 1)[0]
+    assert "[장수] 4장" in prompt.user and "kpi 3장" in patterns and "cover" not in patterns and "앞 잎 헤드라인" in prompt.user
+
+
+def test_storyline_rejects_meta_and_duplicate_headlines():
+    data = {"slides": [row(1, "차별점과 강점을 묶는다"), row(2, "중단 없는 3단계 전환으로 공백을 없앱니다", "steps"),
+                       row(3, "중단 없는 3단계  전환으로 공백을 없앱니다", "compare"), row(4, "가" * 41, "grid"),
+                       row(5, "이미 쓴 헤드라인입니다", "kpi")]}
+    _, violations = validate_storyline(data, 5, previous_types=[], used_headlines=["이미 쓴 헤드라인입니다"])
+    text = "\n".join(violations)
+    assert "1번 장표" in text and "하는 일을 설명" in text
+    assert "3번 장표" in text and "중복" in text
+    assert "4번 장표" in text and "40자" in text
+    assert "5번 장표" in text
+    assert "2번 장표" not in text
+
+
+def test_storyline_fallback_after_reask_flags():
+    rows = fallback_storyline({"title": "시스템 구성", "purpose": "기술 부문 > 시스템 구성"}, 7, ["cards", "cards"])
+    assert len(rows) == 7 and all(r["flags"] == ["STORYLINE_FALLBACK"] and r["status"] == "pending" for r in rows)
+    kinds = [r["type"] for r in rows]
+    assert set(kinds) <= {"cards", "steps", "compare", "grid"} and kinds[0] != "cards"
+    assert all(a != b for a, b in zip(kinds, kinds[1:]))
+    headlines = [r["headline"] for r in rows]
+    assert len(set(headlines)) == 7 and all("시스템 구성" in h and len(h) <= 40 for h in headlines)
+    # 파이프라인: 기획 응답이 두 번 다 틀리면(장수 다름) 서버 기획, 기획 호출은 2회뿐
+    llm = SlideLlm(bad_storyline=True)
+    store = run(ppt_session(), llm)
+    unit = store.session["units"][0]
+    assert [p.schema_name for p in llm.prompts].count("authoring_storyline") == 4  # 잎 2개 × (처음 + 다시 묻기)
+    assert len(unit["slides"]) == 7 and all("STORYLINE_FALLBACK" in s["flags"] for s in unit["slides"])
+    assert unit["status"] == "flagged" and all(s["status"] == "flagged" for s in unit["slides"])
+    second_ask = [p for p in llm.prompts if p.schema_name == "authoring_storyline"][1]
+    assert "정확히 7장" in second_ask.user
+
+
+# ---------------------------------------------------------------- 장표 작성 검사
+
+EVIDENCE = {"S1": "보안 관제는 24시간 운영하며 처리 건수는 100건이다.", "S2": "서버 이중화로 가용성 99.9%를 지킨다."}
+ROWS = [{**row(1, "이중화로 서비스 중단을 막습니다", "compare"), "status": "pending", "slide": None, "flags": []},
+        {**row(2, "관제 절차를 세 단계로 운영합니다", "steps"), "status": "pending", "slide": None, "flags": []}]
+
+
+def written(*slides, terms=()):
+    return {"slides": list(slides), "terms": list(terms)}
+
+
+def item(title, text, value=None):
+    return {"title": title, "text": text, "value": value}
+
+
+def test_slide_write_keeps_planned_headline_and_type():
+    data = written({"slide_no": 1, "visual": "grid", "headline": "모델이 바꾼 헤드라인", "refs": ["S2"],
+                    "items": [item("현재", "단일 서버"), item("제안", "서버 이중화")], "table": None, "chart": None, "notes": ""},
+                   {"slide_no": 2, "visual": "steps", "headline": "관제 절차를 세 단계로 운영합니다", "refs": ["S1"],
+                    "items": [item("탐지", "24시간 관제"), item("분석", "원인 분석"), item("조치", "즉시 조치")], "table": None, "chart": None,
+                    "notes": "대본"})
+    slides, flags, violations = validate_written(data, ROWS, EVIDENCE, set())
+    assert slides[1]["visual"] == "compare" and slides[1]["headline"] == "이중화로 서비스 중단을 막습니다"
+    assert slides[2]["visual"] == "steps" and slides[2]["notes"] == "대본" and slides[2]["refs"] == ["S1"]
+    assert flags == {1: [], 2: []} and violations == []
+    prompt = slide_write_prompt(ROWS, unit={"title": "시스템 구성"}, label="Ⅰ-1 시스템 구성", overview="사업명: 관제 고도화 사업",
+                                glossary=[{"term": "관제", "value": "24시간"}], evidence_block='<source id="S1">x</source>')
+    assert (prompt.prompt_version, prompt.schema_name) == ("authoring-slide-write-v1", "authoring_slide_write")
+    assert "compare 정확히 2개" in prompt.system and "이중화로 서비스 중단을 막습니다" in prompt.user
+    assert "관제 고도화 사업" in prompt.user and "24시간" in prompt.user
+
+
+def test_slide_write_no_split_clips_and_flags_overflow():
+    many = [item(f"항목 {letter}", "가나다 " * 30) for letter in "가나다라마바사"]
+    rows = [{**row(1, "일곱 가지 개선으로 처리 시간을 줄입니다", "cards"), "status": "pending", "slide": None, "flags": []}]
+    data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": many, "table": None, "chart": None,
+                    "notes": ""})
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
+    slide = slides[1]
+    assert slide["visual"] == "cards" and len(slide["items"]) == 4  # 나누지 않는다("(계속)" 없음)
+    assert all(len(i["text"]) <= 80 for i in slide["items"]) and not slide.get("continued")
+    assert "항목 사" in slide["notes"]  # 남은 항목은 노트로
+    assert flags[1] == ["slide_overflow"] and violations  # 예산 위반은 다시 묻는다
+    one = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": [item("하나", "보안 관제")],
+                   "table": None, "chart": None, "notes": ""})
+    slides, _, _ = validate_written(one, rows, EVIDENCE, set())
+    assert slides[1]["visual"] == "text"  # 항목 수가 범위 밖이면 _coerce
+
+
+def test_slide_write_unsupported_number_becomes_cards_and_flags():
+    rows = [{**row(1, "가용성을 높입니다", "kpi"), "status": "pending", "slide": None, "flags": []}]
+    data = written({"slide_no": 1, "visual": "kpi", "headline": "x", "refs": ["S2"],
+                    "items": [item("가용성", "목표", "99.9%"), item("응답", "목표", "3초")], "table": None, "chart": None, "notes": ""})
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
+    assert slides[1]["visual"] == "cards" and all(i["value"] is None for i in slides[1]["items"])
+    assert "UNSUPPORTED_NUMBER" in flags[1] and any("3" in v for v in violations)
+    ok, ok_flags, _ = validate_written(data, rows, EVIDENCE, {"3"})  # 본문(사용자 입력) 숫자면 통과
+    assert ok[1]["visual"] == "kpi" and "UNSUPPORTED_NUMBER" not in ok_flags[1]
+
+
+def test_slide_write_anchor_mismatch_flags():
+    rows = [{**row(1, "관제로 위협을 막습니다", "cards"), "status": "pending", "slide": None, "flags": []},
+            {**row(2, "근거 없는 장표입니다", "cards"), "status": "pending", "slide": None, "flags": []}]
+    data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1", "S9"],
+                    "items": [item("관제", "처리 999건"), item("운영", "24시간 운영")], "table": None, "chart": None, "notes": ""},
+                   {"slide_no": 2, "visual": "cards", "headline": "x", "refs": ["S7"],
+                    "items": [item("가", "나"), item("다", "라")], "table": None, "chart": None, "notes": ""})
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
+    assert slides[1]["refs"] == ["S1"]  # 알 수 없는 번호만 버린다
+    assert flags[1] == ["UNKNOWN_REF", "ANCHOR_MISMATCH"]
+    assert slides[2]["refs"] == [] and flags[2] == ["UNKNOWN_REF", "NO_EVIDENCE"]
+    assert any("2번 장표" in v for v in violations)
+
+
+def test_glossary_first_wins_and_2kb_limit():
+    glossary = merge_glossary([], [{"term": "관제", "value": "24시간"}, {"term": "가용성", "value": "99.9%"}])
+    glossary = merge_glossary(glossary, [{"term": " 관제 ", "value": "12시간"}, {"term": "", "value": "x"}, "bad"])
+    assert glossary == [{"term": "관제", "value": "24시간"}, {"term": "가용성", "value": "99.9%"}]
+    big = merge_glossary(glossary, [{"term": f"용어{i}", "value": "값" * 60} for i in range(100)])
+    assert len(json.dumps(big, ensure_ascii=False).encode("utf-8")) <= GLOSSARY_BYTES == 2048
+    assert big[:2] == glossary and 2 < len(big) < 102
+
+
+def test_business_overview_limit():
+    session = {"request_text": "관제 고도화 사업 제안서를 만들어 주세요. " + "가" * 480,
+               "requirements": [{"id": f"R{i}", "text": f"요구사항 {i} " + "나" * 200, "mandatory": i % 2 == 0} for i in range(40)],
+               "outline": PPT_OUTLINE}
+    overview = business_overview(session, sources=["관제 고도화 사업 제안요청서"])
+    assert len(overview) <= OVERVIEW_CHARS == 1500
+    assert overview.startswith("사업명: 관제 고도화 사업")
+    assert "요구사항 1 " not in overview  # 필수가 아닌 것은 빼고
+    assert len(re.findall(r"^- ", overview, re.M)) <= 12
+    small = business_overview({"request_text": "", "requirements": [{"id": "R1", "text": "보안", "mandatory": True}]})
+    assert "- 보안" in small and len(small) < 100
+
+
+# ---------------------------------------------------------------- 파이프라인
+
+class Store:
+    def __init__(self, session):
+        self.session, self.snapshots = session, []
+
+    def merge(self, context, output_id, mutate):
+        self.session = mutate(copy.deepcopy(self.session))
+        self.snapshots.append(copy.deepcopy(self.session))
+        return copy.deepcopy(self.session)
+
+
+class SlideLlm:
+    """기획은 [장수]만큼 유형을 돌려 가며, 작성은 받은 기획대로 근거 S1 항목을 쓴다."""
+
+    def __init__(self, bad_storyline=False, fail_write_calls=(), pause_store=None):
+        self.prompts, self.bad_storyline, self.fail_write_calls = [], bad_storyline, set(fail_write_calls)
+        self.writes = 0
+
+    def generate(self, context, prompt, cancel_check=None):
+        self.prompts.append(prompt)
+        name = prompt.schema_name
+        if name == "authoring_storyline":
+            n = int(re.search(r"\[장수\] (\d+)장", prompt.user).group(1))
+            title = re.search(r"\[잎\] (.+)", prompt.user).group(1)
+            kinds = ["cards", "steps", "compare", "grid"]
+            count = n + 1 if self.bad_storyline else n
+            data = {"slides": [row(i, f"{title} {i}번 결론으로 공백을 없앱니다"[:40], kinds[(i - 1) % 4]) for i in range(1, count + 1)]}
+        elif name == "authoring_slide_write":
+            self.writes += 1
+            if self.writes in self.fail_write_calls:
+                raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
+            rows = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", prompt.user, re.S).group(1))
+            slides = [{"slide_no": r["slide_no"], "visual": r["type"], "headline": r["headline"], "refs": ["S1"],
+                       "items": [item(f"항목{'가나다라'[k]}", "보안 대책") for k in range(ITEMS[r["type"]])], "table": None, "chart": None,
+                       "notes": ""} for r in rows]
+            title = re.search(r"\[잎\] (.+)", prompt.user).group(1)
+            data = {"slides": slides, "terms": [{"term": f"{title} 용어", "value": "값"}]}
+        elif name == "authoring_outline_requirements":
+            data = {"rows": []}
+        else:
+            data = {}
+        return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
+
+
+def ppt_session(outline=PPT_OUTLINE):
+    template = REGISTRY.get("rfp_response_proposal")
+    session = S.new_session(template, mode="agent", notebook_references=True)
+    session = S.apply_answers(template, session, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]}], skip_remaining=True)
+    alloc, actual = allocate(outline, fmt="pptx", target=None, scores={}, excludes=NO_EXCLUDES)
+    session.update({"state": "generating", "requirements": [], "output_formats": ["pptx"], "target_pages": actual,
+                    "outline": copy.deepcopy(outline), "outline_alloc": alloc, "units": outline_units(outline, alloc, fmt="pptx"),
+                    "outline_meta": {"origin": "file", "page_limit": None, "excludes": dict(NO_EXCLUDES), "rfp_outline": [],
+                                     "warnings": [], "next_key": 10, "requirements_for": outline_signature(outline)},
+                    "plan": {"sections": plan_from_outline(outline), "assumptions": []}})
+    return session
+
+
+def run(session, llm, store=None):
+    store = store or Store(session)
+    store.session = session
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: []
+    pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
+    store.result = pipeline.generate_units(ctx(), store.session)
+    return store
+
+
+def test_outline_pptx_generation_saves_each_batch():
+    session = ppt_session()
+    assert [u["target_slides"] for u in session["units"]] == [7, 2]
+    llm = SlideLlm()
+    store = run(session, llm)
+    first = [snap["units"][0] for snap in store.snapshots]
+    done = [sum(1 for s in unit["slides"] if s["status"] == "done") for unit in first]
+    assert list(dict.fromkeys(done)) == [3, 6, 7]  # 3장씩 묶음마다 저장
+    assert len(store.snapshots) == 4  # 첫 잎 3번 + 둘째 잎 1번(기획만 따로 저장하지 않는다)
+    unit = store.session["units"][0]
+    assert unit["status"] == "done" and [s["slide_no"] for s in unit["slides"]] == list(range(1, 8))
+    assert [s["headline"] for s in unit["storyline"]] == [s["headline"] for s in unit["slides"]]
+    assert unit["slides"][0]["slide"]["visual"] == "cards" and unit["slides"][0]["slide"]["refs"] == ["S1"]
+    assert unit["paragraphs"] == slide_paragraphs(unit["slides"]) and unit["paragraphs"][0]["refs"] == ["S1"]
+    writes = [p for p in llm.prompts if p.schema_name == "authoring_slide_write"]
+    assert len(writes) == 4  # 3 + 3 + 1, 2
+    storylines = [p for p in llm.prompts if p.schema_name == "authoring_storyline"]
+    assert "[잎] Ⅰ-1 시스템 구성" in storylines[0].user and "[잎] Ⅰ-2 보안 대책" in storylines[1].user
+    assert "Ⅰ-1 시스템 구성 용어" in storylines[1].user and "Ⅰ-1 시스템 구성 용어" in writes[3].user  # 둘째 잎에 첫 잎 용어집
+    assert store.session["glossary"] == [{"term": "Ⅰ-1 시스템 구성 용어", "value": "값"}, {"term": "Ⅰ-2 보안 대책 용어", "value": "값"}]
+    assert "1번 결론" in storylines[1].user  # 덱 안 헤드라인 중복 금지용 앞 헤드라인
+    assert store.result.content["state"] == "generating"  # _finish_units를 바꿔 끼웠다
+
+
+def test_failed_batch_marks_slides_failed_and_pauses_after():
+    llm = SlideLlm(fail_write_calls={2})
+    store = run(ppt_session(), llm)
+    unit = store.session["units"][0]
+    assert [s["status"] for s in unit["slides"]] == ["done"] * 3 + ["failed"] * 3 + ["done"]
+    assert unit["status"] == "failed"
+    assert store.session["units"][1]["status"] == "done"  # 다음 잎도 계속 쓴다
+    content = store.result.content
+    assert content["state"] == "paused" and content["pause_reason"] == "unit_failed"
+    resumed = S.resume(content)
+    assert resumed["units"][0]["status"] == "pending"
+    assert [s["status"] for s in resumed["units"][0]["slides"]] == ["done"] * 3 + ["pending"] * 3 + ["done"]
+    llm2 = SlideLlm()
+    after = run(resumed, llm2)
+    assert [s["status"] for s in after.session["units"][0]["slides"]] == ["done"] * 7
+    assert [p.schema_name for p in llm2.prompts].count("authoring_storyline") == 0
+    assert [p.schema_name for p in llm2.prompts].count("authoring_slide_write") == 1
+
+
+def finished():
+    store = run(ppt_session(), SlideLlm())
+    return S.transition(store.session, "paused")
+
+
+def test_redo_slide_rewrites_only_that_slide():
+    session = finished()
+    before = copy.deepcopy(session["units"][0]["slides"])
+    redone = S.redo_slide(session, session["units"][0]["key"], 5)
+    unit = redone["units"][0]
+    assert unit["status"] == "pending" and unit["slides"][4]["status"] == "pending" and unit["slides"][4]["slide"] is None
+    assert [s["status"] for i, s in enumerate(unit["slides"]) if i != 4] == ["done"] * 6
+    llm = SlideLlm()
+    after = run(S.resume(redone), llm)
+    writes = [p for p in llm.prompts if p.schema_name == "authoring_slide_write"]
+    assert len(writes) == 1
+    sent = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", writes[0].user, re.S).group(1))
+    assert [r["slide_no"] for r in sent] == [5]
+    slides = after.session["units"][0]["slides"]
+    assert slides[4]["status"] == "done" and slides[:4] == before[:4]
+    with pytest.raises(AuthoringError):
+        S.redo_slide(session, session["units"][0]["key"], 8)
+    with pytest.raises(AuthoringError):
+        S.redo_slide(S.resume(session), session["units"][0]["key"], 1)  # 멈춤 상태에서만
+    locked = copy.deepcopy(session)
+    locked["units"][0]["locked"] = True
+    with pytest.raises(AuthoringError):
+        S.redo_slide(locked, locked["units"][0]["key"], 1)
+
+
+def test_replan_unit_clears_storyline():
+    session = finished()
+    key = session["units"][1]["key"]
+    replanned = S.replan_unit(session, key)
+    unit = replanned["units"][1]
+    assert (unit["status"], unit["storyline"], unit["slides"], unit["paragraphs"]) == ("pending", [], [], [])
+    assert replanned["units"][0]["slides"] == session["units"][0]["slides"]
+    llm = SlideLlm()
+    after = run(S.resume(replanned), llm)
+    assert [p.schema_name for p in llm.prompts].count("authoring_storyline") == 1
+    assert len(after.session["units"][1]["slides"]) == 2 and after.session["units"][1]["status"] == "done"
+
+
+def test_flagged_review_lists_written_slide_flags():
+    class FlagLlm(SlideLlm):
+        def generate(self, context, prompt, cancel_check=None):
+            result = super().generate(context, prompt, cancel_check)
+            if prompt.schema_name == "authoring_slide_write":
+                for slide in result.data["slides"]:
+                    if slide["slide_no"] == 2:
+                        slide["items"][0]["text"] = "처리 999건"
+            return result
+
+    store = run(ppt_session(), FlagLlm())
+    unit = store.session["units"][0]
+    assert unit["status"] == "flagged" and unit["slides"][1]["flags"] == ["ANCHOR_MISMATCH"]
+    items = flagged_check(store.session)["items"]
+    assert [(i["location"], i["slide_no"], i["codes"]) for i in items if i["unit_key"] == unit["key"]][:1] == \
+        [("Ⅰ-1 · 2/7", 2, ["ANCHOR_MISMATCH"])]
+
+
+# ---------------------------------------------------------------- 제어
+
+
+class Studio:
+    def __init__(self, session):
+        self.session, self.applied = session, []
+
+    def latest_content(self, context, output_id):
+        return 7, self.session["state"], copy.deepcopy(self.session)
+
+    def authoring_apply(self, context, output_id, expected_revision, mutate, *, enqueue_step=None, source_version_ids=()):
+        self.session = mutate(copy.deepcopy(self.session))
+        self.applied.append(enqueue_step)
+        return {"revision_no": expected_revision + 1, "state": self.session["state"], "queued": enqueue_step is not None}
+
+
+def test_control_redo_with_slide_no_and_replan():
+    session = finished()
+    key = session["units"][0]["key"]
+    studio = Studio(session)
+    service = AuthoringService(studio, REGISTRY)
+    service.control(CTX, "sv2-x", "redo", 7, unit_key=key, slide_no=3)
+    unit = studio.session["units"][0]
+    assert unit["slides"][2]["status"] == "pending" and unit["slides"][0]["status"] == "done"
+    service.control(CTX, "sv2-x", "replan", 7, unit_key=key)
+    assert studio.session["units"][0]["slides"] == []
+    studio.session = finished()
+    service.control(CTX, "sv2-x", "redo", 7, unit_key=key)  # 장표 번호가 없으면 단위 다시 쓰기(기획은 두고 장표 모두 대기)
+    unit = studio.session["units"][0]
+    assert unit["status"] == "pending" and len(unit["slides"]) == 7 and all(s["status"] == "pending" for s in unit["slides"])
+    assert studio.applied == [None, None, None]
+    with pytest.raises(AuthoringError):
+        service.control(CTX, "sv2-x", "replan", 7)
+    from daon2_user_api.studio_v2_routes import ControlBody
+    assert ControlBody(action="replan", unit_key=key, expected_revision=1).slide_no is None
+    assert ControlBody(action="redo", unit_key=key, expected_revision=1, slide_no=300).slide_no == 300
+    with pytest.raises(Exception):
+        ControlBody(action="redo", slide_no=0)
+    with pytest.raises(Exception):
+        ControlBody(action="redo", slide_no=301)
+
+
+def test_pause_mid_leaf_keeps_pending_slides_and_resumes():
+    class PausingStore(Store):
+        def merge(self, context, output_id, mutate):
+            result = super().merge(context, output_id, mutate)
+            if len(self.snapshots) == 1:  # 첫 묶음 저장 직후 사용자가 멈춤을 누른다
+                self.session["pause_requested"] = True
+                result["pause_requested"] = True
+            return result
+
+    store = run(ppt_session(), SlideLlm(), PausingStore(None))
+    content = store.result.content
+    assert content["state"] == "paused" and content["pause_reason"] == "user"
+    unit = content["units"][0]
+    assert unit["status"] == "pending" and [s["status"] for s in unit["slides"]] == ["done"] * 3 + ["pending"] * 4
+    llm = SlideLlm()
+    after = run(S.resume(content), llm)
+    assert [s["status"] for s in after.session["units"][0]["slides"]] == ["done"] * 7
+    assert [p.schema_name for p in llm.prompts].count("authoring_storyline") == 1  # 둘째 잎만 기획

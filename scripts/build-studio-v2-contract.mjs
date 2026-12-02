@@ -147,7 +147,9 @@ const schemas = {
 Object.assign(schemas, {
   StudioV2AuthoringTemplates: exact({ templates: { type: "array", items: { type: "object" } } }),
   StudioV2AuthoringCreateRequest: exact({ template_id: { type: "string", maxLength: 64 }, request_text: { type: "string", maxLength: 500 }, target_pages: { type: "integer", minimum: 1, maximum: 100 }, confirm_material: { type: "boolean" } }, []),
-  StudioV2AuthoringControlRequest: exact({ action: { type: "string", enum: ["pause", "resume", "reopen", "redo", "material"] }, expected_revision: { type: "integer", minimum: 1 }, unit_key: { type: "string", maxLength: 128 }, material_refs: { type: "array", maxItems: 40, items: { type: "string" } } }, ["action"]),
+  StudioV2AuthoringControlRequest: exact({ action: { type: "string", enum: ["pause", "resume", "reopen", "redo", "material", "replan"] }, expected_revision: { type: "integer", minimum: 1 }, unit_key: { type: "string", maxLength: 128 }, material_refs: { type: "array", maxItems: 40, items: { type: "string" } },
+    // 목차 PPT 세션(WO-N12): redo + slide_no = 장표 하나만 다시 쓰기, replan = 잎 하나 다시 기획
+    slide_no: { type: "integer", minimum: 1, maximum: 300 } }, ["action"]),
   StudioV2AuthoringUnitEditRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, paragraphs: { type: "array", minItems: 1, maxItems: 40, items: { type: "string" } } }, ["expected_revision", "paragraphs"]),
   StudioV2AuthoringOutlineRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, units: { type: "array", minItems: 1, maxItems: 60, items: { type: "object" } }, confirm: { type: "boolean" } }, ["expected_revision", "units"]),
   StudioV2AuthoringControlReceipt: { type: "object", required: ["output_id"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" }, pause_requested: { type: "boolean" }, affected: { type: "array", items: { type: "string" } }, applied: { type: "boolean" } } },
@@ -158,6 +160,8 @@ Object.assign(schemas, {
     pause_reason: { type: ["string", "null"] }, target_pages: { type: ["integer", "null"] },
     // 목차 세션(WO-N12). outline_estimate는 목차가 있을 때만: 저장된 목표·형식으로 나눈 예상(서버가 올린 목표는 target_pages, raised)
     outline: { type: ["array", "null"] }, outline_meta: { type: ["object", "null"] }, outline_alloc: { type: ["object", "null"] }, progress: { type: ["object", "null"] },
+    // 목차 PPT 세션: 문서 전체 용어집 [{term, value}](먼저 정한 것 우선, JSON 2KB 이하)
+    glossary: { type: ["array", "null"] },
     outline_estimate: { type: "object", required: ["pages", "units", "calls", "minutes", "format", "target_pages", "raised", "alloc"], properties: {
       pages: { type: "integer" }, units: { type: "integer" }, calls: { type: "integer" }, minutes: { type: "integer" }, format: { type: "string", enum: ["pptx", "docx"] },
       unit_label: { type: "string" }, target_pages: { type: "integer" }, requested_pages: { type: ["integer", "null"] }, raised: { type: "boolean" }, alloc: { type: "object" } } },

@@ -85,7 +85,8 @@ def flagged_check(session: Mapping[str, Any]) -> dict[str, Any]:
         title = titles.get(key) or str(unit.get("title") or "")
         slides = unit.get("slides") or []
         slide_items = [(number, slide) for number, slide in enumerate(slides, 1) if isinstance(slide, Mapping) and _flag_codes(slide.get("flags"))]
-        unit_codes = _flag_codes(unit.get("warnings")) or ["NO_MATERIAL"] if unit.get("status") == "flagged" else []
+        # 단위 warnings가 비면 NO_MATERIAL. 장표에 표시 코드가 있으면(PPT 잎, 작업 7) 장표 코드만 쓴다(단위 기본 코드를 덧붙이지 않음).
+        unit_codes = (_flag_codes(unit.get("warnings")) or ([] if slide_items else ["NO_MATERIAL"])) if unit.get("status") == "flagged" else []
         if unit_codes and not slide_items:
             items.append({"location": where, "unit_key": unit["key"], "slide_no": None, "title": title, "codes": unit_codes})
         for number, slide in slide_items:

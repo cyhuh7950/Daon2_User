@@ -650,8 +650,9 @@ export async function reviewAuthoringSession(workspaceId, outputId, { notebookId
   return data;
 }
 
-export async function controlAuthoringSession(workspaceId, outputId, { notebookId, action, expectedRevision, unitKey, materialRefs, signal, fetchImpl } = {}) {
+export async function controlAuthoringSession(workspaceId, outputId, { notebookId, action, expectedRevision, unitKey, materialRefs, slideNo, signal, fetchImpl } = {}) {
   const body = { action };
+  if (slideNo) body.slide_no = slideNo;
   if (materialRefs) body.material_refs = materialRefs;
   if (unitKey) body.unit_key = unitKey;
   if (expectedRevision) body.expected_revision = expectedRevision;

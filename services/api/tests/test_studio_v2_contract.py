@@ -52,6 +52,18 @@ class StudioV2ContractTests(unittest.TestCase):
         self.assertLessEqual({"outline", "outline_meta", "outline_alloc", "outline_estimate", "progress", "target_pages"}, set(session))
         self.assertIn("raised", session["outline_estimate"]["properties"])
 
+    def test_authoring_control_request_matches_control_body(self):
+        # WO-N12 작업 7: 장표 하나 다시 쓰기(slide_no)·잎 다시 기획(replan). 요청 모양이 라우트 본문(ControlBody)과 같아야 한다.
+        from daon2_user_api.studio_v2_routes import ControlBody
+
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        schema = contract["components"]["schemas"]["StudioV2AuthoringControlRequest"]
+        self.assertEqual(set(schema["properties"]), set(ControlBody.model_fields))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["properties"]["action"]["enum"], ["pause", "resume", "reopen", "redo", "material", "replan"])
+        self.assertEqual((schema["properties"]["slide_no"]["minimum"], schema["properties"]["slide_no"]["maximum"]), (1, 300))
+        self.assertIn("glossary", contract["components"]["schemas"]["StudioV2AuthoringSession"]["properties"])
+
 
 if __name__ == "__main__":
     unittest.main()

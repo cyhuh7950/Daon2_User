@@ -276,8 +276,10 @@ class AuthoringService:
         template = self._registry.get(current["template_id"], context.tenant_id, current.get("template_version"))
         return S.generation_versions(template, current)
 
-    def control(self, context: StudioContext, output_id: str, action: str, expected_revision: int | None, unit_key: str | None = None, material_refs: Sequence[str] | None = None) -> dict[str, Any]:
-        """pause는 작업 중에도 받는다. 진행 중인 소목차까지 쓰고 멈춘다. resume은 다음 미완료 소목차부터 잇는다."""
+    def control(self, context: StudioContext, output_id: str, action: str, expected_revision: int | None, unit_key: str | None = None,
+                material_refs: Sequence[str] | None = None, slide_no: int | None = None) -> dict[str, Any]:
+        """pause는 작업 중에도 받는다. 진행 중인 소목차까지 쓰고 멈춘다. resume은 다음 미완료 소목차부터 잇는다.
+        목차 PPT 세션(WO-N12): redo에 slide_no가 있으면 그 장표만, replan은 잎 하나를 다시 기획한다(둘 다 멈춤 상태, 이어 쓰기로 반영)."""
         _, _, current = self._studio.latest_content(context, output_id)
         if current.get("mode") != "agent":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
@@ -293,6 +295,10 @@ class AuthoringService:
             return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.set_material(content, unit_key, material_refs))}
         if action == "reopen" and expected_revision is not None:
             return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, S.reopen)}
+        if action == "redo" and expected_revision is not None and unit_key and slide_no is not None:
+            return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.redo_slide(content, unit_key, slide_no))}
+        if action == "replan" and expected_revision is not None and unit_key:
+            return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.replan_unit(content, unit_key))}
         if action == "redo" and expected_revision is not None and unit_key:
             return {"output_id": output_id, **self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.redo_unit(content, unit_key))}
         raise AuthoringError("AUTHORING_INPUT_INVALID", 422)

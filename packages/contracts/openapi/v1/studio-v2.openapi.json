@@ -5131,7 +5131,8 @@
               "resume",
               "reopen",
               "redo",
-              "material"
+              "material",
+              "replan"
             ]
           },
           "expected_revision": {
@@ -5148,6 +5149,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "slide_no": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
           }
         }
       },
@@ -5341,6 +5347,12 @@
           "progress": {
             "type": [
               "object",
+              "null"
+            ]
+          },
+          "glossary": {
+            "type": [
+              "array",
               "null"
             ]
           },
