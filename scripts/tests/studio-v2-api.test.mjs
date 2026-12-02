@@ -5,7 +5,7 @@ import {
   StudioV2Error, cancelStudioOutput, createStudioMemo, createStudioOutput, deleteStudioOutput, downloadStudioExport, getStudioCustomization,
   applyStudioEditTurn, createStudioEditTurn, discardStudioEditTurn, listStudioEditTurns,
   getStudioEvidenceContent, getStudioOutput, listStudioOutputs, listStudioTypes, regenerateStudioOutput, renameStudioOutput, saveStudioCustomization,
-  createMemoSource, reflectMemoSource, reviewAuthoringSession,
+  createMemoSource, reflectMemoSource, reviewAuthoringSession, updateAuthoringOutline,
 } from "../../apps/web/lib/studio-v2-api.js";
 
 const OID = `sv2-${"a".repeat(32)}`;
@@ -221,6 +221,21 @@ test("작성 확인 요청은 고친 목차와 목표 분량을 보내고 범위
   assert.equal("outline" in plain || "target_pages" in plain, false);
   for (const bad of [{ targetPages: 0 }, { targetPages: 301 }, { targetPages: 2.5 }, { outline: "o1" }, { outline: Array.from({ length: 401 }, () => ({ level: 1, title: "장" })) }]) {
     await assert.rejects(reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, ...bad, fetchImpl }), (e) => e.code === "STUDIO_INPUT_INVALID");
+  }
+  assert.equal(calls.length, 2);
+});
+
+test("멈춘 상태 목차 바꾸기는 units와 outline 중 하나만 보낸다(WO-N12 작업 10)", async () => {
+  const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, affected: ["o3__u401"], applied: false }));
+  const outline = [{ key: "o1", level: 1, title: "사업 이해", pages: null }, { level: 2, title: "추진 배경", pages: 3 }];
+  await updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, outline, fetchImpl });
+  assert.equal(calls[0].init.method, "PUT");
+  assert.ok(calls[0].url.endsWith(`/authoring/sessions/${OID}/outline`));
+  assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 5, outline, confirm: false });
+  await updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, units: [{ key: "s1__u1", title: "새 제목" }], confirm: true, fetchImpl });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { expected_revision: 5, units: [{ key: "s1__u1", title: "새 제목" }], confirm: true });
+  for (const bad of [{}, { units: [{ key: "s1__u1" }], outline }, { outline: "o1" }, { outline: Array.from({ length: 401 }, () => ({ level: 1, title: "장" })) }]) {
+    await assert.rejects(updateAuthoringOutline("ws-1", OID, { notebookId: "nb-1", expectedRevision: 5, ...bad, fetchImpl }), (e) => e.code === "STUDIO_INPUT_INVALID");
   }
   assert.equal(calls.length, 2);
 });

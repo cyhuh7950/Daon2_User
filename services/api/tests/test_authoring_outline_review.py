@@ -241,3 +241,164 @@ def test_outline_on_non_outline_session_rejected():
     with pytest.raises(AuthoringError, match="AUTHORING_INPUT_INVALID"):
         review(service, studio, outline=copy.deepcopy(OUTLINE), confirm=True)
     assert studio.applied == []
+
+
+# ── WO-N12 작업 10: 멈춘 상태에서 목차 바꾸기 ──────────────────────────────────
+
+PINNED = [{**item, "pages": pages} for item, pages in zip(OUTLINE, (None, 3, None, 5, 4, 3))]  # 잎 합 15 + 고정 5 = 20
+
+
+def _written(unit):
+    unit.update({"status": "done", "paragraphs": [{"text": f"{unit['title']} 본문", "refs": [], "origin": "llm"}], "summary": unit["title"]})
+    if "target_slides" in unit:
+        unit["storyline"] = [{"slide_no": n, "headline": f"{unit['title']} {n}", "type": "cards", "purpose": "", "needs": "",
+                              "status": "done", "slide": {"visual": "cards"}, "flags": []} for n in range(1, unit["target_slides"] + 1)]
+        unit["slides"] = copy.deepcopy(unit["storyline"])
+    return unit
+
+
+def paused_outline(fmt="pptx", outline=PINNED, target_pages=20, reason="cancelled"):
+    service, studio = service_for(outline_session(fmt, outline=outline))
+    review(service, studio, target_pages=target_pages, confirm=True)
+    session = studio.session
+    for unit in session["units"]:
+        _written(unit)
+    session.update({"state": "paused", "pause_requested": False, "pause_reason": reason,
+                    "outline_meta": {**session["outline_meta"], "requirements_for": "signature-before"}})
+    studio.session, studio.applied = session, []
+    return service, studio
+
+
+def change_outline(service, studio, outline, *, confirm):
+    return service.outline(CTX, "sv2-x", studio.revision, None, outline=outline, confirm=confirm)
+
+
+def test_outline_change_while_paused_resets_only_changed_leaves():
+    service, studio = paused_outline()
+    before = copy.deepcopy(studio.session)
+    changed = copy.deepcopy(before["outline"])
+    changed[3]["title"] = "시스템 구성 방안"  # o4 제목
+    changed[5]["pages"] = 4  # o6 쪽수
+    del changed[4]  # o5 지움
+    preview = change_outline(service, studio, changed, confirm=False)
+    assert preview["applied"] is False
+    assert sorted(preview["affected"]) == ["o3__u401", "o3__u501", "o6__u601"]
+    assert studio.session == before and studio.applied == []
+
+    result = change_outline(service, studio, changed, confirm=True)
+    saved = studio.session
+    assert result["applied"] is True and studio.applied == [None]  # 이어 쓰기는 작성자가 누른다
+    assert saved["state"] == "paused"
+    by_key = {unit["key"]: unit for unit in saved["units"]}
+    assert list(by_key) == ["o1__u201", "o3__u401", "o6__u601"]
+    old = {unit["key"]: unit for unit in before["units"]}
+    assert by_key["o1__u201"] == old["o1__u201"]  # 바뀌지 않은 잎은 내용 그대로
+    for key in ("o3__u401", "o6__u601"):  # 바뀐 PPT 잎은 기획부터
+        assert by_key[key]["status"] == "pending"
+        assert by_key[key]["storyline"] == [] and by_key[key]["slides"] == [] and by_key[key]["paragraphs"] == []
+    assert by_key["o3__u401"]["title"] == "시스템 구성 방안"
+    assert by_key["o6__u601"]["target_slides"] == 4
+    assert saved["outline_alloc"] == {"o2": 3, "o4": 5, "o6": 4}
+    assert saved["target_pages"] == 5 + 12
+    assert saved["outline_meta"]["requirements_for"] is None
+    assert saved["plan"]["sections"] == plan_from_outline(saved["outline"])
+    assert [item["key"] for item in saved["outline"]] == ["o1", "o2", "o3", "o4", "o6"]
+
+
+def test_outline_change_keeps_locked_unit():
+    service, studio = paused_outline("docx", target_pages=None)
+    locked_key = next(unit["key"] for unit in studio.session["units"] if unit["outline_key"] == "o4")
+    for unit in studio.session["units"]:
+        if unit["key"] == locked_key:
+            unit.update({"locked": True, "paragraphs": [{"text": "사람이 고친 본문", "refs": [], "origin": "user"}]})
+    changed = copy.deepcopy(studio.session["outline"])
+    changed[3]["title"] = "시스템 구성 방안"
+    preview = change_outline(service, studio, changed, confirm=False)
+    assert locked_key not in preview["affected"]
+    assert preview["affected"]  # 같은 잎의 잠기지 않은 다른 부분은 다시 쓴다
+    change_outline(service, studio, changed, confirm=True)
+    unit = next(unit for unit in studio.session["units"] if unit["key"] == locked_key)
+    assert unit["locked"] is True and unit["status"] == "done"
+    assert unit["paragraphs"] == [{"text": "사람이 고친 본문", "refs": [], "origin": "user"}]
+    assert unit["title"] == "시스템 구성 방안"
+
+
+def test_outline_add_leaf_creates_pending_unit_and_remaps():
+    service, studio = paused_outline()
+    before = {unit["key"]: unit for unit in studio.session["units"]}
+    changed = copy.deepcopy(studio.session["outline"])
+    changed.insert(2, {"level": 3, "title": "추진 배경", "pages": 3})  # o2 아래 새 잎 → o2는 상위가 된다
+    changed.insert(6, {"level": 2, "title": "품질 관리", "pages": 2})  # 기술 부문 끝에 새 잎
+    preview = change_outline(service, studio, changed, confirm=False)
+    assert preview["affected"] == ["o1__u201"]
+    change_outline(service, studio, changed, confirm=True)
+    saved = studio.session
+    keys = [unit["key"] for unit in saved["units"]]
+    assert keys == ["o1__u701", "o3__u401", "o3__u501", "o3__u801", "o6__u601"]
+    assert saved["outline"][2]["key"] == "o7" and saved["outline"][6]["key"] == "o8"
+    assert saved["outline_meta"]["next_key"] == 9
+    new = {unit["key"]: unit for unit in saved["units"]}
+    assert new["o1__u701"]["status"] == "pending" and new["o1__u701"]["target_slides"] == 3
+    assert new["o3__u801"]["status"] == "pending" and new["o3__u801"]["section_key"] == "o3"
+    assert new["o3__u401"] == before["o3__u401"] and new["o6__u601"] == before["o6__u601"]
+    assert saved["outline_meta"]["requirements_for"] is None  # 다음 작업이 요구사항을 다시 잇는다
+    assert saved["plan"]["sections"] == plan_from_outline(saved["outline"])
+    assert saved["outline_alloc"]["o7"] == 3 and "o2" not in saved["outline_alloc"]
+
+
+def test_outline_change_requires_paused():
+    service, studio = paused_outline()
+    changed = copy.deepcopy(studio.session["outline"])
+    changed[3]["title"] = "시스템 구성 방안"
+    for state in ("generating", "completed", "review"):
+        studio.session["state"] = state
+        with pytest.raises(AuthoringError, match="AUTHORING_STATE_INVALID"):
+            change_outline(service, studio, changed, confirm=True)
+    with pytest.raises(AuthoringError, match="AUTHORING_STATE_INVALID"):
+        S.apply_outline_tree({**studio.session, "state": "generating"}, changed)
+    assert studio.applied == []
+    # 목차가 없는 세션에 outline을 보내면 422
+    old = old_session()
+    old.update({"state": "paused"})
+    service, studio = service_for(old)
+    with pytest.raises(AuthoringError, match="AUTHORING_INPUT_INVALID"):
+        change_outline(service, studio, OUTLINE, confirm=False)
+
+
+def test_outline_body_requires_exactly_one():
+    from pydantic import ValidationError
+
+    from daon2_user_api.studio_v2_routes import OutlineBody
+
+    assert OutlineBody(expected_revision=1, units=[{"key": "a__u1"}]).outline is None
+    assert OutlineBody(expected_revision=1, outline=[{"level": 1, "title": "가"}]).units is None
+    for bad in ({}, {"units": [{"key": "a__u1"}], "outline": [{"level": 1, "title": "가"}]}, {"outline": [{}] * 401}, {"units": [{}] * 61}):
+        with pytest.raises(ValidationError):
+            OutlineBody(expected_revision=1, **bad)
+    service, studio = paused_outline()
+    with pytest.raises(AuthoringError, match="AUTHORING_INPUT_INVALID"):
+        service.outline(CTX, "sv2-x", studio.revision, None, confirm=False)
+    with pytest.raises(AuthoringError, match="AUTHORING_INPUT_INVALID"):
+        service.outline(CTX, "sv2-x", studio.revision, [{"key": "o1__u201"}], outline=studio.session["outline"], confirm=False)
+
+
+def test_old_units_outline_change_unchanged():
+    old = old_session()
+    old.update({"state": "paused"})
+    for unit in old["units"]:
+        unit["locked"] = False
+    old["units"][0].update({"status": "done", "paragraphs": [{"text": "본문", "refs": [], "origin": "llm"}]})
+    change = [{"key": "approach__u1", "title": "단계별 수행 방안"}, {"key": "schedule__u1"}]
+    expected = S.apply_outline(copy.deepcopy(old), change)
+    service, studio = service_for(old)
+    preview = service.outline(CTX, "sv2-x", studio.revision, change, confirm=False)
+    assert preview == {"output_id": "sv2-x", "affected": ["approach__u1"], "applied": False}
+    service.outline(CTX, "sv2-x", studio.revision, change, confirm=True)
+    assert studio.session == expected
+    # 목차 세션에서도 units 경로는 지금 동작 그대로
+    service, studio = paused_outline()
+    unit_change = [{"key": unit["key"]} for unit in studio.session["units"]]
+    unit_change[0]["title"] = "새 제목"
+    expected = S.apply_outline(copy.deepcopy(studio.session), unit_change)
+    service.outline(CTX, "sv2-x", studio.revision, unit_change, confirm=True)
+    assert studio.session == expected

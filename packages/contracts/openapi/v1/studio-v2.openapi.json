@@ -5183,8 +5183,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "expected_revision",
-          "units"
+          "expected_revision"
         ],
         "properties": {
           "expected_revision": {
@@ -5199,10 +5198,29 @@
               "type": "object"
             }
           },
+          "outline": {
+            "type": "array",
+            "maxItems": 400,
+            "items": {
+              "type": "object"
+            }
+          },
           "confirm": {
             "type": "boolean"
           }
-        }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "units"
+            ]
+          },
+          {
+            "required": [
+              "outline"
+            ]
+          }
+        ]
       },
       "StudioV2AuthoringControlReceipt": {
         "type": "object",

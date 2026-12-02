@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .audit import ActorType, AuditEventDraft, AuditOutcome
 from .authorization import Action
@@ -507,8 +507,16 @@ class UnitEditBody(_Strict):
 
 class OutlineBody(_Strict):
     expected_revision: int = Field(ge=1)
-    units: list[dict[str, Any]] = Field(min_length=1, max_length=60)
+    # units = 소목차 단위 바꾸기(지금 동작), outline = 목차 세션의 목차째 바꾸기(WO-N12). 둘 중 정확히 하나.
+    units: list[dict[str, Any]] | None = Field(None, min_length=1, max_length=60)
+    outline: list[dict[str, Any]] | None = Field(None, max_length=400)
     confirm: bool = False
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "OutlineBody":
+        if (self.units is None) == (self.outline is None):
+            raise ValueError("units 또는 outline 중 하나만 보냅니다.")
+        return self
 
 
 class ReviewBody(_Strict):
@@ -614,7 +622,8 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
     async def authoring_outline(id: str, notebook_id: str, output_id: str, body: OutlineBody, request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
-        data = await asyncio.to_thread(authoring.outline, ctx, _out(output_id), body.expected_revision, body.units, confirm=body.confirm)
+        data = await asyncio.to_thread(authoring.outline, ctx, _out(output_id), body.expected_revision, body.units,
+                                       confirm=body.confirm, outline=body.outline)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)
 
     @app.put(base + "/sessions/{output_id}/review", status_code=202)

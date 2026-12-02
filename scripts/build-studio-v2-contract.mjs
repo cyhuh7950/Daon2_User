@@ -151,7 +151,10 @@ Object.assign(schemas, {
     // 목차 PPT 세션(WO-N12): redo + slide_no = 장표 하나만 다시 쓰기, replan = 잎 하나 다시 기획
     slide_no: { type: "integer", minimum: 1, maximum: 300 } }, ["action"]),
   StudioV2AuthoringUnitEditRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, paragraphs: { type: "array", minItems: 1, maxItems: 40, items: { type: "string" } } }, ["expected_revision", "paragraphs"]),
-  StudioV2AuthoringOutlineRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, units: { type: "array", minItems: 1, maxItems: 60, items: { type: "object" } }, confirm: { type: "boolean" } }, ["expected_revision", "units"]),
+  // units = 소목차 단위 바꾸기(지금 동작), outline = 목차 세션의 목차째 바꾸기(WO-N12 작업 10, 멈춤 상태만). 둘 중 정확히 하나.
+  StudioV2AuthoringOutlineRequest: { ...exact({ expected_revision: { type: "integer", minimum: 1 }, units: { type: "array", minItems: 1, maxItems: 60, items: { type: "object" } },
+    outline: { type: "array", maxItems: 400, items: { type: "object" } }, confirm: { type: "boolean" } }, ["expected_revision"]),
+    oneOf: [{ required: ["units"] }, { required: ["outline"] }] },
   StudioV2AuthoringControlReceipt: { type: "object", required: ["output_id"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" }, pause_requested: { type: "boolean" }, affected: { type: "array", items: { type: "string" } }, applied: { type: "boolean" } } },
   StudioV2AuthoringSession: { type: "object", required: ["state", "template_id", "revision_no"], properties: {
     output_id: id, template_id: { type: "string" }, analysis: { type: ["string", "null"] }, style: { type: ["string", "null"] }, state: { type: "string", enum: ["collecting", "analyzing", "review", "generating", "paused", "completed", "failed", "cancelled"] },

@@ -8,7 +8,7 @@ from typing import Any, Mapping, Sequence
 from .agent import CHARS_PER_PAGE, MAX_UNIT_CHARS, MIN_UNIT_CHARS, _unit
 import copy
 
-from .outline import ancestors, leaves, _is_leaf_at
+from .outline import NO_EXCLUDES, ancestors, leaves, _is_leaf_at
 from .templates import AuthoringError
 
 FORMAT_UNIT = {"pptx": "장", "docx": "쪽"}
@@ -146,6 +146,25 @@ def allocate(outline: Sequence[Mapping[str, Any]], *, fmt: str, target: int | No
     pages = {**pinned, **dict(zip(rest, shares))}
     alloc = {leaf["key"]: pages[leaf["key"]] for leaf in leaves(outline)}
     return alloc, fixed_total + sum(alloc.values())
+
+
+def outline_scores(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, Any]) -> dict[str, float]:
+    """목차 항목 key → 배점. 항목의 rfp_ref가 가리키는 RFP 목차 항목 점수."""
+    rfp_scores = {row.get("key"): row.get("score") for row in meta.get("rfp_outline") or [] if isinstance(row, Mapping)}
+    found: dict[str, float] = {}
+    for item in outline:
+        score = rfp_scores.get(item.get("rfp_ref"))
+        if isinstance(score, (int, float)) and not isinstance(score, bool) and score > 0:
+            found[item["key"]] = score
+    return found
+
+
+def session_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, Any], fmt: str,
+                     target: int | None) -> tuple[dict[str, int], int]:
+    """세션의 outline_meta(배점·제외 규정·RFP 분량)로 allocate를 부른다. 확인 단계와 멈춘 상태 목차 바꾸기가 함께 쓴다."""
+    page_limit = meta.get("page_limit")
+    return allocate(outline, fmt=fmt, target=target, scores=outline_scores(outline, meta), excludes=meta.get("excludes") or NO_EXCLUDES,
+                    page_limit=page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else None)
 
 
 def _part_chars(pages: int, parts: int) -> list[int]:

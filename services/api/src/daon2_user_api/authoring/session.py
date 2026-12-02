@@ -10,7 +10,8 @@ import copy
 import re
 from typing import Any, Mapping, Sequence
 
-from .outline import OUTLINE_TEMPLATES
+from .outline import OUTLINE_TEMPLATES, plan_from_outline, validate_outline
+from .outline_pages import FORMAT_UNIT, outline_units, session_allocate
 from .templates import AuthoringError, AuthoringTemplate
 
 SESSION_SCHEMA = "studio.authoring_session.v1"
@@ -394,6 +395,62 @@ def apply_outline(session: Mapping[str, Any], change: Sequence[Mapping[str, Any]
         units.append(unit)
     updated["units"] = units
     _allow_terms_recheck(updated, affected | (set(known) - set(keys)))
+    return updated
+
+
+# 잠긴 단위를 새 목차 자리로 옮길 때 새 목차에서 가져오는 필드(내용·분량은 사람이 고정한 그대로 둔다)
+_LOCKED_PLACE = ("key", "section_key", "section_title", "title", "purpose", "outline_key", "part", "parts")
+
+
+def _tree_units(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int, dict[str, int], int, list[dict[str, Any]]]:
+    """목차 세션의 새 목차를 정리하고 저장된 형식·목표로 다시 나눈다. (목차, next_key, 잎 쪽수, 실제 목표, 작성 단위).
+    바뀌지 않은 잎의 단위는 outline_units가 그대로 두고, 잠긴 단위는 잎이 남아 있으면 내용을 유지한다."""
+    meta = session.get("outline_meta")
+    formats = session.get("output_formats") or []
+    if not isinstance(meta, Mapping) or len(formats) != 1 or formats[0] not in FORMAT_UNIT:
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
+    fmt = formats[0]
+    cleaned, next_key = validate_outline(outline, previous=session.get("outline") or [], next_key=int(meta.get("next_key") or 1))
+    target = session.get("target_pages")
+    alloc, actual = session_allocate(cleaned, meta, fmt, target if isinstance(target, int) and not isinstance(target, bool) else None)
+    previous = session.get("units") or []
+    units = outline_units(cleaned, alloc, fmt=fmt, previous_units=previous)
+    locked = {(unit.get("outline_key"), unit.get("part")): unit for unit in previous if unit.get("locked") and unit.get("outline_key")}
+    for index, unit in enumerate(units):
+        old = locked.get((unit["outline_key"], unit["part"]))
+        if old is not None:
+            kept = copy.deepcopy(dict(old))
+            kept.update({field: unit[field] for field in _LOCKED_PLACE})
+            units[index] = kept
+    return cleaned, next_key, alloc, actual, units
+
+
+def _tree_affected(previous: Sequence[Mapping[str, Any]], units: Sequence[Mapping[str, Any]]) -> list[str]:
+    after = {unit["key"]: unit for unit in units}
+    return [unit["key"] for unit in previous if not unit.get("locked") and unit.get("status") != "pending"
+            and (unit["key"] not in after or after[unit["key"]].get("status") == "pending")]
+
+
+def outline_tree_impact(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> list[str]:
+    """목차 세션(WO-N12): 이미 쓴(대기 아님) 잠기지 않은 단위 중 잎이 지워졌거나 제목·쪽수·1단계 상위가 바뀌어 다시 쓸 단위 키."""
+    _, _, _, _, units = _tree_units(session, outline)
+    return _tree_affected(session.get("units") or [], units)
+
+
+def apply_outline_tree(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """목차 세션(WO-N12)을 멈춘 상태에서 목차째 바꾼다. 바뀐 잎만 대기(PPT는 기획부터)로 두고 나머지는 그대로 둔다.
+    요구사항 연결은 다음 작성 작업이 다시 한다(requirements_for = None)."""
+    if session["state"] != "paused":
+        raise AuthoringError("AUTHORING_STATE_INVALID", 409)
+    cleaned, next_key, alloc, actual, units = _tree_units(session, outline)
+    previous = session.get("units") or []
+    affected = set(_tree_affected(previous, units))
+    removed = {unit["key"] for unit in previous} - {unit["key"] for unit in units}
+    updated = copy.deepcopy(dict(session))
+    updated.update({"outline": cleaned, "outline_meta": {**updated["outline_meta"], "next_key": next_key, "requirements_for": None},
+                    "outline_alloc": alloc, "target_pages": actual, "units": units,
+                    "plan": {**updated.get("plan", {}), "sections": plan_from_outline(cleaned)}})
+    _allow_terms_recheck(updated, affected | removed)
     return updated
 
 

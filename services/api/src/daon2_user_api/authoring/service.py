@@ -13,29 +13,16 @@ from .pipeline import AuthoringPipeline
 from .agent import GENERAL_TEMPLATE_ID, reconcile_units, scale_units
 from .export import result_document
 from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline
-from .outline_pages import FORMAT_UNIT, allocate, estimate, outline_units
+from .outline_pages import FORMAT_UNIT, estimate, outline_units, session_allocate
 from .templates import AuthoringError, TemplateRegistry
 
 TYPE_ID = "authored_document"
 LEGACY_TARGET_MAX = 70  # 목차 세션이 아닌 세션의 확인 단계 목표 분량(쪽)
 
 
-def _outline_scores(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, Any]) -> dict[str, float]:
-    """목차 항목 key → 배점. 항목의 rfp_ref가 가리키는 RFP 목차 항목 점수."""
-    rfp_scores = {row.get("key"): row.get("score") for row in meta.get("rfp_outline") or [] if isinstance(row, Mapping)}
-    found: dict[str, float] = {}
-    for item in outline:
-        score = rfp_scores.get(item.get("rfp_ref"))
-        if isinstance(score, (int, float)) and not isinstance(score, bool) and score > 0:
-            found[item["key"]] = score
-    return found
-
-
 def _outline_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, Any], fmt: str,
                       target: int | None) -> tuple[dict[str, int], int]:
-    page_limit = meta.get("page_limit")
-    return allocate(outline, fmt=fmt, target=target, scores=_outline_scores(outline, meta), excludes=meta.get("excludes") or NO_EXCLUDES,
-                    page_limit=page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else None)
+    return session_allocate(outline, meta, fmt, target)
 
 
 def _outline_estimate(content: Mapping[str, Any]) -> dict[str, Any]:
@@ -307,15 +294,26 @@ class AuthoringService:
         result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.edit_unit(content, key, paragraphs))
         return {"output_id": output_id, **result}
 
-    def outline(self, context: StudioContext, output_id: str, expected_revision: int, units: Sequence[Mapping[str, Any]], *, confirm: bool) -> dict[str, Any]:
-        """구조 변경의 영향 범위를 먼저 보여 주고, confirm일 때만 적용한다."""
+    def outline(self, context: StudioContext, output_id: str, expected_revision: int, units: Sequence[Mapping[str, Any]] | None = None, *,
+                confirm: bool, outline: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        """구조 변경의 영향 범위를 먼저 보여 주고, confirm일 때만 적용한다.
+        units(소목차 단위 바꾸기, 지금 동작)와 outline(목차 세션의 목차째 바꾸기, WO-N12) 중 정확히 하나를 받는다."""
+        if (units is None) == (outline is None):
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
         _, _, current = self._studio.latest_content(context, output_id)
+        if outline is not None and not isinstance(current.get("outline_meta"), Mapping):
+            raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
         if current.get("mode") != "agent" or current["state"] != "paused":
             raise AuthoringError("AUTHORING_STATE_INVALID", 409)
-        affected = S.outline_impact(current, units)
+        if outline is not None:
+            impact, apply = S.outline_tree_impact, S.apply_outline_tree
+            change: Sequence[Mapping[str, Any]] = outline
+        else:
+            impact, apply, change = S.outline_impact, S.apply_outline, units or []
+        affected = impact(current, change)
         if not confirm:
             return {"output_id": output_id, "affected": affected, "applied": False}
-        result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: S.apply_outline(content, units))
+        result = self._studio.authoring_apply(context, output_id, expected_revision, lambda content: apply(content, change))
         return {"output_id": output_id, "affected": affected, "applied": True, **result}
 
 

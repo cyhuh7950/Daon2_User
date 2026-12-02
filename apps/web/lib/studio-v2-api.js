@@ -666,9 +666,15 @@ export async function editAuthoringUnit(workspaceId, outputId, unitKey, { notebo
   return data;
 }
 
-export async function updateAuthoringOutline(workspaceId, outputId, { notebookId, expectedRevision, units, confirm = false, signal, fetchImpl } = {}) {
+// units(소목차 단위 바꾸기)와 outline(목차 세션의 목차째 바꾸기, WO-N12) 중 정확히 하나를 보낸다.
+export async function updateAuthoringOutline(workspaceId, outputId, { notebookId, expectedRevision, units, outline, confirm = false, signal, fetchImpl } = {}) {
+  const hasUnits = units !== undefined && units !== null;
+  const hasOutline = outline !== undefined && outline !== null;
+  if (hasUnits === hasOutline) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
+  if (hasOutline && (!Array.isArray(outline) || outline.length > OUTLINE_MAX_ITEMS || !outline.every(isObject))) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
+  const body = hasOutline ? { expected_revision: expectedRevision, outline, confirm } : { expected_revision: expectedRevision, units, confirm };
   const { data } = await json(await request("PUT", `${base(workspaceId, notebookId)}/authoring/sessions/${outputId}/outline`,
-    { body: { expected_revision: expectedRevision, units, confirm }, signal, fetchImpl }), isObject);
+    { body, signal, fetchImpl }), isObject);
   return data;
 }
 

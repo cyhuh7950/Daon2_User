@@ -64,6 +64,19 @@ class StudioV2ContractTests(unittest.TestCase):
         self.assertEqual((schema["properties"]["slide_no"]["minimum"], schema["properties"]["slide_no"]["maximum"]), (1, 300))
         self.assertIn("glossary", contract["components"]["schemas"]["StudioV2AuthoringSession"]["properties"])
 
+    def test_authoring_outline_request_matches_outline_body(self):
+        # WO-N12 작업 10: 멈춘 상태 목차 바꾸기. units(지금 동작)와 outline(목차 세션) 중 정확히 하나.
+        from daon2_user_api.studio_v2_routes import OutlineBody
+
+        contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+        schema = contract["components"]["schemas"]["StudioV2AuthoringOutlineRequest"]
+        self.assertEqual(set(schema["properties"]), set(OutlineBody.model_fields))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["required"], ["expected_revision"])
+        self.assertEqual(schema["properties"]["units"]["maxItems"], 60)
+        self.assertEqual(schema["properties"]["outline"]["maxItems"], 400)
+        self.assertEqual(len(schema["oneOf"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
