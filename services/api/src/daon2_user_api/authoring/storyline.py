@@ -452,7 +452,8 @@ def _slide_text(slide: Mapping[str, Any]) -> str:
     return "\n".join(part for part in parts if part)
 
 
-_SENTENCE_END = re.compile(r"[.!?。](?=\s|$)")
+# 마침표는 바로 앞이 한글 두 글자 이상일 때만 문장 끝(날짜·소수·번호·"가."·"a."·"①." 같은 표시는 아님). 애매하면 끊긴 것으로 센다.
+_SENTENCE_END = re.compile(r"(?:(?<=[가-힣]{2})[.。]|[!?])(?=\s|$)")
 
 
 def _shorten(text: str, limit: int) -> tuple[str, bool]:
@@ -461,7 +462,7 @@ def _shorten(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, True
     head = text[:limit]
-    ends = [m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= limit and not re.fullmatch(r"\W*\d+\.", text[:m.end()])]
+    ends = [m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= limit]
     if ends:
         return head[:ends[-1]], True
     if text[limit].isspace():

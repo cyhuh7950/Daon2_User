@@ -975,3 +975,20 @@ def test_shortening_cuts_at_sentence_or_word_and_unfinished_is_a_problem(text, k
         assert result == kept and "slide_cut" not in flags[1]
     else:
         assert text.startswith(result + " ") and "slide_shortened" not in flags[1]
+
+
+@pytest.mark.parametrize("text", [
+    "사업 기간은 2026. 3. 1.부터 열두 달 동안이며 세부 일정은 협의한다", "가. 준비 단계를 먼저 마치고 다음 단계로 넘어간다",
+    "만족도는 3.5점. 이후 목표를 계속 올려 나간다", "버전 1.2 항목 1.2. 세부 내용을 순서대로 정리한다", "(1). 준비 절차를 먼저 세우고 다음으로 간다",
+    "준비를 하고 나. 이행 단계를 마치고 다음으로 간다", "a. 준비 절차를 먼저 세우고 다음으로 간다", "1). 준비 절차를 먼저 세우고 다음으로 간다",
+    "①. 준비 절차를 먼저 세우고 다음으로 간다", "가.나. 준비 절차를 먼저 세우고 다음으로 간다"])
+def test_dates_numbers_and_list_marks_are_not_sentence_ends(text):
+    from daon2_user_api.authoring.storyline import _shorten
+    kept, complete = _shorten(text, 20)
+    assert not complete and len(kept) > 12 and text.startswith(kept + " ")
+
+
+@pytest.mark.parametrize("first", ["보안을 강화합니다.", "총 3단계로 진행한다.", "왜 필요한가?", "지금 시작합니다!", "기간은 2026. 3. 1.부터 시작한다."])
+def test_real_sentence_end_is_kept(first):
+    from daon2_user_api.authoring.storyline import _shorten
+    assert _shorten(first + " 뒤 문장은 길어서 들어가지 않습니다", len(first) + 8) == (first, True)
