@@ -88,7 +88,8 @@ _PROGRESS_SQL = """(SELECT jsonb_build_object('pct',j.progress_pct,'note',j.prog
 # 비용(최종 검토 I4, DB 구조 변경 없음): 작성 리비전은 저장할 때 작은 열 generated_with에 상태 표시(`authoring_marker`)를 함께 넣고
 # 목록은 그 열만 읽는다. 표시가 없는 예전 리비전만 content_json으로 판정하며, CASE로 작성 문서이면서 completed이고 리비전이 있는
 # 행에서만 계산한다(PostgreSQL CASE는 고른 갈래만 계산하므로 표시가 있으면 content_json을 읽지 않는다).
-_AUTHORING_PAUSED_SQL = """(CASE WHEN o.type_id='authored_document' AND o.status='completed' AND o.current_revision>0 THEN COALESCE(
+# 멈춘 목차 작성 세션: 멈춤·취소(출력 completed)와 끝내 실패해 paused(unit_failed)가 된 세션(출력 failed) 모두(WO-N12 후속).
+_AUTHORING_PAUSED_SQL = """(CASE WHEN o.type_id='authored_document' AND o.status IN ('completed','failed') AND o.current_revision>0 THEN COALESCE(
   (SELECT CASE WHEN r.generated_with ? 'authoring_state'
       THEN r.generated_with->>'authoring_state'='paused' AND COALESCE(r.generated_with->>'authoring_outline','false')='true'
       ELSE r.content_json #>> '{state}' = 'paused' AND jsonb_typeof(r.content_json -> 'outline_meta') = 'object' END

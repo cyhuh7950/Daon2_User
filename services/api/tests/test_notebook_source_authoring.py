@@ -425,6 +425,15 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
             assert {row["section_key"] for row in coverage} <= {section["key"] for section in completed["document"]["sections"]}
 
 
+def _declined_extension(prompt, result) -> bool:
+    """목차 워드 부분이 짧으면 오는 늘려 쓰기 요청(WO-N12 후속)에 늘리지 못한 답(빈 문단)을 돌려준다 — 처음 답이 남아
+    이 파일의 근거 검사 시험이 보는 호출 순서가 그대로다."""
+    if prompt.schema_name == "authoring_unit" and "[분량 부족]" in prompt.user:
+        result.data["paragraphs"] = []
+        return True
+    return False
+
+
 @pytest.mark.parametrize(("claim", "warning"), [
     ("이 사업은 목록 999건을 처리한다.", "ANCHOR_MISMATCH"),
     ("현행 검색과 반출 과정에 일부 불편이 있다.", "UNSUPPORTED_SOURCE_CLAIM"),
@@ -443,6 +452,8 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
 
     def generate_with_claim(context, prompt, cancel_check=None):
         result = generate(context, prompt, cancel_check)
+        if _declined_extension(prompt, result):
+            return result
         if prompt.schema_name == "authoring_unit":
             calls.append(prompt.user)
             if "[선택 가능한 근거 발췌]" in prompt.user:
@@ -505,6 +516,8 @@ def test_proposal_automatically_repairs_grounding_before_storing_a_unit(writing,
 
     def generate_with_claim(context, prompt, cancel_check=None):
         result = generate(context, prompt, cancel_check)
+        if _declined_extension(prompt, result):
+            return result
         if prompt.schema_name == "authoring_unit":
             prompts.append(prompt.user)
             if len(prompts) <= invalid_attempts:

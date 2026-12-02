@@ -114,13 +114,13 @@ def test_review_confirms_outline_and_builds_ppt_units():
 
 def test_review_confirms_outline_docx_units():
     outline = copy.deepcopy(OUTLINE)
-    outline[1]["pages"] = 4
+    outline[1]["pages"] = 6
     service, studio = service_for(outline_session("docx", outline=outline))
-    review(service, studio, target_pages=12, confirm=True)
+    review(service, studio, target_pages=14, confirm=True)
     saved = studio.session
-    assert saved["outline_alloc"]["o2"] == 4
+    assert saved["outline_alloc"]["o2"] == 6
     keys = [unit["key"] for unit in saved["units"]]
-    # 4쪽 = 6,000자 → 3부분
+    # 워드 6쪽 = 6,000자(쪽당 1,000자) → 3부분
     assert keys[:3] == ["o1__u201", "o1__u202", "o1__u203"]
     assert all("target_slides" not in unit for unit in saved["units"])
     assert saved["target_pages"] == 1 + 1 + sum(saved["outline_alloc"].values())
@@ -431,13 +431,13 @@ def test_locked_unit_of_deleted_leaf_is_reported():
 def test_locked_docx_part_beyond_new_part_count_is_reported():
     service, studio = paused_outline("docx")
     parts = [unit for unit in studio.session["units"] if unit["outline_key"] == "o4"]
-    assert len(parts) == 4  # 5쪽 = 7,500자 → 4부분
+    assert len(parts) == 3  # 워드 5쪽 = 5,000자(쪽당 1,000자) → 3부분
     _lock(studio, parts[0]["key"], "첫 부분")
-    _lock(studio, parts[3]["key"], "넷째 부분")
+    _lock(studio, parts[2]["key"], "셋째 부분")
     changed = copy.deepcopy(studio.session["outline"])
     changed[3]["pages"] = 1  # 1쪽 → 1부분
     preview = change_outline(service, studio, changed, confirm=False)
-    assert preview["removed_locked"] == [parts[3]["key"]]
+    assert preview["removed_locked"] == [parts[2]["key"]]
     change_outline(service, studio, changed, confirm=True)
     kept = [unit for unit in studio.session["units"] if unit["outline_key"] == "o4"]
     assert [unit["key"] for unit in kept] == [parts[0]["key"]]
