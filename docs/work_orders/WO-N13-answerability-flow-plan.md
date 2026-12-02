@@ -1,6 +1,6 @@
 # WO-N13 질문 답변 가능 여부 표준 흐름 구현 계획
 
-> 작성일: 2026-12-02 · 작성: 어울(Claude) · 상태: **구현 완료(신산님 「3회로 구현 시작」), ysna 배포·커넥터 도구 추가·유료 검수는 승인 대기**
+> 작성일: 2026-12-02 · 작성: 어울(Claude) · 상태: **구현 완료(신산님 「3회로 구현 시작」), ysna 배포·커넥터 도구 추가 완료(2026-12-03), 유료 검수는 승인 대기**
 > 근거: Daon2 [표준 호출 흐름](https://github.com/cyhuh7950/Daon2/blob/main/docs/design/ANSWERABILITY_CALL_FLOW_20261202.md) · [확정 검수 사례 30건](https://github.com/cyhuh7950/Daon2/blob/main/docs/design/ANSWERABILITY_ACCEPTANCE_CASES_20261202.md) · Daon2 WORK_STATUS 「사용자 앱 원문 질문 검수 — 호출 경로 미구현」(2026-12-02)
 > 2026-12-03 신산님 결정 「이 브랜치로 맞추기」: 3회 방식 대신 [설계](WO-N13-answerability-flow-design.md)의 흐름을 쓴다. 이 계획과 다르면 설계가 앞선다.
 
