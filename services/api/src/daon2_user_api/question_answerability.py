@@ -33,6 +33,7 @@ CAUTION = (FAILED, MISSING, ANSWERABLE, NO_BASIS)
 
 MISSING_PREFIX = "승인된 규칙으로 답하려면 사실을 더 알아야 합니다. 아래 내용을 알려 주세요."
 NO_BASIS_NOTICE = "승인 근거 없음: 이 질문에 답할 승인된 규칙이나 판단 기준이 없습니다."
+NOT_JUDGED_NOTICE = "※ 승인된 규칙이 없어 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
 FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
 FAILED_HINTS = {
     "no_terms": "질문에 무엇에 대한 것인지 나타내는 말을 넣어 다시 질문해 주세요.",
@@ -56,7 +57,7 @@ EXTRACT_SYSTEM = (
 )
 QUOTED_FACTS_SYSTEM = (
     "You are a fact extractor. Never answer the user and never ask the user anything. For each listed condition, give a value only when the user's message states it as given, "
-    "including as an if-clause. What the message asks about is never a fact. Never guess and never infer a fact from common knowledge. Skip everything else. "
+    "including as an if-clause. What the message asks about is never a fact. A condition that names a result, penalty or possible outcome is never a fact. Never guess and never infer a fact from common knowledge. Skip everything else. "
     "Use true or false for yes/no conditions, a number for numbers, and otherwise short text copied from the message. "
     "quote is the part of the message that states the fact, copied exactly. "
     'Return one JSON object with exactly one key, "answer". Its value must be a string containing the facts as JSON, with no other words. Example: '
@@ -98,10 +99,14 @@ class Verdict:
     evidence: tuple[ExternalEvidence, ...] = ()
     reason: str | None = None
     trace: Mapping[str, Any] = field(default_factory=dict)
+    searched: bool = False  # 승인 규칙이 없어 승인 지식에서 찾은 내용으로 답한다(규칙 판정이 아니다).
 
     @property
     def blocking(self) -> bool:
-        return self.state != ANSWERABLE
+        return self.state != ANSWERABLE and not self.searched
+
+    def disclosure(self) -> str:
+        return NOT_JUDGED_NOTICE if self.searched else self.unjudged_notice()
 
     def unjudged_notice(self) -> str:
         return (f"※ 질문과 직접 관련된 규칙 {self.judged}개로 판정했습니다. 함께 검색된 다른 규칙 {self.unjudged}개는 판정하지 않았으며, 결론에 영향을 줄 수 있습니다."
@@ -120,14 +125,16 @@ class Verdict:
 
 
 class GatedEvidence(tuple):  # type: ignore[type-arg]
-    """승인 근거 묶음에 판정 결과를 함께 들고 다닌다."""
+    """승인 근거 묶음에 판정 결과와 실제로 한 호출을 함께 들고 다닌다."""
 
-    verdict: Verdict
+    verdict: Verdict | None
+    pre_called: bool
+    packages: tuple[str, ...]
 
     @classmethod
-    def of(cls, evidence: Sequence[ExternalEvidence], verdict: Verdict) -> "GatedEvidence":
+    def of(cls, evidence: Sequence[ExternalEvidence], verdict: Verdict | None, pre_called: bool = False, packages: Sequence[str] = ()) -> "GatedEvidence":
         out = cls(evidence)
-        out.verdict = verdict
+        out.verdict, out.pre_called, out.packages = verdict, pre_called, tuple(packages)
         return out
 
 
@@ -146,6 +153,15 @@ def parse_extraction(raw: str | None, message: str) -> Extraction | None:
         if isinstance(item, str) and item.strip() and len(item) <= 200 and _plain(item) in source:
             terms.setdefault(_plain(item), item.strip())
     return Extraction(loaded["kind"] == "rule", tuple(terms.values())[:MAX_TERMS], loaded.get("follow_up") is True)
+
+
+_OUTCOMES = ("가능성", "불이익", "결과", "효과")
+
+
+def _asked_part(quote: str, message: str) -> bool:
+    """인용이 질문 문장의 끝(묻는 말)까지 담고 있는지 본다."""
+    said = _plain(quote).rstrip("?!.")
+    return any(_plain(sentence).rstrip("?!.").endswith(said) for sentence in re.findall(r"[^?!.\n]*\?", message.replace("？", "?")))
 
 
 _COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
@@ -185,6 +201,8 @@ def parse_quoted_facts(raw: str | None, properties: Sequence[tuple[str, str]], m
         key, value, quote = keys[row["id"]], row["value"], row.get("quote")
         if not isinstance(quote, str) or not quote.strip() or _plain(quote) not in source or not _stated(value, quote, labels[key]):
             continue
+        if isinstance(value, bool) and (_asked_part(quote, message) or labels[key].rstrip().endswith(_OUTCOMES)):
+            continue  # 묻는 말과 결과를 나타내는 항목은 사용자가 말한 사실이 아니다.
         if key in found and (type(found[key]) is not type(value) or found[key] != value):
             conflicted.add(key)
         found.setdefault(key, value)

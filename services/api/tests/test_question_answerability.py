@@ -9,12 +9,12 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, Extraction, combine, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
+    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
 )
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings, FakeTransport
-from test_question_external_evidence import CTX, _Costs, _PlanEgress, _Repository, _Scopes, daon2_target, local, selected
+from test_question_external_evidence import CTX, external, _Costs, _PlanEgress, _Repository, _Scopes, daon2_target, local, selected
 
 APPROVED = "EXPERT_APPROVED"
 QUESTION = "계약자가 2명이면 계약자 의무를 함께 지나요?"
@@ -153,6 +153,16 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(read("경과일수", 90, "3개월 지났어요"), {})
         self.assertEqual(read("사용일수", 200, "200일을 썼어요"), {"k": 200})
         self.assertEqual(read("계약자 수", 2, "두 명이에요"), {"k": 2})
+
+    def test_the_asked_part_and_outcomes_are_not_facts(self):
+        def read(label, quote, text):
+            return parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": True, "quote": quote}]}, ensure_ascii=False), [("k", label)], text)
+        asked = "회의실을 어기고 쓰면 어떤 불이익이 있나요?"
+        self.assertEqual(read("회의실 위반 여부", asked, asked), {})
+        self.assertEqual(read("회의실 위반 여부", "어떤 불이익이 있나요", asked), {})
+        self.assertEqual(read("회의실 이용 제한 가능성", "회의실을 어기고 쓰면", asked), {})
+        self.assertEqual(read("회의실 위반 여부", "회의실을 어기고 쓰면", asked), {"k": True})
+        self.assertEqual(read("예약 완료 여부", "예약했어요", "예약했어요. 바꿀 수 있나요?"), {"k": True})
 
     def test_text_value_must_be_inside_the_quote(self):
         question, props = "1종 계약을 해지하면 환급금이 있나요?", [("p", "계약 종류")]
@@ -341,7 +351,7 @@ class Transport(FakeTransport):
                 return {"choices": [{"message": {"content": json.dumps({"answer": body}, ensure_ascii=False)}}]}
         self.seen.append("answer")
         self.answer_payload = text
-        cited = [text[text.index("ext-"):][:36]] if "ext-" in text else []
+        cited = getattr(self, "cited", None) or ([text[text.index("ext-"):][:36]] if "ext-" in text else [])
         return {"choices": [{"message": {"content": json.dumps({"answer": "함께 집니다.", "cited_chunk_ids": cited, "insufficient": False}, ensure_ascii=False)}}]}
 
 
@@ -380,12 +390,58 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("- 계약자 수", saved["result"].answer)
         self.assertTrue(saved["result"].insufficient)
 
-    def test_no_basis_and_failure_end_without_documents(self):
-        for response, notice in ((checked("no_approved_basis"), NO_BASIS_NOTICE), (McpError("MCP_UNAVAILABLE"), FAILED_NOTICE)):
-            self.ask(self.service([response], chunks=(local(1),)), source="source-cp3", version="source-version-cp3")
-            self.assertTrue(self.repository.persisted["result"].answer.startswith(notice))
-            self.assertNotIn("answer", self.transport.seen)
-            self.assertNotIn("search_document_evidence", self.connectors.tools())
+    def test_failure_ends_without_documents(self):
+        self.ask(self.service([McpError("MCP_UNAVAILABLE")], chunks=(local(1),)), source="source-cp3", version="source-version-cp3")
+        self.assertTrue(self.repository.persisted["result"].answer.startswith(FAILED_NOTICE))
+        self.assertNotIn("answer", self.transport.seen)
+        self.assertNotIn("search_document_evidence", self.connectors.tools())
+
+    def found_documents(self, service):
+        finder, calls = service._external_planner, []  # noqa: SLF001
+
+        def run(target, requests, **options):
+            calls.append((tuple(requests), options))
+            return (external(),)
+
+        finder.run = run
+        return calls
+
+    def test_no_rule_answers_from_approved_knowledge_and_says_it_is_not_a_judgment(self):
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT)
+        calls = self.found_documents(service)
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(service)
+        self.assertEqual(self.transport.seen, ["extract", "facts", "plan", "answer"])
+        self.assertTrue(self.repository.persisted["result"].answer.endswith(NOT_JUDGED_NOTICE))
+        self.assertFalse(any("judgment" in item for item in calls[0][0]))
+        self.assertNotIn("extract_facts", calls[0][1])
+        self.assertEqual((self.audits[0]["state"], self.audits[0]["searched"]), ("no_approved_basis", 1))
+
+    def test_no_rule_and_nothing_found_ends_without_the_answer_model(self):
+        self.ask(self.service([checked("no_approved_basis")], chunks=(local(1),)), source="source-cp3", version="source-version-cp3")
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+        self.assertNotIn("answer", self.transport.seen)
+        self.assertNotIn("ruleset_evaluate", self.connectors.tools())
+
+    def test_missing_facts_never_search_documents(self):
+        service = self.service([checked("missing_facts", R1, missing=["가"])])
+        calls = self.found_documents(service)
+        self.ask(service)
+        self.assertEqual(calls, [])
+
+    def test_process_shows_the_real_pre_calls_and_package(self):
+        self.ask(self.service([checked("missing_facts", R1, missing=["가"])]))
+        process = self.repository.persisted["process"]
+        self.assertEqual([item["name"] for item in process["scope"]["knowledge_packages"]], ["약관"])
+        self.assertIsNotNone(process["model"])
+        self.assertNotEqual(process["egress"]["decision"], "blocked")
+
+    def test_process_marks_the_external_transfer_of_a_pre_call(self):
+        selection = SimpleNamespace(provider_kind="external_api")
+        shown = QuestionAnsweringService._process_egress(selection, {}, no_external_payload=True, pre_called=True)  # noqa: SLF001
+        self.assertEqual((shown["decision"], shown["masked"]), ("allowed", False))
+        quiet = QuestionAnsweringService._process_egress(selection, {}, no_external_payload=True)  # noqa: SLF001
+        self.assertEqual(quiet["decision"], "not_needed")
 
     def test_authorization_of_a_blocked_question_sends_no_payload(self):
         service = self.service([checked("missing_facts", R1, missing=["가"])])
