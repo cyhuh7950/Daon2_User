@@ -459,7 +459,13 @@ def over_target(slides: list[dict[str, Any]], target: tuple[int, int] | None) ->
 
 # ---------------------------------------------------------------- 검사(validate_plan)
 
-def _budget_issues(number: int, slide: dict[str, Any]) -> list[str]:
+def scaled_limit(limit: int, scale: float = 1.0) -> int:
+    """글자 상한(제목·설명·표 칸)을 틀 폭 비율로 줄인다(목차 PPT 경로, 4:3이면 0.75). 1 이상, 늘리지 않는다."""
+    return limit if scale >= 1 else max(1, math.floor(limit * scale))
+
+
+def _budget_issues(number: int, slide: dict[str, Any], scale: float = 1.0) -> list[str]:
+    """scale은 제목·설명·표 칸 글자 상한에만 쓴다(항목 수·값·헤드라인은 그대로)."""
     out = []
     spec = SLIDE_TYPES.get(slide["visual"], {})
     if len(slide["headline"]) > HEADLINE_MAX:
@@ -471,6 +477,8 @@ def _budget_issues(number: int, slide: dict[str, Any]) -> list[str]:
         out.append(f"{number}번 슬라이드: {slide['visual']} 항목 수 {len(slide['items'])}개(허용 {lo_hi[0]}~{lo_hi[1]}개)")
     for key in ("title", "text", "value"):
         limit = spec.get(key)
+        if limit and key != "value":
+            limit = scaled_limit(limit, scale)
         if limit and any(len(item[key] or "") > limit for item in slide["items"]):
             out.append(f"{number}번 슬라이드: {slide['visual']} 항목 {key}가 {limit}자를 넘습니다")
     table = slide["table"]
@@ -479,8 +487,9 @@ def _budget_issues(number: int, slide: dict[str, Any]) -> list[str]:
             out.append(f"{number}번 슬라이드: 표 열이 {spec['columns']}개를 넘습니다")
         if len(table["rows"]) > spec["rows"]:
             out.append(f"{number}번 슬라이드: 표 행이 {spec['rows']}개를 넘습니다")
-        if any(len(cell) > spec["cell"] for row in [table["columns"]] + table["rows"] for cell in row):
-            out.append(f"{number}번 슬라이드: 표 칸 글자가 {spec['cell']}자를 넘습니다")
+        cell = scaled_limit(spec["cell"], scale)
+        if any(len(text) > cell for row in [table["columns"]] + table["rows"] for text in row):
+            out.append(f"{number}번 슬라이드: 표 칸 글자가 {cell}자를 넘습니다")
     if slide["visual"] == "requirements":
         rows = len(table["rows"]) if table else len(slide["items"])
         if rows > SLIDE_TYPES["requirements"]["rows"]:
