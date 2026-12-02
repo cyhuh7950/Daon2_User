@@ -104,6 +104,71 @@ def test_rfp_cannot_also_be_its_own_reference():
         session.apply_answers(template, current, answers)
 
 
+def _input_keys(template_id, notebook_references=True):
+    template = TemplateRegistry().get(template_id)
+    current = session.new_session(template, mode="agent", notebook_references=notebook_references)
+    return [item["key"] for item in session._inputs(template, current)]
+
+
+def test_outline_document_injected_for_proposal_templates_only():
+    for template_id in ("rfp_response_proposal", "reference_proposal_draft"):
+        assert _input_keys(template_id).count("outline_document") == 1
+        assert "outline_document" not in _input_keys(template_id, notebook_references=False)
+    for template_id in ("insurance_terms_draft", "general_document"):
+        assert "outline_document" not in _input_keys(template_id)
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    entry = next(item for item in session._inputs(template, current) if item["key"] == "outline_document")
+    assert entry == session.OUTLINE_DOCUMENT
+    assert entry["question"] == "목차 파일이 있으면 노트북에서 선택해 주세요."
+    offered = session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]}])
+    keys = [question["key"] for question in offered["pending_questions"]]
+    # 질문 수 한도(3)에 세지 않는 붙인 입력이라 일반 선택 질문 뒤에 함께 나온다.
+    assert "outline_document" in keys and "document_template" in keys
+    assert len([key for key in keys if key not in session.INJECTED_INPUTS]) <= session.MAX_QUESTIONS
+
+
+def test_outline_document_skip_is_not_open_item():
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    chosen = session.apply_answers(template, current, [{"key": "outline_document", "source_version_ids": ["outline-v1"]}])
+    assert session.outline_version(chosen) == "outline-v1"
+    skipped = session.apply_answers(template, chosen, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                       {"key": "outline_document", "skip": True}], skip_remaining=True)
+    assert skipped["state"] == "analyzing"
+    assert "outline_document" not in skipped["inputs"]
+    assert session.outline_version(skipped) is None
+    assert not [item for item in session.unresolved_inputs(skipped["assumptions"]) if item.startswith("outline_document")]
+
+
+def test_outline_document_same_as_rfp_conflicts():
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    with pytest.raises(AuthoringError, match="AUTHORING_SOURCE_ROLE_CONFLICT"):
+        session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                  {"key": "outline_document", "source_version_ids": ["rfp-v1"]}])
+    with pytest.raises(AuthoringError, match="AUTHORING_SOURCE_ROLE_CONFLICT"):
+        session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                  {"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
+                                                  {"key": "outline_document", "source_version_ids": ["proposal-v1"]}])
+    reference = TemplateRegistry().get("reference_proposal_draft")
+    with pytest.raises(AuthoringError, match="AUTHORING_SOURCE_ROLE_CONFLICT"):
+        session.apply_answers(reference, session.new_session(reference, mode="agent", notebook_references=True),
+                              [{"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
+                               {"key": "outline_document", "source_version_ids": ["proposal-v1"]}])
+
+
+def test_generation_versions_include_outline_document():
+    template = TemplateRegistry().get("rfp_response_proposal")
+    current = session.new_session(template, mode="agent", notebook_references=True)
+    updated = session.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-v1"]},
+                                                        {"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
+                                                        {"key": "outline_document", "source_version_ids": ["outline-v1"]}], skip_remaining=True)
+    assert session.generation_versions(template, updated) == ["rfp-v1", "proposal-v1", "outline-v1"]
+    # 목차 파일은 학습 문서가 아니다.
+    assert session.reference_versions(template, updated) == ["proposal-v1"]
+
+
 PROPOSAL = "시범 운영에서는 단계별 인수 목록을 사용한다."
 GROUNDED_PROPOSAL = "시범 운영 기간에는 각 단계에서 인수할 항목을 목록으로 확인한다."
 RFP = "서비스 전환 계획을 제출해야 한다."
@@ -633,7 +698,7 @@ def test_skipped_proposal_price_remains_open_when_automatic_grounding_fails(writ
     ]}).status_code == 202
     worker._process(repo.jobs.pop())
     review = client.get(output).json()["data"]
-    price = next(section for section in review["plan"]["sections"] if section["key"] == "price")
+    price = next(section for section in review["plan"]["sections"] if section["title"] == "사업비")
     assert client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
                                                 "plan_sections": [price]}).status_code == 202
     worker._process(repo.jobs.pop())

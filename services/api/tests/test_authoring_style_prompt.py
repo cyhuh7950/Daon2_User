@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from daon2_user_api.authoring import session as S
+from daon2_user_api.authoring.agent import reconcile_units
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.style_profile import render_style_block
 from daon2_user_api.authoring.templates import TemplateRegistry
@@ -60,7 +61,8 @@ SOURCE = Passage("S1", "p-v1", "p-v1", "근거.docx", None, "section", "1", None
 
 
 def written_prompt(llm, template, session, pack=None):
-    unit = session["units"][0]
+    # 목차 세션(WO-N12)은 분석 때 작성 단위를 만들지 않는다(확정 때 만든다). 장 하나를 단위로 쓴다.
+    unit = (session["units"] or reconcile_units([], session["plan"]["sections"]))[0]
     pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
     pipeline._gather_unit = lambda *_: []
     llm.prompts.clear()

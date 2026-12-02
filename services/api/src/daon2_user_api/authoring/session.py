@@ -10,6 +10,7 @@ import copy
 import re
 from typing import Any, Mapping, Sequence
 
+from .outline import OUTLINE_TEMPLATES
 from .templates import AuthoringError, AuthoringTemplate
 
 SESSION_SCHEMA = "studio.authoring_session.v1"
@@ -24,8 +25,10 @@ REFERENCE_INPUTS = {
 }
 STYLE_REFERENCES = {"key": "style_references", "question": "양식으로 삼을 기존 문서를 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 5}
 DOCUMENT_TEMPLATE = {"key": "document_template", "question": "문서 템플릿 파일이 있으면 노트북에서 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 1}
+OUTLINE_DOCUMENT = {"key": "outline_document", "question": "목차 파일이 있으면 노트북에서 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 1}
 # 노트북 소스 경로에서 _inputs가 붙이는 선택 입력. 질문 수 한도(MAX_QUESTIONS)에 세지 않고, 건너뛰어도 미결 항목으로 남기지 않는다.
-INJECTED_INPUTS = ("document_template", "style_references")
+INJECTED_INPUTS = ("document_template", "style_references", "outline_document")
+_DROP_ON_SKIP = ("document_template", "outline_document")
 GROUNDING_WARNINGS = {"ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _TRANSITIONS = {"collecting": {"analyzing", "cancelled"}, "analyzing": {"review", "failed", "cancelled"}, "review": {"generating", "analyzing", "cancelled"},
@@ -56,6 +59,8 @@ def _inputs(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[Map
     defined = {item["key"] for item in template.inputs}
     # 템플릿이 같은 키를 이미 정의했으면 붙이지 않는다(템플릿 데이터에는 두지 않는다).
     extra = [dict(DOCUMENT_TEMPLATE)] if "document_template" not in defined else []
+    if template.template_id in OUTLINE_TEMPLATES and "outline_document" not in defined:  # 목차 파일(WO-N12)
+        extra.append(dict(OUTLINE_DOCUMENT))
     reference_key = REFERENCE_INPUTS.get(template.template_id)
     if reference_key is None:  # 학습 문서 입력이 없는 템플릿에는 선택 입력을 끝에 붙인다
         return [*template.inputs, *extra, *([dict(STYLE_REFERENCES)] if "style_references" not in defined else [])]
@@ -128,9 +133,19 @@ def template_version(session: Mapping[str, Any]) -> str | None:
     return versions[0] if versions else None
 
 
+def outline_version(session: Mapping[str, Any]) -> str | None:
+    """노트북에서 고른 목차 파일 버전. 목차 파일은 학습 문서가 아니다."""
+    if not session.get("notebook_references"):
+        return None
+    value = session["inputs"].get("outline_document")
+    versions = source_versions(value) if isinstance(value, Mapping) else []
+    return versions[0] if versions else None
+
+
 def generation_versions(template: AuthoringTemplate, session: Mapping[str, Any]) -> list[str]:
     primary = session["inputs"].get(template.source_input) if template.source_input else None
-    return list(dict.fromkeys([*(source_versions(primary) if primary else []), *reference_versions(template, session)]))
+    outline = outline_version(session)
+    return list(dict.fromkeys([*(source_versions(primary) if primary else []), *reference_versions(template, session), *([outline] if outline else [])]))
 
 
 def validate_value(item: Mapping[str, Any], answer: Mapping[str, Any]) -> Any:
@@ -176,7 +191,7 @@ def apply_answers(template: AuthoringTemplate, session: Mapping[str, Any], answe
             if item["required"]:
                 raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
             updated["assumptions"].append({"key": key, "reason": "user_skipped", "default": "[작성 필요]"})
-            if key == "document_template":  # 고른 문서 템플릿을 건너뛰면 해제한다(뗀 소스로 세션이 막히지 않게)
+            if key in _DROP_ON_SKIP:  # 고른 문서 템플릿·목차 파일을 건너뛰면 해제한다(뗀 소스로 세션이 막히지 않게)
                 updated["inputs"].pop(key, None)
             continue
         # 변경 전 화면을 열어 둔 세션도 기존 실손보험 명칭으로 제출할 수 있다.
@@ -190,6 +205,11 @@ def apply_answers(template: AuthoringTemplate, session: Mapping[str, Any], answe
                 updated["assumptions"].append({"key": item["key"], "reason": "user_skipped", "default": "[작성 필요]"})
     if template.analysis == "rfp_requirements" and template.source_input in updated["inputs"]:
         if set(source_versions(updated["inputs"][template.source_input])).intersection(reference_versions(template, updated)):
+            raise AuthoringError("AUTHORING_SOURCE_ROLE_CONFLICT", 422)
+    outline = outline_version(updated)
+    if outline is not None:  # 목차 파일은 RFP·학습 문서와 같은 판일 수 없다
+        primary = updated["inputs"].get(template.source_input) if template.source_input else None
+        if outline in {*(source_versions(primary) if isinstance(primary, Mapping) else []), *reference_versions(template, updated)}:
             raise AuthoringError("AUTHORING_SOURCE_ROLE_CONFLICT", 422)
     questions = pending(template, updated)
     if any(q["required"] for q in questions):
@@ -339,7 +359,7 @@ def apply_outline(session: Mapping[str, Any], change: Sequence[Mapping[str, Any]
 
 
 def unresolved_inputs(assumptions: Sequence[Mapping[str, Any]]) -> list[str]:
-    # 건너뛴 학습 문서·문서 템플릿은 본문에 채울 내용이 아니므로 미결 항목으로 남기지 않는다.
+    # 건너뛴 학습 문서·문서 템플릿·목차 파일은 본문에 채울 내용이 아니므로 미결 항목으로 남기지 않는다.
     return [f"{item['key']}: [작성 필요]" for item in assumptions if item.get("default") == "[작성 필요]" and item.get("key") not in INJECTED_INPUTS]
 
 

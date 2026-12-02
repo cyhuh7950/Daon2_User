@@ -33,12 +33,16 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
 from .slide_plan import _business_name, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
-from .session import SESSION_SCHEMA, generation_versions, reference_versions, source_versions, transition, unresolved_inputs
+from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
+from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, outline_extract_prompt, outline_from_requirements, \
+    plan_from_outline, rfp_outline_window, strip_numbering, validate_extracted, validate_outline
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
 
 MAX_KNOWLEDGE_PASSAGES = 40
+OUTLINE_FILE_UNUSABLE = "OUTLINE_FILE_UNUSABLE"
+RFP_OUTLINE_NOT_FOUND = "RFP_OUTLINE_NOT_FOUND"
 # 본문 근거 표기: [S1], [S1, S2], 위치가 붙은 [S1: 2, S2: 3-4]. 위치 숫자가 본문에 남으면 숫자 검증에 걸린다.
 _REF_PAGE = r"(?:p\.?[ \t]*)?[0-9]+(?:[ \t]*[-~][ \t]*[0-9]+)?(?:[ \t]*(?:쪽|페이지|p))?"
 _REF_LOC = rf"(?:(?:[ \t]*[:：][ \t]*|[ \t]+(?=p\.?[ \t]*[0-9]))(?:{_REF_PAGE})(?:[ \t]*,[ \t]*{_REF_PAGE})*)?"
@@ -231,6 +235,15 @@ def rule_document_label(template: AuthoringTemplate) -> str:
     return template.title.removesuffix(" 초안")
 
 
+def _template_chapter(template: AuthoringTemplate, unit: Mapping[str, Any]) -> str:
+    """단위가 속한 템플릿 절 key. 목차 세션(WO-N12) 단위는 장 제목이 템플릿 절 제목(번호 뗀 것)과 같을 때 그 절로 본다."""
+    key = unit["section_key"]
+    if any(section["key"] == key for section in template.sections):
+        return key
+    title = strip_numbering(unit.get("section_title") or "")
+    return next((section["key"] for section in template.sections if strip_numbering(section["title"]) == title), key)
+
+
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None,
@@ -247,10 +260,14 @@ class AuthoringPipeline:
     def _rfp_pack(self, ctx: GenerationContext, session: Mapping[str, Any], *, budget_chars: int | None = None) -> ContextPack:
         return build_pack(self._reader.read(ctx.context, source_versions(session["inputs"]["rfp_document"])), budget_chars=budget_chars or self._context_chars)
 
-    def _scan_rfp(self, ctx: GenerationContext, session: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-        """요구사항은 파일 전체를 구간별로 읽어 뽑는다."""
+    def _rfp_sources(self, ctx: GenerationContext, session: Mapping[str, Any]) -> tuple[SourceText, ...]:
         versions = source_versions(session["inputs"]["rfp_document"])
-        sources = self._reader.read(ctx.context, versions, max_chars_per_source=MAX_WINDOWS * self._context_chars)
+        return self._reader.read(ctx.context, versions, max_chars_per_source=MAX_WINDOWS * self._context_chars)
+
+    def _scan_rfp(self, ctx: GenerationContext, session: Mapping[str, Any],
+                  sources: Sequence[SourceText] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+        """요구사항은 파일 전체를 구간별로 읽어 뽑는다."""
+        sources = self._rfp_sources(ctx, session) if sources is None else sources
         return scan_requirements(sources, self._llm, ctx.context, budget_chars=self._context_chars, progress=ctx.progress, cancel_check=ctx.cancel_check)
 
     def _reference_sources(self, ctx: GenerationContext, template: AuthoringTemplate, session: Mapping[str, Any]) -> tuple[SourceText, ...]:
@@ -290,17 +307,47 @@ class AuthoringPipeline:
         return transition(updated, "review")
 
     def _analyze_units(self, ctx: GenerationContext, session: dict[str, Any], template: AuthoringTemplate) -> dict[str, Any]:
-        """LLM이 이번 문서에 맞는 소목차를 정한다(K-3, K-4). 사람은 review 상태에서 확정한다."""
+        """LLM이 이번 문서에 맞는 소목차를 정한다(K-3, K-4). 사람은 review 상태에서 확정한다.
+
+        목차 템플릿(WO-N12)은 소목차 대신 목차를 읽어 둔다: 목차 파일 → RFP 작성 요령 → 기본 장 6개. 작성 단위는 확정 때 만든다."""
         requirements: list[dict[str, Any]] = []
         scan_warnings: list[str] = []
+        rfp_sources: tuple[SourceText, ...] = ()
         reference_sources = self._reference_sources(ctx, template, session)
         if template.analysis == "rfp_requirements":
             ctx.progress(15, "RFP 읽기")
             requirements = session["requirements"]
             if not requirements:
-                requirements, scan_warnings = self._scan_rfp(ctx, session)
+                rfp_sources = self._rfp_sources(ctx, session)
+                requirements, scan_warnings = self._scan_rfp(ctx, session, rfp_sources)
         ctx.cancel_check()
-        ctx.progress(55, "목차 설계")
+        learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
+        if template.template_id in OUTLINE_TEMPLATES:
+            updated = self._analyze_outline(ctx, session, template, requirements, rfp_sources, reference_sources, learning_headings)
+        else:
+            ctx.progress(55, "목차 설계")
+            pages = session.get("target_pages")
+            notebook_terms = template.style == "terms" and bool(reference_sources)
+            outline = self._design_outline(ctx, session, template, requirements, reference_sources, learning_headings)
+            units = build_units(template, outline, target_pages=pages, one_unit_per_section=notebook_terms)
+            plan = plan_sections(units)
+            assign_requirements_to_plan(requirements, plan)
+            updated = copy.deepcopy(session)
+            updated.update({"requirements": requirements, "plan": {"sections": plan, "assumptions": []}, "units": units, "knowledge": []})
+        updated["analysis_warnings"] = scan_warnings
+        updated.pop("style_profile", None)
+        if reference_sources:
+            ctx.cancel_check()
+            ctx.progress(70, "문체 분석")
+            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample),
+                                    outline_lines=learning_headings)
+            if profile is not None:
+                updated["style_profile"] = profile
+        return transition(updated, "review")
+
+    def _design_outline(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, requirements: Sequence[Mapping[str, Any]],
+                        reference_sources: Sequence[SourceText], learning_headings: Sequence[str]) -> Mapping[str, Any]:
+        """목차 설계 호출(OUTLINE_SCHEMA). 실패하면 빈 응답 — 템플릿 절을 그대로 쓴다."""
         goal = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
         sections = "\n".join(f"- {s['key']}: {s['title']} ({s.get('guidance', '')})" for s in template.sections)
         pages = session.get("target_pages")
@@ -311,7 +358,6 @@ class AuthoringPipeline:
             if template.style == "proposal":
                 sample = replace(sample, passages=tuple(_reference_proposal_passage(p) for p in sample.passages))
             reference_outline = f"\n[참고 문서 또는 기준 약관]\n{sample.render()}\n"
-        learning_headings = learning_outline(reference_sources, session.get("style_source_version_id")) if reference_sources else []
         heading_block = outline_prompt_block(learning_headings) if template.style != "terms" else ""
         prompt = StudioPrompt(system=OUTLINE_SYSTEM, user=(
             f"[요청] {session.get('request_text') or ''}\n[입력] {goal or '없음'}\n[목표 분량] {str(pages) + '페이지' if pages else '지정 없음'}\n"
@@ -321,23 +367,92 @@ class AuthoringPipeline:
                                  if notebook_terms else "\n각 절의 소목차(subsections)를 정하고 소목차별 목표 글자 수(target_chars)를 정하세요. 소목차 하나는 1500자 이내로 하고, 목표 분량을 채우도록 필요한 만큼 나누세요.")),
             json_schema=OUTLINE_SCHEMA, max_output_tokens=2000, prompt_version="authoring-outline-v1", schema_name="authoring_outline")
         try:
-            outline = self._llm.generate(ctx.context, prompt).data
+            return self._llm.generate(ctx.context, prompt).data
         except (StudioError, ValueError, KeyError, TypeError):
-            outline = {}  # 설계 호출이 실패하면 템플릿 절을 그대로 소목차로 쓴다.
-        units = build_units(template, outline, target_pages=pages, one_unit_per_section=notebook_terms)
-        plan = plan_sections(units)
-        assign_requirements_to_plan(requirements, plan)
-        updated = copy.deepcopy(session)
-        updated.update({"requirements": requirements, "plan": {"sections": plan, "assumptions": []}, "units": units, "knowledge": [], "analysis_warnings": scan_warnings})
-        updated.pop("style_profile", None)
-        if reference_sources:
+            return {}  # 설계 호출이 실패하면 템플릿 절을 그대로 소목차로 쓴다.
+
+    def _extract_outline(self, ctx: GenerationContext, text: str, origin: str) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+        """목차 읽기 모델 1회 + 원문 대조. 못 쓰면 None."""
+        text = text[:self._context_chars]
+        if not text.strip():
+            return None
+        ctx.cancel_check()
+        try:
+            data = self._llm.generate(ctx.context, outline_extract_prompt(text, origin=origin), cancel_check=ctx.cancel_check).data
+        except (StudioError, ValueError, KeyError, TypeError):
+            return None
+        return validate_extracted(data, text, origin=origin)
+
+    def _outline_file_text(self, ctx: GenerationContext, version: str) -> str:
+        try:
+            sources = self._reader.read(ctx.context, [version], require_body=True)
+        except StudioError:  # 노트북에서 뗐거나 본문을 읽을 수 없다 → 목차 파일을 못 쓴다는 경고로 계속
+            return ""
+        return "\n".join(section.text for source in sources for section in source.sections)
+
+    def _analyze_outline(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
+                         requirements: Sequence[Mapping[str, Any]], rfp_sources: tuple[SourceText, ...],
+                         reference_sources: Sequence[SourceText], learning_headings: Sequence[str]) -> dict[str, Any]:
+        """목차 읽기: 목차 파일 → RFP 작성 요령 → RFP '제안서 목차' 범주 → 기본 장 6개. RFP 목차는 쪽수 제한·제외 규정·배점용으로 따로 둔다."""
+        ctx.progress(50, "목차 읽기")
+        warnings: list[str] = []
+        version = outline_version(session)
+        from_file = self._extract_outline(ctx, self._outline_file_text(ctx, version), "file") if version else None
+        from_rfp = None
+        if template.analysis == "rfp_requirements":
             ctx.cancel_check()
-            ctx.progress(70, "문체 분석")
-            profile = build_profile(reference_sources, style_source_version_id=session.get("style_source_version_id"), guide=lambda stats, sample: self._style_guide(ctx, stats, sample),
-                                    outline_lines=learning_headings)
-            if profile is not None:
-                updated["style_profile"] = profile
-        return transition(updated, "review")
+            window = rfp_outline_window(rfp_sources or self._rfp_sources(ctx, session), self._context_chars)
+            from_rfp = self._extract_outline(ctx, window, "rfp") if window else None
+        section_items, requirements = outline_from_requirements(requirements)
+        if from_rfp is not None:
+            rfp_items, rfp_meta = from_rfp
+            rfp_outline = [{"key": item["key"], "level": item["level"], "title": item["title"], "pages": item["pages"],
+                            "score": rfp_meta["scores"].get(item["key"])} for item in rfp_items]
+        else:
+            rfp_meta = {"page_limit": None, "excludes": dict(NO_EXCLUDES), "scores": {}}
+            rfp_outline = [{"key": f"r{number}", "level": 1, "title": item["title"], "pages": None, "score": None}
+                           for number, item in enumerate(section_items, 1)]
+        rfp_outline = rfp_outline[:MAX_OUTLINE_ITEMS]
+        by_title = {}
+        for row in rfp_outline:
+            by_title.setdefault(row["title"], row["key"])
+        outline: list[dict[str, Any]] | None = None
+        origin, next_key = "default", 1
+        if from_file is not None:
+            linked = [{**item, **({"rfp_ref": by_title[item["title"]]} if item["title"] in by_title else {})} for item in from_file[0]]
+            try:
+                outline, next_key = validate_outline(linked, next_key=1)
+                origin = "file"
+            except AuthoringError:  # 항목·잎이 너무 많다
+                outline = None
+        if version and outline is None:
+            warnings.append(OUTLINE_FILE_UNUSABLE)
+        if outline is None and rfp_outline:
+            items = [{"key": f"o{number}", "level": row["level"], "title": row["title"], "pages": row["pages"], "source": "rfp", "rfp_ref": row["key"]}
+                     for number, row in enumerate(rfp_outline, 1)]
+            try:
+                outline, next_key = validate_outline(items, next_key=1)
+                origin = "rfp"
+            except AuthoringError:
+                outline = None
+        if outline is None:
+            if template.analysis == "rfp_requirements":
+                warnings.append(RFP_OUTLINE_NOT_FOUND)
+            ctx.cancel_check()
+            ctx.progress(55, "목차 설계")
+            # 기본 목차의 1단계는 템플릿 절 그대로다. 지금 목차 설계 호출은 2단계(하위 항목) 제안에만 쓴다.
+            design = self._design_outline(ctx, session, template, requirements, reference_sources, learning_headings)
+            outline, next_key = validate_outline(default_outline(template, design), next_key=1)
+            origin = "default"
+        file_meta = from_file[1] if from_file is not None and origin == "file" else None
+        page_limit = rfp_meta["page_limit"] if rfp_meta["page_limit"] is not None else (file_meta or {}).get("page_limit")
+        excludes = rfp_meta["excludes"] if from_rfp is not None else (file_meta or {}).get("excludes", dict(NO_EXCLUDES))
+        meta = {"origin": origin, "page_limit": page_limit, "excludes": dict(excludes), "rfp_outline": rfp_outline, "warnings": warnings,
+                "next_key": next_key, "requirements_for": None}
+        updated = copy.deepcopy(dict(session))
+        updated.update({"requirements": requirements, "outline": outline, "outline_meta": meta,
+                        "plan": {"sections": plan_from_outline(outline), "assumptions": []}, "units": [], "knowledge": []})
+        return updated
 
     def _style_guide(self, ctx: GenerationContext, stats: Mapping[str, Any], sample: str) -> list[str]:
         """문체 지침 5~10줄을 모델에 한 번 묻는다. 실패하면 빈 목록으로 두고 작성은 계속한다."""
@@ -516,7 +631,8 @@ class AuthoringPipeline:
                     result_data = corrected_data
                     break
         lacking = warnings.items or any(NO_MATERIAL in p["text"] for p in paragraphs)
-        if lacking and rfp_passages and unit["section_key"] == "schedule":
+        chapter = _template_chapter(template, unit)
+        if lacking and rfp_passages and chapter == "schedule":
             for passage in rfp_passages:
                 text = schedule_prose(passage.text)
                 if text is None:
@@ -531,7 +647,7 @@ class AuthoringPipeline:
                 lacking = bool(warnings.items)
                 break
         if (lacking and template.template_id in {"rfp_response_proposal", "reference_proposal_draft"}
-                and unit["section_key"] == "price" and not section_ids
+                and chapter == "price" and not section_ids
                 and f"price_schedule: {PLACEHOLDER}" in unresolved_inputs(session["assumptions"])):
             # 사용자가 가격 입력을 건너뛴 경우에만, 확인할 수 없는 금액이나 산정 근거를 본문에 남기지 않는다.
             text = f"사업비와 세부 산정 조건: {PLACEHOLDER}"
