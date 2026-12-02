@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import html
 import json
 import logging
 import re
@@ -962,11 +963,11 @@ class AuthoringPipeline:
         pending = [row for row in rows if row.get("status") == "pending"]
         if not pending:  # 기획만 있고 쓸 장표가 없다(다시 열기 뒤 이어 쓰기 등): 상태만 맞춰 저장
             return self._save_slides(ctx, current, key, rows, glossary, knowledge, None)
+        error_code = None  # 실패 장표가 남아 있는 동안 앞 묶음의 실패 코드를 뒤 묶음 성공이 덮지 않는다
         for batch in slide_batches(pending, SLIDE_BATCH):
             ctx.cancel_check()
             done = sum(1 for row in rows if row.get("status") != "pending")
             ctx.progress(5 + int(85 * (position + done / n) / max(1, len(units))), f"{label} · 장표 {done + 1}/{n}")
-            error_code = None
             try:
                 written, flags, terms, provider = self._write_slide_batch(ctx, current, template, unit, batch, pack, knowledge, reference_sources,
                                                                           ref_offset, label=label, overview=overview, glossary=glossary,
@@ -979,12 +980,12 @@ class AuthoringPipeline:
                         row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done"})
                     else:
                         row.update({"slide": None, "status": "failed"})
-                        error_code = "AUTHORING_SLIDE_MISSING"
+                        error_code = error_code or "AUTHORING_SLIDE_MISSING"
                 glossary = merge_glossary(glossary, terms)
             except (ExternalEvidenceError, StudioError) as error:
                 for row in batch:
                     row.update({"slide": None, "status": "failed"})
-                error_code = getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")
+                error_code = error_code or getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")
             current = self._save_slides(ctx, current, key, rows, glossary, knowledge, error_code)
             if current.get("pause_requested"):
                 break
@@ -998,6 +999,7 @@ class AuthoringPipeline:
         profile = slide_style(current.get("style_profile"), reference_sources, current.get("style_source_version_id"))
         counts = self._pattern_counts(ctx, current)
         violations: list[str] = []
+        received, failure = False, None
         for _ in range(2):
             ctx.cancel_check()
             prompt = storyline_prompt(unit, label=label, overview=overview, glossary=glossary, previous_types=previous_types,
@@ -1005,11 +1007,15 @@ class AuthoringPipeline:
                                       requirements=requirement_texts)
             try:
                 data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
-            except StudioError:
+            except StudioError as error:
+                failure = error
                 continue
+            received = True
             rows, violations = validate_storyline(data, n, previous_types=previous_types, used_headlines=used)
             if not violations:
                 return rows
+        if not received and failure is not None:
+            raise failure  # 공급자 장애는 영구 대체 기획이 되지 않게 작업 실패로 둔다(다시 시도하면 기획부터 다시)
         _LOG.warning("AUTHORING_STORYLINE_FALLBACK")
         return fallback_storyline(unit, n, previous_types)
 
@@ -1018,7 +1024,7 @@ class AuthoringPipeline:
                            reference_sources: Sequence[SourceText], ref_offset: int, *, label: str, overview: str,
                            glossary: Sequence[Mapping[str, Any]], body_numbers: set[str]
                            ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], Any, tuple[str, str, str]]:
-        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 장표가 덜 오면 처음 답).
+        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 위반이 줄지 않았거나 장표가 덜 오면 처음 답).
         (장표 번호 → 한 장, 장표 번호 → 표시 코드, 모델이 준 용어, provider). 첫 호출 실패는 그대로 올린다(묶음 실패)."""
         question = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
         material = self._gather_unit(ctx, {**unit, "purpose": question}, knowledge)
@@ -1031,19 +1037,23 @@ class AuthoringPipeline:
                 refs = tuple(_reference_proposal_passage(p) for p in refs)
             passages = passages + refs
         evidence_pack = ContextPack(passages, pack.truncated, pack.total_sections)
-        evidence_block = "\n".join(part for part in (evidence_pack.render(), render_knowledge(material) if material else "") if part)
+        # 원문 안의 "</source>" 같은 글이 블록을 닫지 못하게 프롬프트용 글만 이스케이프한다(근거 대조용 글은 원문 그대로)
+        shown = ContextPack(tuple(replace(p, text=html.escape(p.text, quote=False)) for p in evidence_pack.passages), pack.truncated, pack.total_sections)
+        shown_material = [{**row, "heading": html.escape(str(row.get("heading") or ""), quote=True), "text": html.escape(str(row.get("text") or ""), quote=False)}
+                          for row in material]
+        evidence_block = "\n".join(part for part in (shown.render(), render_knowledge(shown_material) if shown_material else "") if part)
         evidence_texts = {p.ref: p.text for p in evidence_pack.passages}
         evidence_texts.update({str(row["ref"]): str(row.get("text") or "") for row in material})
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block}
         ctx.cancel_check()
         generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
-        result = validate_written(generation.data, batch, evidence_texts, body_numbers)
+        result = validate_written(generation.data, batch, evidence_texts, body_numbers, overview)
         if result[2]:
             ctx.cancel_check()
             try:
                 again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
-                second = validate_written(again.data, batch, evidence_texts, body_numbers)
-                if len(second[0]) >= len(result[0]):
+                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview)
+                if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
                     generation, result = again, second
             except StudioError:
                 pass  # 처음 답을 쓴다

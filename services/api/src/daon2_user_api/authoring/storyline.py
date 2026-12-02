@@ -18,7 +18,7 @@ from ..studio_validation import Warnings, check_anchors
 from .pptx_layouts import VISUALS
 from .slide_plan import (BUDGET_TEXT, HEADLINE_MAX, MAX_RUN, SLIDE_TYPES, _ITEM_SCHEMA, _TABLE_SCHEMA, _CHART_SCHEMA, _as,
                          _budget_issues, _business_name, _chart_cards, _clip, _coerce, _drop_pending, _is_meta_headline, _merged,
-                         _profile_block, _s, _unescaped, _unsupported_numbers, slide_shape)
+                         _numbers, _profile_block, _s, _unescaped, _unsupported_numbers, slide_shape)
 from .style_profile import _clean
 
 STORYLINE_TYPES = tuple(visual for visual in VISUALS if visual not in ("cover", "agenda", "section", "requirements"))
@@ -267,8 +267,19 @@ def _shape_chart_kpi(slide: dict[str, Any], number: int, evidence_texts: Mapping
     return slide
 
 
+def _headline_numbers_missing(slide: Mapping[str, Any], evidence_texts: Mapping[str, str], body_numbers: set[str], overview: str) -> bool:
+    """헤드라인의 숫자가 그 장표 근거·사업 개요·본문(사용자 입력)·장표 본문에 하나도 없는 것이 있는가."""
+    wanted = _numbers(str(slide.get("headline") or ""))
+    if not wanted:
+        return False
+    known = set(body_numbers) | _numbers(overview) | _numbers(_slide_text(slide))
+    for ref in slide.get("refs") or []:
+        known |= _numbers(evidence_texts.get(ref, ""))
+    return not wanted <= known
+
+
 def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_texts: Mapping[str, str],
-                     body_numbers: set[str]) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
+                     body_numbers: set[str], overview: str = "") -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
     """(장표 번호 → ③ 한 장, 장표 번호 → 표시 코드, 다시 물을 위반). visual·headline은 기획 값으로 둔다.
     표시 코드: UNKNOWN_REF(알 수 없는 근거 번호만 버림), NO_EVIDENCE(남은 근거 번호 없음), UNSUPPORTED_NUMBER(kpi·chart 숫자가
     근거·본문에 없어 cards로), ANCHOR_MISMATCH(장표 글의 숫자·날짜·식별자가 그 장표 근거 구간에 없음), slide_overflow(예산을 넘어 줄임).
@@ -309,6 +320,8 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
             check_anchors(_slide_text(slide), slide["refs"], _evidence_pack(slide["refs"], evidence_texts), warnings, f"slides.{number}")
             if warnings.items:
                 flags.append("ANCHOR_MISMATCH")
+        if _headline_numbers_missing(slide, evidence_texts, body_numbers, overview):
+            flags.append("ANCHOR_MISMATCH")  # 헤드라인은 근거를 찾기 전에 쓴 문장 — 지어낸 숫자는 표시만 한다(다시 묻지 않음)
         if overflow:
             flags.append("slide_overflow")
         slides[number] = slide
