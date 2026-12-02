@@ -421,6 +421,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
   const [templates, setTemplates] = useState(null);
   const [targetPages, setTargetPages] = useState("");
   const [customPageText, setCustomPageText] = useState("");
+  const [customPageTouched, setCustomPageTouched] = useState(false);
   const [confirmMaterial, setConfirmMaterial] = useState(false);
   const timer = useRef(null);
   const fail = useCallback((e) => { setError(e?.code ?? e?.message ?? "STUDIO_REQUEST_FAILED"); setBusy(false); }, []);
@@ -439,6 +440,8 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
 
   const pageCount = targetPages === PAGE_CUSTOM ? customPages(customPageText) : targetPages ? Number(targetPages) : null;
   const pagesInvalid = targetPages === PAGE_CUSTOM && pageCount === null;
+  // 고른 직후 빈 칸에는 경고하지 않는다(시작만 막는다). 값을 넣었거나 칸을 벗어난 뒤에 틀리면 경고한다.
+  const pagesWarning = pagesInvalid && (customPageText !== "" || customPageTouched);
   const start = async (templateId) => {
     if (pagesInvalid) return;
     setBusy(true);
@@ -489,12 +492,12 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
     {error && <p className="studio-alert" role="alert">{studioErrorMessage(error)}</p>}
     <div className="studio-detail__body">
       {!id && <div className="studio-row">
-        <label>{msg("authoring.pages")} <select value={targetPages} onChange={(event) => setTargetPages(event.target.value)}><option value="">{msg("authoring.pages.any")}</option>{PAGE_CHOICES.map((count) => <option key={count} value={count}>{msg("authoring.pages.value", { count })}</option>)}<option value={PAGE_CUSTOM}>{msg("authoring.pages.custom")}</option></select></label>
-        {targetPages === PAGE_CUSTOM && <label>{msg("authoring.pages.custom.label")} <input type="number" min="1" max={String(PAGE_MAX)} step="1" inputMode="numeric" style={{ width: "6em" }} value={customPageText}
-          aria-invalid={pagesInvalid ? "true" : "false"} onChange={(event) => setCustomPageText(event.target.value)} /></label>}
+        <label>{msg("authoring.pages")} <select value={targetPages} onChange={(event) => { setTargetPages(event.target.value); setCustomPageTouched(false); }}><option value="">{msg("authoring.pages.any")}</option>{PAGE_CHOICES.map((count) => <option key={count} value={count}>{msg("authoring.pages.value", { count })}</option>)}<option value={PAGE_CUSTOM}>{msg("authoring.pages.custom")}</option></select></label>
+        {targetPages === PAGE_CUSTOM && <label>{msg("authoring.pages.custom.label")} <input type="number" className="studio-pages-input" min="1" max={String(PAGE_MAX)} step="1" inputMode="numeric" value={customPageText}
+          aria-invalid={pagesWarning ? "true" : "false"} onChange={(event) => setCustomPageText(event.target.value)} onBlur={() => setCustomPageTouched(true)} /></label>}
         <small>{msg("authoring.pages.limit")}</small>
       </div>}
-      {!id && pagesInvalid && <p className="studio-alert" role="alert">{msg("authoring.pages.custom.invalid")}</p>}
+      {!id && pagesWarning && <p className="studio-alert" role="alert">{msg("authoring.pages.custom.invalid")}</p>}
       {!id && <label><input type="checkbox" checked={confirmMaterial} onChange={(event) => setConfirmMaterial(event.target.checked)} /> {msg("authoring.material.confirm")}</label>}
       {!id && (templates === null ? <p role="status">…</p> : <div role="list" aria-label={msg("authoring.templates")}>{templates.map((t) => <div key={t.template_id} role="listitem" className="studio-card">
         <div className="studio-card__main"><span className="studio-card__text"><span className="studio-card__title">{t.title}</span><span className="studio-card__subtitle">{t.description}</span></span></div>

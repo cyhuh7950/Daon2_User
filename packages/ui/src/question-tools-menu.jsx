@@ -14,7 +14,9 @@ const REASONS = new Set(["NO_SCOPE_SELECTED", "CONNECTOR_NOT_READY", "CONNECTOR_
 const reasonText = (reason) => (REASONS.has(reason) ? msg(`notebook.question_tools.reason.${reason.toLowerCase()}`) : null);
 const isOn = (tool) => tool.available === true && tool.enabled === true;
 const COVERAGE = new Set(["documents_ontology_rules", "documents_only", "not_connected"]);
-const coverageText = (tool) => (tool.kind === "approved_knowledge" && COVERAGE.has(tool.coverage) ? msg(`notebook.question_tools.coverage.${tool.coverage}`) : null);
+// 스위치를 꺼 두면 찾는 범위 대신 찾지 않는다는 안내를 보인다.
+const coverageText = (tool) => (tool.kind !== "approved_knowledge" ? null : tool.enabled === false ? msg("notebook.question_tools.coverage.off")
+  : COVERAGE.has(tool.coverage) ? msg(`notebook.question_tools.coverage.${tool.coverage}`) : null);
 const DAON_CONNECTOR_KINDS = new Set(["daon2_rag", "daon2"]);
 const visibleTools = (tools) => (Array.isArray(tools) ? tools.filter((tool) => !(tool?.kind === "connector" && DAON_CONNECTOR_KINDS.has(tool.connector_kind))) : []);
 

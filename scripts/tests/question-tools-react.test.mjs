@@ -42,7 +42,7 @@ const failure = (code, status) => Object.assign(new Error(code), { code, status 
 
 const KNOWLEDGE = { id: "approved_knowledge", kind: "approved_knowledge", label: "Daon 승인 지식", coverage: "documents_ontology_rules", available: true, enabled: true };
 // Daon2-RAG·Daon2 연결은 승인 지식 하나로 묶였다(2026-12-02). 따로 켜고 끄는 연결은 법령 종류뿐이다.
-const RAG = { id: "connector:kc-law2", kind: "connector", connector_kind: "law", label: "판례 검색", available: true, enabled: true };
+const LAW2 = { id: "connector:kc-law2", kind: "connector", connector_kind: "law", label: "판례 검색", available: true, enabled: true };
 const LAW = { id: "connector:kc-law", kind: "connector", connector_kind: "law", label: "법령 검색", available: true, enabled: true };
 
 // 노트북별 저장값을 가진 가짜 서버. 저장은 바꾼 도구만 합치고, 사용할 수 없는 도구는 저장해도 응답에서 꺼짐이다.
@@ -105,7 +105,7 @@ async function openMenu(view) {
 
 test("불러오는 중에는 도구 버튼이 잠기고 불러오는 중 문구를 보인다", async () => {
   const gate = deferred();
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW] });
   const view = await mountMenu(server.studioFor("nb-1", { load: () => gate.promise }));
   try {
     const button = toolsButton(view.container);
@@ -113,7 +113,7 @@ test("불러오는 중에는 도구 버튼이 잠기고 불러오는 중 문구�
     assert.equal(button.disabled, true);
     assert.equal(button.getAttribute("aria-busy"), "true");
     assert.match(view.container.textContent, /도구를 불러오는 중/u);
-    await view.act(async () => { gate.resolve({ tools: [KNOWLEDGE, RAG, LAW] }); });
+    await view.act(async () => { gate.resolve({ tools: [KNOWLEDGE, LAW2, LAW] }); });
     await settle(view.act);
     assert.equal(toolsButton(view.container).disabled, false);
     assert.doesNotMatch(view.container.textContent, /도구를 불러오는 중/u);
@@ -121,7 +121,7 @@ test("불러오는 중에는 도구 버튼이 잠기고 불러오는 중 문구�
 });
 
 test("정상: 도구 3개가 모두 켜져 있으면 배지는 3이고, 버튼을 누르면 목록이 열려 스위치 3개가 켜진 상태다", async () => {
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW] });
   const view = await mountMenu(server.studioFor("nb-1"));
   try {
     const button = toolsButton(view.container);
@@ -146,10 +146,10 @@ test("정상: 도구 3개가 모두 켜져 있으면 배지는 3이고, 버튼�
 test("사용할 수 없는 도구는 흐리게(스위치 잠금) 이유 문구를 보이고 배지 수에서 빠진다", async () => {
   const server = fakeServer({ "nb-1": [
     { ...KNOWLEDGE, available: false, enabled: false, reason: "NO_SCOPE_SELECTED" },
-    { ...RAG, available: false, enabled: false, reason: "CONNECTOR_NOT_READY" },
+    { ...LAW2, available: false, enabled: false, reason: "CONNECTOR_NOT_READY" },
     { ...LAW, available: false, enabled: false, reason: "CONNECTOR_DISABLED" },
   ] });
-  const ready = fakeServer({ "nb-1": [KNOWLEDGE, { ...RAG, available: false, enabled: false, reason: "CONNECTOR_NOT_READY" }, LAW] });
+  const ready = fakeServer({ "nb-1": [KNOWLEDGE, { ...LAW2, available: false, enabled: false, reason: "CONNECTOR_NOT_READY" }, LAW] });
   const view = await mountMenu(ready.studioFor("nb-1"));
   try {
     assert.equal(badge(view.container), "2");
@@ -175,7 +175,7 @@ test("사용할 수 없는 도구는 흐리게(스위치 잠금) 이유 문구�
 });
 
 test("모든 도구가 꺼져 있으면 배지는 0이고 소스만으로 답한다는 한 줄 안내를 보인다", async () => {
-  const server = fakeServer({ "nb-1": [{ ...KNOWLEDGE, enabled: false }, { ...RAG, enabled: false }, { ...LAW, enabled: false }] });
+  const server = fakeServer({ "nb-1": [{ ...KNOWLEDGE, enabled: false }, { ...LAW2, enabled: false }, { ...LAW, enabled: false }] });
   const view = await mountMenu(server.studioFor("nb-1"));
   try {
     assert.equal(badge(view.container), "0");
@@ -186,7 +186,7 @@ test("모든 도구가 꺼져 있으면 배지는 0이고 소스만으로 답한
 });
 
 test("스위치를 끄면 바로 저장하고 바꾼 도구 하나만 보내며 배지 수가 바뀐다", async () => {
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW] });
   const view = await mountMenu(server.studioFor("nb-1"));
   try {
     await openMenu(view);
@@ -202,7 +202,7 @@ test("스위치를 끄면 바로 저장하고 바꾼 도구 하나만 보내며 
 
 test("저장 중에는 스위치를 잠그고, 저장에 실패하면 이전 값으로 되돌리고 알린다", async () => {
   const gate = deferred();
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW] });
   const view = await mountMenu(server.studioFor("nb-1", { save: () => gate.promise }));
   try {
     await openMenu(view);
@@ -221,7 +221,7 @@ test("저장 중에는 스위치를 잠그고, 저장에 실패하면 이전 값
 });
 
 test("노트북을 다시 열면 서버에 저장된 같은 선택이 보이고, 다른 노트북은 따로다", async () => {
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW], "nb-2": [KNOWLEDGE, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW], "nb-2": [KNOWLEDGE, LAW2, LAW] });
   const first = await mountMenu(server.studioFor("nb-1"));
   try {
     await openMenu(first);
@@ -242,7 +242,7 @@ test("노트북을 다시 열면 서버에 저장된 같은 선택이 보이고,
 });
 
 test("노트북이 바뀌면(studio 교체) 새 노트북의 선택을 다시 불러온다", async () => {
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW], "nb-2": [{ ...KNOWLEDGE, enabled: false }, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW], "nb-2": [{ ...KNOWLEDGE, enabled: false }, LAW2, LAW] });
   const dom = installMinimalDom();
   const module = await bundle();
   const { createElement, act } = await import("react");
@@ -261,7 +261,7 @@ test("노트북이 바뀌면(studio 교체) 새 노트북의 선택을 다시 �
 });
 
 test("Esc를 누르면 목록이 닫히고 버튼으로 초점이 돌아간다", async () => {
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW] });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW] });
   const view = await mountMenu(server.studioFor("nb-1"));
   try {
     await openMenu(view);
@@ -276,8 +276,8 @@ test("Esc를 누르면 목록이 닫히고 버튼으로 초점이 돌아간다",
 
 test("목록을 불러오지 못하면 알림과 다시 시도 버튼을 보이고, 다시 시도하면 다시 읽는다", async () => {
   let fail = true;
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG, LAW] });
-  const studio = server.studioFor("nb-1", { load: async () => { if (fail) throw failure("QUESTION_TOOLS_UNAVAILABLE", 503); return { tools: [KNOWLEDGE, RAG, LAW] }; } });
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2, LAW] });
+  const studio = server.studioFor("nb-1", { load: async () => { if (fail) throw failure("QUESTION_TOOLS_UNAVAILABLE", 503); return { tools: [KNOWLEDGE, LAW2, LAW] }; } });
   const view = await mountMenu(studio);
   try {
     assert.match(alertText(view.container), /도구 목록을 불러오지 못했습니다/u);
@@ -300,12 +300,12 @@ test("어댑터에 질문 도구 함수가 없으면 아무것도 그리지 않�
 
 // N1-B07: 승인 지식 범위를 고른 뒤 새로고침 없이 목록을 열면, 서버의 최신 도구 상태가 보여야 한다.
 test("목록을 열 때마다 서버의 최신 도구 상태를 다시 읽는다(범위 선택 뒤 승인 지식이 사용 가능으로 바뀜)", async () => {
-  let current = [{ ...KNOWLEDGE, available: false, enabled: false, unavailable_reason: "NO_SCOPE" }, RAG];
-  const server = fakeServer({ "nb-1": [KNOWLEDGE, RAG] });
+  let current = [{ ...KNOWLEDGE, available: false, enabled: false, unavailable_reason: "NO_SCOPE" }, LAW2];
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW2] });
   const view = await mountMenu(server.studioFor("nb-1", { load: async () => ({ tools: current.map((tool) => ({ ...tool })) }) }));
   try {
     assert.equal(badge(view.container), "1", "처음에는 승인 지식이 꺼져 있다");
-    current = [KNOWLEDGE, RAG];
+    current = [KNOWLEDGE, LAW2];
     await openMenu(view);
     assert.equal(switchFor(view.container, "승인 지식")?.disabled, false, "열면 승인 지식 스위치가 사용 가능이다");
     assert.equal(switchFor(view.container, "승인 지식")?.checked, true);
@@ -355,5 +355,18 @@ test("승인 지식을 쓸 수 없으면 상태 글 대신 이유를 보인다",
     await openMenu(view);
     assert.match(view.container.textContent, /승인 지식 범위가 선택되지 않았습니다/u);
     assert.doesNotMatch(view.container.textContent, /함께 찾습니다/u);
+  } finally { await view.close(); }
+});
+
+test("승인 지식 스위치를 끄면 상태 글이 찾지 않는다는 안내로 바뀐다", async () => {
+  const server = fakeServer({ "nb-1": [KNOWLEDGE, LAW] });
+  const view = await mountMenu(server.studioFor("nb-1"));
+  try {
+    await openMenu(view);
+    await toggle(view, switchFor(view.container, "Daon 승인 지식"));
+    assert.match(view.container.textContent, /꺼 두면 승인 지식을 찾지 않습니다/u);
+    assert.doesNotMatch(view.container.textContent, /함께 찾습니다/u);
+    await toggle(view, switchFor(view.container, "Daon 승인 지식"));
+    assert.match(view.container.textContent, /문서 근거·온톨로지·규칙을 함께 찾습니다/u);
   } finally { await view.close(); }
 });

@@ -858,9 +858,15 @@ test("직접 입력은 1~70 정수만 받고, 벗어나면 안내하고 시작�
     await view.flush();
     await choosePages(view, "custom");
     assert.ok(pageInput(view));
+    assert.equal(reactProps(pageInput(view)).style, undefined, "인라인 style 대신 CSS 클래스");
     assert.equal(String(reactProps(pageInput(view)).min), "1");
     assert.equal(String(reactProps(pageInput(view)).max), "70");
-    for (const bad of ["", "0", "71", "100", "12.5", "abc"]) {
+    // 고른 직후 빈 칸에는 경고를 띄우지 않고 시작만 막는다.
+    assert.ok(!text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."));
+    assert.equal(buttonByText(view.container, "시작").disabled, true);
+    await view.act(async () => reactProps(pageInput(view)).onBlur?.({ target: { value: "" } }));
+    assert.ok(text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."), "칸을 벗어나면 경고");
+    for (const bad of ["0", "71", "100", "12.5", "abc", ""]) {
       await typePages(view, bad);
       assert.ok(text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."), bad);
       assert.equal(buttonByText(view.container, "시작").disabled, true, bad);
