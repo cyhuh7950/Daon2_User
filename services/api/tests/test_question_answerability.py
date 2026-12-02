@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
+    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, message_words, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
 )
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
@@ -211,6 +211,28 @@ class ParsingTests(unittest.TestCase):
         notice = MISSING_PREFIX + "\n- 계약자 수"
         self.assertEqual(pending_questions((("Q0", "답"), ("Q1", notice), ("Q2", notice))), ("Q1", "Q2"))
         self.assertEqual(pending_questions((("Q1", notice), ("Q2", "다른 답"))), ())
+
+
+    def test_whole_question_quote_keeps_only_the_stated_condition(self):
+        def read(label, text, value=True, dropped=None):
+            return parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": value, "quote": text}]}, ensure_ascii=False), [("k", label)], text, dropped)
+        self.assertEqual(read("근속기간 3년 이상 여부", "근속기간이 3년 이상이면 휴가는 어떻게 정하나요?"), {"k": True})
+        self.assertEqual(read("휴가 승인 여부", "휴가를 승인받지 않았으면 쉴 수 있나요?", False), {"k": False})
+        self.assertEqual(read("휴가 결정 여부", "근속기간이 3년 이상이면 휴가는 어떻게 결정하나요?"), {})
+        self.assertEqual(read("휴가 승인 여부", "휴가를 승인받지 않았으면 쉴 수 있나요?", True), {})
+        self.assertEqual(read("서면 동의 여부", "서면 동의가 필요한가요?"), {})
+        self.assertEqual(read("화면 크기 여부", "화면 크기가 중요한가요?"), {})
+
+    def test_dropped_facts_leave_a_reason_without_values(self):
+        dropped = []
+        rows = [{"id": "F1", "value": 9, "quote": "계약자가 2명"}, {"id": "F1", "value": 2, "quote": "없는 말"}, {"id": "F2", "value": True, "quote": QUESTION}]
+        parse_quoted_facts(json.dumps({"facts": rows}, ensure_ascii=False), [("k", "계약자 수"), ("m", "연대 부담 여부")], QUESTION, dropped)
+        self.assertEqual(dropped, ["계약자 수: value_not_in_quote", "계약자 수: quote_not_in_message", "연대 부담 여부: asked_or_outcome"])
+
+    def test_words_of_the_message_are_split_without_particles(self):
+        self.assertEqual(message_words("부서를 옮겼으면 총무팀에 알려야 하나요?"), ("부서", "총무팀"))
+        self.assertEqual(message_words("출입번호 B7은 창고 이용 원칙이 적용되나요?"), ("출입번호", "B7", "창고", "이용", "원칙"))
+        self.assertEqual(message_words("합의와 동의는 회의에서 정하나요? 수도 회의"), ("합의", "동의", "회의", "수도"))
 
 
 class FlowTests(unittest.TestCase):
@@ -416,8 +438,47 @@ class FlowTests(unittest.TestCase):
         c = Connectors([checked("answerable", R1)])
         finder = NotebookKnowledgeEvidence(_Scopes([]), c)
         finder.answerability(daon2_target("약관"), Extraction(True, ("계약자",), False, ("의무", "계약자")), QUESTION, Llm(facts=[]))
-        self.assertEqual([a["query"] for t, a in c.calls if t == "ontology_search_concepts"], ["계약자", "의무"])
+        self.assertEqual([a["query"] for t, a in c.calls if t == "ontology_search_concepts"], ["계약자", "의무", "함께"])
         self.assertEqual(c.checks()[0]["terms"], ["계약자"])
+
+    def test_words_the_model_missed_are_looked_up_but_are_not_terms(self):
+        c = Connectors([checked("answerable", R1)])
+        verdict = run(c, Llm(facts=[]), terms=("의무",))
+        self.assertEqual([a["query"] for t, a in c.calls if t == "ontology_search_concepts"], ["의무", "계약자", "함께"])
+        self.assertEqual(c.checks()[0]["terms"], ["의무"])
+        self.assertEqual(verdict.trace["terms"], ["의무"])
+
+    def test_condition_name_stays_in_the_terms_when_its_value_is_dropped(self):
+        fact = {"id": "F1", "value": "2명", "quote": "계약자가 2명"}
+        c = Connectors([checked("answerable", R1, result="not_satisfied"), self.missed(("p-count", "계약자 수")), checked("answerable", R1)],
+                       ruleset_get=rule_body(formal=formal("boolean", True)))
+        run(c, Llm(facts=[fact]), terms=("의무",))
+        self.assertEqual([a["terms"] for a in c.checks()][:2], [["의무", "계약자 수"]] * 2)
+        self.assertEqual(c.checks()[1]["facts"], [])
+
+    def test_lookups_stay_within_the_limit(self):
+        c = Connectors([checked("answerable", R1)])
+        run(c, Llm(facts=[]), question=" ".join(f"낱말{n}" for n in range(30)) + " 계약자?")
+        self.assertEqual(len([t for t in c.tools() if t == "ontology_search_concepts"]), 10)
+
+    def criteria_only(self, *titles):
+        return {**checked("answerable"), "basis": "criteria_only", "criteria": [{"criterion_id": f"c{n}", "revision": 1, "title": title} for n, title in enumerate(titles)]}
+
+    def test_unrelated_criteria_alone_are_not_an_answer(self):
+        for choice in ({"related": []}, {"related": ["C9"]}, "모름", None):
+            verdict = run(Connectors([self.criteria_only("회사 설립", "회사 폐업")]), Llm(choice=choice))
+            self.assertEqual((verdict.state, verdict.evidence, verdict.trace["criteria_related"]), ("no_approved_basis", (), 0), choice)
+
+    def test_related_criteria_alone_are_an_answer_and_only_they_are_used(self):
+        llm = Llm(choice={"related": ["C2"]})
+        c = Connectors([self.criteria_only("회사 설립", "계약자 의무 기준")])
+        verdict = run(c, llm)
+        self.assertEqual((verdict.state, [e.document_name for e in verdict.evidence], len(c.checks())), ("answerable", ["규칙 판정 · 계약자 의무 기준"], 1))
+        self.assertIn("criterion selector", llm.prompts[-1][0])
+
+    def test_audit_keeps_reasons_for_dropped_facts(self):
+        verdict = run(Connectors([checked("answerable", R1)]), Llm(facts=[{**FACT, "quote": "셋"}]))
+        self.assertEqual(verdict.trace["dropped_facts"], ["계약자 수: quote_not_in_message"])
 
     def test_never_calls_ruleset_evaluate(self):
         c = Connectors([checked("answerable", R1)])
