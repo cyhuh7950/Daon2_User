@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, SLOW_TOOL_TIMEOUTS
 from daon2_user_api.mcp_client import McpError
-from daon2_user_api.question_answerability import AnswerabilityFlow, KnowledgeFound, typed_value
+from daon2_user_api.question_answerability import AnswerabilityFlow, KnowledgeFound, number_stated, typed_value
 from daon2_user_api.question_external_evidence import MAX_PLAN_CALLS, ExternalEvidenceError, NotebookKnowledgeEvidence, run_planned
 from test_question_external_evidence import _Scopes, daon2_target
 
@@ -17,7 +17,7 @@ OLD_PATH = {"ruleset_list": {"rulesets": [], "provenance": APPROVED}, "search_do
 
 
 def answer(state, rules=(1,), missing=(), result="satisfied", criteria=()):
-    return {"state": state, "basis": "ruleset" if rules else "criteria_only" if criteria else "none", "provenance": APPROVED,
+    return {"state": state, "basis": "ruleset" if rules else "criteria_only" if criteria else "none", "provenance": APPROVED, "resolved_terms": [{"term": "계약자"}],
             "missing_facts": [{"key": f"key-{name}", "name": name, "required_by": [{"ruleset_id": f"id-{n}", "revision": 1, "part": "condition"}]} for name, n in missing],
             "rulesets": [{"ruleset_id": f"id-{n}", "revision": 1, "name": f"규칙{n}", "result": result if state == "answerable" else "needs_review"} for n in rules],
             "criteria": list(criteria)}
@@ -50,16 +50,16 @@ class Connectors:
 class Llm:
     """지시문으로 단계를 구분해 정해 둔 답을 준다."""
 
-    def __init__(self, terms=("계약자",), facts=None, picks=(), statements=()):
-        self.terms, self.facts, self.picks, self.statements, self.prompts = terms, facts or {}, picks, statements, []
+    def __init__(self, terms=("계약자",), facts=None, picks=(), quote=None):
+        self.terms, self.facts, self.picks, self.quote, self.prompts = terms, facts or {}, picks, quote, []
 
     def __call__(self, text, system):
         self.prompts.append((system, text))
         if "term extractor" in system:
-            return None if self.terms is None else json.dumps({"terms": list(self.terms), "facts": list(self.statements)}, ensure_ascii=False)
+            return None if self.terms is None else json.dumps({"terms": list(self.terms)}, ensure_ascii=False)
         if "rule selector" in system:
             return json.dumps({"rules": list(self.picks)})
-        rows = [{"id": line[2:].split(":")[0], "value": value} for line in text.split("\n") for name, value in self.facts.items()
+        rows = [{"id": line[2:].split(":")[0], "value": value, "quote": self.quote or text.split("\n")[1]} for line in text.split("\n") for name, value in self.facts.items()
                 if line.startswith("- F") and f": {name} (" in line]
         return json.dumps({"facts": rows}, ensure_ascii=False)
 
@@ -177,11 +177,11 @@ class GuardTests(FlowCase):
 
     def test_call_budget_is_kept_with_many_rules(self):
         miss = answer("missing_facts", tuple(range(1, 10)), tuple((f"사실{n}", n) for n in range(1, 10)))
-        self.ask([miss, miss, answer("answerable", (9,))], Llm(facts={"사실9": True}, picks=["R9"]), {"key-사실9": ("boolean", True)})
+        self.ask([miss, answer("answerable", (9,))], Llm(facts={"사실9": True}, picks=["R9"]), {"key-사실9": ("boolean", True)})
         self.assertLessEqual(len(self.connectors.calls), MAX_PLAN_CALLS)
         read = [arguments["ruleset_id"] for tool, arguments in self.connectors.calls if tool == "ruleset_get"]
-        self.assertEqual(read[0], "id-9")  # 질문이 가리키는 규칙의 값 종류부터 읽는다.
-        self.assertEqual(self.connectors.checked()[-1]["ruleset_ids"], ["id-9"])
+        self.assertEqual(read, ["id-9"])  # 후보가 많으면 질문이 가리키는 규칙만 읽고, 전체에는 값을 넣지 않는다.
+        self.assertEqual((self.connectors.checked()[-1]["ruleset_ids"], self.connectors.checked()[-1]["facts"]), (["id-9"], [{"key": "key-사실9", "value": True}]))
         self.assertIsNone(self.flow.notice)
 
     def test_same_package_is_judged_once(self):
@@ -200,11 +200,12 @@ class GuardTests(FlowCase):
         self.ask([answer("no_approved_basis", ())] * MAX_PLAN_CALLS, packages=tuple("ABCDEFGHI"))
         self.assertIsNone(self.flow.notice)
 
-    def test_history_and_spoken_facts_reach_the_prompts(self):
-        self.ask([answer("missing_facts", (1,), (("계약자 수", 1),)), answer("answerable")], Llm(statements=["계약자는 2명이다"], facts={"계약자 수": 2}),
-                 {"key-계약자 수": ("integer", 2)}, question="2명이에요", history=(("계약자 의무를 함께 지나요?", "계약자 수를 알려 주세요"),))
+    def test_follow_up_answer_uses_only_the_question_being_asked(self):
+        self.ask([answer("missing_facts", (1,), (("계약자 수", 1),)), answer("answerable")], Llm(facts={"계약자 수": 2}, quote="2명이에요"),
+                 {"key-계약자 수": ("integer", 2)}, question="2명이에요", history=(("다른 사건은 5명이었어요", "답변"), ("계약자 의무를 함께 지나요?", "승인된 지식으로 확인하려면 다음 사실이 더 필요합니다: 계약자 수. 알려 주시면 다시 확인하겠습니다.")))
         self.assertIn("계약자 의무를 함께 지나요?", self.llm.prompts[0][1])
-        self.assertIn("계약자는 2명이다", self.llm.prompts[-1][1])
+        self.assertIn("[앞에서 물어본 항목]\n- 계약자 수", self.llm.prompts[-1][1])
+        self.assertNotIn("다른 사건", self.llm.prompts[-1][1])
         self.assertIsNone(self.flow.notice)
 
     def test_criteria_only_answer_gives_titles(self):
@@ -212,9 +213,66 @@ class GuardTests(FlowCase):
         self.assertIn("지급 기준", found[0].text)
 
     def test_trace_has_no_fact_values(self):
-        self.ask([answer("missing_facts", (1,), (("주소", 1),)), answer("answerable")], Llm(facts={"주소": "비밀로 1"}), {"key-주소": ("string", "x")})
+        self.ask([answer("missing_facts", (1,), (("주소", 1),)), answer("answerable")], Llm(terms=["계약자", "홍길동"], facts={"주소": "비밀로 1"}), {"key-주소": ("string", "비밀로 1")})
         self.assertNotIn("비밀로", json.dumps(self.flow.trace, ensure_ascii=False))
-        self.assertEqual(self.flow.trace[0]["fact_names"], ["주소"])
+        self.assertNotIn("홍길동", json.dumps(self.flow.trace, ensure_ascii=False))
+        self.assertEqual((self.flow.trace[0]["fact_names"], self.flow.trace[0]["other_terms"]), (["주소"], 1))
+
+
+class SafeFactTests(FlowCase):
+    """확인되지 않은 값은 Daon2에 넣지 않는다."""
+
+    def sent(self, types, value, question="계약자가 2명이면 의무를 함께 지나요?", quote=None, name="계약자 수"):
+        self.ask([answer("missing_facts", (1,), ((name, 1),)), answer("answerable")], Llm(facts={name: value}, quote=quote), {f"key-{name}": types}, question=question)
+        return len(self.connectors.checked()) == 2
+
+    def test_dates_must_be_in_the_standard_form(self):
+        self.assertFalse(self.sent(("date", "2026-10-01"), "2026-2-1"))
+        self.assertFalse(self.sent(("date", "2026-10-01"), "작년"))
+        self.assertTrue(self.sent(("date", "2026-10-01"), "2026-02-01"))
+
+    def test_datetimes_must_use_the_rules_time_zone(self):
+        rule = ("datetime", "2026-10-01T09:00:00+09:00")
+        self.assertFalse(self.sent(rule, "2026-02-01T09:00:00"))
+        self.assertFalse(self.sent(rule, "2026-02-01T09:00:00+00:00"))
+        self.assertTrue(self.sent(rule, "2026-02-01T09:00:00+09:00"))
+
+    def test_text_must_match_the_rule_wording(self):
+        self.assertFalse(self.sent(("string", "C44"), "기타피부암"))
+        self.assertTrue(self.sent(("string", "C44"), "C44"))
+
+    def test_rule_value_of_another_type_is_not_trusted(self):
+        self.assertFalse(self.sent(("integer", "2"), 2))
+
+    def test_quote_must_be_the_users_words(self):
+        self.assertFalse(self.sent(("boolean", True), True, quote="하지 않은 말"))
+
+    def test_numbers_must_be_said_in_the_same_unit(self):
+        self.assertFalse(self.sent(("integer", 2), 3))
+        self.assertTrue(number_stated(2, "두 명이에요", "계약자 수"))
+        self.assertTrue(number_stated(200, "200일을 썼어요", "사용일수"))
+        self.assertFalse(number_stated(3, "3개월 지났어요", "경과일수"))
+        self.assertFalse(number_stated(90, "3개월 지났어요", "경과일수"))
+
+    def test_unread_rule_means_no_recheck_with_facts(self):
+        miss = answer("missing_facts", tuple(range(1, 7)), tuple(("계약자 수", n) for n in range(1, 7)))
+        self.ask([miss], Llm(facts={"계약자 수": 2}), {"key-계약자 수": ("integer", 2)})
+        self.assertEqual(len(self.connectors.checked()), 1)
+
+    def test_changed_version_is_not_used(self):
+        changed = answer("answerable")
+        changed["rulesets"][0]["revision"] = 2
+        self.ask([answer("missing_facts", (1,), (("계약자 수", 1),)), changed], Llm(facts={"계약자 수": 2}), {"key-계약자 수": ("integer", 2)})
+        self.assertIn("계약자 수", self.flow.notice)
+
+    def test_second_package_keeps_its_share_of_calls(self):
+        miss = answer("missing_facts", (1, 2, 3, 4), (("계약자 수", 1),))
+        self.ask([miss, miss, miss, miss, answer("answerable"), answer("answerable")], Llm(facts={"계약자 수": 2}, picks=["R1"]), {"key-계약자 수": ("integer", 2)}, packages=("A", "B"))
+        self.assertGreaterEqual(len([1 for tool, a in self.connectors.calls if a["scope"]["work_package_id"] == "w2"]), 3)
+
+    def test_unjudged_packages_are_disclosed(self):
+        self.ask([answer("answerable")] * MAX_PLAN_CALLS, packages=tuple("ABCDEFGHI"))
+        self.assertIn("판정하지 못했습니다", self.flow.disclosure)
 
 
 class ConnectorTests(unittest.TestCase):
@@ -268,6 +326,18 @@ class ServiceTests(unittest.TestCase):
     def test_answerable_goes_to_the_answer_model(self):
         self.ask(self.make(answer("answerable")))
         self.assertEqual(self.transport.calls, 2)
+
+    def test_new_conversation_does_not_reuse_the_old_judgment(self):
+        service = self.make(answer("no_approved_basis", ()))
+        turns = []
+        service._external_history = lambda context: tuple(turns)  # noqa: SLF001
+        service._external_evidence(self.ctx, self.QUESTION)  # noqa: SLF001
+        service._external_evidence(self.ctx, self.QUESTION)  # noqa: SLF001
+        self.assertEqual(len(self.audits), 1)
+        turns.append(("앞 질문", "앞 답"))
+        self.transport.calls = 0
+        service._external_evidence(self.ctx, self.QUESTION)  # noqa: SLF001
+        self.assertEqual(len(self.audits), 2)
 
     def test_broken_audit_does_not_stop_the_question(self):
         service = self.make(answer("missing_facts", (1,), (("계약자 수", 1),)))

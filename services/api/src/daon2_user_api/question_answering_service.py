@@ -634,8 +634,8 @@ class QuestionAnsweringService:
             return ()  # 승인 지식을 껐으면 지식 연결로 승인 근거를 찾지 않는다(호출 0).
         disabled = frozenset(tools.disabled_connectors) if tools is not None else frozenset()
         # 인증 확인과 실제 질문이 같은 근거를 쓰도록 짧게 재사용한다. 근거가 달라지면 전송 내용 지문이 어긋난다.
-        # 질문 도구가 바뀌면 다른 근거이므로 다시 찾는다.
-        key = (*self._external_key(context, question), *sorted(disabled))
+        # 질문 도구나 최근 대화가 바뀌면 다른 근거이므로 다시 찾는다(「네」 같은 짧은 대답이 앞 판정을 다시 쓰지 않게 한다).
+        key = (*self._external_key(context, question), *sorted(disabled), self._turns_fingerprint(context))
         now = time.monotonic()
         with self._external_lock:
             self._external_cache = {k: v for k, v in self._external_cache.items() if v[0] > now}
@@ -711,8 +711,11 @@ class QuestionAnsweringService:
             try:
                 self._external_answerability_audit(context, flow.trace)
             except Exception:  # noqa: BLE001  검수용 기록이라 실패해도 질문은 진행한다.
-                pass
+                logging.getLogger(__name__).warning("question_answerability_audit_failed")
         return KnowledgeFound(found, flow.notice, flow.disclosure)
+
+    def _turns_fingerprint(self, context: QuestionContext) -> str:
+        return hashlib.sha256(repr(self._recent_turns(context)).encode("utf-8")).hexdigest()
 
     def _recent_turns(self, context: QuestionContext) -> tuple[tuple[str, str], ...]:
         try:

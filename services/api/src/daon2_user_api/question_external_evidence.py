@@ -381,6 +381,7 @@ class NotebookKnowledgeEvidence:
         by_query: dict[tuple[str, str], list[ExternalEvidence]] = {}
         if answerability is not None:
             answerability.packages = frozenset((item["project_id"], item["work_package_id"]) for item in target.packages)
+            answerability.planned |= {(packages[item[0]]["project_id"], packages[item[0]]["work_package_id"]) for item in requests if item[2:] == ("judgment",)}
         counter = calls if calls is not None else [0]  # 호출할 때마다 바로 센다(예외로 끝나도 맞게 남는다)
         with _knowledge_errors():
             for request in requests[:MAX_PLAN_CALLS]:
