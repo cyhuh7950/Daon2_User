@@ -242,6 +242,11 @@ class FixtureModel:
                 if "요구서.pdf" in prompt.user:
                     paragraphs.append({"text": RFP, "refs": [ref(RFP)]})
             data = {"paragraphs": paragraphs, "summary": "작성 완료", "terms": []}
+        elif name == "authoring_outline_requirements":
+            # 목차 세션(WO-N12): 요구사항을 모두 첫 잎에 잇는다.
+            leaf = re.search(r"^- \[(o[0-9]+)\]", prompt.user, re.M).group(1)
+            requirements = prompt.user.split("<requirements>\n", 1)[1].split("</requirements>", 1)[0]
+            data = {"rows": [{"requirement_id": rid, "leaf_key": leaf} for rid in re.findall(r"^- ([^:\n]+):", requirements, re.M)]}
         elif name == "authoring_terms_body_review":
             if self.review_unavailable:
                 raise StudioError("STUDIO_VALIDATION_FAILED", 502)
@@ -415,8 +420,8 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
         if template == "rfp_response_proposal":
             coverage = completed["document"]["coverage"]
             assert coverage
-            # 목차 세션은 확인 단계에서 남은 요구사항을 첫 장에 몰지 않는다. 잎 연결은 작성 시작 때(WO-N12 작업 4) — 그 전에는 연결 없음(None) 행이 남는다.
-            assert {row["section_key"] for row in coverage} - {None} <= {section["key"] for section in completed["document"]["sections"]}
+            # 목차 세션은 작성 시작 때 요구사항을 목차 잎에 잇는다(WO-N12 작업 4). 대응표 행은 모두 작성 단위를 가리킨다.
+            assert {row["section_key"] for row in coverage} <= {section["key"] for section in completed["document"]["sections"]}
 
 
 @pytest.mark.parametrize(("claim", "warning"), [

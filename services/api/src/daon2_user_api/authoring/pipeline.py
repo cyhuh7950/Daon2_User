@@ -34,8 +34,10 @@ from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
 from .slide_plan import _business_name, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
-from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, outline_extract_prompt, outline_from_requirements, \
-    plan_from_outline, rfp_outline_window, strip_numbering, validate_extracted, validate_outline
+from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
+    outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
+    rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map
+from .outline_checks import rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -524,7 +526,10 @@ class AuthoringPipeline:
         done = [other for other in session["units"] if other["status"] in ("done", "needs_review") and other["key"] != unit["key"]]
         inputs = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
         requirements = {r["id"]: r for r in session["requirements"]}
-        section_ids = next((s["requirement_ids"] for s in session["plan"]["sections"] if s["key"] == unit["section_key"]), [])
+        if session.get("outline_meta") and isinstance(unit.get("requirement_ids"), list):
+            section_ids = unit["requirement_ids"]  # 목차 세션: 작성 시작 때 이 잎에 이은 요구사항만
+        else:
+            section_ids = next((s["requirement_ids"] for s in session["plan"]["sections"] if s["key"] == unit["section_key"]), [])
         requirement_lines = "\n".join(f"- {requirements[r]['text']}" for r in section_ids if r in requirements)[:UNIT_REQUIREMENT_CHARS]
         earlier = "\n".join(f"- {other['title']}: {other.get('summary') or ' '.join(p['text'] for p in other['paragraphs'])[:200]}" for other in done[-6:]) or "없음"
         terms = ", ".join(dict.fromkeys(term for other in done for term in other.get("terms", []))) or "없음"
@@ -814,6 +819,8 @@ class AuthoringPipeline:
         """소목차마다 묻고, 찾고, 쓰고, 검증하고, 저장한다. 멈췄다가도 저장소의 다음 미완료 소목차부터 이어진다(K-7)."""
         template = self._registry.get(session["template_id"], ctx.context.tenant_id, session.get("template_version"))
         session = self._prepare_template(ctx, session)
+        if session.get("outline_meta"):
+            session = self._link_requirements(ctx, session)
         reference_sources = self._reference_sources(ctx, template, session)
         pack = (self._rfp_pack(ctx, session, budget_chars=self._context_chars // 2 if reference_sources else None)
                 if template.source_input else ContextPack((), False, 0))
@@ -874,6 +881,44 @@ class AuthoringPipeline:
             references = build_pack(reference_sources, budget_chars=sum(len(section.text) for source in reference_sources for section in source.sections),
                                     stable_ref_offset=ref_offset)
         return self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
+
+    def _link_requirements(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
+        """목차 세션: 요구사항·배점을 목차 잎에 잇는다. 목차 서명이 그대로면 다시 하지 않는다(이어 쓰기·이어 걸기는 모델 호출 없음).
+        모델 1회, 실패하면 낱말 겹침(≥ 0.12)으로 대신한다. 결과는 체크포인트로 저장한다."""
+        outline = session.get("outline") or []
+        signature = outline_signature(outline)
+        if session["outline_meta"].get("requirements_for") == signature:
+            return session
+        requirements = session.get("requirements") or []
+        rows = requirement_leaves(outline)
+        mapping: dict[str, list[str]] = {}
+        unmapped = [str(row["id"]) for row in requirements]
+        if requirements and rows:
+            ctx.cancel_check()
+            ctx.progress(5, "요구사항을 목차에 잇기")
+            try:
+                data = self._llm.generate(ctx.context, requirement_map_prompt(requirements, rows, outline_labels(outline)),
+                                          cancel_check=ctx.cancel_check).data
+                mapping, unmapped = validate_requirement_map(data, requirements, rows)
+                failed = not mapping
+            except StudioError:
+                failed = True
+            if failed:
+                mapping, unmapped = lexical_requirement_map(requirements, rows)
+
+        def merge(content: dict[str, Any]) -> dict[str, Any]:
+            content["outline_requirements"] = {key: list(ids) for key, ids in mapping.items()}
+            content["unmapped_requirements"] = list(unmapped)
+            for unit in content.get("units") or []:
+                if unit.get("outline_key"):
+                    unit["requirement_ids"] = list(mapping.get(unit["outline_key"], []))
+            plan = dict(content.get("plan") or {"assumptions": []})
+            plan["sections"] = plan_from_outline(content.get("outline") or outline, mapping)
+            content["plan"] = plan
+            content["outline_meta"] = {**content["outline_meta"], "requirements_for": signature}
+            return content
+
+        return self._checkpoint(ctx.context, ctx.output_id, merge) if self._checkpoint is not None else merge(copy.deepcopy(session))
 
     def _prepare_template(self, ctx: GenerationContext, session: dict[str, Any]) -> dict[str, Any]:
         """템플릿 준비(③-0): 쓸 템플릿을 확정해 세션에 저장한다. 실패해도 작성은 계속한다(고정 서식 + 경고)."""
@@ -974,7 +1019,11 @@ class AuthoringPipeline:
                                pack.total_sections + references.total_sections)
         if coverage:
             checks.append({"id": "rfp_requirement_coverage", "title": "요구사항 대응표", "status": "done", "summary": {s: sum(1 for c in coverage if c["status"] == s) for s in ("covered", "partial", "missing")}})
-        checks.append(self.ruleset(ctx, template, document_sections))
+        outline_meta = session.get("outline_meta")
+        if outline_meta and template.analysis == "rfp_requirements":
+            checks.append(rfp_missing_check(session.get("outline") or [], outline_meta.get("rfp_outline") or [], origin=outline_meta.get("origin")))
+            checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
+        checks.append(self.ruleset(ctx, template, document_sections, outline=session.get("outline") if outline_meta else None))
         checks.append(evidence_integrity(document_sections, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
         checks.append(style_match_check(session.get("style_profile"), document_sections))
         checks.append(self._terms_units(ctx, session, document_sections))
@@ -1551,11 +1600,25 @@ class AuthoringPipeline:
                     break
         return rows
 
-    def ruleset(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    def ruleset(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]], *,
+                outline: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        """필수 항목 점검. 목차 세션(outline)은 고정 장 대신 목차 1단계 묶음으로 대조하고 결과에 basis "outline"을 붙인다
+        (실패 규칙은 참고로만 보이고 목차는 바꾸지 않는다)."""
+        if outline:
+            return {**self._ruleset(ctx, template, sections, outline_ruleset_draft(outline, sections)), "basis": "outline"}
+        return self._ruleset(ctx, template, sections, None)
+
+    def _ruleset(self, ctx: GenerationContext, template: AuthoringTemplate, sections: Sequence[Mapping[str, Any]],
+                 outline_draft: list[dict[str, Any]] | None) -> dict[str, Any]:
         spec = next((c for c in template.checks if c["kind"] == "ruleset"), None)
         if spec is None:
             return {"id": "required_clauses", "title": "필수 항목 점검", "status": "skipped", "reason": "no_ruleset"}
-        draft = {"sections": [{"id": s["key"], "title": s["title"], "text": " ".join(p["text"] for p in s["paragraphs"])[:20000]} for s in sections]}
+        if outline_draft is not None:
+            draft = {"sections": outline_draft}
+            sections = [{"key": row["id"], "title": row["title"], "paragraphs": [{"text": row["text"]}] if row["text"] else []}
+                        for row in outline_draft]
+        else:
+            draft = {"sections": [{"id": s["key"], "title": s["title"], "text": " ".join(p["text"] for p in s["paragraphs"])[:20000]} for s in sections]}
         try:
             connector = self._ops_connector(ctx)
             if connector is None:
