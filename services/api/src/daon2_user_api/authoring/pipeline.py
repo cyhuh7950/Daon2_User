@@ -37,7 +37,7 @@ from .session import SESSION_SCHEMA, generation_versions, outline_version, refer
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_checks import docx_length_check, rfp_missing_check, unmapped_check
+from .outline_checks import docx_length_check, flagged_check, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -542,7 +542,7 @@ class AuthoringPipeline:
                     refs = tuple(_reference_proposal_passage(p) for p in refs)
             reference_role += ", ".join(reference_refs) or "없음"
             pack = ContextPack(pack.passages + refs, pack.truncated or reference_pack.truncated, pack.total_sections + reference_pack.total_sections)
-        done = [other for other in session["units"] if other["status"] in ("done", "needs_review") and other["key"] != unit["key"]]
+        done = [other for other in session["units"] if other["status"] in ("done", "needs_review", "flagged") and other["key"] != unit["key"]]
         inputs = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
         requirements = {r["id"]: r for r in session["requirements"]}
         if session.get("outline_meta") and isinstance(unit.get("requirement_ids"), list):
@@ -688,7 +688,9 @@ class AuthoringPipeline:
             lacking = False
         compared = reference_refs if any(set(p["refs"]).intersection(reference_refs) for p in paragraphs) else []
         open_items = [text_field(item, 300) for item in result_data.get("open_items", []) if isinstance(item, str) and item.strip()]
-        return {"status": "needs_review" if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
+        # 목차 세션(WO-N12 §3-8): 근거 불일치는 멈추지 않고 flagged로 표시한 채 계속한다. 약관·계약서·범용 문서 등은 지금처럼 needs_review로 멈춘다.
+        flag_only = bool(session.get("outline_meta")) and template.template_id in OUTLINE_TEMPLATES
+        return {"status": ("flagged" if flag_only else "needs_review") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
                 "terms": [text_field(t, 60) for t in result_data.get("terms", []) if isinstance(t, str) and t.strip()][:20],
                 "open_items": list(dict.fromkeys([*pending, *open_items]))[:10],
                 "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
@@ -1055,6 +1057,8 @@ class AuthoringPipeline:
         if outline_meta and template.analysis == "rfp_requirements":
             checks.append(rfp_missing_check(session.get("outline") or [], outline_meta.get("rfp_outline") or [], origin=outline_meta.get("origin")))
             checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
+        if outline_meta:
+            checks.append(flagged_check(session))
         checks.append(self.ruleset(ctx, template, document_sections, outline=session.get("outline") if outline_meta else None))
         checks.append(evidence_integrity(document_sections, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
         checks.append(style_match_check(session.get("style_profile"), document_sections))

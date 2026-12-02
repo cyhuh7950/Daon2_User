@@ -62,3 +62,31 @@ def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], lab
     judge("전체", target_total, written_total)
     return {"id": "docx_length", "title": "쪽수 점검", "status": "done",
             "summary": {"target_pages": target_total, "actual_pages": _pages(written_total), "issues": len(items)}, "items": items}
+
+
+def _flag_codes(value: Any) -> list[str]:
+    rows = value if isinstance(value, (list, tuple)) else []
+    codes = [str(row.get("code") if isinstance(row, Mapping) else row) for row in rows]
+    return [code for code in dict.fromkeys(codes) if code and code != "None"]
+
+
+def flagged_check(session: Mapping[str, Any]) -> dict[str, Any]:
+    """목차 세션: 근거가 맞지 않아 표시만 하고 계속 쓴 단위·장표를 목차 위치와 함께 모은다(작성 순서)."""
+    outline = session.get("outline") or []
+    labels = outline_labels(outline)
+    titles = {str(item["key"]): str(item.get("title") or "") for item in outline}
+    items: list[dict[str, Any]] = []
+    for unit in session.get("units") or []:
+        key = unit.get("outline_key")
+        where = f"{labels.get(key, '')} {titles.get(key, '')}".strip() if key else str(unit.get("title") or "")
+        short = labels.get(key, "") or where
+        title = titles.get(key) or str(unit.get("title") or "")
+        slides = unit.get("slides") or []
+        slide_items = [(number, slide) for number, slide in enumerate(slides, 1) if isinstance(slide, Mapping) and _flag_codes(slide.get("flags"))]
+        if unit.get("status") == "flagged" and not slide_items:
+            items.append({"location": where, "unit_key": unit["key"], "slide_no": None, "title": title,
+                          "codes": _flag_codes(unit.get("warnings")) or ["NO_MATERIAL"]})
+        for number, slide in slide_items:
+            items.append({"location": f"{short} · {number}/{len(slides)}", "unit_key": unit["key"], "slide_no": number,
+                          "title": str(slide.get("headline") or slide.get("title") or title), "codes": _flag_codes(slide.get("flags"))})
+    return {"id": "flagged_review", "title": "확인 필요 장표", "status": "done", "summary": {"items": len(items)}, "items": items}

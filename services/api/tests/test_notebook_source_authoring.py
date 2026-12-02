@@ -469,15 +469,17 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
     if warning is None:
         assert current["state"] == "completed"
         return
-    assert current["state"] == "paused"
+    # 목차 세션(WO-N12 §3-8): 근거 불일치는 멈추지 않고 flagged로 표시한 채 끝까지 쓴다.
+    assert current["state"] == "completed"
     assert current["units"][0]["status"] == "done"
     unit = current["units"][1]
-    assert unit["status"] == "needs_review"
+    assert unit["status"] == "flagged"
     assert [item["code"] for item in unit["warnings"]] == [warning]
+    flagged = next(check for check in current["document"]["checks"] if check["id"] == "flagged_review")
+    assert flagged["summary"] == {"items": 1} and flagged["items"][0]["unit_key"] == unit["key"]
     control = output + "/control"
-    assert client.post(control, json={"action": "resume", "expected_revision": current["revision_no"]}).status_code == 409
-    assert not repo.jobs
-    assert client.get(output).json()["data"] == current
+    assert client.post(control, json={"action": "reopen", "expected_revision": current["revision_no"]}).status_code in (200, 202)
+    current = client.get(output).json()["data"]
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
                                                               "paragraphs": [claim, "다른 문장 추가"]}).status_code == 422
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
@@ -634,8 +636,8 @@ def test_proposal_last_recovery_rejects_unverified_prose(writing, monkeypatch, i
                                               "plan_sections": review["plan"]["sections"][:1]}).status_code == 202
     worker._process(repo.jobs.pop())
     result = client.get(path).json()["data"]
-    assert result["state"] == "paused"
-    assert result["document"] is None
+    assert result["state"] == "completed"  # 목차 세션: 검증을 통과하지 못한 본문은 flagged로 표시하고 계속한다(WO-N12)
+    assert result["units"][0]["status"] == "flagged"
 
 
 def test_proposal_grounding_recognizes_model_written_inline_reference_spellings():
