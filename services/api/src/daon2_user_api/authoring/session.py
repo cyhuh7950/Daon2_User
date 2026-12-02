@@ -340,6 +340,8 @@ def edit_unit(session: Mapping[str, Any], key: str, paragraphs: Sequence[str]) -
         raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
     updated = copy.deepcopy(dict(session))
     unit = updated["units"][_unit_index(updated, key)]
+    if "target_slides" in unit:  # 목차 PPT 단위: 문단을 고쳐도 덱(slides에서 조립)에 반영되지 않는다 → 다시 쓰기·다시 기획만(최종 검토 M1)
+        raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
     original = [paragraph["text"] for paragraph in unit["paragraphs"]]
     for warning in _grounding_warnings(unit):
         path = warning.get("path") or ""

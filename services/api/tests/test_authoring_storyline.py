@@ -15,7 +15,7 @@ from daon2_user_api.authoring.outline_pages import allocate, outline_units
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.service import AuthoringService
 from daon2_user_api.authoring.storyline import (GLOSSARY_BYTES, OVERVIEW_CHARS, STORYLINE_TYPES, business_overview, fallback_storyline,
-                                                 merge_glossary, slide_paragraphs, slide_write_prompt, storyline_prompt,
+                                                 merge_glossary, slide_paragraphs, slide_write_prompt, storyline_prompt, unit_paragraphs,
                                                  validate_storyline, validate_written)
 from daon2_user_api.authoring.templates import AuthoringError
 from daon2_user_api.studio_source_reader import SourceSection, SourceText
@@ -284,9 +284,11 @@ def test_outline_pptx_generation_saves_each_batch():
     assert len(store.snapshots) == 4  # 첫 잎 3번 + 둘째 잎 1번(기획만 따로 저장하지 않는다)
     unit = store.session["units"][0]
     assert unit["status"] == "done" and [s["slide_no"] for s in unit["slides"]] == list(range(1, 8))
-    assert [s["headline"] for s in unit["storyline"]] == [s["headline"] for s in unit["slides"]]
+    assert unit["storyline"] == [] and unit["paragraphs"] == []  # 장표 내용은 slides에만 저장(최종 검토 I3)
+    assert all(s["headline"] and s["type"] for s in unit["slides"])  # 기획(헤드라인·유형·목적·필요 자료)은 장표 행에
     assert unit["slides"][0]["slide"]["visual"] == "cards" and unit["slides"][0]["slide"]["refs"] == ["S1"]
-    assert unit["paragraphs"] == slide_paragraphs(unit["slides"]) and unit["paragraphs"][0]["refs"] == ["S1"]
+    paragraphs = unit_paragraphs(unit)  # 읽을 때 장표에서 만든다
+    assert paragraphs == slide_paragraphs(unit["slides"]) and paragraphs[0]["refs"] == ["S1"]
     writes = [p for p in llm.prompts if p.schema_name == "authoring_slide_write"]
     assert len(writes) == 4  # 3 + 3 + 1, 2
     storylines = [p for p in llm.prompts if p.schema_name == "authoring_storyline"]
@@ -562,3 +564,161 @@ def test_source_text_cannot_close_prompt_blocks():
     assert evidence.count("</source>") == evidence.count("<source ")  # 원문 속 "</source>"는 이스케이프되어 태그는 짝이 맞는다
     assert "&lt;/source&gt;" in evidence and "&lt;storyline&gt;" in evidence and "R&amp;D" in evidence
     assert write.user.count("</storyline>") == 1
+
+
+# ---------------------------------------------------------------- 큰 잎: 장표 기획을 묶음으로(최종 검토 I2)
+
+BIG_OUTLINE = [
+    {"key": "o1", "level": 1, "title": "기술 부문", "pages": None, "source": "file"},
+    {"key": "o2", "level": 2, "title": "시스템 구성", "pages": 80, "source": "file"},
+]
+
+
+class ChunkLlm:
+    """기획 요청마다 [장수]만큼 덱 안에서 겹치지 않는 헤드라인을 돌려준다. fail(호출 번호)가 참이면 그 호출은 형식 오류·잘림."""
+
+    def __init__(self, fail=lambda call: False, code="STUDIO_VALIDATION_FAILED"):
+        self.prompts, self.sizes, self.counter, self.fail, self.code = [], [], 0, fail, code
+
+    def generate(self, context, prompt, cancel_check=None):
+        assert prompt.schema_name == "authoring_storyline"
+        self.prompts.append(prompt)
+        n = int(re.search(r"\[장수\] (\d+)장", prompt.user).group(1))
+        self.sizes.append(n)
+        if self.fail(len(self.prompts)):
+            raise StudioError(self.code, 502)
+        kinds = ["cards", "steps", "compare", "grid"]
+        rows = []
+        for i in range(1, n + 1):
+            self.counter += 1
+            rows.append(row(i, f"결론 {self.counter}호 방안이 업무 공백을 없앱니다", kinds[(i - 1) % 4]))
+        return SimpleNamespace(data={"slides": rows}, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
+
+
+def plan_big(llm):
+    session = ppt_session(BIG_OUTLINE)
+    unit = session["units"][0]
+    assert unit["target_slides"] == 80
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+    return pipeline._plan_storyline(ctx(), session, unit, 80, label="Ⅰ-1 시스템 구성", overview="", glossary=[], requirement_texts=[],
+                                    reference_sources=())
+
+
+def test_large_leaf_storyline_is_planned_in_chunks_of_40():
+    llm = ChunkLlm()
+    rows = plan_big(llm)
+    assert len(rows) == 80 and [r["slide_no"] for r in rows] == list(range(1, 81))
+    assert len({r["headline"] for r in rows}) == 80  # 덱 안 헤드라인 중복 없음
+    assert not any(r["flags"] for r in rows)
+    assert llm.sizes == [40, 40]
+    assert all(prompt.max_output_tokens >= 150 * 40 for prompt in llm.prompts)  # 장당 토큰이 줄어 잘리지 않는다
+    second = llm.prompts[1].user
+    assert rows[39]["headline"] in second  # 앞 묶음 헤드라인을 다음 묶음에(중복 금지)
+    assert "[앞 장표 유형] compare, grid" in second or "[앞 장표 유형] steps, compare, grid" in second  # 유형 연속 규칙
+    assert "전체 80장 중 41~80번째" in second
+    validated, violations = validate_storyline({"slides": rows}, 80, previous_types=[], used_headlines=[])
+    assert violations == []
+
+
+def test_large_leaf_truncated_chunk_falls_back_and_outage_still_raises():
+    llm = ChunkLlm(fail=lambda call: call in (2, 3))  # 둘째 묶음: 잘림(형식 오류) 두 번 → 그 묶음만 서버 기획
+    rows = plan_big(llm)
+    assert len(rows) == 80 and [r["slide_no"] for r in rows] == list(range(1, 81))
+    assert not any(r["flags"] for r in rows[:40]) and all("STORYLINE_FALLBACK" in r["flags"] for r in rows[40:])
+    assert len({r["headline"] for r in rows}) == 80
+    _, violations = validate_storyline({"slides": rows}, 80, previous_types=[], used_headlines=[])
+    assert violations == []
+    with pytest.raises(StudioError):  # 공급자 장애는 지금처럼 올린다(다시 시도하면 기획부터)
+        plan_big(ChunkLlm(fail=lambda call: call >= 2, code="PROVIDER_UNAVAILABLE"))
+
+
+def test_small_leaf_validation_failure_uses_fallback():
+    """한 묶음(≤40장)이라도 응답 형식 오류·잘림(STUDIO_VALIDATION_FAILED)은 서버 기획으로 넘긴다."""
+    llm = Scripted(storyline=lambda n, data: (_ for _ in ()).throw(StudioError("STUDIO_VALIDATION_FAILED", 502)))
+    after = run(ppt_session(), llm)
+    assert all("STORYLINE_FALLBACK" in s["flags"] for s in after.session["units"][0]["slides"])
+
+
+
+# ---------------------------------------------------------------- 리비전 크기 상한 → 실패 대신 멈춤(최종 검토 I3)
+
+
+class FullStore(Store):
+    """n번째 저장부터 리비전 크기 상한(STUDIO_REVISION_TOO_LARGE)에 걸린다."""
+
+    def __init__(self, session, full_from):
+        super().__init__(session)
+        self.full_from = full_from
+
+    def merge(self, context, output_id, mutate):
+        if len(self.snapshots) + 1 >= self.full_from:
+            raise StudioError("STUDIO_REVISION_TOO_LARGE", 413)
+        return super().merge(context, output_id, mutate)
+
+
+def test_checkpoint_size_limit_pauses_instead_of_failing():
+    store = FullStore(None, full_from=3)
+    store = run(ppt_session(), SlideLlm(), store)
+    content = store.result.content
+    assert (content["state"], content["pause_reason"]) == ("paused", "size_limit")
+    assert "REVISION_SIZE_LIMIT" in content["analysis_warnings"]
+    saved = store.snapshots[-1]
+    assert [s["status"] for s in content["units"][0]["slides"]] == [s["status"] for s in saved["units"][0]["slides"]]  # 마지막 저장 그대로
+    assert S.resume(content)["state"] == "generating"
+
+
+def test_final_document_over_limit_pauses_instead_of_failing(monkeypatch):
+    from daon2_user_api.authoring import pipeline as pipeline_module
+
+    monkeypatch.setattr(pipeline_module, "MAX_REVISION_BYTES", 1000)  # 완료 문서가 상한을 넘는 경우
+    store = Store(ppt_session())
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), SlideLlm(), None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: []
+    pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content={**current, "state": "completed", "document": {"x": "y" * 5000}})
+    monkeypatch.setattr(pipeline_module, "_revision_bytes", lambda content: 5000 if content.get("document") else 10)
+    result = pipeline.generate_units(ctx(), store.session)
+    assert (result.content["state"], result.content["pause_reason"]) == ("paused", "size_limit")
+    assert "document" not in result.content
+
+
+def test_outline_knowledge_keeps_only_cited_rows_with_short_text():
+    llm = SlideLlm()
+    store = Store(ppt_session())
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    found = iter(range(1, 1000))
+
+    def gather(ctx, unit, knowledge):
+        rows = []
+        for _ in range(2):
+            ref = f"K{next(found)}"
+            row = {"ref": ref, "connector_id": "c", "document_id": "d", "version_id": "v", "block_id": ref, "page": 1, "heading": "h",
+                   "text": "근거 " * 600, "resource_uri": "", "tool": "search_document_evidence"}
+            knowledge.append(row)
+            rows.append(row)
+        return rows
+
+    pipeline._gather_unit = gather
+    pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
+    original = llm.generate
+
+    def cite_first(context, prompt, cancel_check=None):  # 묶음의 첫 근거만 인용
+        result = original(context, prompt, cancel_check)
+        if prompt.schema_name == "authoring_slide_write":
+            first = re.search(r'<source id="(K\d+)"', prompt.user).group(1)
+            for slide in result.data["slides"]:
+                slide["refs"] = [first]
+        return result
+
+    llm.generate = cite_first
+    pipeline.generate_units(ctx(), store.session)
+    cited = {ref for unit in store.session["units"] for row in unit["slides"] for ref in row["slide"]["refs"]}
+    assert {row["ref"] for row in store.session["knowledge"]} == cited
+    assert all(len(row["text"]) <= 600 for row in store.session["knowledge"])
+
+
+def test_edit_unit_refuses_outline_slide_unit():
+    """최종 검토 M1: 목차 PPT 단위는 문단 고치기가 덱에 반영되지 않으므로 422(장표는 다시 쓰기·다시 기획만)."""
+    session = finished()
+    with pytest.raises(AuthoringError) as caught:
+        S.edit_unit(session, session["units"][0]["key"], ["고친 문단"])
+    assert (caught.value.code, caught.value.status) == ("AUTHORING_INPUT_INVALID", 422)

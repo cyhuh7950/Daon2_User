@@ -218,3 +218,90 @@ def test_outline_deck_renders_120_slides():
     assert len(fitted) == 120 and "SLIDE_COUNT_MISMATCH" not in warnings
     result, _ = render_checked(None, fitted, banned_texts=[], title="t", closing_note="")
     assert len(Presentation(io.BytesIO(result.content)).slides) == 120
+
+
+# ---------------------------------------------------------------- 큰 덱의 리비전 크기(최종 검토 I3)
+
+LIMIT = int(1.6 * 1024 * 1024)  # 리비전 상한 2 MiB에 여유를 둔 단언 상한
+
+
+def heavy_slide(number: int, refs: list[str]) -> dict:
+    return slide_shape({"visual": "cards", "headline": f"결론 {number}호 방안이 업무 공백을 없앱니다",
+                        "items": [{"title": f"핵심 항목 {k}", "text": "운영 안정성과 보안 대책을 함께 갖춘 전환 방안을 적용합니다"} for k in range(4)],
+                        "refs": refs, "notes": "발표자는 이 장표에서 전환 절차와 보안 대책의 연결을 설명하고 근거 자료의 수치를 짚어 줍니다. " * 2})
+
+
+def knowledge_rows(count: int, start: int = 1) -> list[dict]:
+    return [{"ref": f"K{start + i}", "connector_id": "c", "document_id": "d", "version_id": "v", "block_id": f"b{start + i}", "page": 1,
+             "project_id": None, "work_package_id": None, "heading": "수행 사례", "text": ("과거 수행 사례 근거 본문 " * 80)[:1200],
+             "resource_uri": "", "tool": "search_document_evidence"} for i in range(count)]
+
+
+def written_300() -> tuple[dict, AuthoringPipeline]:
+    """잎 30개·300장 덱을 장표 묶음 저장(_save_slides) 경로로 쌓는다. 근거 지식 200건(+ 인용 안 한 60건)·요구사항 300건."""
+    outline = outline_of(6, 5)
+    session = deck_session(outline, target=300)
+    session["requirements"] = [{"id": f"R{i + 1}", "text": f"요구사항 {i + 1}: 관제 시스템의 가용성과 보안 요건을 충족하는 운영 방안을 제시할 것",
+                                "mandatory": i % 2 == 0} for i in range(300)]
+    session["knowledge"] = []
+    knowledge = knowledge_rows(200)
+    p = pipeline()
+    number = 0
+    for unit in session["units"]:
+        rows = []
+        for no in range(1, int(unit["target_slides"]) + 1):
+            number += 1
+            slide = heavy_slide(number, [f"K{number % 200 + 1}", f"K{(number * 7) % 200 + 1}"])
+            rows.append({"slide_no": no, "headline": slide["headline"], "type": "cards", "purpose": "전환 절차가 업무 공백 없이 이어짐을 설득",
+                         "needs": "RFP 전환 요구·과거 수행 사례 수치", "status": "done", "slide": slide, "flags": []})
+        extra = knowledge_rows(2, start=1000 + number)  # 묶음마다 찾았지만 인용하지 않은 근거
+        knowledge = knowledge + extra
+        session = p._save_slides(ctx(), session, unit["key"], rows, [], knowledge, None)
+    return session, p
+
+
+def test_300_slide_revision_stays_under_size_limit():
+    from daon2_user_api.studio_v2_postgres import canonical
+
+    session, p = written_300()
+    assert sum(int(unit["target_slides"]) for unit in session["units"]) == 292
+    assert all(unit["paragraphs"] == [] and not unit.get("storyline") for unit in session["units"])  # 장표 내용은 slides에만
+    assert len(canonical(session)) < LIMIT  # 작성 중 체크포인트
+    refs = {f"K{n % 200 + 1}" for n in range(1, 293)} | {f"K{(n * 7) % 200 + 1}" for n in range(1, 293)}
+    assert {row["ref"] for row in session["knowledge"]} == refs  # 인용하지 않은 근거는 남기지 않는다
+    template = REGISTRY.get("rfp_response_proposal")
+    result = p._finish_units(ctx(), session, template, ContextPack((), False, 0), ("", "", ""))
+    content = result.content
+    assert len(canonical(content)) < LIMIT  # 완료 리비전(덱·점검 포함)
+    from daon2_user_api.studio_v2_postgres import MAX_REVISION_BYTES
+    assert pipeline_module.MAX_REVISION_BYTES == MAX_REVISION_BYTES  # 작성 단계의 상한 판정이 저장소와 같다
+    assert pipeline_module._revision_bytes(content) == len(canonical(content))
+    document = content["document"]
+    assert len(document["slides"]) == 300 and "SLIDE_COUNT_MISMATCH" not in (content.get("analysis_warnings") or [])
+    integrity = next(check for check in document["checks"] if check["id"] == "evidence_integrity")
+    assert integrity["summary"]["verified"] > 1000 and integrity["summary"]["unverified"] == 0  # 근거 무결성은 장표에서 만든 문단으로
+    assert {row["ref_id"] for row in result.evidence} == refs  # 근거 기록도 장표 refs로
+    # 저장한 문서의 섹션 문단은 비우고, 읽을 때(내보내기·화면) 장표에서 만든다
+    assert all(section["paragraphs"] == [] for section in document["sections"])
+    from daon2_user_api.authoring.export import document_of
+    from daon2_user_api.authoring.service import _view
+    from daon2_user_api.authoring.storyline import slide_paragraphs
+    expected = slide_paragraphs(session["units"][0]["slides"])
+    assert document_of({"revision": {"content": content}})["sections"][0]["paragraphs"] == expected
+    assert _view(content, 9, "completed")["document"]["sections"][0]["paragraphs"] == expected
+
+
+def test_template_path_assembles_exact_count_without_split(monkeypatch):
+    """Task 8 권고: 학습 틀(pattern_deck)로 목차 덱을 그려도 장수가 정확하고 "(계속)" 나누기가 없다."""
+    from daon2_user_api.authoring.template_maker import make_template
+    from test_pptx_patterns import pattern_deck
+
+    made = make_template(pattern_deck(), "pptx")
+    monkeypatch.setattr(pipeline_module, "load_template", lambda *args, **kwargs: made)
+    outline = outline_of(3, 2)
+    session = deck_session(outline, target=20)
+    session["template_choice"] = {"origin": "saved", "format": "pptx", "template_id": "dt-1"}
+    fitted, checks, warnings = compose(session)
+    assert len(fitted) == 20 and "SLIDE_COUNT_MISMATCH" not in warnings
+    assert not any(slide.get("continued") or "(계속)" in str(slide.get("headline")) for slide in fitted)
+    assert any(check["id"] == "template_cleanup" for check in checks)  # 틀 경로로 그렸다(고정 테마면 정리 점검이 없다)

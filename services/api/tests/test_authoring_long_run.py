@@ -237,3 +237,23 @@ def test_chain_clock_starts_at_job_start():
     store = run(session, TimedLlm(SlideLlm(), clock, 100), clock, SlowStore(None))
     assert store.result.next_step == "generate"  # 준비 500초 + 잎 1개 100초 = 600초
     assert [unit["status"] for unit in store.result.content["units"]] == ["done", "pending", "pending"]
+
+
+def test_pause_authoring_on_final_failure_or_size_limit_only_for_outline_sessions():
+    """최종 검토 I1·I3: 최종 실패·sweep 정리·크기 상한은 목차 세션을 paused로(이어 쓰기 가능). 목차 세션이 아니면 그대로."""
+    from daon2_user_api.authoring import session as S
+
+    session = ppt_session(THREE_LEAVES)
+    for reason in ("unit_failed", "cancelled", "size_limit"):
+        connection = RepoConnection(session)
+        repo = cancel_repo(connection)
+        assert repo.pause_authoring(connection, CTX, "sv2-x", reason) is True
+        paused = repo.saved[0][1]
+        assert (paused["state"], paused["pause_reason"], paused["pause_requested"]) == ("paused", reason, False)
+        assert ("REVISION_SIZE_LIMIT" in (paused.get("analysis_warnings") or [])) is (reason == "size_limit")
+        assert S.resume(paused)["state"] == "generating"  # 이어 쓰기 가능
+    for content, type_id in ((session, "report"), ({**session, "state": "completed"}, "authored_document"),
+                             ({k: v for k, v in session.items() if k != "outline_meta"}, "authored_document")):
+        connection = RepoConnection(content, type_id=type_id)
+        repo = cancel_repo(connection)
+        assert repo.pause_authoring(connection, CTX, "sv2-x", "unit_failed") is False and repo.saved == []

@@ -18,7 +18,7 @@ const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authorin
 // 목차 세션(WO-N12) 확인 필요 표시 코드(장표 flags·단위 warnings·점검 flagged_review). 모르는 코드는 "기타 확인 항목".
 const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "STORYLINE_FALLBACK"]);
 const flagLabel = (code) => msg(`authoring.flag_code.${FLAG_CODES.has(code) ? code : "other"}`);
-const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"),
+const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"), size_limit: msg("authoring.reason.size_limit"),
   material_review: msg("authoring.reason.material_review"), terms_review: msg("authoring.reason.terms_review"),
   terms_review_unavailable: msg("authoring.reason.terms_review_unavailable") };
 const GROUNDING_WARNINGS = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"]);

@@ -554,7 +554,7 @@ class StudioWorkerIntegrationTests(unittest.TestCase):
             def claim(self, worker_id, lease_seconds=900):
                 return None
 
-            def sweep(self):
+            def sweep(self, on_output=None):
                 return 0
 
         class Overview:

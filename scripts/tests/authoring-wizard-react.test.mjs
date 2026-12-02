@@ -1160,6 +1160,17 @@ test("잎 다시 기획", async () => {
   } finally { await view.close(); }
 });
 
+test("크기 상한·최종 실패로 멈춘 목차 세션은 이어 쓰기 안내", async () => {
+  for (const [reason, phrase] of [["size_limit", "문서가 너무 커져"], ["unit_failed", "일부 소목차를 쓰지 못했습니다"]]) {
+    const view = await mount(withControls(fakeStudio([treeSession("paused", { pause_reason: reason, revision_no: 9 })])), { outputId: OID });
+    try {
+      await view.flush();
+      assert.ok(text(view).includes(phrase), reason);
+      assert.ok(byLabel(view, "이어서 작성") || text(view).includes("이어서 작성"), "이어 쓰기 버튼");
+    } finally { await view.close(); }
+  }
+});
+
 test("멈춤 상태 목차 바꾸기 보냄", async () => {
   const studio = withControls(fakeStudio([treeSession("paused", { pause_reason: "user", revision_no: 9 })]));
   studio.authoring.outline = async (id, input) => { studio.calls.push(["outline", input]); return { affected: ["o1__u200"], removed_locked: ["o1__u300"], applied: input.confirm }; };

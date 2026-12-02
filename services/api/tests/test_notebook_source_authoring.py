@@ -341,7 +341,7 @@ def writing(monkeypatch):
     generators.register(AuthoringGenerator(pipeline))
     register_authoring_routes(app, dependencies, AuthoringService(repository, templates))
 
-    def finish(job, worker_id, *, state, error_code=None):
+    def finish(job, worker_id, *, state, error_code=None, after=None):
         repository.status, repository.error_code = state, error_code
 
     queue = SimpleNamespace(start=lambda job, worker_id: job, heartbeat=lambda *args, **kwargs: False, finish=finish)

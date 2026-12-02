@@ -9,18 +9,22 @@ from daon2_user_api.studio_v2_generation import GenerationResult, GeneratorRegis
 from daon2_user_api.studio_v2_postgres import opaque
 from daon2_user_api.studio_v2_queue import PostgresStudioV2Queue, StudioV2Job, StudioV2QueueError
 from daon2_user_api.studio_v2_worker import StudioV2Worker
+from daon2_user_api.studio_workspace import StudioError
 
 REQUEST = {"mode": "authoring", "type_id": "authored_document", "format_id": None, "settings": {"step": "generate"},
            "source_version_ids": [], "notebook_id": "notebook-1", "trace_id": "trace-1", "policy_version": "policy-1"}
 JOB = StudioV2Job("tenant-1", "workspace-1", "svj-1", "sv2-1", "actor-1", 1, 3, 1, REQUEST)
 
 
+TX = object()  # 큐 거래의 연결(가짜)
+
+
 class ChainQueue:
     """test_studio_research.py의 FakeQueue 방식 + chain."""
 
-    def __init__(self, chain_result=True):
+    def __init__(self, chain_result=True, retry_result=True):
         self.finished, self.chained, self.retried = [], [], []
-        self.chain_result = chain_result
+        self.chain_result, self.retry_result = chain_result, retry_result
 
     def start(self, job, worker):
         return job
@@ -28,24 +32,29 @@ class ChainQueue:
     def heartbeat(self, job, worker, *, extend_seconds=900, progress_pct=None, note=None):
         return False
 
-    def finish(self, job, worker, *, state, error_code=None):
+    def finish(self, job, worker, *, state, error_code=None, after=None):
         self.finished.append((state, error_code))
+        if after is not None:  # 실제 큐처럼 같은 거래(연결)에서 부른다
+            after(TX)
 
     def retry(self, job, worker, *, error_code):
         self.retried.append(error_code)
-        return True
+        return self.retry_result
 
-    def chain(self, job, worker, *, settings):
+    def chain(self, job, worker, *, settings, on_cancel=None):
         self.chained.append(dict(settings))
+        if not self.chain_result and on_cancel is not None:
+            on_cancel(TX)
         return self.chain_result
 
 
 class Repo:
     def __init__(self):
-        self.revisions, self.titles, self.paused = [], [], []
+        self.revisions, self.titles, self.paused, self.reasons = [], [], [], []
 
-    def pause_cancelled_authoring(self, context, output_id):
+    def pause_authoring(self, connection, context, output_id, reason):
         self.paused.append(output_id)
+        self.reasons.append((connection, reason))
         return True
 
     def require_scope(self, *a):
@@ -197,6 +206,124 @@ class WorkerChainTests(unittest.TestCase):
             PostgresStudioV2Queue(cloud).chain(JOB, "w", settings={"step": "generate"})
         self.assertEqual(caught.exception.code, "STUDIO_JOB_LEASE_LOST")
         self.assertFalse(any("INSERT INTO studio_v2_jobs" in s for s in statements(cloud)))
+
+
+class Failing:
+    type_id = "authored_document"
+
+    def __init__(self, code):
+        self.code = code
+
+    def generate(self, ctx):
+        raise StudioError(self.code, 503)
+
+
+class SweepConnection:
+    def __init__(self, log, rows):
+        self.log, self.rows = log, rows
+
+    def execute(self, statement, params=()):
+        self.log.append((statement, params, self))
+        rows = self.rows if statement.startswith("UPDATE studio_v2_jobs SET state=CASE") else []
+        return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: rows)
+
+
+class SweepCloud:
+    def __init__(self, rows):
+        self.log, self.rows, self.connections = [], rows, []
+
+    @contextmanager
+    def _transaction(self, scope):
+        connection = SweepConnection(self.log, self.rows)
+        self.connections.append(connection)
+        yield connection
+
+
+class FinalFailureTests(unittest.TestCase):
+    """최종 검토 I1: 작업이 끝내 실패하거나 sweep이 정리하면 목차 세션을 같은 거래에서 paused로 둔다."""
+
+    def test_final_failure_pauses_outline_session_in_finish_transaction(self):
+        queue, repo = ChainQueue(retry_result=False), Repo()
+        worker(queue, repo, Failing("PROVIDER_UNAVAILABLE"))  # 재시도를 다 썼다
+        self.assertEqual(queue.finished, [("failed", "STUDIO_DEAD_LETTER")])
+        self.assertEqual(repo.reasons, [(TX, "unit_failed")])
+        queue, repo = ChainQueue(), Repo()
+        worker(queue, repo, Failing("STUDIO_VALIDATION_FAILED"))  # 다시 시도하지 않는 오류
+        self.assertEqual(queue.finished, [("failed", "STUDIO_VALIDATION_FAILED")])
+        self.assertEqual(repo.reasons, [(TX, "unit_failed")])
+
+    def test_retry_does_not_pause(self):
+        queue, repo = ChainQueue(retry_result=True), Repo()
+        worker(queue, repo, Failing("PROVIDER_UNAVAILABLE"))
+        self.assertEqual((queue.retried, queue.finished, repo.reasons), (["PROVIDER_UNAVAILABLE"], [], []))
+
+    def test_revision_too_large_pauses_with_size_limit(self):
+        queue, repo = ChainQueue(), Repo()
+        worker(queue, repo, Failing("STUDIO_REVISION_TOO_LARGE"))
+        self.assertEqual(queue.finished, [("failed", "STUDIO_REVISION_TOO_LARGE")])
+        self.assertEqual(repo.reasons, [(TX, "size_limit")])
+
+    def test_cancel_pause_shares_finish_and_chain_transaction(self):
+        queue, repo = ChainQueue(), Repo()
+        worker(queue, repo, Cancelling())
+        self.assertEqual(repo.reasons, [(TX, "cancelled")])
+        queue, repo = ChainQueue(chain_result=False), Repo()
+        worker(queue, repo, Chaining())
+        self.assertEqual(repo.reasons, [(TX, "cancelled")])
+
+    def test_queue_finish_runs_after_in_same_transaction(self):
+        cloud, seen = FakeCloud(), []
+        PostgresStudioV2Queue(cloud).finish(JOB, "w", state="failed", error_code="X", after=seen.append)
+        self.assertEqual(cloud.transactions, 1)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(any("UPDATE studio_v2_outputs" in s for s in statements(cloud)))
+
+    def test_queue_chain_cancel_runs_on_cancel_in_same_transaction(self):
+        cloud, seen = FakeCloud(cancel_requested=True), []
+        self.assertFalse(PostgresStudioV2Queue(cloud).chain(JOB, "w", settings={"step": "generate"}, on_cancel=seen.append))
+        self.assertEqual((cloud.transactions, len(seen)), (1, 1))
+        cloud, seen = FakeCloud(), []
+        self.assertTrue(PostgresStudioV2Queue(cloud).chain(JOB, "w", settings={"step": "generate"}, on_cancel=seen.append))
+        self.assertEqual(seen, [])
+
+    def test_sweep_pauses_outline_sessions_with_output_sync(self):
+        rows = [("tenant-1", "workspace-1", "sv2-a", "actor-1", "cancelled", None, "authoring", "svj-a"),
+                ("tenant-1", "workspace-1", "sv2-b", "actor-1", "failed", "STUDIO_DEAD_LETTER", "create", "svj-b"),
+                ("tenant-1", "workspace-1", "sv2-c", "actor-1", "failed", "STUDIO_DEAD_LETTER", "chat_edit", "svj-c")]
+        cloud, calls = SweepCloud(rows), []
+
+        def on_output(connection, tenant, workspace, actor, output, state):
+            calls.append((connection, output, state))
+
+        count = PostgresStudioV2Queue(cloud).sweep(on_output=on_output)
+        self.assertEqual(count, 3)
+        self.assertEqual([(output, state) for _, output, state in calls], [("sv2-a", "cancelled"), ("sv2-b", "failed")])  # 대화 수정 제외
+        for connection, output, _ in calls:  # 출력 상태 맞추기와 같은 거래
+            synced = [c for s, p, c in cloud.log if s.startswith("UPDATE studio_v2_outputs") and output in p]
+            self.assertEqual(synced, [connection])
+        # 작업자는 sweep 결과로 목차 세션을 멈춘다(취소 → cancelled, dead-letter → unit_failed)
+        repo = Repo()
+
+        class SweepQueue:
+            def sweep(self, on_output=None):
+                for row in rows[:2]:
+                    on_output(TX, row[0], row[1], row[3], row[2], row[4])
+                return 2
+
+        StudioV2Worker(SweepQueue(), repo, GeneratorRegistry(), _Cloud(), worker_id="w")._sweep_if_due()  # noqa: SLF001
+        self.assertEqual(repo.paused, ["sv2-a", "sv2-b"])
+        self.assertEqual(repo.reasons, [(TX, "cancelled"), (TX, "unit_failed")])
+
+    def test_pause_failure_does_not_undo_finish(self):
+        """멈춤 저장이 실패해도 작업 종결은 남는다(같은 거래 안 저장점으로 되돌림)."""
+        queue, repo = ChainQueue(retry_result=False), Repo()
+
+        def broken(*args):
+            raise RuntimeError("boom")
+
+        repo.pause_authoring = broken
+        worker(queue, repo, Failing("PROVIDER_UNAVAILABLE"))
+        self.assertEqual(queue.finished, [("failed", "STUDIO_DEAD_LETTER")])
 
 
 if __name__ == "__main__":

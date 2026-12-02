@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Callable, Mapping
 
 from psycopg.types.json import Jsonb
 
@@ -121,7 +121,9 @@ class PostgresStudioV2Queue:
                     (job.tenant_id, job.workspace_id, job.output_id))
         return True
 
-    def finish(self, job: StudioV2Job, worker_id: str, *, state: str, error_code: str | None = None) -> None:
+    def finish(self, job: StudioV2Job, worker_id: str, *, state: str, error_code: str | None = None,
+               after: Callable[[object], None] | None = None) -> None:
+        """작업을 끝내고 출력 상태를 맞춘다. after(connection)는 같은 거래에서 부른다(목차 세션 멈춤, WO-N12 최종 검토 I1)."""
         if state not in {"completed", "failed", "cancelled"}:
             raise ValueError("STUDIO_V2_JOB_STATE_INVALID")
         with self._cloud_store._transaction(self._scope(job)) as connection:
@@ -134,10 +136,14 @@ class PostgresStudioV2Queue:
                 raise StudioV2QueueError("STUDIO_JOB_LEASE_LOST")
             if self._holds_output(job):
                 self._sync_output(connection, job.tenant_id, job.workspace_id, job.output_id, state, error_code)
+                if after is not None:
+                    after(connection)
 
-    def chain(self, job: StudioV2Job, worker_id: str, *, settings: Mapping[str, object]) -> bool:
+    def chain(self, job: StudioV2Job, worker_id: str, *, settings: Mapping[str, object],
+              on_cancel: Callable[[object], None] | None = None) -> bool:
         """작업 이어 걸기(WO-N12 작업 9). 한 거래에서 출력·작업 행을 잠그고, 취소 요청이 있으면 다음 작업 없이 취소로 끝낸다(False).
-        아니면 지금 작업을 완료로 두고 같은 요청에 settings만 바꾼 다음 작업을 넣으며, 출력은 queued로 둔다(True)."""
+        아니면 지금 작업을 완료로 두고 같은 요청에 settings만 바꾼 다음 작업을 넣으며, 출력은 queued로 둔다(True).
+        취소로 끝낼 때 on_cancel(connection)을 같은 거래에서 부른다(목차 세션 멈춤)."""
         from .studio_v2_postgres import opaque  # studio_v2_postgres → edit_turns → queue 순환을 피한다
 
         with self._cloud_store._transaction(self._scope(job)) as connection:
@@ -156,6 +162,8 @@ class PostgresStudioV2Queue:
                     "updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND job_id=%s",
                     (job.tenant_id, job.workspace_id, job.job_id))
                 self._sync_output(connection, job.tenant_id, job.workspace_id, job.output_id, "cancelled", None)
+                if on_cancel is not None:
+                    on_cancel(connection)
                 return False
             connection.execute(
                 "UPDATE studio_v2_jobs SET state='completed',lease_owner=NULL,lease_until=NULL,safe_error_code=NULL,progress_pct=100,"
@@ -179,8 +187,10 @@ class PostgresStudioV2Queue:
             "error_code=%s,updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s",
             (status, status, error_code, tenant_id, workspace_id, output_id))
 
-    def sweep(self) -> int:
-        """lease가 끝났는데 더 시도할 수 없는 작업을 종결하고(기존 큐의 영구 고착 결함 방지) 출력 상태를 맞춘다."""
+    def sweep(self, on_output: Callable[[object, str, str, str, str, str], None] | None = None) -> int:
+        """lease가 끝났는데 더 시도할 수 없는 작업을 종결하고(기존 큐의 영구 고착 결함 방지) 출력 상태를 맞춘다.
+        on_output(connection, tenant, workspace, actor, output_id, state)는 출력 상태를 맞춘 같은 거래에서 부른다
+        (작업자가 목차 세션을 멈춘다, WO-N12 최종 검토 I1). 대화 수정 작업은 부르지 않는다."""
         with self._cloud_store._transaction(_WORKER_SCOPE) as connection:
             rows = connection.execute(
                 "UPDATE studio_v2_jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,"
@@ -197,6 +207,8 @@ class PostgresStudioV2Queue:
                         "AND job_id=%s AND state IN ('queued','working')", (code or "STUDIO_JOB_CANCELLED", str(tenant), str(workspace), str(job_id)))
                 else:
                     self._sync_output(connection, str(tenant), str(workspace), str(output), str(state), code)
+                    if on_output is not None:
+                        on_output(connection, str(tenant), str(workspace), str(actor), str(output), str(state))
         return len(rows)
 
     def close(self) -> None:  # 풀은 cloud_store가 소유한다.

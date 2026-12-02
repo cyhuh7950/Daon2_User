@@ -150,7 +150,7 @@ def build(monkeypatch):
         generators.register(AuthoringGenerator(pipeline))
         register_authoring_routes(app, dependencies, AuthoringService(repository, templates, store))
 
-        def finish(job, worker_id, *, state, error_code=None):
+        def finish(job, worker_id, *, state, error_code=None, after=None):
             repository.status, repository.error_code = state, error_code
 
         notes = []

@@ -33,6 +33,7 @@ OVERVIEW_CHARS = 1500
 OVERVIEW_REQUIREMENTS = 12
 OVERVIEW_REQUIREMENT_CHARS = 120
 USED_HEADLINES = 80  # 기획 프롬프트에 넣는 앞 헤드라인 수(덱 안 중복 금지)
+STORYLINE_CHUNK = 40  # 기획 한 번에 묻는 최대 장수(큰 잎은 나눠 묻는다: 출력 토큰 상한 안에서 잘리지 않게, 최종 검토 I2)
 REQUIREMENT_LINES = 20
 
 STORYLINE_SCHEMA = {"type": "object", "properties": {"slides": {"type": "array", "items": {"type": "object", "properties": {
@@ -95,14 +96,30 @@ def _lines(values: Sequence[str], limit: int) -> str:
 # ---------------------------------------------------------------- 장표 기획
 
 
+def storyline_chunks(n: int) -> list[tuple[int, int]]:
+    """잎 장수 n을 STORYLINE_CHUNK 이하 묶음으로 고르게 나눈다: [(앞 묶음 장수 합, 장수)]. 80 → [(0, 40), (40, 40)]."""
+    count = max(1, -(-int(n) // STORYLINE_CHUNK))
+    base, extra = divmod(int(n), count)
+    out, start = [], 0
+    for index in range(count):
+        size = base + (1 if index < extra else 0)
+        out.append((start, size))
+        start += size
+    return out
+
+
 def storyline_prompt(unit: Mapping[str, Any], *, label: str, overview: str, glossary: list[dict], previous_types: list[str],
                      used_headlines: list[str], style_profile: Any, pattern_counts: Mapping[str, int],
-                     violations: Sequence[str] = (), requirements: Sequence[str] = ()) -> StudioPrompt:
-    """잎 하나의 장표 기획 요청. [잎]은 목차 번호와 제목("Ⅲ-1 시스템 구성"), [장수]는 잎에 나눈 장수."""
+                     violations: Sequence[str] = (), requirements: Sequence[str] = (),
+                     part: tuple[int, int, int] | None = None) -> StudioPrompt:
+    """잎 하나의 장표 기획 요청. [잎]은 목차 번호와 제목("Ⅲ-1 시스템 구성"), [장수]는 이번 요청의 장수.
+    큰 잎을 나눠 물을 때 part = (첫 번호, 끝 번호, 잎 전체 장수)이고 앞 묶음의 헤드라인·유형은 used_headlines·previous_types로 받는다."""
     n = int(unit.get("target_slides") or 1)
     ordered = sorted((t for t in pattern_counts if t in STORYLINE_TYPES), key=lambda t: -pattern_counts.get(t, 0))
     patterns = ", ".join(f"{t} {pattern_counts[t]}장" for t in ordered) or "없음"
-    user = (f"[잎] {_clean(label)}\n[경로] {_clean(unit.get('purpose') or '')}\n[장수] {n}장\n"
+    split = (f"[나눠 기획] 이 항목은 전체 {part[2]}장 중 {part[0]}~{part[1]}번째 장표입니다. "
+             "[이미 쓴 헤드라인]의 흐름을 이어 받습니다.\n") if part else ""
+    user = (f"[잎] {_clean(label)}\n[경로] {_clean(unit.get('purpose') or '')}\n[장수] {n}장\n{split}"
             f"[앞 장표 유형] {', '.join(previous_types[-MAX_RUN:]) or '없음'}\n"
             f"[우선 쓸 구성 유형(학습 PPTX에서 많이 쓴 순)] {_clean(patterns)}\n"
             f"[이미 쓴 헤드라인]\n{_lines(list(used_headlines)[-USED_HEADLINES:], USED_HEADLINES)}\n"
@@ -168,8 +185,11 @@ def validate_storyline(data: Any, n: int, *, previous_types: Sequence[str],
     return rows, violations
 
 
-def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence[str]) -> list[dict[str, Any]]:
-    """서버 기획: 유형 cards·steps·compare·grid를 돌려 앞 장 유형과 이어지지 않게, 헤드라인은 잎 제목(장이 여럿이면 "제목 i/n")."""
+def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence[str], *, start: int = 0,
+                       total: int | None = None) -> list[dict[str, Any]]:
+    """서버 기획: 유형 cards·steps·compare·grid를 돌려 앞 장 유형과 이어지지 않게, 헤드라인은 잎 제목(장이 여럿이면 "제목 i/n").
+    큰 잎의 한 묶음만 대신할 때 start(앞 묶음 장수 합)·total(잎 전체 장수)로 번호를 잎 전체 기준으로 매긴다."""
+    total = n if total is None else total
     title = _s(unit.get("title")) or "제안 내용"
     purpose = _s(unit.get("purpose")) or title
     last = previous_types[-1] if previous_types else None
@@ -177,7 +197,7 @@ def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence
     rows = []
     for index in range(n):
         kind = FALLBACK_TYPES[(start + index) % len(FALLBACK_TYPES)]
-        suffix = f" {index + 1}/{n}" if n > 1 else ""
+        suffix = f" {start + index + 1}/{total}" if total > 1 else ""
         headline = _clip(title, HEADLINE_MAX - len(suffix)) + suffix
         rows.append(_row(index + 1, headline, kind, purpose, title, [FALLBACK_FLAG]))
     return rows
@@ -360,9 +380,32 @@ def merge_glossary(glossary: Sequence[Mapping[str, Any]], terms: Any) -> list[di
     return out
 
 
+SECTIONS_FROM_SLIDES = "sections_from_slides"  # 목차 PPT 완료 문서: 섹션 문단을 저장하지 않고 읽을 때 장표에서 만든다(최종 검토 I3)
+
+
+def unit_paragraphs(unit: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """작성 단위의 문단. 목차 PPT 단위(target_slides)는 장표 내용을 slides에만 저장하므로 읽을 때 장표에서 만든다(최종 검토 I3).
+    그 밖의 단위(워드·예전 세션)는 저장한 paragraphs."""
+    slides = unit.get("slides")
+    if "target_slides" in unit and isinstance(slides, list) and slides:
+        return slide_paragraphs(slides)
+    return list(unit.get("paragraphs") or [])
+
+
+def expand_document(content: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """완료 리비전의 document. 목차 PPT 문서(SECTIONS_FROM_SLIDES)면 비워 저장한 섹션 문단을 단위 장표에서 채운다(화면·내보내기)."""
+    document = content.get("document")
+    if not isinstance(document, Mapping) or not document.get(SECTIONS_FROM_SLIDES):
+        return document if isinstance(document, Mapping) else None
+    units = {unit.get("key"): unit for unit in content.get("units") or [] if isinstance(unit, Mapping)}
+    sections = [{**section, "paragraphs": section.get("paragraphs") or (unit_paragraphs(units[section.get("key")]) if section.get("key") in units else [])}
+                for section in document.get("sections") or [] if isinstance(section, Mapping)]
+    return {**document, "sections": sections}
+
+
 def slide_paragraphs(slides: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """장표 행(또는 ③ 한 장) 목록을 문단으로: 헤드라인 한 문단 + 항목마다 "제목: 설명" 한 문단(표는 행마다), 장표의 refs를 붙인다.
-    대응표·근거 무결성 점검·예전 내보내기 경로가 단위 paragraphs를 읽는다."""
+    대응표·근거 무결성 점검·내보내기는 저장하지 않고 이것으로 읽을 때 만든다(`unit_paragraphs`, `expand_document`)."""
     out: list[dict[str, Any]] = []
     for row in slides:
         slide = row.get("slide") if isinstance(row, Mapping) and "slide_no" in row else row

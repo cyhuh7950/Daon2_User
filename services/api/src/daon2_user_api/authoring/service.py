@@ -12,6 +12,7 @@ from . import template_choice as TC
 from .pipeline import AuthoringPipeline
 from .agent import GENERAL_TEMPLATE_ID, reconcile_units, scale_units
 from .export import result_document
+from .storyline import expand_document
 from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline
 from .outline_pages import FORMAT_UNIT, estimate, outline_units, session_allocate
 from .templates import AuthoringError, TemplateRegistry
@@ -48,7 +49,7 @@ def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, A
     data["template_options"] = []
     data["format_question"] = O.question(content)
     if isinstance(data["document"], Mapping):
-        data["document"] = result_document(data["document"])
+        data["document"] = result_document(expand_document(content))  # 목차 PPT 문서: 섹션 문단을 장표에서 채운다
     data["knowledge_count"] = len(content.get("knowledge") or [])
     data["revision_no"] = revision
     data["job_status"] = status

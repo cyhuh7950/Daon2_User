@@ -19,7 +19,7 @@ TITLE_MAX = 120
 PAGES_MAX = 300
 SOURCES = ("file", "rfp", "default", "user")
 
-_KEY = re.compile(r"^o(\d+)$")
+_KEY = re.compile(r"^o(\d{1,6})$")  # 자릿수 상한: 큰 번호가 next_key를 화면 JS 정밀도 밖으로 밀지 않게(최종 검토 M3)
 _ROMAN = ("Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ")
 _RFP_REF_MAX = 64
 

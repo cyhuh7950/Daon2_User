@@ -64,6 +64,8 @@ class OutlineValidateTests(unittest.TestCase):
             [_item(2, "가")],
             [_item(1, "가", 301)],
             [_item(1, "가" * 121)],
+            [_item(1, "가", key="o99999999999999999999")],  # 키 자릿수 상한(화면 JS 정밀도, 최종 검토 M3)
+            [_item(1, "가", key="o1234567")],
         ]
         for items in bad:
             with self.assertRaises(AuthoringError) as ctx:

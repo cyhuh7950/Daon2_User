@@ -98,7 +98,9 @@ def flagged_check(session: Mapping[str, Any]) -> dict[str, Any]:
 
 def flagged_paragraph_indexes(unit: Mapping[str, Any]) -> list[int]:
     """flagged 단위에서 근거 대조 경고(warnings.path `….pN`)가 가리키는 문단 번호. 경로가 없으면 단위의 모든 문단."""
-    count = len(unit.get("paragraphs") or [])
+    from .storyline import unit_paragraphs  # storyline → outline 순환을 피한다
+
+    count = len(unit_paragraphs(unit))
     found: set[int] = set()
     for warning in unit.get("warnings") or []:
         if not isinstance(warning, Mapping) or warning.get("code") not in GROUNDING_WARNINGS:

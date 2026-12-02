@@ -21,6 +21,8 @@ from .studio_workspace import StudioContext, StudioError
 from .studio_workspace_postgres import PostgresStudioWorkspaceRepository
 
 MAX_REVISION_BYTES = 2 * 1024 * 1024
+SIZE_LIMIT_WARNING = "REVISION_SIZE_LIMIT"  # 목차 세션이 리비전 크기 상한에 닿아 멈춤(WO-N12 최종 검토 I3)
+_PAUSE_REASONS = frozenset({"cancelled", "unit_failed", "size_limit"})
 MAX_ASSET_BYTES = 32 * 1024 * 1024  # 10분 mp3(128kbps) 약 10 MiB의 여유
 MAX_LIST_LIMIT = 50
 TYPE_LABELS = {
@@ -83,13 +85,25 @@ _PROGRESS_SQL = """(SELECT jsonb_build_object('pct',j.progress_pct,'note',j.prog
 
 
 # 멈춘 목차 작성 세션(WO-N12 작업 12): 지금 리비전이 paused인 목차 세션. 출력 상태는 completed라 목록 카드가 완성처럼 보이지 않게 따로 알린다.
-# 비용: 리비전에는 상태를 담은 작은 열이 없어(0074: content_json·warnings_json·generated_with뿐) content_json을 읽을 수밖에 없다.
-# 그래서 CASE로 작성 문서이면서 completed이고 리비전이 있는 행에서만 계산한다(멈춤·취소 멈춤은 항상 completed, 생성 중·대기 행과
-# 다른 유형은 content_json을 건드리지 않는다). 꺼내는 값은 state 경로와 outline_meta 형식뿐이다.
+# 비용(최종 검토 I4, DB 구조 변경 없음): 작성 리비전은 저장할 때 작은 열 generated_with에 상태 표시(`authoring_marker`)를 함께 넣고
+# 목록은 그 열만 읽는다. 표시가 없는 예전 리비전만 content_json으로 판정하며, CASE로 작성 문서이면서 completed이고 리비전이 있는
+# 행에서만 계산한다(PostgreSQL CASE는 고른 갈래만 계산하므로 표시가 있으면 content_json을 읽지 않는다).
 _AUTHORING_PAUSED_SQL = """(CASE WHEN o.type_id='authored_document' AND o.status='completed' AND o.current_revision>0 THEN COALESCE(
-  (SELECT r.content_json #>> '{state}' = 'paused' AND jsonb_typeof(r.content_json -> 'outline_meta') = 'object' FROM studio_v2_revisions r
+  (SELECT CASE WHEN r.generated_with ? 'authoring_state'
+      THEN r.generated_with->>'authoring_state'='paused' AND COALESCE(r.generated_with->>'authoring_outline','false')='true'
+      ELSE r.content_json #>> '{state}' = 'paused' AND jsonb_typeof(r.content_json -> 'outline_meta') = 'object' END
+    FROM studio_v2_revisions r
     WHERE r.tenant_id=o.tenant_id AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision),
   false) ELSE false END)"""
+
+
+def authoring_marker(content: Mapping[str, object]) -> dict[str, object]:
+    """작성 세션 리비전의 상태 표시(generated_with에 합친다): {"authoring_state", "authoring_outline"}. 작성 세션이 아니면 {}.
+    작성 세션 = 문자열 state와 함께 세션 스키마·units·outline_meta 중 하나가 있는 내용."""
+    state = content.get("state")
+    if not isinstance(state, str) or not (content.get("schema") == "studio.authoring_session.v1" or "units" in content or "outline_meta" in content):
+        return {}
+    return {"authoring_state": state[:40], "authoring_outline": isinstance(content.get("outline_meta"), Mapping)}
 
 
 def _progress(value: object) -> dict[str, object] | None:
@@ -469,8 +483,16 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             return self._pause_cancelled_authoring(connection, context, output_id)
 
     def _pause_cancelled_authoring(self, connection, context: StudioContext, output_id: str) -> bool:
-        """목차 세션 작성 도중(이어 건 작업 사이 포함) 취소되면 세션을 paused(pause_reason "cancelled")로 쌓는다(WO-N12 Ruling 8).
-        작성자가 멈춤 때처럼 이어 쓰거나 다시 열 수 있다. 목차 세션이 아니거나 작성 중(generating)이 아니면 그대로 둔다."""
+        """목차 세션 작성 도중(이어 건 작업 사이 포함) 취소되면 세션을 paused(pause_reason "cancelled")로 쌓는다(WO-N12 Ruling 8)."""
+        return self.pause_authoring(connection, context, output_id, "cancelled")
+
+    def pause_authoring(self, connection, context: StudioContext, output_id: str, reason: str) -> bool:
+        """작업 종결 거래(connection) 안에서 작성 중인 목차 세션을 paused(pause_reason = reason)로 쌓는다.
+        사유: cancelled(취소·sweep 취소), unit_failed(최종 실패·sweep dead-letter), size_limit(리비전 크기 상한, 경고
+        REVISION_SIZE_LIMIT도 남김) — WO-N12 Ruling 8·최종 검토 I1·I3. 작성자가 멈춤 때처럼 이어 쓰거나 다시 열 수 있다.
+        목차 세션이 아니거나 작성 중(generating)이 아니면 그대로 둔다(False)."""
+        if reason not in _PAUSE_REASONS:
+            raise ValueError("STUDIO_V2_PAUSE_REASON_INVALID")
         row = connection.execute(
             "SELECT o.type_id,r.content_json FROM studio_v2_outputs o JOIN studio_v2_revisions r ON r.tenant_id=o.tenant_id "
             "AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision "
@@ -481,7 +503,10 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         content = row[1]
         if not content.get("outline_meta") or content.get("state") != "generating":
             return False
-        paused = {**dict(content), "state": "paused", "pause_requested": False, "pause_reason": "cancelled"}
+        paused = {**dict(content), "state": "paused", "pause_requested": False, "pause_reason": reason}
+        if reason == "size_limit":
+            warnings = [str(code) for code in content.get("analysis_warnings") or []]
+            paused["analysis_warnings"] = list(dict.fromkeys([*warnings, SIZE_LIMIT_WARNING]))
         self.add_revision(context, output_id, "generated", paused, connection=connection)
         return True
 
@@ -514,7 +539,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             "INSERT INTO studio_v2_revisions(tenant_id,workspace_id,output_id,revision_no,revision_type,content_json,content_sha256,"
             "warnings_json,generated_with,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (context.tenant_id, context.workspace_id, output_id, number, revision_type, Jsonb(content), digest,
-             Jsonb(list(warnings)), Jsonb(dict(generated_with or {})), context.actor_id))
+             Jsonb(list(warnings)), Jsonb({**dict(generated_with or {}), **authoring_marker(content)}), context.actor_id))
         for source in sources:
             connection.execute(
                 "INSERT INTO studio_v2_sources(tenant_id,workspace_id,output_id,revision_no,source_version_id,source_id,content_digest_sha256) "

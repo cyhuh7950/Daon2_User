@@ -114,11 +114,12 @@ def _rule_consistency_elements(check: Mapping[str, Any]) -> list[tuple]:
 
 
 def document_of(output: Mapping[str, Any]) -> Mapping[str, Any]:
+    """리비전의 문서. 목차 PPT 문서는 섹션 문단을 장표에서 채운다(`expand_document`)."""
+    from .storyline import expand_document
+
     content = (output.get("revision") or {}).get("content") or {}
-    document = content.get("document")
-    if not isinstance(document, Mapping):
-        return {}
-    return document
+    document = expand_document(content) if isinstance(content, Mapping) else None
+    return document if isinstance(document, Mapping) else {}
 
 
 def result_document(doc: Mapping[str, Any]) -> dict[str, Any]:
