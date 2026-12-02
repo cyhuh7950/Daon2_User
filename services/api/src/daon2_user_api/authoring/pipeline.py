@@ -37,7 +37,7 @@ from .session import SESSION_SCHEMA, generation_versions, outline_version, refer
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_checks import docx_length_check, flagged_check, rfp_missing_check, unmapped_check
+from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
@@ -1045,6 +1045,8 @@ class AuthoringPipeline:
             for section, unit in zip(document_sections, session["units"]):
                 if unit.get("outline_key"):
                     section.update({"outline_key": unit["outline_key"], "part": int(unit.get("part") or 1)})
+                if unit.get("status") == "flagged":
+                    section["flagged_paragraphs"] = flagged_paragraph_indexes(unit)
         coverage = self._check_rfp_coverage(ctx, session, document_sections) if template.analysis == "rfp_requirements" else []
         checks: list[dict[str, Any]] = []
         if references is not None:

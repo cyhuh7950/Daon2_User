@@ -198,6 +198,9 @@ def authored_appendix(doc: Mapping[str, Any], evidence: list[Mapping[str, Any]])
                 els.append(("bullets", [f"\"{i['found']}\" → 기준 용어 \"{i['preferred']}\" ({i['count']}회)" for i in check["items"]], []))
         elif check.get("id") == "terms_rule_consistency" and check.get("status") != "skipped":
             els += _rule_consistency_elements(check)
+        elif check.get("id") == "flagged_review":  # 목차 세션만 이 점검이 있다
+            if check.get("items"):
+                els += [("h2", "확인 필요 항목"), ("bullets", [f"{i['location']}: {', '.join(i.get('codes') or [])}" for i in check["items"]], [])]
         elif check.get("results"):
             els += [("h2", check["title"]), ("table", [["규칙", "결과", "설명"], *[[r["rule_id"], r["status"], r.get("message", "")] for r in check["results"]]])]
         elif check.get("status") == "skipped":

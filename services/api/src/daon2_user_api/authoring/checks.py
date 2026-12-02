@@ -19,13 +19,17 @@ def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[st
     """문단마다 근거 번호가 있고 모두 알려진 근거인지 확인한다. 근거가 없거나 모르는 번호면 "근거 미확인"이다."""
     verified, items = 0, []
     for section in sections:
+        flagged = set(section.get("flagged_paragraphs") or [])  # 목차 세션: 근거 대조에 실패해 표시만 하고 계속 쓴 문단
         for index, paragraph in enumerate(section.get("paragraphs") or []):
             text = str(paragraph.get("text", ""))
             if not text.strip() or PLACEHOLDER in text:
                 continue  # 비어 있거나 작성 필요 표시는 미결 항목으로 따로 안내한다
             refs = [r for r in paragraph.get("refs") or [] if isinstance(r, str)]
             unknown = [r for r in refs if r not in known_refs]
-            if refs and not unknown:
+            if index in flagged:
+                items.append({"section_key": section.get("key"), "section_title": section.get("title"), "paragraph_index": index,
+                              "reason": "grounding_mismatch", "text": _preview(text)})
+            elif refs and not unknown:
                 verified += 1
             else:
                 items.append({"section_key": section.get("key"), "section_title": section.get("title"), "paragraph_index": index,

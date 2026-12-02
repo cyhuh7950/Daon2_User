@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from daon2_user_api import runtime
 from daon2_user_api.authoring import session
+from daon2_user_api.authoring.agent import NO_MATERIAL
 from daon2_user_api.authoring.export import authored_elements
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.service import AuthoringGenerator, AuthoringService, _view
@@ -478,7 +479,7 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
     flagged = next(check for check in current["document"]["checks"] if check["id"] == "flagged_review")
     assert flagged["summary"] == {"items": 1} and flagged["items"][0]["unit_key"] == unit["key"]
     control = output + "/control"
-    assert client.post(control, json={"action": "reopen", "expected_revision": current["revision_no"]}).status_code in (200, 202)
+    assert client.post(control, json={"action": "reopen", "expected_revision": current["revision_no"]}).status_code == 202
     current = client.get(output).json()["data"]
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
                                                               "paragraphs": [claim, "다른 문장 추가"]}).status_code == 422
@@ -637,7 +638,11 @@ def test_proposal_last_recovery_rejects_unverified_prose(writing, monkeypatch, i
     worker._process(repo.jobs.pop())
     result = client.get(path).json()["data"]
     assert result["state"] == "completed"  # 목차 세션: 검증을 통과하지 못한 본문은 flagged로 표시하고 계속한다(WO-N12)
-    assert result["units"][0]["status"] == "flagged"
+    unit = result["units"][0]
+    assert unit["status"] == "flagged"
+    adopted = " ".join(item["text"] for item in unit["paragraphs"])
+    assert "인수 항목 999건" not in adopted and PROPOSAL not in adopted  # 거부한 복구 문장은 본문에 채택되지 않는다
+    assert unit["warnings"] or NO_MATERIAL in adopted
 
 
 def test_proposal_grounding_recognizes_model_written_inline_reference_spellings():

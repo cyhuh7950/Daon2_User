@@ -102,3 +102,75 @@ def test_flagged_check_lists_location():
     slides_session["units"][1]["slides"] = [{"headline": "가"}, {"headline": "나", "flags": ["slide_overflow"]}]
     items = flagged_check(slides_session)["items"]
     assert [(i["location"], i["slide_no"], i["codes"]) for i in items[1:]] == [("Ⅰ-2 · 2/2", 2, ["slide_overflow"])]
+
+
+def anchor_flagged_content():
+    """ANCHOR_MISMATCH로 flagged됐지만 근거 번호(S1)는 붙어 있는 단위를 가진 완료 문서."""
+    content = finished_with_flag()
+    unit = content["units"][0]
+    unit["paragraphs"] = [{"text": "목록 999건을 처리한다.", "refs": ["S1"], "origin": "new"}]
+    unit["warnings"] = [{"code": "ANCHOR_MISMATCH", "path": "paragraphs.p0"}]
+    return content
+
+
+def test_evidence_integrity_counts_flagged_grounding_paragraph_unverified():
+    from daon2_user_api.authoring.checks import evidence_integrity
+    from daon2_user_api.authoring.outline_checks import flagged_paragraph_indexes
+
+    unit = anchor_flagged_content()["units"][0]
+    assert flagged_paragraph_indexes(unit) == [0]
+    section = {"key": unit["key"], "title": unit["title"], "paragraphs": unit["paragraphs"], "flagged_paragraphs": [0]}
+    check = evidence_integrity([section], {"S1"})
+    assert check["summary"] == {"verified": 0, "unverified": 1}
+    assert check["items"][0]["reason"] == "grounding_mismatch"
+    assert evidence_integrity([{**section, "flagged_paragraphs": []}], {"S1"})["summary"] == {"verified": 1, "unverified": 0}
+
+
+def test_pipeline_flagged_section_and_unverified_count():
+    content = finished_with_flag()
+    sections = content["document"]["sections"]
+    assert sections[0]["flagged_paragraphs"] == []  # 자료 없음(NO_MATERIAL)은 본문 표시와 근거 없음으로 이미 드러난다
+    assert "flagged_paragraphs" not in sections[1]
+    integrity = next(c for c in content["document"]["checks"] if c["id"] == "evidence_integrity")
+    assert integrity["summary"]["unverified"] >= 1
+
+
+def test_export_appendix_lists_flagged_items_only_for_outline_sessions():
+    import io
+    from zipfile import ZipFile
+
+    from daon2_user_api.authoring.export import authored_appendix, result_document
+    from daon2_user_api.studio_v2_export import export_v2
+
+    content = finished_with_flag()
+    output = {"output_id": "o-1", "title": "제안서", "type_id": "authored_document", "revision": {"content": content}, "evidence": []}
+    with ZipFile(io.BytesIO(export_v2("docx", output).content)) as archive:
+        body = archive.read("word/document.xml").decode()
+    assert "확인 필요 항목" in body and "Ⅰ-1 시스템 구성" in body
+    doc = result_document(content["document"])
+    with_items = authored_appendix(doc, [])
+    stripped = {**doc, "checks": [c for c in doc["checks"] if c["id"] != "flagged_review"]}
+    empty = {**doc, "checks": [{**c, "items": []} if c["id"] == "flagged_review" else c for c in doc["checks"]]}
+    assert authored_appendix(stripped, []) == authored_appendix(empty, [])  # 항목이 없거나 점검이 없으면 예전과 같은 요소
+    assert authored_appendix(stripped, []) != with_items
+
+
+def test_resume_refuses_needs_review_with_grounding_warning():
+    import pytest
+
+    from daon2_user_api.authoring.templates import AuthoringError
+
+    session = copy.deepcopy(finished_with_flag())
+    session.update({"state": "paused", "pause_reason": "needs_review"})
+    session["units"][0].update({"status": "needs_review", "warnings": [{"code": "ANCHOR_MISMATCH", "path": "paragraphs.p0"}]})
+    with pytest.raises(AuthoringError) as error:
+        S.resume(session)
+    assert (error.value.code, error.value.status) == ("AUTHORING_STATE_INVALID", 409)
+
+
+def test_flagged_check_merges_unit_codes_with_slide_flags():
+    content = finished_with_flag()
+    content["units"][0]["warnings"] = [{"code": "ANCHOR_MISMATCH"}]
+    content["units"][0]["slides"] = [{"headline": "가", "flags": [{"code": "slide_overflow"}, {"note": "x"}, None]}]
+    item = flagged_check(content)["items"][0]
+    assert item["codes"] == ["ANCHOR_MISMATCH", "slide_overflow"] and item["slide_no"] == 1

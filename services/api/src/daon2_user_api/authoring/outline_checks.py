@@ -1,11 +1,13 @@
 """목차 세션(WO-N12) 점검: RFP 목차 대비 빠진 항목, 목차에 연결하지 못한 요구사항, 워드 쪽수. 모델을 부르지 않는 순수 함수."""
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Sequence
 
 from .agent import CHARS_PER_PAGE
 from .outline import outline_labels, strip_numbering
 from .rfp import overlap
+from .session import GROUNDING_WARNINGS
 
 RFP_TITLE_MATCH = 0.5
 
@@ -66,8 +68,8 @@ def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], lab
 
 def _flag_codes(value: Any) -> list[str]:
     rows = value if isinstance(value, (list, tuple)) else []
-    codes = [str(row.get("code") if isinstance(row, Mapping) else row) for row in rows]
-    return [code for code in dict.fromkeys(codes) if code and code != "None"]
+    codes = [row.get("code") if isinstance(row, Mapping) else row for row in rows]
+    return list(dict.fromkeys(code for code in codes if isinstance(code, str) and code))
 
 
 def flagged_check(session: Mapping[str, Any]) -> dict[str, Any]:
@@ -83,10 +85,25 @@ def flagged_check(session: Mapping[str, Any]) -> dict[str, Any]:
         title = titles.get(key) or str(unit.get("title") or "")
         slides = unit.get("slides") or []
         slide_items = [(number, slide) for number, slide in enumerate(slides, 1) if isinstance(slide, Mapping) and _flag_codes(slide.get("flags"))]
-        if unit.get("status") == "flagged" and not slide_items:
-            items.append({"location": where, "unit_key": unit["key"], "slide_no": None, "title": title,
-                          "codes": _flag_codes(unit.get("warnings")) or ["NO_MATERIAL"]})
+        unit_codes = _flag_codes(unit.get("warnings")) or ["NO_MATERIAL"] if unit.get("status") == "flagged" else []
+        if unit_codes and not slide_items:
+            items.append({"location": where, "unit_key": unit["key"], "slide_no": None, "title": title, "codes": unit_codes})
         for number, slide in slide_items:
             items.append({"location": f"{short} · {number}/{len(slides)}", "unit_key": unit["key"], "slide_no": number,
-                          "title": str(slide.get("headline") or slide.get("title") or title), "codes": _flag_codes(slide.get("flags"))})
+                          "title": str(slide.get("headline") or slide.get("title") or title),
+                          "codes": list(dict.fromkeys([*unit_codes, *_flag_codes(slide.get("flags"))]))})
     return {"id": "flagged_review", "title": "확인 필요 장표", "status": "done", "summary": {"items": len(items)}, "items": items}
+
+
+def flagged_paragraph_indexes(unit: Mapping[str, Any]) -> list[int]:
+    """flagged 단위에서 근거 대조 경고(warnings.path `….pN`)가 가리키는 문단 번호. 경로가 없으면 단위의 모든 문단."""
+    count = len(unit.get("paragraphs") or [])
+    found: set[int] = set()
+    for warning in unit.get("warnings") or []:
+        if not isinstance(warning, Mapping) or warning.get("code") not in GROUNDING_WARNINGS:
+            continue
+        match = re.search(r"\.p(\d+)$", str(warning.get("path") or ""))
+        if match is None:
+            return list(range(count))
+        found.add(int(match[1]))
+    return sorted(index for index in found if index < count)
