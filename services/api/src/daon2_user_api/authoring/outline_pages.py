@@ -1,0 +1,156 @@
+"""목차의 고정 쪽·쪽수 나누기·작성 단위·예상. 모델·저장소를 부르지 않는 순수 함수."""
+from __future__ import annotations
+
+from fractions import Fraction
+from math import ceil
+from typing import Any, Mapping, Sequence
+
+from .agent import CHARS_PER_PAGE, MAX_UNIT_CHARS, MIN_UNIT_CHARS, _unit
+from .outline import ancestors, leaves, _is_leaf_at
+from .templates import AuthoringError
+
+FORMAT_UNIT = {"pptx": "장", "docx": "쪽"}
+AGENDA_PER_SLIDE = 8
+TOC_LINES_PER_PAGE = 40
+DEFAULT_LEAF_PAGES = {"pptx": 3, "docx": 2}
+SLIDE_BATCH = 3
+SECONDS_PER_CALL = 20
+MAX_OUTLINE_UNITS = 400
+MAX_PARTS = 99
+
+
+def _split_int(total: int, weights: Sequence[Any], minimum: int = 1) -> list[int]:
+    """total을 비율대로 정수로 나눈다(큰 나머지 순, 같으면 앞). 각 몫은 minimum 이상(모자라면 모두 minimum)."""
+    count = len(weights)
+    if count == 0:
+        return []
+    if total <= minimum * count:
+        return [minimum] * count
+    ratios = [Fraction(str(weight)) if weight and weight > 0 else Fraction(0) for weight in weights]
+    whole = sum(ratios)
+    if whole == 0:
+        ratios, whole = [Fraction(1)] * count, Fraction(count)
+    exact = [total * ratio / whole for ratio in ratios]
+    shares = [int(value) for value in exact]
+    order = sorted(range(count), key=lambda i: (-(exact[i] - shares[i]), i))
+    for index in order[:total - sum(shares)]:
+        shares[index] += 1
+    for index in range(count):
+        while shares[index] < minimum:
+            donor = max((i for i in range(count) if shares[i] > minimum), key=lambda i: (shares[i], -i))
+            shares[donor] -= 1
+            shares[index] += 1
+    return shares
+
+
+def fixed_pages(outline: Sequence[Mapping[str, Any]], fmt: str, excludes: Mapping[str, bool]) -> dict[str, int]:
+    chapters = sum(1 for item in outline if item["level"] == 1)
+    if fmt == "pptx":
+        found = {"cover": 1, "toc": max(1, ceil(chapters / AGENDA_PER_SLIDE)), "divider": chapters}
+    else:
+        found = {"cover": 1, "toc": max(1, ceil(len(outline) / TOC_LINES_PER_PAGE)), "divider": 0}
+    return {name: 0 if excludes.get(name) else count for name, count in found.items()}
+
+
+def _children_have_pages(outline: Sequence[Mapping[str, Any]], index: int) -> bool:
+    level = outline[index]["level"]
+    for item in outline[index + 1:]:
+        if item["level"] <= level:
+            break
+        if item.get("pages") is not None:
+            return True
+    return False
+
+
+def _subtree_leaves(outline: Sequence[Mapping[str, Any]], index: int) -> list[str]:
+    level, keys = outline[index]["level"], []
+    for position in range(index + 1, len(outline)):
+        if outline[position]["level"] <= level:
+            break
+        if _is_leaf_at(outline, position):
+            keys.append(outline[position]["key"])
+    return keys
+
+
+def _specified(outline: Sequence[Mapping[str, Any]], scores: Mapping[str, float]) -> dict[str, int]:
+    """작성자가 정한 쪽수를 잎으로 풀어 낸다. 정한 잎 그대로 > 하위가 모두 빈 상위는 하위에 나눔 > 하위가 정해졌으면 하위 합."""
+    fixed: dict[str, int] = {}
+    for index, item in enumerate(outline):
+        if item.get("pages") is None:
+            continue
+        if _is_leaf_at(outline, index):
+            fixed[item["key"]] = item["pages"]
+        elif not _children_have_pages(outline, index):
+            keys = _subtree_leaves(outline, index)
+            shares = _split_int(item["pages"], [scores.get(key, 0) for key in keys], 1)
+            fixed.update(zip(keys, shares))
+    return fixed
+
+
+def allocate(outline: Sequence[Mapping[str, Any]], *, fmt: str, target: int | None, scores: Mapping[str, float],
+             excludes: Mapping[str, bool], page_limit: int | None = None) -> tuple[dict[str, int], int]:
+    """잎마다 쪽수를 정한다. (잎 key → 쪽수, 실제 목표 쪽수)."""
+    fixed_total = sum(fixed_pages(outline, fmt, excludes).values())
+    pinned = _specified(outline, scores)
+    rest = [leaf["key"] for leaf in leaves(outline) if leaf["key"] not in pinned]
+    goal = target if target is not None else page_limit
+    pinned_sum = sum(pinned.values())
+    if goal is None:
+        shares = [DEFAULT_LEAF_PAGES[fmt]] * len(rest)
+    else:
+        remaining = max(goal - fixed_total - pinned_sum, len(rest))
+        shares = _split_int(remaining, [scores.get(key, 0) for key in rest], 1)
+    pages = {**pinned, **dict(zip(rest, shares))}
+    alloc = {leaf["key"]: pages[leaf["key"]] for leaf in leaves(outline)}
+    return alloc, fixed_total + sum(alloc.values())
+
+
+def _part_chars(pages: int, parts: int) -> list[int]:
+    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, size)) for size in _split_int(pages * CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
+
+
+def _parts_of(pages: int) -> int:
+    return min(MAX_PARTS, max(1, ceil(pages * CHARS_PER_PAGE / MAX_UNIT_CHARS)))
+
+
+def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
+                  previous_units: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+    """잎마다 작성 단위. 워드는 잎을 부분으로 나누고, PPT는 잎 하나가 단위 하나."""
+    before = {unit.get("key"): unit for unit in previous_units}
+    units: list[dict[str, Any]] = []
+    for leaf in leaves(outline):
+        pages = alloc[leaf["key"]]
+        chain = ancestors(outline, leaf["key"])
+        section = chain[0] if chain else leaf
+        number = int(leaf["key"][1:]) * 100
+        purpose = " > ".join(row["title"] for row in chain)
+        if fmt == "pptx":
+            sizes = [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, pages * CHARS_PER_PAGE))]
+        else:
+            sizes = _part_chars(pages, _parts_of(pages))
+        for part, size in enumerate(sizes, 1):
+            unit = _unit(section["key"], section["title"], number + part, leaf["title"], purpose, size)
+            unit.update({"outline_key": leaf["key"], "part": part, "parts": len(sizes), "requirement_ids": []})
+            if fmt == "pptx":
+                unit.update({"target_slides": pages, "storyline": [], "slides": []})
+            old = before.get(unit["key"])
+            same = old is not None and old.get("outline_key") == leaf["key"] and old.get("title") == leaf["title"] \
+                and old.get("target_chars") == size and old.get("parts") == len(sizes) \
+                and (fmt != "pptx" or old.get("target_slides") == pages)
+            units.append(dict(old) if same else unit)
+    if len(units) > MAX_OUTLINE_UNITS:
+        raise AuthoringError("AUTHORING_OUTLINE_TOO_LARGE", 422)
+    return units
+
+
+def estimate(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
+             excludes: Mapping[str, bool]) -> dict[str, int]:
+    body = sum(alloc.values())
+    pages = body + sum(fixed_pages(outline, fmt, excludes).values())
+    if fmt == "pptx":
+        units = len(alloc)
+        calls = units + 2 * sum(ceil(count / SLIDE_BATCH) for count in alloc.values())
+    else:
+        units = sum(_parts_of(count) for count in alloc.values())
+        calls = 2 * units
+    return {"pages": pages, "units": units, "calls": calls, "minutes": ceil(calls * SECONDS_PER_CALL / 60)}
