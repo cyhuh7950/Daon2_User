@@ -155,14 +155,21 @@ Object.assign(schemas, {
     output_id: id, template_id: { type: "string" }, analysis: { type: ["string", "null"] }, style: { type: ["string", "null"] }, state: { type: "string", enum: ["collecting", "analyzing", "review", "generating", "paused", "completed", "failed", "cancelled"] },
     inputs: { type: "object" }, assumptions: { type: "array" }, pending_questions: { type: "array", description: "노트북 소스 선택 질문의 kind는 source_ref이다. 기준 약관 질문은 max_sources=1을 함께 반환한다." }, requests: { type: "array" }, requirements: { type: "array" },
     plan: { type: ["object", "null"] }, output_formats: { type: "array" }, document: { type: ["object", "null"] }, revision_no: { type: "integer" }, job_status: { type: "string" },
-    pause_reason: { type: ["string", "null"] },
+    pause_reason: { type: ["string", "null"] }, target_pages: { type: ["integer", "null"] },
+    // 목차 세션(WO-N12). outline_estimate는 목차가 있을 때만: 저장된 목표·형식으로 나눈 예상(서버가 올린 목표는 target_pages, raised)
+    outline: { type: ["array", "null"] }, outline_meta: { type: ["object", "null"] }, outline_alloc: { type: ["object", "null"] }, progress: { type: ["object", "null"] },
+    outline_estimate: { type: "object", required: ["pages", "units", "calls", "minutes", "format", "target_pages", "raised", "alloc"], properties: {
+      pages: { type: "integer" }, units: { type: "integer" }, calls: { type: "integer" }, minutes: { type: "integer" }, format: { type: "string", enum: ["pptx", "docx"] },
+      unit_label: { type: "string" }, target_pages: { type: "integer" }, requested_pages: { type: ["integer", "null"] }, raised: { type: "boolean" }, alloc: { type: "object" } } },
     terms_review: { type: ["array", "null"], items: exact({ unit_key: id, quote: { type: "string", maxLength: 600 }, reason: { type: "string", maxLength: 300 } }, ["unit_key", "quote", "reason"]) } } },
   StudioV2AuthoringAnswersRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, answers: { type: "array", maxItems: 10,
     description: "소스 답변은 key와 source_version_ids를 보낸다. rfp_document는 제안요청서, reference_proposals는 기존 제안서, base_terms는 기준 약관 한 건이다. 기존 knowledge_ref 답변은 해당 템플릿·세션에서 계속 지원한다." }, skip_remaining: { type: "boolean" } }, ["expected_revision", "answers"]),
   StudioV2AuthoringReviewRequest: exact({ expected_revision: { type: "integer", minimum: 1 }, requirements: { type: "array" }, plan_sections: { type: "array" },
     output_formats: { type: "array" }, confirm: { type: "boolean" },
     // 틀 학습 문서와 쓸 템플릿 선택지(WO-N11 ③-0: "notebook:<판>"·"dt-…"·"generate:<판>"·"none")
-    style_source_version_id: id, template_id: { type: "string", minLength: 1, maxLength: 300, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$" } }, ["expected_revision"]),
+    style_source_version_id: id, template_id: { type: "string", minLength: 1, maxLength: 300, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$" },
+    // 목차 세션(WO-N12): 고친 목차와 목표 분량(PPT 장·워드 쪽, 목차 세션 1~300, 그 밖 1~70). 목차가 없는 세션에 outline을 보내면 422
+    outline: { type: "array", maxItems: 400, items: { type: "object" } }, target_pages: { type: "integer", minimum: 1, maximum: 300 } }, ["expected_revision"]),
   StudioV2AuthoringReceipt: { type: "object", required: ["output_id", "revision_no"], properties: { output_id: id, revision_no: { type: "integer" }, state: { type: "string" }, queued: { type: "boolean" } } },
 });
 

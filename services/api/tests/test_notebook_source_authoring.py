@@ -344,6 +344,13 @@ def writing(monkeypatch):
         yield client, repository, model, worker
 
 
+def _chapter(outline, title=None):
+    """목차에서 장 하나(1단계 항목과 그 하위)만 남긴다. 목차 세션(WO-N12)은 확인 단계에서 목차를 고쳐 확정한다."""
+    start = next(index for index, item in enumerate(outline) if item["level"] == 1 and (title is None or item["title"] == title))
+    end = next((index for index in range(start + 1, len(outline)) if outline[index]["level"] == 1), len(outline))
+    return outline[start:end]
+
+
 @pytest.mark.parametrize(("template", "answers", "versions"), [
     ("reference_proposal_draft", [{"key": "reference_proposals", "source_version_ids": ["proposal-v1"]},
                                  {"key": "purpose", "value": "새 고객의 운영 절차를 제안"}], ["proposal-v1"]),
@@ -370,10 +377,13 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
     # 학습 문서는 목차가 아니라 내용 참고다(WO-N12 §3-3): 제안서 목차 설계에는 학습 문서 글을 넣지 않는다.
     assert (FixtureSources.documents[versions[-1]][1] in outline_prompt) == (template == "insurance_terms_draft")
     assert bool(review["requirements"]) == (template == "rfp_response_proposal")
-    plan_sections = review["plan"]["sections"]
-    selected = [section for section in plan_sections if section["key"] == "payment"] if template == "insurance_terms_draft" else plan_sections[:1]
+    if template == "insurance_terms_draft":
+        assert review["outline"] is None
+        selected = {"plan_sections": [section for section in review["plan"]["sections"] if section["key"] == "payment"]}
+    else:
+        selected = {"outline": _chapter(review["outline"])}
     receipt = client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
-                                                 "plan_sections": selected, "output_formats": ["docx"]})
+                                                 **selected, "output_formats": ["docx"]})
     assert receipt.status_code == 202, receipt.text
     job = repo.jobs.pop()
     assert job.request_json["source_version_ids"] == versions
@@ -405,7 +415,8 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
         if template == "rfp_response_proposal":
             coverage = completed["document"]["coverage"]
             assert coverage
-            assert {row["section_key"] for row in coverage} <= {section["key"] for section in completed["document"]["sections"]}
+            # 목차 세션은 확인 단계에서 남은 요구사항을 첫 장에 몰지 않는다. 잎 연결은 작성 시작 때(WO-N12 작업 4) — 그 전에는 연결 없음(None) 행이 남는다.
+            assert {row["section_key"] for row in coverage} - {None} <= {section["key"] for section in completed["document"]["sections"]}
 
 
 @pytest.mark.parametrize(("claim", "warning"), [
@@ -443,8 +454,10 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
     ]}).status_code == 202
     worker._process(repo.jobs.pop())
     review = client.get(output).json()["data"]
+    # 목차 세션(WO-N12): 1단계 두 장만 남기고 각 1쪽(작성 단위 하나씩)으로 확정한다.
+    chapters = [{**item, "pages": 1} for item in review["outline"] if item["level"] == 1][:2]
     assert client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
-                                                "plan_sections": review["plan"]["sections"][:2]}).status_code == 202
+                                                "outline": chapters}).status_code == 202
     worker._process(repo.jobs.pop())
     current = client.get(output).json()["data"]
     assert len(calls) >= 2
@@ -700,9 +713,8 @@ def test_skipped_proposal_price_remains_open_when_automatic_grounding_fails(writ
     ]}).status_code == 202
     worker._process(repo.jobs.pop())
     review = client.get(output).json()["data"]
-    price = next(section for section in review["plan"]["sections"] if section["title"] == "사업비")
     assert client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True,
-                                                "plan_sections": [price]}).status_code == 202
+                                                "outline": _chapter(review["outline"], "사업비")}).status_code == 202
     worker._process(repo.jobs.pop())
     result = client.get(output).json()["data"]
     assert result["state"] == "completed"

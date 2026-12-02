@@ -518,6 +518,9 @@ class ReviewBody(_Strict):
     style_source_version_id: str | None = Field(default=None, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
     # 확인 단계에서 고른 문서 템플릿(③-0). 저장소 id "dt-…" 또는 노트북 템플릿 "notebook:<소스 판>".
     template_id: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$")
+    # 목차 세션(WO-N12): 확인 단계에서 고친 목차와 목표 분량(PPT 장·워드 쪽). 목차 세션이 아니면 목표는 1~70쪽만 받는다.
+    outline: list[dict[str, Any]] | None = Field(None, max_length=400)
+    target_pages: int | None = Field(None, ge=1, le=300)
     confirm: bool = False
 
 
@@ -619,5 +622,6 @@ def register_authoring_routes(app: FastAPI, dependencies: Any, authoring: Any, e
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         data = await asyncio.to_thread(authoring.review, ctx, _out(output_id), body.expected_revision, requirements=body.requirements,
                                        plan_sections=body.plan_sections, output_formats=body.output_formats, confirm=body.confirm,
-                                       style_source_version_id=body.style_source_version_id, template_id=body.template_id)
+                                       style_source_version_id=body.style_source_version_id, template_id=body.template_id,
+                                       outline=body.outline, target_pages=body.target_pages)
         return JSONResponse({"data": data, "meta": meta(request, id)}, status_code=202)

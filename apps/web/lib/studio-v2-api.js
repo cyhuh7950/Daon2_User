@@ -629,7 +629,13 @@ export async function answerAuthoringSession(workspaceId, outputId, { notebookId
   return data;
 }
 
-export async function reviewAuthoringSession(workspaceId, outputId, { notebookId, expectedRevision, requirements, planSections, outputFormats, styleSourceVersionId, templateId, confirm = false, signal, fetchImpl } = {}) {
+// 목차 세션(WO-N12) 확인 단계: 고친 목차(최대 400항목)와 목표 분량(PPT 장·워드 쪽, 1~300). 서버가 목차 세션이 아니면 목표를 70쪽까지만 받는다.
+const OUTLINE_MAX_ITEMS = 400;
+const TARGET_PAGES_MAX = 300;
+
+export async function reviewAuthoringSession(workspaceId, outputId, { notebookId, expectedRevision, requirements, planSections, outputFormats, styleSourceVersionId, templateId, outline, targetPages, confirm = false, signal, fetchImpl } = {}) {
+  if (outline !== undefined && outline !== null && (!Array.isArray(outline) || outline.length > OUTLINE_MAX_ITEMS || !outline.every(isObject))) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
+  if (targetPages !== undefined && targetPages !== null && (!Number.isSafeInteger(targetPages) || targetPages < 1 || targetPages > TARGET_PAGES_MAX)) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
   const body = { expected_revision: expectedRevision, confirm };
   if (requirements) body.requirements = requirements;
   if (planSections) body.plan_sections = planSections;
@@ -637,6 +643,8 @@ export async function reviewAuthoringSession(workspaceId, outputId, { notebookId
   if (styleSourceVersionId) body.style_source_version_id = styleSourceVersionId;
   // 쓸 템플릿(WO-N11 ③-0): 확인 단계에서 바꾼 선택지 id. 서버는 확정 때만 저장한다.
   if (templateId) body.template_id = templateId;
+  if (Array.isArray(outline)) body.outline = outline;
+  if (Number.isSafeInteger(targetPages)) body.target_pages = targetPages;
   const { data } = await json(await request("PUT", `${base(workspaceId, notebookId)}/authoring/sessions/${outputId}/review`, { body, signal, fetchImpl }),
     (d) => isObject(d) && Number.isSafeInteger(d.revision_no));
   return data;

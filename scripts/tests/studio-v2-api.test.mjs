@@ -211,6 +211,20 @@ test("작성 확인 요청은 출력 형식 하나와 틀 학습 문서를 보�
   assert.equal("style_source_version_id" in JSON.parse(calls[1].init.body), false);
 });
 
+test("작성 확인 요청은 고친 목차와 목표 분량을 보내고 범위를 검사한다(WO-N12)", async () => {
+  const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, revision_no: 4, state: "review", queued: false }));
+  const outline = [{ key: "o1", level: 1, title: "사업 이해", pages: null }, { level: 2, title: "추진 배경", pages: 3 }];
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outline, targetPages: 120, fetchImpl });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { expected_revision: 3, confirm: false, outline, target_pages: 120 });
+  await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, fetchImpl });
+  const plain = JSON.parse(calls[1].init.body);
+  assert.equal("outline" in plain || "target_pages" in plain, false);
+  for (const bad of [{ targetPages: 0 }, { targetPages: 301 }, { targetPages: 2.5 }, { outline: "o1" }, { outline: Array.from({ length: 401 }, () => ({ level: 1, title: "장" })) }]) {
+    await assert.rejects(reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, ...bad, fetchImpl }), (e) => e.code === "STUDIO_INPUT_INVALID");
+  }
+  assert.equal(calls.length, 2);
+});
+
 test("작성 확인 요청은 바꾼 쓸 템플릿 선택지를 template_id로 보낸다(WO-N11 ③-0)", async () => {
   const { calls, fetchImpl } = recorder(() => reply({ output_id: OID, revision_no: 4, state: "generating", queued: true }));
   await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["pptx"], templateId: "notebook:sv-tpl", confirm: true, fetchImpl });
