@@ -764,3 +764,15 @@ def test_pptx_reads_rfp_head_only_for_server_slides(slide_env, monkeypatch):
     monkeypatch.setattr(SlideModel, "fail_plan", True)
     generate(slide_env())
     assert len(calls) == 1  # 서버 구성 → 한 번만(다시 그려도 같은 값)
+
+
+def test_docx_cover_uses_rfp_title_name_without_request_name(docx_env, monkeypatch):
+    """검토 1회차 5: 요청 글에 사업명이 없고 RFP 제목 줄(titles)만 있으면 표지 제목 = "<RFP 사업명> 제안서".
+    (이 시험 환경의 템플릿은 RFP 입력이 없어 제목 후보만 name_sources에 직접 넣는다.)"""
+    import daon2_user_api.authoring.pipeline as pipeline_module
+
+    real = pipeline_module.name_sources
+    monkeypatch.setattr(pipeline_module, "name_sources", lambda *a, **k: real(*a, **{**k, "titles": [BUSINESS_HEAD]}))
+    env = docx_env()
+    env.repo.content["request_text"] = "제안서를 워드(DOCX)로 만들어 주세요."
+    assert generate(env)["document"]["docx_cover"]["title"] == "다온시 민원 통합 시스템 고도화 사업 제안서"
