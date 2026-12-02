@@ -125,7 +125,7 @@ def test_progress_saved_with_checkpoint():
     done = run(docx, TimedLlm(DocxLlm(), clock, 20), clock)
     texts = [snap["progress"]["text"] for snap in done.snapshots if snap.get("progress")]
     total = len(docx["units"])
-    assert texts[2].startswith(f"Ⅲ-1-1 서버 구성 · 부분 1/3 · 전체 3/{total} · 남은 약 ")
+    assert texts[2].startswith(f"Ⅲ-1-1 서버 구성 · 부분 1/4 · 전체 3/{total} · 남은 약 ")  # 6쪽 = 작성 요청 9,000자 → 4부분
     assert done.snapshots[-1]["progress"]["done"] == total
 
 
