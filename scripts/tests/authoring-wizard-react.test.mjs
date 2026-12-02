@@ -830,3 +830,44 @@ test("템플릿을 쓰지 못한 경고는 실제로 쓴 템플릿 이름으로 
     assert.ok(text(view).includes("문서 템플릿을 쓰지 못해 고정 서식(으)로 만들었습니다."), text(view));
   } finally { await view.close(); }
 });
+
+// 목표 분량(신산님 2026-12-02): 지정 안 함·10·30·50·70페이지·직접 입력(1~70). 지금 구조로 낼 수 있는 분량이 약 70쪽이다.
+const pageSelect = (view) => findElements(view.container, (node) => node.tagName === "SELECT")[0];
+const pageInput = (view) => findElements(view.container, (node) => node.tagName === "INPUT" && reactProps(node).type === "number")[0];
+const choosePages = (view, value) => view.act(async () => reactProps(pageSelect(view)).onChange({ target: { value } }));
+const typePages = (view, value) => view.act(async () => reactProps(pageInput(view)).onChange({ target: { value } }));
+
+test("목표 분량은 지정 안 함·10·30·50·70페이지·직접 입력이고 최대 분량 안내가 보인다", async () => {
+  const studio = fakeStudio([{ ...base, state: "collecting", pending_questions: REQUIRED }]);
+  const view = await mount(studio);
+  try {
+    await view.flush();
+    assert.deepEqual(pageSelect(view).options.map((node) => node.textContent), ["지정 안 함", "10페이지", "30페이지", "50페이지", "70페이지", "직접 입력"]);
+    assert.ok(text(view).includes("현재 최대 70쪽 안팎까지 작성합니다"));
+    assert.equal(pageInput(view), undefined);
+    await choosePages(view, "30");
+    await view.click(buttonByText(view.container, "시작"));
+    assert.deepEqual(studio.calls[0], ["create", { templateId: "rfp_response_proposal", targetPages: 30 }]);
+  } finally { await view.close(); }
+});
+
+test("직접 입력은 1~70 정수만 받고, 벗어나면 안내하고 시작을 막는다", async () => {
+  const studio = fakeStudio([{ ...base, state: "collecting", pending_questions: REQUIRED }]);
+  const view = await mount(studio);
+  try {
+    await view.flush();
+    await choosePages(view, "custom");
+    assert.ok(pageInput(view));
+    assert.equal(String(reactProps(pageInput(view)).min), "1");
+    assert.equal(String(reactProps(pageInput(view)).max), "70");
+    for (const bad of ["", "0", "71", "100", "12.5", "abc"]) {
+      await typePages(view, bad);
+      assert.ok(text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."), bad);
+      assert.equal(buttonByText(view.container, "시작").disabled, true, bad);
+    }
+    await typePages(view, "45");
+    assert.ok(!text(view).includes("1부터 70 사이의 숫자를 입력해 주세요."));
+    await view.click(buttonByText(view.container, "시작"));
+    assert.deepEqual(studio.calls[0], ["create", { templateId: "rfp_response_proposal", targetPages: 45 }]);
+  } finally { await view.close(); }
+});

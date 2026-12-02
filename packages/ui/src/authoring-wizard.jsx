@@ -18,7 +18,11 @@ const REASON_LABEL = { user: msg("authoring.reason.user"), needs_review: msg("au
 const GROUNDING_WARNINGS = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"]);
 const groundingWarnings = (unit) => unit.status === "needs_review"
   ? (unit.warnings ?? []).filter((warning) => GROUNDING_WARNINGS.has(warning.code)) : [];
-const PAGE_CHOICES = [1, 5, 10, 20];
+// 목표 분량. 서버는 1~100을 받지만 지금 구조(6장×소목차 8×2,400자, 1쪽 1,500자)로 낼 수 있는 분량이 약 70쪽이라 화면 상한은 70이다.
+const PAGE_CHOICES = [10, 30, 50, 70];
+const PAGE_MAX = 70;
+const PAGE_CUSTOM = "custom";
+const customPages = (value) => (/^[0-9]{1,3}$/u.test(value) && Number(value) >= 1 && Number(value) <= PAGE_MAX ? Number(value) : null);
 const STATUS_LABEL = { covered: msg("authoring.coverage.covered"), partial: msg("authoring.coverage.partial"), missing: msg("authoring.coverage.missing") };
 const POLL_MS = 3000;
 const DOCUMENT_GROUP_LABEL = { proposal: msg("authoring.group.proposal"), insurance_terms: msg("authoring.group.insurance_terms"), contract: msg("authoring.group.contract") };
@@ -416,6 +420,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
   const [busy, setBusy] = useState(false);
   const [templates, setTemplates] = useState(null);
   const [targetPages, setTargetPages] = useState("");
+  const [customPageText, setCustomPageText] = useState("");
   const [confirmMaterial, setConfirmMaterial] = useState(false);
   const timer = useRef(null);
   const fail = useCallback((e) => { setError(e?.code ?? e?.message ?? "STUDIO_REQUEST_FAILED"); setBusy(false); }, []);
@@ -432,9 +437,12 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
     return () => clearTimeout(timer.current);
   }, [session, load]);
 
+  const pageCount = targetPages === PAGE_CUSTOM ? customPages(customPageText) : targetPages ? Number(targetPages) : null;
+  const pagesInvalid = targetPages === PAGE_CUSTOM && pageCount === null;
   const start = async (templateId) => {
+    if (pagesInvalid) return;
     setBusy(true);
-    try { const created = await authoring.createSession({ templateId, ...(targetPages ? { targetPages: Number(targetPages) } : {}), ...(confirmMaterial ? { confirmMaterial: true } : {}) }); setId(created.output_id); setSession(created); onChanged?.(); } catch (e) { fail(e); }
+    try { const created = await authoring.createSession({ templateId, ...(pageCount ? { targetPages: pageCount } : {}), ...(confirmMaterial ? { confirmMaterial: true } : {}) }); setId(created.output_id); setSession(created); onChanged?.(); } catch (e) { fail(e); }
     setBusy(false);
   };
   const submit = async (answers, skipRemaining) => {
@@ -480,11 +488,17 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
     </div>
     {error && <p className="studio-alert" role="alert">{studioErrorMessage(error)}</p>}
     <div className="studio-detail__body">
-      {!id && <label>{msg("authoring.pages")} <select value={targetPages} onChange={(event) => setTargetPages(event.target.value)}><option value="">{msg("authoring.pages.any")}</option>{PAGE_CHOICES.map((count) => <option key={count} value={count}>{msg("authoring.pages.value", { count })}</option>)}</select></label>}
+      {!id && <div className="studio-row">
+        <label>{msg("authoring.pages")} <select value={targetPages} onChange={(event) => setTargetPages(event.target.value)}><option value="">{msg("authoring.pages.any")}</option>{PAGE_CHOICES.map((count) => <option key={count} value={count}>{msg("authoring.pages.value", { count })}</option>)}<option value={PAGE_CUSTOM}>{msg("authoring.pages.custom")}</option></select></label>
+        {targetPages === PAGE_CUSTOM && <label>{msg("authoring.pages.custom.label")} <input type="number" min="1" max={String(PAGE_MAX)} step="1" inputMode="numeric" style={{ width: "6em" }} value={customPageText}
+          aria-invalid={pagesInvalid ? "true" : "false"} onChange={(event) => setCustomPageText(event.target.value)} /></label>}
+        <small>{msg("authoring.pages.limit")}</small>
+      </div>}
+      {!id && pagesInvalid && <p className="studio-alert" role="alert">{msg("authoring.pages.custom.invalid")}</p>}
       {!id && <label><input type="checkbox" checked={confirmMaterial} onChange={(event) => setConfirmMaterial(event.target.checked)} /> {msg("authoring.material.confirm")}</label>}
       {!id && (templates === null ? <p role="status">…</p> : <div role="list" aria-label={msg("authoring.templates")}>{templates.map((t) => <div key={t.template_id} role="listitem" className="studio-card">
         <div className="studio-card__main"><span className="studio-card__text"><span className="studio-card__title">{t.title}</span><span className="studio-card__subtitle">{t.description}</span></span></div>
-        <button type="button" className="studio-btn studio-btn--primary" disabled={busy} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
+        <button type="button" className="studio-btn studio-btn--primary" disabled={busy || pagesInvalid} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
       {id && !session && !error && <p role="status">…</p>}
       {session && <>
         <StepBar state={session.state} />
