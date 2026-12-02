@@ -827,16 +827,18 @@ def _measure(slides: list[dict[str, Any]], template: bytes | None) -> tuple[dict
     return found, result.used
 
 
-def _to_builtin(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]], used: Sequence[str]) -> bool:
+def _to_builtin(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]], used: Sequence[str], *,
+                split: bool = True) -> bool:
     """헤드라인이 넘친 패턴·틀 레이아웃 슬라이드에 내장 틀 표시(`"render": "builtin"`)를 단다. 단 것이 있으면 True.
     내장 틀은 같은 틀 제목 위치·글자 크기에서 높이를 늘려 쓴다(글자는 자르지 않는다, Ruling 18).
     본문 칸이 넘친 패턴 슬라이드도 같은 유형으로 나눌 수 없으면(`_split`이 None) 더 큰 유형으로 바꾸기 전에 같은 유형
-    내장 틀로 그린다(패턴 칸이 제목·설명 두 문단보다 작을 때 단계·격자 구성을 잃지 않게)."""
+    내장 틀로 그린다(패턴 칸이 제목·설명 두 문단보다 작을 때 단계·격자 구성을 잃지 않게).
+    split이 False면(목차 PPT, 장수 고정) 나눌 수 있는 장표라도 나누지 않으므로 본문 칸이 넘친 패턴 장표는 모두 내장 틀로 그린다."""
     changed = False
     for index, slots in found.items():
         kind = used[index].split(":", 1)[0] if index < len(used) else ""
         body = bool(set(slots) - {"headline"})
-        if ("headline" in slots and kind in ("pattern", "layout")) or (body and kind == "pattern" and _split(slides[index]) is None):
+        if ("headline" in slots and kind in ("pattern", "layout")) or (body and kind == "pattern" and (not split or _split(slides[index]) is None)):
             slides[index]["render"] = BUILTIN
             changed = True
     return changed
@@ -993,8 +995,8 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
              split: bool = True) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
     """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만.
     cancel_check가 있으면 처음과 라운드마다 부른다(취소면 그 예외가 그대로 올라간다).
-    split이 False면(목차 PPT 세션, 장수 고정) 줄이기·내장 틀 바꾸기만 하고 나누기·더 큰 유형(`_relieve`)·연속 깨기(`_break_runs`)를
-    하지 않는다 — 슬라이드 수가 그대로다."""
+    split이 False면(목차 PPT 세션, 장수 고정) 줄이기·내장 틀 바꾸기(본문이 넘친 패턴 장표 모두)만 하고 나누기·더 큰
+    유형(`_relieve`)·연속 깨기(`_break_runs`)를 하지 않는다 — 슬라이드 수가 그대로다."""
     def check() -> None:
         if cancel_check is not None:
             cancel_check()
@@ -1008,7 +1010,7 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
             if keep is not None:  # 뒤에서 실패해도 줄인 글은 남긴다(고정 테마로 다시 그릴 때 씀)
                 keep(copy.deepcopy(slides))
             found, used = _measure(slides, template)
-    if _to_builtin(slides, found, used):  # 줄인 뒤에도 헤드라인이 넘친 패턴·틀 레이아웃 슬라이드는 내장 틀로
+    if _to_builtin(slides, found, used, split=split):  # 줄인 뒤에도 헤드라인이 넘친 패턴·틀 레이아웃 슬라이드는 내장 틀로
         found, used = _measure(slides, template)
     for _ in range(FIT_ROUNDS if split else 0):
         if not found:

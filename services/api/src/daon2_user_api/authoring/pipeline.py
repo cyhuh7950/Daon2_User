@@ -40,7 +40,7 @@ from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLA
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
 from .outline_pages import RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
-from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, storyline_chunks, unit_paragraphs, \
+from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
     slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
@@ -1203,7 +1203,8 @@ class AuthoringPipeline:
                            reference_sources: Sequence[SourceText], ref_offset: int, *, label: str, overview: str,
                            glossary: Sequence[Mapping[str, Any]], body_numbers: set[str]
                            ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], Any, tuple[str, str, str]]:
-        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 위반이 줄지 않았거나 장표가 덜 오면 처음 답).
+        """장표 묶음 하나: 자료 계획·수집(질문 = 잎 제목 + 헤드라인·needs) → 작성 → 검사(위반이면 1회 다시 묻기, 위반이 줄지 않았거나 장표가 덜 오면 처음 답.
+        글자 예산 위반만 있으면 넘은 장표만 줄여 다시 묻고 줄어든 장표만 바꾼다).
         (장표 번호 → 한 장, 장표 번호 → 표시 코드, 모델이 준 용어, provider). 첫 호출 실패는 그대로 올린다(묶음 실패)."""
         question = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
         material = self._gather_unit(ctx, {**unit, "purpose": question}, knowledge)
@@ -1226,17 +1227,34 @@ class AuthoringPipeline:
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block}
         ctx.cancel_check()
         generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
-        result = validate_written(generation.data, batch, evidence_texts, body_numbers, overview, label=label)
-        if result[2]:
+        data = generation.data
+        result = validate_written(data, batch, evidence_texts, body_numbers, overview, label=label)
+        over = over_budget(data, batch)
+        budget_issues = list(dict.fromkeys(issue for number in sorted(over) for issue in over[number]))
+        if over and all(issue in budget_issues for issue in result[2]):
+            # 예산만 넘었으면 그 장표만 한 번 줄여 다시 묻고, 예산 위반이 줄어든 장표만 바꾼다(실패하면 처음 답 — 줄여 자르고 표시)
+            ctx.cancel_check()
+            asked = [row for row in batch if int(row["slide_no"]) in over]
+            notes = [*budget_issues, "글자 예산(budget) 안으로 줄여 다시 쓰세요. 근거와 숫자는 유지합니다."]
+            try:
+                again = self._llm.generate(ctx.context, slide_write_prompt(asked, **options, violations=notes), cancel_check=ctx.cancel_check)
+                merged = merge_shortened(data, again.data, over, asked)
+                if merged is not None:
+                    second = validate_written(merged, batch, evidence_texts, body_numbers, overview, label=label)
+                    if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):
+                        data, result = merged, second
+            except StudioError:
+                pass  # 처음 답을 쓴다
+        elif result[2]:
             ctx.cancel_check()
             try:
                 again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
                 second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label)
                 if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
-                    generation, result = again, second
+                    generation, result, data = again, second, again.data
             except StudioError:
                 pass  # 처음 답을 쓴다
-        terms = generation.data.get("terms") if isinstance(generation.data, Mapping) else None
+        terms = data.get("terms") if isinstance(data, Mapping) else None
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return result[0], result[1], terms, provider
 
