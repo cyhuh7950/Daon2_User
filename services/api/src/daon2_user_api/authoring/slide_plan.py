@@ -1118,14 +1118,50 @@ def _picked_refs(group: Mapping[str, Any]) -> list[str]:
 def name_sources(title: Any, passages: Sequence[Any], extra: Sequence[Any] = ()) -> list[str]:
     """사업명 대조 범위(③ PPTX·④ DOCX 공용): 문서 제목, 근거 조각의 제목(heading)과 글, 더 준 원문(RFP 첫 부분·승인 지식 글).
     근거 묶음이 예산으로 잘려 원문 첫 제목 줄(사업명 전체)이 빠져도 heading·원문 첫 부분에서 찾게 한다."""
-    out = [_s(title)]
-    out += [_s(getattr(passage, "heading", None)) for passage in passages if getattr(passage, "heading", None)]
-    out += [_s(getattr(passage, "text", "")) for passage in passages]
-    out += [_s(text) for text in extra if text]
+    out = [_lines(title)]
+    out += [_lines(getattr(passage, "heading", None)) for passage in passages if getattr(passage, "heading", None)]
+    out += [_lines(getattr(passage, "text", "")) for passage in passages]
+    out += [_lines(text) for text in extra if text]
     return [text for text in out if text]
 
 
+def _lines(value: Any) -> str:
+    """줄 단위는 남기고 줄 안 공백만 정리(RFP 제목 줄을 줄 단위로 찾으려고)."""
+    return "\n".join(line for line in (_s(row) for row in str(value or "").splitlines()) if line)
+
+
+_RFP_TITLE = re.compile(r"(.+?)\s+사업\s*(?:제안\s?요청서|과업\s?지시서|제안요청|RFP)")
+
+
+def _rfp_title_name(sources: Sequence[str]) -> str:
+    """원문 제목 줄 "<…> 사업 제안요청서|과업지시서|RFP"의 사업명(처음 나온 것, 2~BUSINESS_WORDS 낱말 + "사업"). 없으면 빈 글."""
+    for text in sources:
+        for line in str(text or "").splitlines():
+            found = _RFP_TITLE.fullmatch(_s(line))
+            if not found:
+                continue
+            words = found.group(1).split()
+            if not 2 <= len(words) <= BUSINESS_WORDS or words[0] in _DEMONSTRATIVES or not all(_NAME_WORD.fullmatch(w) for w in words):
+                continue
+            name = " ".join([*words, "사업"])
+            if len(name) <= HEADLINE_MAX:
+                return name
+    return ""
+
+
 def _business_name(request_text: str, sources: Sequence[str]) -> str:
+    """요청 글 사업명과 RFP 제목 줄 사업명 중 고른다: 요청 글 쪽이 없으면 RFP 제목, 요청 글 쪽이 RFP 제목의 끝부분(낱말 단위)이고
+    더 짧으면 RFP 제목, 그 밖에는 요청 글 쪽."""
+    asked = _requested_name(request_text, sources)
+    titled = _rfp_title_name(sources)
+    if not asked:
+        return titled
+    if titled and len(titled) > len(asked) and titled.split()[-len(asked.split()):] == asked.split():
+        return titled
+    return asked
+
+
+def _requested_name(request_text: str, sources: Sequence[str]) -> str:
     """요청 글의 사업명. "… 사업 제안서" 앞 낱말을 "사업"에 붙여 늘려 가며, 문서 제목·근거 원문(sources)에 그대로 있는 가장 긴
     묶음(2낱말 이상)을 고른다(요청 글의 군말 "이번 요청은"·"첨부한 RFP를 보고"는 원문에 없어 빠진다). 없으면 빈 글."""
     pool = " ".join(_s(text) for text in sources)

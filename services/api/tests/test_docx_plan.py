@@ -170,12 +170,12 @@ def test_validate_docx_plan_drops_repeated_kpi_and_callout():
     assert kinds == [["kpi_row", "callout"], [], [], ["kpi_row"]]
     assert len([v for v in violations if "되풀이" in v]) == 3
     assert sorted(dropped) == ["repeat_callout", "repeat_kpi", "repeat_kpi"]
-    # 그 밖에 뺀 블록도 이유 코드로(숫자 근거 없음 → invalid, 장 예산 넘침 → over_budget)
+    # 그 밖에 뺀 블록도 이유 코드로(숫자 근거 없음 → unsupported_number, 장 예산 넘침 → over_budget)
     dropped = []
     validate_docx_plan({"chapters": [chapter("c1", kpi("c1__u1", "99%", "30%"), callout("c1__u1", "가."), callout("c1__u1", "나."),
                                              callout("c1__u2", "다."))]}, doc, chapters_of(SESSION, doc), DROPPED_EVIDENCE,
                        dropped=dropped)
-    assert sorted(dropped) == ["invalid", "over_budget", "over_budget"]
+    assert sorted(dropped) == ["over_budget", "over_budget", "unsupported_number"]
 
 
 def test_docx_plan_prompt_asks_one_block_per_chapter_without_repeats():
@@ -196,3 +196,30 @@ def test_repeat_check_uses_blocks_left_after_run_limit():
     kinds = [[b["type"] for b in c["blocks"]] for c in plan["chapters"]]
     # 4장째(30%·30분)는 연속 규칙으로 빠지므로, 같은 값의 5장은 되풀이가 아니라 남는다
     assert kinds == [["kpi_row"], ["kpi_row"], ["kpi_row"], [], ["kpi_row"]], violations
+
+
+def test_drop_reason_codes_by_check_point():
+    """진단 로그: 검사에서 빠진 블록은 실제 검사 지점별 이유 코드로 남는다(무엇을 빼는지는 그대로)."""
+    from daon2_user_api.authoring.docx_plan import DROP_REASONS
+
+    def reasons(*blocks) -> list[str]:
+        dropped: list[str] = []
+        plan, _ = validate_docx_plan({"chapters": [chapter("c1", *blocks)]}, document(), chapters(), EVIDENCE, dropped=dropped)
+        assert plan["chapters"][0]["blocks"] == []
+        return dropped
+
+    kpi_long_label = kpi("c1__u1", "30대", "100대")
+    kpi_long_label["items"][0]["label"] = "라" * 200
+    assert reasons("블록") == ["invalid_type"]
+    assert reasons({**callout("c1__u1"), "type": "chart"}) == ["invalid_type"]
+    assert reasons(callout("c1__u1", "")) == ["empty_text"]
+    assert reasons(callout("c1__u1", "[작성 필요]")) == ["pending_text"]
+    assert reasons(callout("c1__u1", "가" * 201)) == ["callout_long"]
+    assert reasons(kpi("c1__u1", "30대")) == ["kpi_count"]
+    assert reasons(kpi("c1__u1", "많음", "30대")) == ["kpi_number"]
+    assert reasons(kpi_long_label) == ["kpi_label"]
+    assert reasons({**table("c1__u1", [["a", "b"]]), "table": {"columns": [], "rows": []}}) == ["table_shape"]
+    assert reasons(table("c1__u1", [["장비", "가" * 60]])) == ["table_cell"]
+    assert reasons(kpi("c1__u1", "99대", "30대")) == ["unsupported_number"]
+    assert {"invalid_type", "empty_text", "pending_text", "callout_long", "kpi_count", "kpi_number", "kpi_label", "table_shape",
+            "table_cell", "unsupported_number"} <= set(DROP_REASONS)

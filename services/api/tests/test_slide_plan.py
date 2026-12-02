@@ -822,7 +822,7 @@ def test_business_name_only_from_title_or_evidence() -> None:
     assert _business_name("첨부한 RFP를 보고 공공 클라우드 전환 사업 제안서 작성", sources) == "공공 클라우드 전환 사업"
     assert _business_name("첨부한 RFP를 보고 공공 클라우드 전환 사업 제안서 작성", ["다른 자료"]) == ""
     assert _business_name("신사업 제안서를 만들어 주세요", ["신사업 추진"]) == ""
-    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="신사업 제안서를 만들어 주세요", sources=sources)
+    slides = fallback_slides(_n113_doc(), chapters=N113_CHAPTERS, request_text="신사업 제안서를 만들어 주세요", sources=sources[1:])  # RFP 제목 줄이 없는 원문
     assert slides[0]["headline"] == "사업 이해"
 
 
@@ -969,3 +969,16 @@ def test_business_name_sources_include_passage_headings() -> None:
     assert _business_name(request, sources) == "다온시 민원 통합 시스템 고도화 사업"
     heads = name_sources("RFP 대응 제안서 초안", [], ["다온시 민원 통합\n시스템 고도화 사업 제안요청서"])
     assert _business_name(request, heads) == "다온시 민원 통합 시스템 고도화 사업"
+
+
+def test_business_name_prefers_rfp_title_line() -> None:
+    from daon2_user_api.authoring.slide_plan import _business_name, name_sources
+
+    request = "다온시 민원 통합 시스템 고도화 사업 제안서를 워드로 만들어 주세요"
+    rfp = "다온시 행정 정보 시스템 고도화 사업  제안요청서\n\n1. 사업 개요\n본 사업은 시스템 고도화 사업이다."
+    sources = name_sources("RFP 대응 제안서 초안", [], [rfp])
+    assert _business_name(request, sources) == "다온시 행정 정보 시스템 고도화 사업"  # 요청 글 이름은 끝부분만 겹침
+    assert _business_name("제안서를 워드로 만들어 주세요", sources) == "다온시 행정 정보 시스템 고도화 사업"  # 요청 글에 사업명 없음
+    assert _business_name("공공 클라우드 전환 사업 제안서 작성", name_sources("제목", [], ["공공 클라우드 전환 사업 계획", "다온시 행정 정보 시스템 고도화 사업 과업지시서"])) \
+        == "공공 클라우드 전환 사업"  # 제목과 무관하면 요청 글
+    assert _business_name("제안서 작성", name_sources("제목", [], ["본 사업 제안요청서\n이 사업 과업지시서"])) == ""  # 지시어만 있는 줄은 무시

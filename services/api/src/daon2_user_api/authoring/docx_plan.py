@@ -25,7 +25,9 @@ from .slide_plan import _FULL_STOP, _NUMBER, _PENDING, _TABLE_SCHEMA, DOCUMENT_C
 from .style_profile import _clean
 
 BLOCK_TYPES = ("callout", "kpi_row", "table")
-DROP_REASONS = ("invalid", "over_budget", "repeat_kpi", "repeat_callout", "run_limit")  # 검사에서 뺀 블록의 이유 코드(로그)
+DROP_REASONS = ("invalid_type", "empty_text", "pending_text", "callout_long", "kpi_count", "kpi_number", "kpi_label",
+                "table_shape", "table_cell", "unsupported_number", "over_budget", "repeat_kpi", "repeat_callout",
+                "run_limit")  # 검사에서 뺀 블록의 이유 코드(로그)
 SUMMARY_MAX = 3  # 요약 문장 수 상한
 SUMMARY_CHARS = 300  # 서버 요약(대체)의 글자 상한
 BLOCKS_MAX = 2  # 장마다 블록 수 상한
@@ -163,13 +165,17 @@ def _missing(numbers_of: Sequence[str], refs: list[str], evidence_texts: Mapping
 
 
 def _block(raw: Any, where: str, chapter: Mapping[str, Any], allowed: set[str], evidence_texts: Mapping[str, str],
-           body: set[str], violations: list[str]) -> dict[str, Any] | None:
+           body: set[str], violations: list[str], why: list[str] | None = None) -> dict[str, Any] | None:
+    """why가 있으면 블록을 뺄 때 이유 코드(`DROP_REASONS`) 하나를 더한다."""
+    why = why if why is not None else []
     if not isinstance(raw, Mapping):
         violations.append(f"{where}: 블록 모양이 맞지 않습니다")
+        why.append("invalid_type")
         return None
     kind = _s(raw.get("type"))
     if kind not in BLOCK_TYPES:
         violations.append(f"{where}: 정해진 블록 유형이 아닙니다({kind})")
+        why.append("invalid_type")
         return None
     units = [str(section.get("key") or "") for section in chapter["sections"]]
     after = _s(raw.get("after_unit"))
@@ -185,6 +191,7 @@ def _block(raw: Any, where: str, chapter: Mapping[str, Any], allowed: set[str], 
         text = _s(raw.get("text"))
         if not text or len(text) > CALLOUT_CHARS or _PENDING.search(text):
             violations.append(f"{where}: callout 글은 1~{CALLOUT_CHARS}자 본문 문장이어야 합니다")
+            why.append("empty_text" if not text else "callout_long" if len(text) > CALLOUT_CHARS else "pending_text")
             return None
         values = [text]
         block["text"] = text
@@ -195,6 +202,9 @@ def _block(raw: Any, where: str, chapter: Mapping[str, Any], allowed: set[str], 
                 not item["value"] or len(item["value"]) > KPI_VALUE or len(item["label"]) > KPI_LABEL
                 or not _NUMBER.search(item["value"]) for item in items):
             violations.append(f"{where}: kpi_row는 숫자 값 {KPI_RANGE[0]}~{KPI_RANGE[1]}개(값 {KPI_VALUE}자·라벨 {KPI_LABEL}자)여야 합니다")
+            why.append("kpi_count" if not KPI_RANGE[0] <= len(items) <= KPI_RANGE[1]
+                       else "kpi_label" if all(item["value"] and len(item["value"]) <= KPI_VALUE and _NUMBER.search(item["value"])
+                                                for item in items) else "kpi_number")
             return None
         values = [item["value"] for item in items]
         block["items"] = items
@@ -206,12 +216,15 @@ def _block(raw: Any, where: str, chapter: Mapping[str, Any], allowed: set[str], 
         if not columns or not rows or len(columns) > TABLE["columns"] or len(rows) > TABLE["rows"] \
                 or any(len(cell) > TABLE["cell"] for row in [columns, *rows] for cell in row):
             violations.append(f"{where}: 표는 열 {TABLE['columns']}개·행 {TABLE['rows']}개·칸 {TABLE['cell']}자 이하여야 합니다")
+            why.append("table_cell" if columns and rows and len(columns) <= TABLE["columns"] and len(rows) <= TABLE["rows"]
+                       else "table_shape")
             return None
         values = [cell for row in [columns, *rows] for cell in row]
         block["table"] = {"columns": columns, "rows": rows}
     missing = _missing(values, known, evidence_texts, body)
     if missing:
         violations.append(f"{where}: {kind} 숫자 {', '.join(missing)}가 근거·본문에 없습니다")
+        why.append("unsupported_number")
         return None
     return block
 
@@ -317,10 +330,11 @@ def validate_docx_plan(data: Mapping, document: Mapping, chapters: list[dict],
             violations.append(f"{number}장: 블록이 {BLOCKS_MAX}개를 넘습니다")
             dropped += ["over_budget"] * (len(blocks_raw) - BLOCKS_MAX)
             blocks_raw = blocks_raw[:BLOCKS_MAX]
-        blocks = [block for index, raw_block in enumerate(blocks_raw, 1)
-                  if (block := _block(raw_block, f"{number}장 블록 {index}", chapter, allowed, evidence_texts, body,
-                                      violations)) is not None]
-        dropped += ["invalid"] * (len(blocks_raw) - len(blocks))
+        blocks = []
+        for index, raw_block in enumerate(blocks_raw, 1):
+            block = _block(raw_block, f"{number}장 블록 {index}", chapter, allowed, evidence_texts, body, violations, dropped)
+            if block is not None:
+                blocks.append(block)
         given[key] = {"chapter_key": key, "summary": summary, "refs": known, "blocks": blocks}
     planned = [given.get(str(c["key"])) for c in chapters]
     for number, chapter in enumerate(chapters, 1):
