@@ -306,3 +306,4 @@
 .studio-outline-editor__action:disabled { opacity: 0.35; }
 .studio-outline-editor__icon--up { transform: rotate(180deg); }
 .studio-outline-editor__icon--left { transform: rotate(180deg); }
+.studio-outline-editor__invalid { display: block; color: var(--studio-danger); }

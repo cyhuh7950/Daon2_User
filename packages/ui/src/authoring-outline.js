@@ -5,6 +5,7 @@ import { msg } from "./studio-messages.ko.js";
 
 export const OUTLINE_MAX_LEVEL = 3;
 export const OUTLINE_PAGES_MAX = 300;
+export const OUTLINE_MAX_ITEMS = 400;
 export const FORMAT_UNIT = { pptx: msg("authoring.outline.unit.pptx"), docx: msg("authoring.outline.unit.docx") };
 const AGENDA_PER_SLIDE = 8;
 const TOC_LINES_PER_PAGE = 40;
@@ -141,7 +142,8 @@ function ancestors(outline, key) {
 
 function subtreeLeaves(outline, index) {
   const keys = [];
-  for (let position = index + 1; position < blockEnd(outline, index); position += 1) if (isLeafAt(outline, position)) keys.push(outline[position].key);
+  const end = blockEnd(outline, index);
+  for (let position = index + 1; position < end; position += 1) if (isLeafAt(outline, position)) keys.push(outline[position].key);
   return keys;
 }
 

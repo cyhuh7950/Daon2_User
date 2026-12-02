@@ -172,11 +172,12 @@ function choiceOptionId(choice) {
 function Review({ session, sources = [], onConfirm, busy }) {
   const [requirements, setRequirements] = useState(session.requirements);
   const [sections, setSections] = useState(session.plan?.sections ?? []);
-  // 목차 세션(WO-N12)은 outline_meta로 가른다. 목표 기본값: RFP 쪽수 제한 → 저장된 목표 → 비움(합계를 흐리게 보임).
+  // 목차 세션(WO-N12)은 outline_meta로 가른다. 목표 기본값(Ruling 10): 저장된 목표 → RFP 쪽수 제한 → 비움(작성자 지정 우선, 서버와 같음).
   const outlineMeta = session.outline_meta && typeof session.outline_meta === "object" && Array.isArray(session.outline) ? session.outline_meta : null;
   const [outline, setOutline] = useState(() => (outlineMeta ? withRowIds(session.outline) : []));
   const [outlineTouched, setOutlineTouched] = useState(false);
-  const initialTarget = outlineMeta ? (outlineMeta.page_limit ?? session.target_pages ?? null) : (session.target_pages ?? null);
+  const initialTarget = outlineMeta ? (session.target_pages ?? outlineMeta.page_limit ?? null) : (session.target_pages ?? null);
+  const [pagesInvalid, setPagesInvalid] = useState(false);
   const [targetText, setTargetText] = useState(initialTarget == null ? "" : String(initialTarget));
   const targetValue = parseTarget(targetText, outlineMeta ? OUTLINE_PAGE_MAX : LEGACY_PAGE_MAX);
   const decision = session.format_decision ?? null;
@@ -225,7 +226,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
         <td><button type="button" className="studio-icon-button" aria-label={msg("authoring.review.req.delete", { id: r.id })} onClick={() => setRequirements((list) => list.filter((_, j) => j !== i))}><StudioIcon name="delete" size={18} /></button></td></tr>)}</tbody></table></div>
     <button type="button" className="studio-btn" onClick={() => setRequirements((list) => [...list, { id: `REQ-${String(list.length + 1).padStart(3, "0")}-N`, text: msg("authoring.review.req.new"), mandatory: true, category: "", refs: [] }])}>{msg("authoring.review.req.add")}</button></>}
     {outlineMeta ? <OutlineEditor outline={outline} meta={outlineMeta} fmt={format ?? "pptx"} target={targetText} serverEstimate={session.outline_estimate ?? null}
-      pristine={!outlineTouched} onChange={(next) => { setOutline(next); setOutlineTouched(true); }} onTarget={setTargetText} /> : <>
+      pristine={!outlineTouched} onChange={(next) => { setOutline(next); setOutlineTouched(true); }} onTarget={setTargetText} onPagesInvalid={setPagesInvalid} /> : <>
     <h3>{msg("authoring.review.plan")}</h3>
     {session.analysis === "free_outline" && <p><small>{msg("authoring.outline.free")}</small></p>}
     <ol>{sections.map((s, i) => <li key={s.key}><strong>{s.title}</strong> {(session.units ?? []).some((unit) => unit.section_key === s.key) && <ul>{session.units.filter((unit) => unit.section_key === s.key).map((unit) => <li key={unit.key}>{unit.title} <small>{msg("authoring.unit.target", { count: unit.target_chars })}{unit.title !== s.title && session.analysis !== "free_outline" ? ` · ${msg("authoring.outline.added")}` : ""}</small></li>)}</ul>} {baseOnly ? null : <small>{msg("authoring.review.plan.requirements", { count: s.requirement_ids.length })}</small>}
@@ -255,7 +256,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
         : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
     <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary"
-      disabled={busy || (!baseOnly && requirements.length === 0) || !format || targetValue === undefined || (outlineMeta !== null && outline.some((row) => !row.title.trim()))}
+      disabled={busy || (!baseOnly && requirements.length === 0) || !format || targetValue === undefined || (outlineMeta !== null && (pagesInvalid || outline.some((row) => !row.title.trim())))}
       onClick={() => onConfirm({ requirements, ...(outlineMeta ? { outline: withoutRowIds(outline) } : { planSections: sections }), outputFormats: [format],
         ...(targetValue ? { targetPages: targetValue } : {}), ...(style ? { styleSourceVersionId: style } : {}), ...(changedTemplate ? { templateId: changedTemplate } : {}) })}>{msg("authoring.review.confirm")}</button></div>
   </div>;

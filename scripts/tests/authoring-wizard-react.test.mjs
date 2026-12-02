@@ -888,7 +888,8 @@ test("확정 때 outline·targetPages 보냄", async () => {
   const view = await mount(studio, { outputId: OID });
   try {
     await view.flush();
-    await typeInto(view, byLabel(view, "1. 배경 이름"), "1. 추진 배경");
+    await typeInto(view, byLabel(view, "2번 항목 이름, 2단계"), "1. 추진 배경");
+    assert.ok(byLabel(view, "2번 항목 이름, 2단계"), "이름 칸 라벨은 입력 중 바뀌지 않는다");
     await typeInto(view, byLabel(view, "Ⅱ. 수행 방안 쪽수"), "5");
     await typeInto(view, targetInput(view), "24");
     await view.click(byLabel(view, "2. 목표 아래에 추가"));
@@ -908,6 +909,18 @@ test("RFP 쪽수 제한이 목표 기본값", async () => {
     await view.flush();
     assert.equal(reactProps(targetInput(view)).value, "20");
     assert.equal(String(reactProps(targetInput(view)).max), "300");
+    // 칸을 비우면 자리 글자는 실제로 쓰일 목표(RFP 쪽수 제한)와 같다.
+    await typeInto(view, targetInput(view), "");
+    assert.equal(reactProps(targetInput(view)).placeholder, "20");
+  } finally { await view.close(); }
+  // Ruling 10: 저장된 목표가 있으면 RFP 값이 덮지 않는다(작성자 지정 우선, 서버와 같음).
+  const kept = fakeStudio([{ ...OUTLINE_REVIEW, target_pages: 30, outline_estimate: { ...OUTLINE_REVIEW.outline_estimate, requested_pages: 30 } }]);
+  view = await mount(kept, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(reactProps(targetInput(view)).value, "30");
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    assert.equal(kept.calls.find((c) => c[0] === "review")[1].targetPages, 30);
   } finally { await view.close(); }
   view = await mount(fakeStudio([{ ...OUTLINE_REVIEW, target_pages: 30, outline_meta: { ...OUTLINE_META, page_limit: null }, outline_estimate: null }]), { outputId: OID });
   try {
@@ -961,6 +974,55 @@ test("정한 쪽수 합이 목표보다 크면 올린 목표를 안내한다", a
     await again.flush();
     assert.ok(text(again).includes("정한 쪽수 합이 목표보다 커서 목표를 49장으로 맞췄습니다."), text(again));
   } finally { await again.close(); }
+});
+
+test("목차 편집 칸 접근성: 단계 알림·옮긴 뒤 포커스 유지", async () => {
+  const view = await mount(fakeStudio([OUTLINE_REVIEW]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(byLabel(view, "1번 항목 이름, 1단계"));
+    assert.ok(byLabel(view, "3번 항목 이름, 2단계"));
+    await view.click(byLabel(view, "2. 목표 위로"));
+    // 맨 위가 되어 위로 버튼이 잠기면 같은 행의 다른 버튼으로 포커스가 간다.
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 아래로");
+    await view.click(byLabel(view, "2. 목표 아래로"));
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 위로");
+    // 지우면 그 자리에 온 다음 행의 같은 버튼으로.
+    await view.click(byLabel(view, "1. 배경 삭제"));
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 삭제");
+    await view.click(byLabel(view, "Ⅱ. 수행 방안 삭제"));
+    assert.equal(globalThis.document.activeElement.getAttribute("aria-label"), "2. 목표 삭제", "마지막 행을 지우면 앞 행으로");
+  } finally { await view.close(); }
+});
+
+test("범위 밖 쪽수는 버리지 않고 안내하며 확정을 막는다", async () => {
+  const studio = fakeStudio([OUTLINE_REVIEW]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    await typeInto(view, byLabel(view, "1. 배경 쪽수"), "301");
+    assert.equal(reactProps(byLabel(view, "1. 배경 쪽수")).value, "301");
+    assert.equal(byLabel(view, "1. 배경 쪽수").getAttribute("aria-invalid"), "true");
+    assert.ok(text(view).includes("쪽수는 1부터 300 사이의 숫자로 넣어 주세요."));
+    assert.equal(buttonByText(view.container, "확정하고 초안 만들기").disabled, true);
+    await typeInto(view, byLabel(view, "1. 배경 쪽수"), "3");
+    assert.ok(!text(view).includes("쪽수는 1부터 300 사이의 숫자로 넣어 주세요."));
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    assert.equal(studio.calls.find((c) => c[0] === "review")[1].outline[1].pages, 3);
+  } finally { await view.close(); }
+});
+
+test("항목이 400개면 더 추가할 수 없다", async () => {
+  const many = Array.from({ length: 400 }, (_, i) => ({ key: `o${i + 1}`, level: 1, title: `장 ${i + 1}`, pages: 1, source: "rfp" }));
+  const view = await mount(fakeStudio([{ ...OUTLINE_REVIEW, outline: many, outline_meta: { ...OUTLINE_META, next_key: 401 }, outline_estimate: null }]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(byLabel(view, "장 1 아래에 추가").disabled, true);
+    assert.ok(text(view).includes("목차 항목은 400개까지 넣을 수 있습니다."));
+    await view.click(byLabel(view, "장 400 삭제"));
+    assert.equal(byLabel(view, "장 1 아래에 추가").disabled, false);
+    assert.ok(!text(view).includes("목차 항목은 400개까지 넣을 수 있습니다."));
+  } finally { await view.close(); }
 });
 
 test("다시 열면 쪽수 미리보기는 서버 나누기(outline_estimate.alloc)를 쓴다", async () => {
