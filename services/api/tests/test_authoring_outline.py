@@ -166,6 +166,16 @@ class OutlineExtractTests(unittest.TestCase):
         items, _ = validate_extracted(mostly, OUTLINE_FILE, origin="file")
         self.assertEqual([i["title"] for i in items], ["사업 개요", "추진 배경", "기술 부문", "보안 대책"])
 
+    def test_short_titles_must_be_a_line_of_their_own(self):
+        text = "Ⅰ. 개요\n본문에서는 보안 점검을 매월 실시한다.\nⅡ. 기술 부문"
+        made_up = _extracted([_row(1, "개요"), _row(1, "기술 부문"), _row(1, "보안")])
+        self.assertIsNone(validate_extracted(made_up, text, origin="file"))  # "보안"은 본문 속 낱말일 뿐
+        items, _ = validate_extracted(_extracted([_row(1, "개요"), _row(1, "기술 부문")]), text, origin="file")
+        self.assertEqual([i["title"] for i in items], ["개요", "기술 부문"])
+        # 표 칸처럼 한 줄에 제목과 배점이 함께 있어도 그 줄의 주된 내용이면 통과한다.
+        items, _ = validate_extracted(_extracted([_row(1, "개요")]), "개요 | 10점", origin="rfp")
+        self.assertEqual([i["title"] for i in items], ["개요"])
+
     def test_excludes_only_with_quoted_rule(self):
         text = OUTLINE_FILE + "제안서는 50쪽 이내로 작성하며 표지와 목차는 쪽수에서 제외한다.\n"
         rows = [_row(1, "사업 개요"), _row(1, "기술 부문")]
@@ -217,6 +227,22 @@ class RfpWindowTests(unittest.TestCase):
         rfp = _source("rfp", (None, "앞 쪽 내용이 이어진다.\n제안서 작성 지침\n1. 일반 사항\n2. 기술 부문"))
         window = rfp_outline_window([rfp], 400)
         self.assertTrue(window.startswith("제안서 작성 지침"))
+
+
+    def test_rfp_window_skips_rfp_table_of_contents_page(self):
+        rfp = _source("rfp",
+                      (None, "제안요청서\n민원 시스템 고도화 사업"),
+                      (None, "목 차\nⅠ. 사업 개요 1\nⅡ. 과업 내용 5\nⅢ. 계약 조건 ······ 20\nⅣ. 제안서 작성 요령 25\nⅤ. 평가 방법 --- 30"),
+                      *[(None, f"Ⅱ. 과업 내용 {n}\n" + "본문 " * 1000) for n in range(20)],
+                      (None, "Ⅳ. 제안서 작성 요령\n제안서는 다음 목차로 작성한다.\nⅠ. 사업 이해\nⅡ. 기술 부문"),
+                      ("평가 항목 및 배점", "기술 부문 60점"))
+        window = rfp_outline_window([rfp], 16000)
+        self.assertTrue(window.startswith("Ⅳ. 제안서 작성 요령\n제안서는 다음 목차로 작성한다."))
+        self.assertIn("기술 부문 60점", window)
+        # 제목·첫 줄 매치가 없을 때만 쪽 안의 짧은 줄을 쓰고, 쪽 번호·점선 꼬리가 붙은 목차 줄은 뺀다.
+        only_toc = _source("x", (None, "목 차\nⅣ. 제안서 작성 요령 25"), (None, "앞 내용\n제안서 작성 요령\nⅠ. 사업 이해"))
+        self.assertTrue(rfp_outline_window([only_toc], 400).startswith("제안서 작성 요령\nⅠ. 사업 이해"))
+        self.assertIsNone(rfp_outline_window([_source("y", (None, "목 차\nⅣ. 제안서 작성 요령 ······ 25"))], 400))
 
 
 class RequirementOutlineTests(unittest.TestCase):

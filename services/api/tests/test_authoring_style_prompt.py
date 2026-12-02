@@ -97,12 +97,14 @@ class StylePromptTests(unittest.TestCase):
         self.assertTrue(block.rstrip().endswith("</style_guide>"))
         self.assertIn("예: 보고합니다.", block)
 
-    def test_outline_prompt_lists_learning_headings(self):
+    def test_proposal_outline_prompt_has_no_learning_headings(self):
+        # WO-N12 §3-3: 제안서(목차 템플릿)는 학습 문서를 목차에 쓰지 않는다. 학습 문서 제목은 문체 프로필에만 남는다.
         llm = Llm()
-        analyzed(llm, "reference_proposal_draft", PROPOSAL)
+        _, session = analyzed(llm, "reference_proposal_draft", PROPOSAL)
         outline_prompt = next(p for p in llm.prompts if p.schema_name == "authoring_outline")
-        self.assertIn(OUTLINE_LINE, outline_prompt.user)
-        self.assertIn("- 제1장 사업 개요", outline_prompt.user)
+        self.assertNotIn(OUTLINE_LINE, outline_prompt.user)
+        self.assertNotIn("- 제1장 사업 개요", outline_prompt.user)
+        self.assertEqual(session["style_profile"]["outline"], ["제1장 사업 개요"])
 
     def test_outline_list_equals_profile_outline(self):
         llm = Llm()

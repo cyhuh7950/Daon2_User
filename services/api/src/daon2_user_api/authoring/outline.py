@@ -172,6 +172,9 @@ _UNUSABLE_RATIO = 0.3
 _RFP_GUIDE = re.compile(r"제안서\s*(작성\s*)?(요령|지침|목차|구성)|작성\s*지침|목차\s*구성")
 _RFP_SCORE = re.compile(r"배점|평가\s*항목")
 _HEADING_LINE_MAX = 40  # 쪽(page) 구간 안에서 제목으로 보는 줄의 최대 길이
+_TOC_TAIL = re.compile(r"\s\d{1,4}\s*$|[·.…・\-]{3,}")  # RFP 자체 목차 줄: 끝의 쪽 번호·점선
+_SHORT_TITLE = 4  # 이 길이 이하 제목은 한 줄의 주된 내용일 때만 원문에 있다고 본다
+_SHORT_LINE_EXTRA = 10
 _REQUIREMENT_OUTLINE = {"제안서 목차", "proposal sections"}
 _DEFAULT_SUBSECTIONS = 8
 
@@ -196,8 +199,15 @@ def strip_numbering(title: Any) -> str:
     return " ".join(_NUMBERING.sub("", str(title), count=1).split())
 
 
-def _normalized_source(text: str) -> str:
-    return " ".join(strip_numbering(line) for line in str(text).splitlines())
+def _normalized_lines(text: str) -> list[str]:
+    return [line for line in (strip_numbering(line) for line in str(text).splitlines()) if line]
+
+
+def _in_source(title: str, haystack: str, lines: Sequence[str]) -> bool:
+    """제목이 원문에 있는가. 짧은 제목은 본문 낱말과 섞이지 않게 그 제목이 주된 내용인 줄에서만 찾는다."""
+    if len(title) > _SHORT_TITLE:
+        return title in haystack
+    return any(title in line and len(line) <= len(title) + _SHORT_LINE_EXTRA for line in lines)
 
 
 def _is_number(value: Any) -> bool:
@@ -211,11 +221,12 @@ def validate_extracted(data: Mapping[str, Any], source_text: str, *, origin: str
     rows = data.get("items") if isinstance(data, Mapping) else None
     if not isinstance(rows, list) or not rows:
         return None
-    haystack = _normalized_source(source_text)
+    lines = _normalized_lines(source_text)
+    haystack = " ".join(lines)
     kept: list[dict[str, Any]] = []
     for row in rows:
         title = strip_numbering(row["title"]) if isinstance(row, Mapping) and isinstance(row.get("title"), str) else ""
-        if not title or title not in haystack:
+        if not title or not _in_source(title, haystack, lines):
             continue
         level, pages, score = row.get("level"), row.get("pages"), row.get("score")
         kept.append({"level": min(MAX_LEVEL, max(1, level)) if _is_int(level) else 1, "title": title[:TITLE_MAX],
@@ -248,12 +259,28 @@ def _lines(section: SourceSection) -> list[str]:
     return [line for line in section.text.splitlines() if line.strip()]
 
 
-def _start_line(section: SourceSection, pattern: re.Pattern[str]) -> int | None:
-    """구간 제목·첫 줄이 맞으면 0. 쪽(page) 구간 가운데의 짧은 제목 줄이 맞으면 그 줄 번호."""
+def _heading_match(text: str | None, pattern: re.Pattern[str]) -> bool:
+    return bool(text) and bool(pattern.search(text)) and not _TOC_TAIL.search(text)
+
+
+def _start_line(section: SourceSection, pattern: re.Pattern[str], *, inner: bool) -> int | None:
+    """inner=False: 구간 제목·첫 줄이 맞으면 0. inner=True: 쪽(page) 구간 가운데의 짧은 제목 줄 번호.
+    끝에 쪽 번호·점선이 붙은 줄(RFP 자체 목차 줄)은 제목으로 보지 않는다."""
     lines = _lines(section)
-    if (section.heading and pattern.search(section.heading)) or (lines and pattern.search(lines[0])):
-        return 0
-    return next((index for index, line in enumerate(lines[1:], 1) if len(line.strip()) <= _HEADING_LINE_MAX and pattern.search(line)), None)
+    if not inner:
+        return 0 if _heading_match(section.heading, pattern) or (lines and _heading_match(lines[0], pattern)) else None
+    return next((index for index, line in enumerate(lines[1:], 1)
+                 if len(line.strip()) <= _HEADING_LINE_MAX and _heading_match(line, pattern)), None)
+
+
+def _find(sections: Sequence[SourceSection], pattern: re.Pattern[str], used: set[int]) -> tuple[int, int] | None:
+    """제목·첫 줄 매치를 먼저 찾고, 없을 때만 쪽 안의 짧은 제목 줄을 쓴다."""
+    for inner in (False, True):
+        found = next(((index, line) for index, section in enumerate(sections)
+                      if index not in used and (line := _start_line(section, pattern, inner=inner)) is not None), None)
+        if found is not None:
+            return found
+    return None
 
 
 def _take(sections: Sequence[SourceSection], start: int, line: int, budget: int, used: set[int]) -> str:
@@ -274,14 +301,13 @@ def _take(sections: Sequence[SourceSection], start: int, line: int, budget: int,
 def rfp_outline_window(sources: Sequence[SourceText], budget_chars: int) -> str | None:
     """RFP에서 제안서 작성 요령 구간(예산의 절반)과 배점·평가 항목 구간(나머지)을 잘라 낸다. 작성 요령이 없으면 None."""
     sections = [section for source in sources for section in source.sections]
-    guide = next(((index, line) for index, section in enumerate(sections) if (line := _start_line(section, _RFP_GUIDE)) is not None), None)
+    used: set[int] = set()
+    guide = _find(sections, _RFP_GUIDE, used)
     if guide is None:
         return None
-    used: set[int] = set()
     first = _take(sections, guide[0], guide[1], budget_chars // 2, used)
     rest = budget_chars - len(first) - 1
-    score = next(((index, line) for index, section in enumerate(sections)
-                  if index not in used and (line := _start_line(section, _RFP_SCORE)) is not None), None)
+    score = _find(sections, _RFP_SCORE, used)
     second = _take(sections, score[0], score[1], rest, used) if score is not None and rest > 0 else ""
     return "\n".join(part for part in (first, second) if part) or None
 

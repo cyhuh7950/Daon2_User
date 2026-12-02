@@ -440,8 +440,9 @@ class AuthoringPipeline:
                 warnings.append(RFP_OUTLINE_NOT_FOUND)
             ctx.cancel_check()
             ctx.progress(55, "목차 설계")
-            # 기본 목차의 1단계는 템플릿 절 그대로다. 지금 목차 설계 호출은 2단계(하위 항목) 제안에만 쓴다.
-            design = self._design_outline(ctx, session, template, requirements, reference_sources, learning_headings)
+            # 기본 목차의 1단계는 템플릿 절 그대로, 목차 설계 호출은 2단계(하위 항목) 제안에만 쓴다.
+            # 학습 문서는 목차가 아니라 내용 참고다(§3-3): 설계 호출에 학습 문서 표본·제목을 넣지 않는다(문체 분석은 그대로 쓴다).
+            design = self._design_outline(ctx, session, template, requirements, (), ())
             outline, next_key = validate_outline(default_outline(template, design), next_key=1)
             origin = "default"
         file_meta = from_file[1] if from_file is not None and origin == "file" else None

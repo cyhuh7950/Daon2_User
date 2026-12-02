@@ -175,6 +175,19 @@ class AnalyzeOutlineTests(unittest.TestCase):
         self.assertEqual(len(result["plan"]["sections"]), 6)
         self.assertEqual(result["units"], [])
 
+    def test_default_outline_design_has_no_learning_documents(self):
+        template = REGISTRY.get("rfp_response_proposal")
+        current = S.new_session(template, mode="agent", notebook_references=True)
+        collected = S.apply_answers(template, current, [{"key": "rfp_document", "source_version_ids": ["rfp-plain"]},
+                                                        {"key": "reference_proposals", "source_version_ids": ["proposal-v1"]}], skip_remaining=True)
+        result = self.analyze(collected)
+        self.assertEqual(result["outline_meta"]["origin"], "default")
+        self.assertIn("style_profile", result)  # 문체 분석은 학습 문서를 그대로 쓴다
+        design = self.llm.calls("authoring_outline")[0].user
+        self.assertNotIn("시범 운영에서는 단계별 인수 목록을 사용한다.", design)
+        self.assertNotIn("[참고 문서 또는 기준 약관]", design)
+        self.assertNotIn("[학습 문서의 장·절 제목]", design)
+
     def test_analyze_reference_proposal_without_rfp_uses_file_then_default(self):
         result = self.analyze(_collected(template_id="reference_proposal_draft", outline="outline-v1"))
         self.assertEqual(result["outline_meta"]["origin"], "file")

@@ -366,7 +366,9 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
 
     review = client.get(output).json()["data"]
     assert review["state"] == "review", review["error_code"]
-    assert FixtureSources.documents[versions[-1]][1] in next(prompt.user for prompt in model.prompts if prompt.schema_name == "authoring_outline")
+    outline_prompt = next(prompt.user for prompt in model.prompts if prompt.schema_name == "authoring_outline")
+    # 학습 문서는 목차가 아니라 내용 참고다(WO-N12 §3-3): 제안서 목차 설계에는 학습 문서 글을 넣지 않는다.
+    assert (FixtureSources.documents[versions[-1]][1] in outline_prompt) == (template == "insurance_terms_draft")
     assert bool(review["requirements"]) == (template == "rfp_response_proposal")
     plan_sections = review["plan"]["sections"]
     selected = [section for section in plan_sections if section["key"] == "payment"] if template == "insurance_terms_draft" else plan_sections[:1]
