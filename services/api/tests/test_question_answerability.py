@@ -1,0 +1,445 @@
+"""WO-N13 질문 답변 가능 여부 확인(answerability_check) 흐름·권한·예외 시험."""
+from __future__ import annotations
+
+import json
+import unittest
+from dataclasses import replace
+from types import SimpleNamespace
+
+from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, ConnectorError, default_tools, narrowed_default_tools
+from daon2_user_api.mcp_client import McpError
+from daon2_user_api.question_answerability import (
+    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, Extraction, combine, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
+)
+from daon2_user_api.question_answering_service import QuestionAnsweringService
+from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
+from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings, FakeTransport
+from test_question_external_evidence import CTX, _Costs, _PlanEgress, _Repository, _Scopes, daon2_target, local, selected
+
+APPROVED = "EXPERT_APPROVED"
+QUESTION = "계약자가 2명이면 계약자 의무를 함께 지나요?"
+R1, R2 = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+NAMES = {R1: "계약자 2명 이상 시 의무 연대 부담", R2: "계약자 변경 절차"}
+FACT = {"id": "F1", "value": 2, "quote": "계약자가 2명"}
+PICK_R1 = {"sure": True, "rules": ["R1"]}
+YES = {"kind": "rule", "terms": ["계약자"], "follow_up": False}
+NO = {"kind": "other", "terms": [], "follow_up": False}
+PLAN_JUDGMENT = {"requests": [{"knowledge": "judgment", "package": "P1", "query": "계약자"}]}
+
+
+def rules(*ids, version=6, revision=1, result="satisfied"):
+    return [{"ruleset_id": i, "revision": revision, "name": NAMES[i], "package_id": "pk", "package_version": version, "result": result,
+             "actual_action_ids": [], "applied_exception_ids": [], "resolution_trace": [], "evidence_refs": [], "published": True} for i in ids]
+
+
+def checked(state, *ids, missing=(), **over):
+    over.setdefault("result", "needs_review" if state == "missing_facts" else "satisfied")
+    return {"state": state, "basis": "ruleset" if ids else "none", "resolved_terms": [{"term": "계약자", "node_id": "c1", "label": "계약자"}],
+            "unresolved_terms": [], "missing_facts": [{"key": f"k{n}", "name": name, "required_by": []} for n, name in enumerate(missing)],
+            "rulesets": rules(*ids, **over), "criteria": [], "provenance": APPROVED}
+
+
+class Connectors:
+    """도구별 응답 목록을 차례로 돌려준다(마지막 응답은 되풀이)."""
+
+    def __init__(self, checks, **over):
+        self.calls = []
+        self.responses = {
+            "ontology_search_concepts": [{"concepts": [
+                {"concept_id": "p-count", "label": "계약자 수", "node_type": "PROPERTY", "snapshot_id": "s", "provenance": APPROVED},
+                {"concept_id": "c1", "label": "계약자", "node_type": "CLASS", "snapshot_id": "s", "provenance": APPROVED}], "provenance": APPROVED}],
+            "ontology_traverse": [{"nodes": [{"concept_id": "p-change", "label": "계약자 변경 여부", "node_type": "PROPERTY"}], "edges": [], "provenance": APPROVED}],
+            "ruleset_get": [{"ruleset_id": R1, "revision": 1, "name": NAMES[R1], "purpose": "함께 진다", "formal": {"if": []}, "published": True, "provenance": APPROVED}],
+            "answerability_check": list(checks), **over}
+
+    def call(self, context, connector_id, tool, arguments):
+        self.calls.append((tool, dict(arguments)))
+        queue = self.responses[tool]
+        item = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(item, Exception):
+            raise item
+        return SimpleNamespace(structured=item, is_error=bool(item.get("__error__")))
+
+    def tools(self):
+        return [tool for tool, _ in self.calls]
+
+    def checks(self):
+        return [arguments for tool, arguments in self.calls if tool == "answerability_check"]
+
+
+class Llm:
+    def __init__(self, facts=(FACT,), choice=None):
+        self.facts, self.choice, self.prompts = list(facts), choice, []
+
+    def __call__(self, system, user):
+        self.prompts.append((system, user))
+        if "fact extractor" in system:
+            return json.dumps({"facts": self.facts}, ensure_ascii=False)
+        return self.choice if self.choice is None or isinstance(self.choice, str) else json.dumps(self.choice)
+
+
+def run(connectors, llm, question=QUESTION, terms=("계약자",), target=None):
+    finder = NotebookKnowledgeEvidence(_Scopes([]), connectors)
+    return finder.answerability(target or daon2_target("약관"), Extraction(True, tuple(terms), False), question, llm)
+
+
+class PermissionTests(unittest.TestCase):
+    def test_tool_is_allowed_only_when_an_admin_adds_it(self):
+        self.assertIn("answerability_check", KIND_TOOLS["daon2"])
+        self.assertEqual(OPT_IN_TOOLS["daon2"], frozenset({"answerability_check"}))
+        self.assertNotIn("answerability_check", default_tools("daon2"))
+        self.assertIn("ruleset_evaluate", default_tools("daon2"))
+
+    def test_old_default_connection_is_still_narrowed_like_before(self):
+        kept = narrowed_default_tools("daon2", default_tools("daon2"), {"ontology_search_concepts", "ruleset_list", "answerability_check"})
+        self.assertEqual(set(kept), {"ontology_search_concepts", "ruleset_list"})
+
+    def test_prepare_reads_whether_the_connection_allows_the_tool(self):
+        class Scopes(_Scopes):
+            allowed = True
+
+            def daon2_target(self, context):
+                return "ctx", "kc-daon2"
+
+            def daon2_allows(self, context, connector_id, tool):
+                return self.allowed and (connector_id, tool) == ("kc-daon2", "answerability_check")
+
+        scopes = Scopes([selected("w1")])
+        self.assertTrue(NotebookKnowledgeEvidence(scopes, None).prepare(CTX).answerability)
+        scopes.allowed = False
+        self.assertFalse(NotebookKnowledgeEvidence(scopes, None).prepare(CTX).answerability)
+
+    def test_scope_service_reads_the_connection_list(self):
+        from daon2_user_api.knowledge_scope_service import KnowledgeScopeContext, KnowledgeScopeService
+        connectors = SimpleNamespace(list=lambda context: [{"connector_id": "kc", "allowed_tools": ["answerability_check"]}, {"connector_id": "old", "allowed_tools": ["ruleset_get"]}])
+        service = KnowledgeScopeService(None, connectors, None)
+        context = KnowledgeScopeContext("t", "w", "a", "trace", "policy")
+        self.assertEqual([service.daon2_allows(context, i, "answerability_check") for i in ("kc", "old", "none")], [True, False, False])
+
+
+class ParsingTests(unittest.TestCase):
+    def test_only_terms_written_in_the_question_are_used(self):
+        found = parse_extraction('{"kind":"rule","terms":["계약자","보험계약자 연대책임","의 무"],"follow_up":false}', QUESTION)
+        self.assertEqual(found.terms, ("계약자", "의 무"))
+
+    def test_terms_are_limited_and_unreadable_is_none(self):
+        self.assertEqual(len(parse_extraction('{"kind":"rule","terms":["계약자","의무","함께","2명"]}', QUESTION).terms), 3)
+        self.assertIsNone(parse_extraction("문장", QUESTION))
+        self.assertIsNone(parse_extraction('{"terms":["계약자"]}', QUESTION))
+
+    def test_fact_needs_a_verbatim_quote(self):
+        props = [("p", "계약자 수")]
+        self.assertEqual(parse_quoted_facts(json.dumps({"facts": [FACT]}), props, QUESTION), {"p": 2})
+        self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{**FACT, "quote": "계약자가 두 명"}]}), props, QUESTION), {})
+        self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": 2}]}), props, QUESTION), {})
+
+    def test_number_must_be_inside_the_quote(self):
+        for value in (3, 22, 0.2):
+            self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{**FACT, "value": value}]}), [("p", "계약자 수")], QUESTION), {})
+
+    def test_text_value_must_be_inside_the_quote(self):
+        question, props = "1종 계약을 해지하면 환급금이 있나요?", [("p", "계약 종류")]
+        self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": "1종", "quote": "1종 계약"}]}), props, question), {"p": "1종"})
+        self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": "2종", "quote": "1종 계약"}]}), props, question), {})
+
+    def test_contradicting_facts_are_dropped(self):
+        both = [FACT, {"id": "F1", "value": True, "quote": "계약자가 2명"}]
+        self.assertEqual(parse_quoted_facts(json.dumps({"facts": both}), [("p", "계약자 수")], QUESTION), {})
+
+    def test_choice_must_be_sure_and_known(self):
+        self.assertEqual(parse_choice('{"sure":true,"rules":["R1"]}', 2), (0,))
+        for raw in ('{"sure":false,"rules":["R1"]}', '{"rules":["R1"]}', '{"sure":true,"rules":[]}', '{"sure":true,"rules":["R9"]}',
+                    '{"sure":true,"rules":["R1","R2"]}', "모름", None):
+            self.assertIsNone(parse_choice(raw, 2), raw)
+
+    def test_pending_questions_only_after_our_own_request_for_facts(self):
+        notice = MISSING_PREFIX + "\n- 계약자 수"
+        self.assertEqual(pending_questions((("Q0", "답"), ("Q1", notice), ("Q2", notice))), ("Q1", "Q2"))
+        self.assertEqual(pending_questions((("Q1", notice), ("Q2", "다른 답"))), ())
+
+
+class FlowTests(unittest.TestCase):
+    def test_first_call_has_facts_and_no_ruleset_ids(self):
+        c = Connectors([checked("answerable", R1)])
+        verdict = run(c, Llm())
+        self.assertEqual(verdict.state, "answerable")
+        self.assertEqual(len(c.checks()), 1)
+        self.assertNotIn("ruleset_ids", c.checks()[0])
+        self.assertEqual((c.checks()[0]["terms"], c.checks()[0]["facts"]), (["계약자"], [{"key": "p-count", "value": 2}]))
+
+    def test_broad_term_narrows_once_with_same_terms_and_facts(self):
+        c = Connectors([checked("missing_facts", R1, R2, missing=["새 계약자 동의 여부"]), checked("answerable", R1)])
+        verdict = run(c, Llm(choice=PICK_R1))
+        first, second = c.checks()
+        self.assertEqual(second["ruleset_ids"], [R1])
+        self.assertEqual((first["terms"], first["facts"]), (second["terms"], second["facts"]))
+        self.assertEqual((verdict.state, verdict.missing, verdict.unjudged), ("answerable", (), 1))
+
+    def test_answerable_or_single_candidate_does_not_recall(self):
+        for response in (checked("answerable", R1, R2), checked("missing_facts", R1, missing=["계약자 수"])):
+            c, llm = Connectors([response]), Llm(choice=PICK_R1)
+            run(c, llm)
+            self.assertEqual((len(c.checks()), len(llm.prompts)), (1, 1))
+
+    def test_unsure_choice_keeps_the_first_missing_facts(self):
+        for choice in ({"sure": False, "rules": []}, None, "모름"):
+            c = Connectors([checked("missing_facts", R1, R2, missing=["계약자 수", "동의 여부"])])
+            verdict = run(c, Llm(choice=choice))
+            self.assertEqual((verdict.state, verdict.missing, len(c.checks())), ("missing_facts", ("계약자 수", "동의 여부"), 1))
+
+    def test_choice_never_sees_state_or_missing_facts(self):
+        llm = Llm(choice=PICK_R1)
+        run(Connectors([checked("missing_facts", R1, R2, missing=["비밀 사실 이름"]), checked("answerable", R1)]), llm)
+        prompt = "".join(llm.prompts[-1])
+        self.assertIn(NAMES[R2], prompt)
+        for hidden in ("비밀 사실 이름", "missing_facts", "needs_review", R1):
+            self.assertNotIn(hidden, prompt)
+
+    def test_no_basis_asks_nothing_and_does_not_recall(self):
+        c = Connectors([checked("no_approved_basis")])
+        verdict = run(c, Llm(choice=PICK_R1))
+        self.assertEqual((verdict.state, verdict.missing, len(c.checks())), ("no_approved_basis", (), 1))
+        self.assertEqual(verdict.notice(), NO_BASIS_NOTICE)
+
+    def test_second_result_is_used_as_is(self):
+        c = Connectors([checked("missing_facts", R1, R2, missing=["가", "나"]), checked("missing_facts", R1, missing=["가"])])
+        verdict = run(c, Llm(choice=PICK_R1))
+        self.assertEqual((verdict.state, verdict.missing, len(c.checks())), ("missing_facts", ("가",), 2))
+        self.assertIn("- 가", verdict.notice())
+        self.assertIn("다른 규칙 1개", verdict.notice())
+
+    def test_changed_version_restarts_once_from_the_first_call(self):
+        wide = checked("missing_facts", R1, R2, missing=["가"])
+        c = Connectors([wide, McpError("NOT_FOUND"), wide, checked("answerable", R1)])
+        self.assertEqual(run(c, Llm(choice=PICK_R1)).state, "answerable")
+        self.assertEqual([("ruleset_ids" in a) for a in c.checks()], [False, True, False, True])
+        c = Connectors([wide, checked("answerable", R1, version=7), wide, checked("answerable", R1, version=7)])
+        self.assertEqual((run(c, Llm(choice=PICK_R1)).state, len(c.checks())), ("failed", 4))
+
+    def test_second_call_for_other_rules_is_not_accepted(self):
+        wide = checked("missing_facts", R1, R2, missing=["가"])
+        c = Connectors([wide, checked("answerable", R2), wide, checked("answerable", R2)])
+        self.assertEqual(run(c, Llm(choice=PICK_R1)).state, "failed")
+
+    def test_failures_never_become_answerable(self):
+        for bad in (McpError("MCP_UNAVAILABLE"), McpError("LIMIT_EXCEEDED"), McpError("MCP_FORBIDDEN"), McpError("MCP_TOOL_UNKNOWN"), McpError("MCP_RESPONSE_INVALID"),
+                    McpError("MCP_TOOL_NOT_ALLOWED"), ConnectorError("CONNECTOR_EGRESS_DENIED", 403),
+                    {"__error__": True}, {"state": "answerable"}, {**checked("answerable", R1), "provenance": "DRAFT"},
+                    {**checked("answerable", R1), "state": "maybe"}, checked("answerable"), checked("answerable", R1, result="needs_review"),
+                    checked("missing_facts")):
+            verdict = run(Connectors([bad]), Llm())
+            self.assertEqual((verdict.state, verdict.evidence), ("failed", ()), bad)
+            self.assertTrue(verdict.notice().startswith(FAILED_NOTICE))
+
+    def test_unpublished_package_has_no_approved_basis(self):
+        for code in ("NOT_READY", "SCOPE_FORBIDDEN"):
+            self.assertEqual(run(Connectors([McpError(code)]), Llm()).state, "no_approved_basis")
+
+    def test_rejected_token_asks_to_check_the_connection(self):
+        with self.assertRaises(ExternalEvidenceError) as caught:
+            run(Connectors([McpError("MCP_UNAUTHENTICATED")]), Llm())
+        self.assertEqual(caught.exception.code, "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED")
+
+    def test_lookup_failure_is_a_failure(self):
+        c = Connectors([checked("answerable", R1)], ontology_search_concepts=[McpError("MCP_UNAVAILABLE")])
+        self.assertEqual((run(c, Llm()).state, c.checks()), ("failed", []))
+
+    def test_no_terms_is_a_failure_without_any_call(self):
+        c = Connectors([checked("answerable", R1)])
+        self.assertEqual((run(c, Llm(), terms=()).state, c.calls), ("failed", []))
+
+    def test_unnamed_missing_fact_never_shows_its_key(self):
+        response = checked("missing_facts", R1, missing=["가"])
+        response["missing_facts"] = [{"key": R2, "name": None, "required_by": []}]
+        notice = run(Connectors([response]), Llm()).notice()
+        self.assertNotIn(R2, notice)
+        self.assertTrue(notice.startswith(MISSING_PREFIX))
+
+    def test_evidence_shows_names_and_values_but_no_keys(self):
+        verdict = run(Connectors([checked("answerable", R1)]), Llm())
+        self.assertEqual([e.document_name for e in verdict.evidence], [f"규칙 판정 · {NAMES[R1]}"])
+        text = verdict.evidence[0].text
+        self.assertIn("계약자 수 = 2", text)
+        self.assertIn("함께 진다", text)
+        self.assertNotIn("p-count", text)
+
+    def test_rule_text_failure_does_not_change_the_verdict(self):
+        c = Connectors([checked("answerable", R1)], ruleset_get=[McpError("NOT_FOUND")])
+        verdict = run(c, Llm())
+        self.assertEqual((verdict.state, len(verdict.evidence)), ("answerable", 1))
+
+    def test_never_calls_ruleset_evaluate(self):
+        c = Connectors([checked("answerable", R1)])
+        run(c, Llm())
+        self.assertNotIn("ruleset_evaluate", c.tools())
+
+    def test_several_packages_use_the_most_cautious_result(self):
+        c = Connectors([checked("answerable", R1), checked("missing_facts", R2, missing=["가"])])
+        self.assertEqual(run(c, Llm(), target=daon2_target("A", "B")).state, "missing_facts")
+        c = Connectors([checked("answerable", R1), checked("no_approved_basis")])
+        self.assertEqual(run(c, Llm(), target=daon2_target("A", "B")).state, "answerable")
+        c = Connectors([checked("answerable", R1)])
+        self.assertEqual((run(c, Llm(), target=daon2_target("A", "B", "C", "D")).state, c.calls), ("failed", []))
+
+    def test_combine_of_nothing_is_a_failure(self):
+        self.assertEqual(combine(()).state, "failed")
+
+
+class Transport(FakeTransport):
+    """시스템 지시문으로 호출을 구분해 답한다."""
+
+    def __init__(self, extraction, plan, choice):
+        super().__init__()
+        self.extraction, self.plan, self.choice, self.facts = extraction, plan, choice, {"facts": [FACT]}
+        self.seen, self.finder, self.answer_payload = [], None, ""
+
+    def post_json(self, **kwargs):
+        self.calls += 1
+        text = json.dumps(kwargs["payload"], ensure_ascii=False)
+        for name, marker, value in (("extract", "term extractor", self.extraction), ("facts", "fact extractor", self.facts),
+                                    ("choose", "rule selector", self.choice), ("plan", "retrieval planner", self.plan)):
+            if marker in text:
+                self.seen.append(name)
+                body = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+                return {"choices": [{"message": {"content": json.dumps({"answer": body}, ensure_ascii=False)}}]}
+        self.seen.append("answer")
+        self.answer_payload = text
+        cited = [text[text.index("ext-"):][:36]] if "ext-" in text else []
+        return {"choices": [{"message": {"content": json.dumps({"answer": "함께 집니다.", "cited_chunk_ids": cited, "insufficient": False}, ensure_ascii=False)}}]}
+
+
+class ServiceTests(unittest.TestCase):
+    def service(self, checks=(), extraction=YES, *, allowed=True, answerability=True, history=None, costs=None, chunks=(), plan=None, choice=None):
+        self.connectors = Connectors(list(checks) or [checked("answerable", R1)], search_document_evidence=[{"result": []}])
+        finder = NotebookKnowledgeEvidence(_Scopes([]), self.connectors)
+        finder.prepare = lambda context: replace(daon2_target("약관"), answerability=answerability)
+        self.repository, self.egress, self.audits = _Repository(), _PlanEgress(allowed), []
+        self.transport = Transport(extraction, plan or {"requests": [{"knowledge": "rag", "package": "P1", "query": "계약자"}]}, choice)
+        service = QuestionAnsweringService(FakeProviderSettings(), self.repository, FakeIndex(chunks), FakeCredential(), self.transport, self.egress, run_cost_sessions=costs)
+        service.set_external_evidence(finder.run, planner=finder, history=history, answerability_audit=lambda context, trace: self.audits.append(trace))
+        return service
+
+    def ask(self, service, question=QUESTION, source=None, version=None):
+        return service.ask(CTX, source_id=source, source_version_id=version, question=question, run_id="run-a",
+                           context_mode="raw_only" if source else "general_ungrounded")
+
+    def test_answerable_question_is_answered_from_the_judgment(self):
+        self.ask(self.service())
+        self.assertEqual(self.transport.seen, ["extract", "facts", "answer"])
+        self.assertIn("규칙 판정", self.transport.answer_payload)
+        self.assertEqual(self.repository.persisted["result"].answer, "함께 집니다.")
+        self.assertEqual(len(self.repository.persisted["external_citations"]), 1)
+
+    def test_narrowed_answer_mentions_unjudged_rules(self):
+        self.ask(self.service([checked("missing_facts", R1, R2, missing=["가"]), checked("answerable", R1)], choice=PICK_R1))
+        self.assertEqual(self.transport.seen, ["extract", "facts", "choose", "answer"])
+        self.assertIn("다른 규칙 1개", self.repository.persisted["result"].answer)
+
+    def test_missing_facts_are_asked_without_the_answer_model(self):
+        self.ask(self.service([checked("missing_facts", R1, missing=["계약자 수"])]))
+        saved = self.repository.persisted
+        self.assertNotIn("answer", self.transport.seen)
+        self.assertFalse(saved["provider_called"])
+        self.assertIn("- 계약자 수", saved["result"].answer)
+        self.assertTrue(saved["result"].insufficient)
+
+    def test_no_basis_and_failure_end_without_documents(self):
+        for response, notice in ((checked("no_approved_basis"), NO_BASIS_NOTICE), (McpError("MCP_UNAVAILABLE"), FAILED_NOTICE)):
+            self.ask(self.service([response], chunks=(local(1),)), source="source-cp3", version="source-version-cp3")
+            self.assertTrue(self.repository.persisted["result"].answer.startswith(notice))
+            self.assertNotIn("answer", self.transport.seen)
+            self.assertNotIn("search_document_evidence", self.connectors.tools())
+
+    def test_authorization_of_a_blocked_question_sends_no_payload(self):
+        service = self.service([checked("missing_facts", R1, missing=["가"])])
+        prepared = service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION, context_mode="general_ungrounded")
+        self.assertIn(b"", (getattr(prepared, name) for name in prepared.__slots__))
+        self.assertNotIn("answer", self.transport.seen)
+        self.ask(service)
+        self.assertEqual(len(self.connectors.checks()), 1)
+
+    def test_other_questions_keep_the_old_plan(self):
+        self.ask(self.service(extraction=NO))
+        self.assertEqual(self.transport.seen[:2], ["extract", "plan"])
+        self.assertEqual(self.connectors.checks(), [])
+        self.assertIn("search_document_evidence", self.connectors.tools())
+
+    def test_planner_judgment_is_checked_too(self):
+        self.ask(self.service([checked("no_approved_basis")], extraction={**NO, "terms": ["계약자"]}, plan=PLAN_JUDGMENT))
+        self.assertEqual(len(self.connectors.checks()), 1)
+        self.assertNotIn("ruleset_evaluate", self.connectors.tools())
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+
+    def test_unreadable_extraction_is_retried_once_then_planner_judgment_fails_closed(self):
+        for plan in (PLAN_JUDGMENT, "문장"):
+            self.ask(self.service(extraction="문장", plan=plan))
+            self.assertEqual(self.transport.seen, ["extract", "extract", "plan"])
+            self.assertTrue(self.repository.persisted["result"].answer.startswith(FAILED_NOTICE))
+            self.assertEqual(self.connectors.calls, [])
+
+    def test_tool_not_added_keeps_the_old_behaviour(self):
+        self.ask(self.service(answerability=False))
+        self.assertEqual(self.transport.seen[0], "plan")
+        self.assertEqual(self.connectors.checks(), [])
+
+    def test_denied_external_planning_keeps_the_old_behaviour(self):
+        self.ask(self.service(allowed=False))
+        self.assertEqual(self.connectors.checks(), [])
+        self.assertIn("search_document_evidence", self.connectors.tools())
+
+    def test_reply_to_our_request_joins_the_earlier_question(self):
+        service = self.service(extraction={"kind": "rule", "terms": ["계약자"], "follow_up": True},
+                               history=lambda context: (("계약자 의무를 연대해서 지나요?", MISSING_PREFIX + "\n- 계약자 수"),))
+        self.transport.facts = {"facts": [{"id": "F1", "value": 2, "quote": "2명이에요"}]}
+        self.ask(service, "2명이에요")
+        self.assertEqual(self.connectors.checks()[0]["facts"], [{"key": "p-count", "value": 2}])
+        self.assertNotIn("ruleset_ids", self.connectors.checks()[0])
+
+    def test_unrelated_new_question_does_not_reuse_earlier_facts(self):
+        service = self.service(history=lambda context: ((QUESTION, MISSING_PREFIX + "\n- 동의 여부"),))
+        self.ask(service, "계약자 의무를 연대해서 지나요?")
+        self.assertEqual(self.connectors.checks()[0]["facts"], [])
+
+    def test_follow_up_claim_without_our_request_is_ignored(self):
+        service = self.service(extraction={**YES, "follow_up": True}, history=lambda context: ((QUESTION, "일반 답"),))
+        self.ask(service, "계약자 의무를 연대해서 지나요?")
+        self.assertEqual(self.connectors.checks()[0]["facts"], [])
+
+    def test_every_pre_call_is_authorized(self):
+        self.ask(self.service())
+        self.assertEqual(len(self.egress.plan_checks), 2)
+
+    def test_audit_keeps_names_only(self):
+        self.ask(self.service([checked("missing_facts", R1, R2, missing=["가"]), checked("answerable", R1)], choice=PICK_R1))
+        self.assertEqual(len(self.audits), 1)
+        trace = self.audits[0]
+        self.assertEqual((trace["state"], trace["checks"], trace["narrowed"], trace["candidates"]), ("answerable", 2, True, 2))
+        self.assertEqual((trace["chosen"], trace["fact_names"]), ([NAMES[R1]], ["계약자 수"]))
+        text = json.dumps(trace, ensure_ascii=False)
+        for hidden in (QUESTION, R1, "p-count", "2명이면"):
+            self.assertNotIn(hidden, text)
+
+    def test_charged_run_records_every_pre_call(self):
+        for checks, answered in (([checked("answerable", R1)], 1), ([checked("missing_facts", R1, missing=["가"])], 0)):
+            costs = _Costs()
+            service = self.service(checks, costs=costs)
+            costs.transport = self.transport
+            self.ask(service)
+            posted = [s for s in costs.sessions if s.posted]
+            self.assertEqual(len(posted), 2 + answered)
+            self.assertEqual(len({s.attempt_key for s in posted}), 2 + answered)
+
+    def test_a_failed_check_is_tried_again_next_time(self):
+        service = self.service([McpError("MCP_UNAVAILABLE"), checked("answerable", R1)])
+        self.assertEqual(service._external_evidence(CTX, QUESTION).verdict.state, "failed")  # noqa: SLF001
+        self.assertEqual(service._external_evidence(CTX, QUESTION).verdict.state, "answerable")  # noqa: SLF001
+
+    def test_same_question_is_checked_once_for_authorization_and_answer(self):
+        service = self.service()
+        service._external_evidence(CTX, QUESTION)  # noqa: SLF001
+        self.ask(service)
+        self.assertEqual(len(self.connectors.checks()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

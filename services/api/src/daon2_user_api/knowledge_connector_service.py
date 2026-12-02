@@ -28,9 +28,17 @@ KIND_TOOLS: Mapping[str, frozenset[str]] = {
     "daon2_rag": frozenset({"search_document_evidence", "get_document_evidence", "list_documents", "get_document_outline", "read_document_section",
                             "get_document_version_status", "list_knowledge_scopes", "get_document_text", "list_approved_documents"}),
     "daon2": frozenset({"ontology_search_concepts", "ontology_get_concept", "ontology_traverse", "graphrag_query", "ruleset_list", "ruleset_get",
-                        "ruleset_evaluate", "approved_knowledge_search", "approved_knowledge_read"}),
+                        "ruleset_evaluate", "approved_knowledge_search", "approved_knowledge_read", "answerability_check"}),
     "law": frozenset({"search_law", "get_law_text"}),
 }
+# 관리자가 직접 추가한 연결에서만 쓰는 도구. 도구를 고르지 않고 등록한 연결의 기본 목록에는 넣지 않는다(WO-N13).
+OPT_IN_TOOLS: Mapping[str, frozenset[str]] = {"daon2": frozenset({"answerability_check"})}
+
+
+def default_tools(kind: str) -> list[str]:
+    return sorted(KIND_TOOLS.get(kind, frozenset()) - OPT_IN_TOOLS.get(kind, frozenset()))
+
+
 _PROVIDER_CODE = "CUSTOM"
 _OAUTH_AUTH_KIND = "oauth_client_credentials"
 # 모델을 부르는 도구는 오래 걸린다. Daon2 안내: graphrag_query 최대 약 2분, 클라이언트 대기 130초 이상(WO-K6).
@@ -45,7 +53,7 @@ REQUIRED_TOOLS: Mapping[str, frozenset[str]] = {
 
 def narrowed_default_tools(kind: str, allowed: Sequence[str], offered: set[str]) -> list[str] | None:
     """기본 도구 그대로인 연결에서 서버에 없는 도구를 뺀 목록. 바꿀 것이 없거나 사용자가 고른 목록이면 None."""
-    if set(allowed) <= offered or set(allowed) != set(KIND_TOOLS.get(kind, ())):
+    if set(allowed) <= offered or set(allowed) != set(default_tools(kind)):
         return None
     kept = [tool for tool in allowed if tool in offered]
     return kept if REQUIRED_TOOLS.get(kind, frozenset()) <= set(kept) and kept else None
@@ -145,7 +153,7 @@ class KnowledgeConnectorService:
         if virtual and self._production:
             raise ConnectorError("VIRTUAL_CONNECTOR_FORBIDDEN_IN_PRODUCTION", 403)
         endpoint = validate_endpoint(str(spec.get("endpoint_url", "")), allow_private=self._allow_private or virtual)
-        tools = list(dict.fromkeys(spec.get("allowed_tools") or sorted(KIND_TOOLS[kind])))
+        tools = list(dict.fromkeys(spec.get("allowed_tools") or default_tools(kind)))
         if not set(tools) <= KIND_TOOLS[kind]:
             raise ConnectorError("CONNECTOR_TOOL_NOT_ALLOWED")
         scopes = spec.get("allowed_scopes") or []

@@ -16,6 +16,9 @@ from typing import ContextManager, Mapping, Protocol, cast
 from .answer_process import blocked_answer_process, build_answer_process, policy_ref
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
+from .question_answerability import (
+    EXTRACT_SYSTEM, FAILED, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions,
+)
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
     default_requests, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
@@ -587,9 +590,10 @@ class QuestionAnsweringService:
     _external_history = None
     _external_plan_audit = None
     _external_plan_dropped_audit = None
-    _external_plan_calls: dict[tuple[str, ...], tuple[float, tuple[str, object, object]]] | None = None
+    _answerability_audit = None
+    _external_plan_calls: dict[tuple[str, ...], tuple[float, tuple[tuple[str, object, object], ...]]] | None = None
 
-    def set_external_evidence(self, search, *, planner=None, history=None, plan_audit=None, plan_dropped_audit=None) -> None:
+    def set_external_evidence(self, search, *, planner=None, history=None, plan_audit=None, plan_dropped_audit=None, answerability_audit=None) -> None:
         """search(context, question) -> 선택한 업무 패키지의 승인 근거. 설정하지 않으면 지금까지처럼 소스만 쓴다.
 
         planner를 주면 검색 전에 LLM에 필요한 자료를 묻고(WO-K4), history는 최근 대화, plan_audit은 그 전송 기록이다.
@@ -599,6 +603,7 @@ class QuestionAnsweringService:
         self._external_history = history
         self._external_plan_audit = plan_audit
         self._external_plan_dropped_audit = plan_dropped_audit
+        self._answerability_audit = answerability_audit
         self._external_plan_calls = {}
         self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...]]] = {}
         self._external_lock = threading.Lock()
@@ -645,6 +650,8 @@ class QuestionAnsweringService:
                      else tuple(self._external_search(context, question, **options)))
         except ExternalEvidenceError as error:
             raise QuestionAnsweringError(error.code, status=error.status, retryable=error.retryable) from None
+        if getattr(getattr(found, "verdict", None), "state", None) == FAILED:
+            return found  # 확인 실패는 재사용하지 않는다. 다시 물으면 다시 확인한다.
         with self._external_lock:
             self._external_cache[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found)
         return found
@@ -661,14 +668,21 @@ class QuestionAnsweringService:
             recorded = self._external_plan_calls.pop(self._external_key(context, question), None)
         if recorded is None:
             return
-        url, payload, response = recorded[1]
-        session = self._run_cost_sessions.for_call(
-            context, selection, run_kind="question", run_id=run_id,
-            attempt_key=PostgresQuestionAnsweringRepository._opaque_id("plan-attempt", run_id, selection.deployment_id),
-            transport=_RecordedPlanResponse(response))
-        if session is not None:
-            session.post_json(url=url, api_key=_RECORDED_PLAN_CALL, payload=payload, timeout_seconds=1)
-            session.finish(outcome="succeeded")
+        for index, (url, payload, response) in enumerate(recorded[1]):
+            session = self._run_cost_sessions.for_call(
+                context, selection, run_kind="question", run_id=run_id,
+                attempt_key=PostgresQuestionAnsweringRepository._opaque_id("plan-attempt", run_id, selection.deployment_id, *([str(index)] if index else [])),
+                transport=_RecordedPlanResponse(response))
+            if session is not None:
+                session.post_json(url=url, api_key=_RECORDED_PLAN_CALL, payload=payload, timeout_seconds=1)
+                session.finish(outcome="succeeded")
+
+    def _record_plan_call(self, context: QuestionContext, question: str, call) -> None:  # type: ignore[no-untyped-def]
+        with self._external_lock:
+            now, key = time.monotonic(), self._external_key(context, question)
+            self._external_plan_calls = {k: v for k, v in (self._external_plan_calls or {}).items() if v[0] > now}
+            earlier = self._external_plan_calls[key][1] if key in self._external_plan_calls else ()
+            self._external_plan_calls[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, (*earlier, call))
 
     def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None):  # type: ignore[no-untyped-def]
         """승인 지식 답변이 검증에 걸리면 같은 근거로 1회만 다시 요청한다. 검증 기준은 바꾸지 않는다."""
@@ -695,12 +709,84 @@ class QuestionAnsweringService:
         target = self._external_planner.prepare(context, **(options or {}))
         if target is None:
             return ()
+        extraction, message, gated = None, question, False
+        if getattr(target, "answerability", False):
+            try:
+                extraction, message = self._extract_terms(context, question)
+                gated = True
+            except PreCallNotAllowed:
+                gated = False  # 전송 정책이 사전 호출을 허용하지 않으면 확인을 시도할 수 없어 기존대로 한다.
+        if extraction is not None and extraction.judgment:
+            return self._answerability(context, question, target, extraction, message)
         requests = self._plan_requests(context, question, target)
+        if gated:
+            # 자료 계획이 규칙 판정을 고르면 그것도 먼저 확인한다. 용어도 계획도 읽지 못했으면 판정이 필요한지 알 수 없어 끝낸다.
+            planned_judgment = requests is not None and any(len(item) > 2 and item[2] == "judgment" for item in requests)
+            if planned_judgment or (extraction is None and requests is None):
+                return self._answerability(context, question, target, extraction, message)
         fallback = default_requests(target, question)
         chosen = fallback if requests is None else requests
         judging = any(len(item) > 2 and item[2] == "judgment" for item in chosen)
         options = {"extract_facts": self._fact_reader(context, question)} if judging else {}
         return run_planned(self._external_planner, target, chosen, fallback, **options)
+
+    def _ask_pre_call(self, context: QuestionContext, question: str, system: str, user_text: str) -> str | None:
+        """답변 전에 LLM에 묻는다. 전송 승인을 따로 받고 비용 장부에 올린다. 답을 받지 못하면 None."""
+        model_context = WorkspaceModelContext(context.tenant_id, context.workspace_id, context.actor_id)
+        try:
+            with self._resolve_selected(context, model_context) as (selection, _explicit):
+                charged = self._run_cost_sessions is not None and self._run_cost_sessions.applies(context, selection, run_kind="question")
+                recorder = _PlanCallRecorder(self._transport) if charged else None
+                prepared = self._adapter_registry.prepare_general(selection, question, context.trace_id, recorder or self._transport)
+                prepared = replace(prepared, provider_payload=rewrite_plan_payload(prepared.provider_payload, user_text, system))
+                if charged:
+                    prepared = replace(prepared, provider_payload={**prepared.provider_payload, "max_tokens": PLAN_OUTPUT_TOKENS})
+                authorize = getattr(self._egress, "authorize_plan", None)
+                if not callable(authorize) or not authorize(context, selection, canonical_json_bytes(prepared.provider_payload)):
+                    raise PreCallNotAllowed
+                if self._external_plan_audit is not None:
+                    self._external_plan_audit(context, selection)
+                try:
+                    return self._adapter_registry.generate_general(prepared).answer
+                finally:
+                    if recorder is not None and recorder.call is not None:
+                        self._record_plan_call(context, question, recorder.call)
+        except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError):
+            return None
+
+    def _extract_terms(self, context: QuestionContext, question: str) -> tuple[Extraction | None, str]:
+        """질문에서 용어를 뽑는다(읽지 못하면 한 번 더). 직전에 사실을 물었고 이번이 그 답이면 앞선 질문과 합친 문장을 돌려준다."""
+        try:
+            history = tuple(self._external_history(context)) if self._external_history is not None else ()
+        except Exception:  # noqa: BLE001  최근 대화는 이어지는 답을 알아보는 보조 자료라 없어도 질문은 진행한다.
+            history = ()
+        pending = pending_questions(history)
+        joined = "\n".join((*pending, question))
+        prompt = extraction_prompt(question, pending, history[-1][1] if pending else "")
+        for _ in range(2):
+            raw = self._ask_pre_call(context, question, EXTRACT_SYSTEM, prompt)
+            extraction = parse_extraction(raw, joined)
+            if extraction is None:
+                continue
+            if pending and extraction.follow_up:
+                return extraction, joined
+            return parse_extraction(raw, question), question  # 새 질문이면 앞선 질문의 용어를 쓰지 않는다.
+        return None, question
+
+    def _answerability(self, context: QuestionContext, question: str, target, extraction: Extraction | None, message: str) -> GatedEvidence:  # type: ignore[no-untyped-def]
+        if extraction is None:
+            verdict = failed("unreadable")
+        else:
+            verdict = self._external_planner.answerability(
+                target, extraction, message, lambda system, text: self._ask_pre_call(context, question, system, text))
+        if self._answerability_audit is not None:
+            self._answerability_audit(context, dict(verdict.trace))
+        return GatedEvidence.of(() if verdict.blocking else verdict.evidence, verdict)
+
+    @staticmethod
+    def _blocking_verdict(external):  # type: ignore[no-untyped-def]
+        verdict = getattr(external, "verdict", None)
+        return verdict if verdict is not None and verdict.blocking else None
 
     def _fact_reader(self, context: QuestionContext, question: str):  # type: ignore[no-untyped-def]
         """규칙 판정용 사실을 질문에서 LLM으로 읽는 함수. 전송 승인을 따로 받고, 실패하면 사실 없이 판정한다.
@@ -747,10 +833,7 @@ class QuestionAnsweringService:
                     self._external_plan_audit(context, selection)
                 generated = self._adapter_registry.generate_general(prepared)
                 if recorder is not None and recorder.call is not None:
-                    with self._external_lock:
-                        now = time.monotonic()
-                        self._external_plan_calls = {k: v for k, v in self._external_plan_calls.items() if v[0] > now}
-                        self._external_plan_calls[self._external_key(context, question)] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, recorder.call)
+                    self._record_plan_call(context, question, recorder.call)
                 dropped: dict[str, int] = {}
                 requests = parse_plan(generated.answer, target, dropped)
                 if dropped and self._external_plan_dropped_audit is not None:
@@ -1136,8 +1219,8 @@ class QuestionAnsweringService:
         )
         try:
             with self._resolve_selected(context, model_context) as (selection, _explicit):
-                if use_general and not is_chat_question(question):
-                    # 지식 질문인데 근거가 없으면 모델을 호출하지 않으므로 전송할 payload도 없다.
+                if self._blocking_verdict(external) is not None or (use_general and not is_chat_question(question)):
+                    # 답변 가능 여부 확인에서 끝났거나 지식 질문인데 근거가 없으면 모델을 호출하지 않으므로 전송할 payload도 없다.
                     return PreparedQuestionAuthorization(selection, b"", 0)
                 prepared = (
                     self._adapter_registry.prepare_general(
@@ -1318,7 +1401,7 @@ class QuestionAnsweringService:
         self, context: QuestionContext, *, selection: ResolvedModel, run_id: str, question: str,
         answer: str, request_fingerprint: str, approved_authorization: Mapping[str, str] | None,
         access_options: Mapping[str, object], recheck, insufficient: bool = True,
-        process_draft: Mapping[str, object] | None = None,
+        process_draft: Mapping[str, object] | None = None, charge_pre_calls: bool = False,
     ) -> StoredQuestionAnswer:
         recheck()
         egress_authorization = self._egress.authorize(
@@ -1327,6 +1410,8 @@ class QuestionAnsweringService:
             approved_authorization=approved_authorization, question=question,
             context_mode="general_ungrounded", request_fingerprint=request_fingerprint,
         )
+        if charge_pre_calls:
+            self._charge_plan_call(context, selection, run_id, question)
         return self._repository.persist_completed(
             context, run_id=run_id, source_id=None, source_version_id=None,
             question=question, selection=selection, evidence=(),
@@ -1373,6 +1458,15 @@ class QuestionAnsweringService:
         model_block = self._process_model(selection)
         # 일반 대화(소스·지식 없이 답함)의 과정: 소스 0개, 근거 찾기 없음.
         general_draft = {"scope": self._process_scope((), (), {}, tools), "evidence": None, "model": model_block}
+        blocked = self._blocking_verdict(external)
+        if blocked is not None:
+            # 답변 가능 여부 확인에서 끝났다. 문서나 소스로 대신 답하지 않는다.
+            return self._complete_without_model(
+                context, selection=selection, run_id=run_id, question=question,
+                answer=blocked.notice(), request_fingerprint=request_fingerprint,
+                approved_authorization=approved_authorization, access_options=access_options,
+                recheck=recheck, process_draft=general_draft, charge_pre_calls=True,
+            )
         if general and not external and not is_chat_question(question):
             # 소스가 제공한 지식만으로 답한다. 지식 질문인데 지식이 없으면 모델을 호출하지 않고 안내만 저장한다.
             return self._complete_without_model(
@@ -1576,6 +1670,9 @@ class QuestionAnsweringService:
             "insufficient": bool(generated.insufficient), "retried": bool(generate_trace.get("retried")),
         })
         external_storage: dict[str, object] = {}
+        verdict = getattr(external, "verdict", None)
+        if verdict is not None and verdict.unjudged:
+            generated = replace(generated, answer=f"{generated.answer}\n\n{verdict.unjudged_notice()}")
         if external:
             local_ids = {item.chunk_id for item in local_evidence}
             external_by_id = {item.chunk.chunk_id: item for item in external}

@@ -123,6 +123,7 @@ class EvidenceTarget:
     packages: tuple[Mapping[str, str], ...]
     daon2_context: Any = None
     daon2_connector_id: str | None = None
+    answerability: bool = False  # 이 연결에서 answerability_check를 쓸 수 있는가(WO-N13, 질문 화면 경로만 읽는다)
 
     @property
     def kinds(self) -> tuple[str, ...]:
@@ -360,7 +361,12 @@ class NotebookKnowledgeEvidence:
             return None
         daon2 = getattr(self._scopes, "daon2_target", lambda _context, **_options: None)(scope_context, **excluded)
         packages = tuple({**item, "alias": f"P{index + 1}", **self._source_tenant(approved[(item["project_id"], item["work_package_id"])])} for index, item in enumerate(usable))
-        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)))
+        allows = getattr(self._scopes, "daon2_allows", None)
+        answerability = False
+        if daon2 is not None and callable(allows):
+            with _knowledge_errors():
+                answerability = bool(allows(scope_context, daon2[1], "answerability_check"))
+        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)), answerability)
 
     @staticmethod
     def _source_tenant(row: Mapping[str, Any]) -> Mapping[str, str]:
@@ -424,6 +430,26 @@ class NotebookKnowledgeEvidence:
                 except (McpError, ConnectorError, AttributeError):
                     break
         return list(found.values())
+
+    def answerability(self, target: EvidenceTarget, extraction: Any, message: str, ask: Any) -> Any:
+        """질문 화면 경로의 답변 가능 여부 확인(WO-N13). ask(지시문, 내용)는 LLM 답 문자열이나 None을 돌려준다."""
+        from .question_answerability import MAX_PACKAGES, check_package, combine, failed
+
+        packages = [package for package in target.packages if package.get("tenant_id")]
+        if target.daon2_connector_id is None or not packages or len(packages) != len(target.packages):
+            return failed()
+        if len(packages) > MAX_PACKAGES:
+            return failed("too_many_packages")
+        verdicts = []
+        for package in packages:
+            def make(name: str, document_id: str, version_id: str, body: str, score: float, package: Mapping[str, str] = package) -> ExternalEvidence:
+                return self._named_evidence(target.daon2_connector_id or "", package, name, document_id, version_id, body, score)
+
+            try:
+                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask))
+            except McpError:
+                raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
+        return combine(verdicts)
 
     def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
         """업무 패키지 범위(tenant·project·work_package)를 붙여 Daon2 도구를 한 번 호출한다. 실패한 응답은 ExternalEvidenceError, McpError는 그대로 올린다."""
