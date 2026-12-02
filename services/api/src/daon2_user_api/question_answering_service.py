@@ -16,6 +16,7 @@ from typing import ContextManager, Mapping, Protocol, cast
 from .answer_process import blocked_answer_process, build_answer_process, policy_ref
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
+from .question_answerability import AnswerabilityFlow, KnowledgeFound
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
     default_requests, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
@@ -587,9 +588,10 @@ class QuestionAnsweringService:
     _external_history = None
     _external_plan_audit = None
     _external_plan_dropped_audit = None
+    _external_answerability_audit = None
     _external_plan_calls: dict[tuple[str, ...], tuple[float, tuple[str, object, object]]] | None = None
 
-    def set_external_evidence(self, search, *, planner=None, history=None, plan_audit=None, plan_dropped_audit=None) -> None:
+    def set_external_evidence(self, search, *, planner=None, history=None, plan_audit=None, plan_dropped_audit=None, answerability_audit=None) -> None:
         """search(context, question) -> 선택한 업무 패키지의 승인 근거. 설정하지 않으면 지금까지처럼 소스만 쓴다.
 
         planner를 주면 검색 전에 LLM에 필요한 자료를 묻고(WO-K4), history는 최근 대화, plan_audit은 그 전송 기록이다.
@@ -599,6 +601,7 @@ class QuestionAnsweringService:
         self._external_history = history
         self._external_plan_audit = plan_audit
         self._external_plan_dropped_audit = plan_dropped_audit
+        self._external_answerability_audit = answerability_audit
         self._external_plan_calls = {}
         self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...]]] = {}
         self._external_lock = threading.Lock()
@@ -631,8 +634,8 @@ class QuestionAnsweringService:
             return ()  # 승인 지식을 껐으면 지식 연결로 승인 근거를 찾지 않는다(호출 0).
         disabled = frozenset(tools.disabled_connectors) if tools is not None else frozenset()
         # 인증 확인과 실제 질문이 같은 근거를 쓰도록 짧게 재사용한다. 근거가 달라지면 전송 내용 지문이 어긋난다.
-        # 질문 도구가 바뀌면 다른 근거이므로 다시 찾는다.
-        key = (*self._external_key(context, question), *sorted(disabled))
+        # 질문 도구나 최근 대화가 바뀌면 다른 근거이므로 다시 찾는다(「네」 같은 짧은 대답이 앞 판정을 다시 쓰지 않게 한다).
+        key = (*self._external_key(context, question), *sorted(disabled), self._turns_fingerprint(context))
         now = time.monotonic()
         with self._external_lock:
             self._external_cache = {k: v for k, v in self._external_cache.items() if v[0] > now}
@@ -699,38 +702,62 @@ class QuestionAnsweringService:
         fallback = default_requests(target, question)
         chosen = fallback if requests is None else requests
         judging = any(len(item) > 2 and item[2] == "judgment" for item in chosen)
-        options = {"extract_facts": self._fact_reader(context, question)} if judging else {}
-        return run_planned(self._external_planner, target, chosen, fallback, **options)
+        if not judging:
+            return run_planned(self._external_planner, target, chosen, fallback)
+        # 규칙 판정은 Daon2의 답변 가능 여부 표준 흐름으로 먼저 가른다(WO-N13). 쓸 수 없으면 기존 판정을 한다.
+        flow = AnswerabilityFlow(question, self._recent_turns(context), self._plan_reader(context, question))
+        found = run_planned(self._external_planner, target, chosen, fallback, extract_facts=self._fact_reader(context, question), answerability=flow)
+        if flow.trace and self._external_answerability_audit is not None:
+            try:
+                self._external_answerability_audit(context, flow.trace)
+            except Exception:  # noqa: BLE001  검수용 기록이라 실패해도 질문은 진행한다.
+                logging.getLogger(__name__).warning("question_answerability_audit_failed")
+        return KnowledgeFound(found, flow.notice, flow.disclosure)
+
+    def _turns_fingerprint(self, context: QuestionContext) -> str:
+        return hashlib.sha256(repr(self._recent_turns(context)).encode("utf-8")).hexdigest()
+
+    def _recent_turns(self, context: QuestionContext) -> tuple[tuple[str, str], ...]:
+        try:
+            return tuple(self._external_history(context)) if self._external_history is not None else ()
+        except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
+            return ()
 
     def _fact_reader(self, context: QuestionContext, question: str):  # type: ignore[no-untyped-def]
         """규칙 판정용 사실을 질문에서 LLM으로 읽는 함수. 전송 승인을 따로 받고, 실패하면 사실 없이 판정한다.
 
         비용 장부가 붙은 실행은 자료 계획 호출만 장부에 올리므로 사실 읽기를 하지 않는다(판정 결과는 확인 필요).
         """
+        ask = self._plan_reader(context, question)
+
         def read(_query: str, conditions):  # type: ignore[no-untyped-def]
+            raw = ask(build_facts_prompt(question, conditions), FACTS_SYSTEM)
+            return {} if raw is None else parse_facts(raw, conditions)
+        return read
+
+    def _plan_reader(self, context: QuestionContext, question: str):  # type: ignore[no-untyped-def]
+        """사용자 내용과 지시문으로 LLM에 한 번 묻는 함수. 전송 승인을 따로 받고, 쓸 수 없거나 실패하면 None이다."""
+        def read(user_text: str, system: str) -> str | None:
             model_context = WorkspaceModelContext(context.tenant_id, context.workspace_id, context.actor_id)
             try:
                 with self._resolve_selected(context, model_context) as (selection, _explicit):
                     if self._run_cost_sessions is not None and self._run_cost_sessions.applies(context, selection, run_kind="question"):
-                        return {}
+                        return None
                     prepared = self._adapter_registry.prepare_general(selection, question, context.trace_id, self._transport)
-                    prepared = replace(prepared, provider_payload=rewrite_plan_payload(prepared.provider_payload, build_facts_prompt(question, conditions), FACTS_SYSTEM))
+                    prepared = replace(prepared, provider_payload=rewrite_plan_payload(prepared.provider_payload, user_text, system))
                     authorize = getattr(self._egress, "authorize_plan", None)
                     if not callable(authorize) or not authorize(context, selection, canonical_json_bytes(prepared.provider_payload)):
-                        return {}
+                        return None
                     if self._external_plan_audit is not None:
                         self._external_plan_audit(context, selection)
-                    return parse_facts(self._adapter_registry.generate_general(prepared).answer, conditions)
+                    return self._adapter_registry.generate_general(prepared).answer
             except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError):
-                return {}
+                return None
         return read
 
     def _plan_requests(self, context: QuestionContext, question: str, target):  # type: ignore[no-untyped-def]
         """LLM에 필요한 자료를 묻는다. 답을 받지 못하면 None이고 호출자는 사용자 문장으로 검색한다."""
-        try:
-            history = tuple(self._external_history(context)) if self._external_history is not None else ()
-        except Exception:  # noqa: BLE001  최근 대화는 검색어를 다듬는 보조 자료라 없어도 질문은 진행한다.
-            history = ()
+        history = self._recent_turns(context)
         model_context = WorkspaceModelContext(context.tenant_id, context.workspace_id, context.actor_id)
         try:
             with self._resolve_selected(context, model_context) as (selection, _explicit):
@@ -1127,6 +1154,7 @@ class QuestionAnsweringService:
             if not evidence:
                 general = True
         external = self._external_evidence(context, question, tools)
+        notice = getattr(external, "notice", None)
         mixed = bool(evidence) and bool(external)
         evidence = merge_evidence(evidence, external)
         use_general = general and not external
@@ -1136,7 +1164,7 @@ class QuestionAnsweringService:
         )
         try:
             with self._resolve_selected(context, model_context) as (selection, _explicit):
-                if use_general and not is_chat_question(question):
+                if notice or (use_general and not is_chat_question(question)):
                     # 지식 질문인데 근거가 없으면 모델을 호출하지 않으므로 전송할 payload도 없다.
                     return PreparedQuestionAuthorization(selection, b"", 0)
                 prepared = (
@@ -1373,6 +1401,15 @@ class QuestionAnsweringService:
         model_block = self._process_model(selection)
         # 일반 대화(소스·지식 없이 답함)의 과정: 소스 0개, 근거 찾기 없음.
         general_draft = {"scope": self._process_scope((), (), {}, tools), "evidence": None, "model": model_block}
+        notice = getattr(external, "notice", None)
+        if notice:
+            # 필요한 사실이 빠졌거나 승인 근거가 없다는 Daon2 판정이면 답변 모델을 부르지 않고 안내로 끝낸다(WO-N13).
+            return self._complete_without_model(
+                context, selection=selection, run_id=run_id, question=question,
+                answer=notice, request_fingerprint=request_fingerprint,
+                approved_authorization=approved_authorization, access_options=access_options,
+                recheck=recheck, process_draft={**general_draft, "scope": self._process_scope(sources, external, {}, tools)},
+            )
         if general and not external and not is_chat_question(question):
             # 소스가 제공한 지식만으로 답한다. 지식 질문인데 지식이 없으면 모델을 호출하지 않고 안내만 저장한다.
             return self._complete_without_model(
@@ -1575,6 +1612,9 @@ class QuestionAnsweringService:
             "valid": all(chunk_id in evidence_ids for chunk_id in generated.cited_chunk_ids),
             "insufficient": bool(generated.insufficient), "retried": bool(generate_trace.get("retried")),
         })
+        disclosure = getattr(external, "disclosure", "")
+        if disclosure:
+            generated = replace(generated, answer=f"{generated.answer}\n\n{disclosure}")
         external_storage: dict[str, object] = {}
         if external:
             local_ids = {item.chunk_id for item in local_evidence}
