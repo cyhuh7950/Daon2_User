@@ -4066,6 +4066,9 @@
                 "type": "null"
               }
             ]
+          },
+          "authoring_paused": {
+            "type": "boolean"
           }
         }
       },

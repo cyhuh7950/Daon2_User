@@ -78,6 +78,18 @@ test("카드 상태와 메뉴 항목 규칙", () => {
   assert.deepEqual(menuItems(out({ type_id: "memo" })).map((i) => i.id), ["share", "rename", "download", "provenance", "delete"]);
 });
 
+test("멈춘 목차 작성 세션 카드는 완성·내려받기가 아니라 멈춤", () => {
+  const paused = out({ type_id: "authored_document", status: "completed", current_revision: 7, authoring_paused: true });
+  assert.equal(cardState(paused), "paused");
+  const menu = menuItems(paused);
+  assert.equal(menu.find((i) => i.id === "download").disabled, true);
+  assert.equal(menu.find((i) => i.id === "share").disabled, true);
+  assert.equal(menu.find((i) => i.id === "rename").disabled, false);
+  assert.equal(cardState(out({ type_id: "authored_document", status: "completed", authoring_paused: false })), "ready");
+  assert.equal(cardState(out({ type_id: "authored_document", status: "completed" })), "ready", "예전 서버 응답(키 없음)");
+  assert.equal(msg("studio.card.paused"), "멈춤 · 열어서 이어서 작성할 수 있습니다");
+});
+
 test("메시지는 키로만 찾고 오류 코드는 안전한 문구로 바꾼다", () => {
   assert.equal(msg("studio.card.count", { count: 3 }), "산출물 3개");
   assert.throws(() => msg("studio.nope"), /STUDIO_MESSAGE_MISSING/);

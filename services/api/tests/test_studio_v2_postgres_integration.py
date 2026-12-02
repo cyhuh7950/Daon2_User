@@ -216,6 +216,9 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         revision, status, session = self.repo.latest_content(self.ctx, long_doc)
         self.assertEqual((session["state"], session["pause_reason"]), ("paused", "cancelled"))
         self.assertEqual(status, "completed")  # 출력은 멈춤과 같은 규칙(리비전이 있으면 completed)
+        listed = {i["output_id"]: i for i in self.repo.list_outputs(self.ctx, limit=50)["items"]}
+        self.assertTrue(listed[long_doc]["authoring_paused"])  # 목록 카드가 완성처럼 보이지 않게(작업 12)
+        self.assertFalse(listed[waiting]["authoring_paused"])
         self.assertIsNone(self.queue.claim("it-worker-chain"))
         self.repo.authoring_apply(self.ctx, long_doc, revision, S.resume, enqueue_step="generate")
         authoring.finish = True

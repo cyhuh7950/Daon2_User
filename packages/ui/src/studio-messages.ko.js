@@ -109,6 +109,7 @@ export const STUDIO_MESSAGES = Object.freeze({
   "studio.card.retry": "다시 시도",
   "studio.card.stale": "소스가 변경됨",
   "studio.card.cancelled": "취소됨",
+  "studio.card.paused": "멈춤 · 열어서 이어서 작성할 수 있습니다",
   "studio.card.cancel": "취소",
   "studio.card.open": "열기",
   "studio.card.more": "더보기",

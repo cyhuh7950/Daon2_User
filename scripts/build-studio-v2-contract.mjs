@@ -56,6 +56,8 @@ const schemas = {
     current_revision: { type: "integer", minimum: 0 }, created_at: time, updated_at: time, stale: { type: "boolean" },
     // 진행 중(leased·generating) 생성 작업의 진행률·진행 문구(WO-N1 NB4-F2). 진행 중이 아니면 null. 심층 조사: "계획" → "찾기 n/m" → "작성".
     progress: { oneOf: [exact({ pct: { type: "integer", minimum: 0, maximum: 100 }, note: nullable({ type: "string", maxLength: 200 }) }), { type: "null" }] },
+    // 목록에서만: 지금 리비전이 멈춘(paused) 목차 작성 세션(WO-N12). 출력 상태가 completed여도 카드는 완성·내려받기가 아니라 멈춤으로 보인다.
+    authoring_paused: { type: "boolean" },
   }, ["output_id", "type_id", "format_id", "title", "status", "error_code", "source_count", "current_revision", "created_at", "updated_at", "stale"]),
   StudioV2OutputPage: exact({ items: { type: "array", maxItems: 50, items: ref("StudioV2Output") }, next_cursor: nullable({ type: "string" }) }),
   StudioV2Evidence: exact({

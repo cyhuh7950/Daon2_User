@@ -68,6 +68,7 @@ function Card({ output, now, waiting = false, outlinePending = false, confirmedO
     : confirmedOutline ? msg("studio.card.generating_confirmed") : msg("studio.card.generating");
   else if (state === "failed") subtitle = studioErrorMessage(output.error_code) || msg("studio.card.failed");
   else if (state === "cancelled") subtitle = msg("studio.card.cancelled");
+  else if (state === "paused") subtitle = msg("studio.card.paused");
   const needsReview = outlinePending && (state === "ready" || state === "stale");
   return <li className="studio-card" data-state={state} data-outline={needsReview ? "review" : undefined} data-output-id={output.output_id}
     data-research-step={research?.step} data-focused={focused ? "true" : undefined}>

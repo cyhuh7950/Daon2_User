@@ -55,7 +55,8 @@ export function outlinePreview({ outline, meta, fmt, target, serverEstimate = nu
 const ACTIONS = ["up", "down", "outdent", "indent", "add", "delete"];
 const isPages = (text) => /^[0-9]{1,3}$/u.test(text) && Number(text) >= 1 && Number(text) <= OUTLINE_PAGES_MAX;
 
-export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, onPagesInvalid, serverEstimate = null, pristine = false }) {
+// showTarget=false: 멈춘 목차 세션의 목차 바꾸기(WO-N12 작업 12)는 목표 분량을 바꾸지 않으므로 목표 칸을 숨기고 합계만 보인다.
+export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, onPagesInvalid, serverEstimate = null, pristine = false, showTarget = true }) {
   // 범위 밖 쪽수는 목차에 넣지 않고 칸에 그대로 두어 안내한다(행 번호 → 입력 글자).
   const [pageDrafts, setPageDrafts] = useState({});
   // 위·아래·삭제 뒤 포커스: 옮긴 행의 같은 버튼(잠겼으면 같은 행의 다른 버튼), 지운 뒤에는 그 자리에 온 행(없으면 앞 행).
@@ -104,10 +105,10 @@ export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, 
     {warnings.map((code) => <p key={code} role="status" className="studio-outline-editor__note">{msg(`authoring.outline.warning.${code}`)}</p>)}
     <div className="studio-outline-editor__summary">
       <strong>{msg("authoring.outline.totals", { sum: preview.totals.sum, target: preview.totals.target, unit })}</strong>
-      <label className="studio-outline-editor__target">{msg("authoring.outline.target", { unit })}{" "}
+      {showTarget && <label className="studio-outline-editor__target">{msg("authoring.outline.target", { unit })}{" "}
         <input type="number" className="studio-pages-input" min="1" max={String(OUTLINE_PAGES_MAX)} step="1" inputMode="numeric" value={target}
           placeholder={String(preview.defaultTarget)} aria-label={msg("authoring.outline.target", { unit })} aria-invalid={parsed === undefined ? "true" : "false"}
-          onChange={(event) => onTarget(event.target.value)} /></label>
+          onChange={(event) => onTarget(event.target.value)} /></label>}
     </div>
     <p className="studio-outline-editor__note"><small>{msg(`authoring.outline.totals.help.${preview.format}`)} {msg("authoring.outline.editor.help")}</small></p>
     {parsed === undefined && <p className="studio-alert" role="alert">{msg("authoring.outline.target.invalid")}</p>}

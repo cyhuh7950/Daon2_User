@@ -70,6 +70,12 @@ test("오류는 안전한 코드만 노출하고 모양이 다르면 거부한�
   await assert.rejects(createStudioOutput("ws-1", { notebookId: "nb-1", typeId: "report", fetchImpl: conflict }), (e) => e.code === "STUDIO_NO_READY_SOURCE" && e.status === 409 && !e.message.includes("secret"));
   const weird = async () => new Response("not json", { status: 500 });
   await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: weird }), (e) => e.code === "STUDIO_REQUEST_FAILED");
+  const paused = async () => reply({ items: [{ ...ITEM, status: "completed", progress: null, authoring_paused: true }], next_cursor: null });
+  assert.equal((await listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: paused })).items[0].authoring_paused, true);
+  const pausedBad = async () => reply({ items: [{ ...ITEM, authoring_paused: "yes" }], next_cursor: null });
+  await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: pausedBad }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
+  const extra = async () => reply({ items: [{ ...ITEM, surprise: 1 }], next_cursor: null });
+  await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: extra }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
   const bad = async () => reply({ items: [{ ...ITEM, status: "weird" }], next_cursor: null });
   await assert.rejects(listStudioOutputs("ws-1", { notebookId: "nb-1", fetchImpl: bad }), (e) => e.code === "STUDIO_RESPONSE_INVALID");
   await assert.rejects(getStudioOutput("ws-1", "not-an-id", { notebookId: "nb-1", fetchImpl: bad }), (e) => e.code === "STUDIO_INPUT_INVALID");

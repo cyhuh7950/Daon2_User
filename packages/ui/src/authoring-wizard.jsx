@@ -5,16 +5,20 @@ import { StudioIcon } from "./studio-icon.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { StudioChatEdit } from "./studio-chat-edit.jsx";
 import { OutlineEditor, parseTarget, withRowIds, withoutRowIds } from "./authoring-outline.jsx";
-import { FORMAT_UNIT } from "./authoring-outline.js";
+import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
-const SLIDE_CODES = ["overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order"];
+const SLIDE_CODES = ["slide_overflow", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order"];
 const DOCX_CODES = ["old_text", "placeholder_token", "pattern_leftover", "empty_block", "table_too_wide", "cover_overflow", "direct_format"];
 const STATE_LABEL = { collecting: msg("authoring.state.collecting"), analyzing: msg("authoring.state.analyzing"), review: msg("authoring.state.review"), generating: msg("authoring.state.generating"), completed: msg("authoring.state.completed"), failed: msg("authoring.state.failed"), cancelled: msg("authoring.state.cancelled") };
 const STEPS = ["collecting", "analyzing", "review", "generating", "completed"];
-const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), needs_review: msg("authoring.unit.needs_review"), failed: msg("authoring.unit.failed"), material_review: msg("authoring.unit.material_review") };
-const REASON_LABEL = { user: msg("authoring.reason.user"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"),
+const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), needs_review: msg("authoring.unit.needs_review"), failed: msg("authoring.unit.failed"), material_review: msg("authoring.unit.material_review"),
+  flagged: msg("authoring.unit.flagged"), writing: msg("authoring.unit.writing") };
+// 목차 세션(WO-N12) 확인 필요 표시 코드(장표 flags·단위 warnings·점검 flagged_review). 모르는 코드는 "기타 확인 항목".
+const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "STORYLINE_FALLBACK"]);
+const flagLabel = (code) => msg(`authoring.flag_code.${FLAG_CODES.has(code) ? code : "other"}`);
+const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"),
   material_review: msg("authoring.reason.material_review"), terms_review: msg("authoring.reason.terms_review"),
   terms_review_unavailable: msg("authoring.reason.terms_review_unavailable") };
 const GROUNDING_WARNINGS = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"]);
@@ -348,11 +352,18 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
     </table>}
     {tab === "checks" && document.checks.map((c) => <section key={c.id}><h3>{c.title}</h3>{c.status === "skipped" ? <p>{msg("authoring.check.skipped", { reason: c.reason })}</p>
       : c.id === "terms_rule_consistency" ? <RuleConsistency check={c} />
-      : c.results ? <ul>{c.results.map((r) => <li key={r.rule_id}>{r.status === "pass" ? msg("authoring.rule.pass") : r.status === "fail" ? msg("authoring.rule.fail") : msg("authoring.rule.review")} — {r.message}</li>)}</ul>
+      : c.results ? <>{c.basis === "outline" && <p role="note"><small>{msg("authoring.check.outline_basis")}</small></p>}
+        <ul>{c.results.map((r) => <li key={r.rule_id}>{r.status === "pass" ? msg("authoring.rule.pass") : r.status === "fail" ? msg("authoring.rule.fail") : msg("authoring.rule.review")} — {r.message}</li>)}</ul></>
+        : c.id === "flagged_review" ? <><p>{msg("authoring.check.flagged", { count: (c.items ?? []).length })}</p>{(c.items ?? []).length > 0 && <><p><small>{msg("authoring.check.flagged_hint")}</small></p>
+          <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.flagged_item", { location: item.location, title: item.title, codes: (item.codes ?? []).map(flagLabel).filter((label, j, all) => all.indexOf(label) === j).join(", ") })}</li>)}</ul></>}</>
+        : c.id === "outline_rfp_missing" ? <><p>{msg("authoring.check.rfp_missing", { count: c.summary?.missing ?? (c.items ?? []).length })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item.title}</li>)}</ul>}</>
+        : c.id === "outline_requirements" ? <><p>{msg("authoring.check.outline_requirements", { count: c.summary?.unmapped ?? (c.items ?? []).length })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item) => <li key={item.id}>{msg("authoring.check.outline_requirement_item", { id: item.id, text: item.text })}</li>)}</ul>}</>
+        : c.id === "docx_length" ? <><p>{msg("authoring.check.docx_length", { target: c.summary?.target_pages ?? 0, actual: c.summary?.actual_pages ?? 0, issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.docx_length_item", { location: item.location, target: item.target_pages, actual: item.actual_pages })}</li>)}</ul>}</>
         : c.id === "evidence_integrity" ? <><p>{msg("authoring.check.evidence", { verified: c.summary?.verified ?? 0, unverified: c.summary?.unverified ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}><span className="studio-badge">{msg("authoring.badge.unverified")}</span> {item.section_title} — {item.text}</li>)}</ul>}</>
         : c.id === "term_consistency" ? <><p>{msg("authoring.check.terms", { mixed: c.summary?.mixed ?? 0, synonym_only: c.summary?.synonym_only ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item.kind === "mixed" ? msg("authoring.term.mixed") : msg("authoring.term.review")} — {msg("authoring.term.item", { found: item.found, count: item.count, preferred: item.preferred })}</li>)}</ul>}</>
         : c.id === "style_match" ? <><p>{msg("authoring.check.style", { rate: c.summary?.match_rate ?? 0, dominant: msg(`authoring.ending.${c.summary?.dominant ?? "other"}`), document_dominant: msg(`authoring.ending.${c.summary?.document_dominant ?? "other"}`) })}</p>{(c.items ?? []).length > 0 && <><p>{msg("authoring.check.style_items")}</p><ul>{c.items.map((item, i) => <li key={i}>{item.section_title} — {item.text}</li>)}</ul></>}</>
-        : c.id === "slide_check" ? <><p>{msg("authoring.check.slide", { issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.slide_item", { slide: item.slide, code: msg(SLIDE_CODES.includes(item.code) ? `authoring.slide_code.${item.code}` : "authoring.slide_code.other"), detail: item.detail ? ` (${item.detail})` : "" })}</li>)}</ul>}</>
+        : c.id === "slide_check" ? <><p>{msg("authoring.check.slide", { issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => { const shown = { code: msg(SLIDE_CODES.includes(item.code) ? `authoring.slide_code.${item.code}` : "authoring.slide_code.other"), detail: item.detail ? ` (${item.detail})` : "" };
+          return <li key={i}>{item.location ? msg("authoring.check.slide_item_at", { location: item.location, ...shown }) : msg("authoring.check.slide_item", { slide: item.slide, ...shown })}</li>; })}</ul>}</>
         : c.id === "docx_check" ? <><p>{msg("authoring.check.docx", { issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.docx_item", { location: item.location, code: msg(DOCX_CODES.includes(item.code) ? `authoring.docx_code.${item.code}` : "authoring.docx_code.other"), detail: item.detail ? ` (${item.detail})` : "" })}</li>)}</ul>}</>
         : c.id === "template_cleanup" ? <><p>{msg("authoring.check.template_cleanup", { texts: c.summary?.removed_texts ?? 0, pictures: c.summary?.removed_pictures ?? 0, kept: c.summary?.kept_small_pictures ?? 0 })}</p>{(c.summary?.kept_cover_pictures ?? 0) > 0 && <p>{msg("authoring.check.kept_cover_pictures")}</p>}{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item}</li>)}</ul>}</>
         : c.id === "terms_change_summary" ? <p>{msg("authoring.check.change_summary", { unchanged: c.summary?.unchanged ?? 0, modified: c.summary?.modified ?? 0, new: c.summary?.new ?? 0, delete_suggested: c.summary?.delete_suggested ?? 0 })}</p>
@@ -429,6 +440,141 @@ function UnitProgress({ session, busy, onPause, onResume, onEdit, onOutline, onR
   </div>;
 }
 
+/** 목차 세션(WO-N12)인지: 확인 단계와 같이 outline_meta와 목차 배열로 가른다. 예전 세션은 예전 소목차 진행 목록 그대로. */
+const isOutlineSession = (session) => Boolean(session.outline_meta && typeof session.outline_meta === "object" && Array.isArray(session.outline));
+const FINISHED = new Set(["done", "flagged"]);
+const SLIDE_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), flagged: msg("authoring.unit.flagged"), failed: msg("authoring.unit.failed") };
+
+/** 잎 상태: 작성 중(지금 쓰는 단위가 이 잎) → 실패 → 확인 필요·자료 확인(멈춤 사유) → 모두 끝남(확인 필요가 하나라도 있으면 flagged) → 대기. */
+function leafState(rows, writing) {
+  if (!rows.length) return "pending";
+  if (writing) return "writing";
+  if (rows.some((unit) => unit.status === "failed")) return "failed";
+  const review = rows.find((unit) => unit.status === "needs_review" || unit.status === "material_review");
+  if (review) return review.status;
+  if (rows.every((unit) => FINISHED.has(unit.status))) return rows.some((unit) => unit.status === "flagged") ? "flagged" : "done";
+  return "pending";
+}
+
+/** 목차를 단계대로 묶은 나무: [{ item, leaf, children }]. 앞 항목보다 깊은 항목은 그 아래로 들어간다. */
+function outlineTree(outline) {
+  const root = [];
+  const stack = [];
+  outline.forEach((item, index) => {
+    const node = { item, leaf: isLeafAt(outline, index), children: [] };
+    while (stack.length && stack[stack.length - 1].item.level >= item.level) stack.pop();
+    (stack.length ? stack[stack.length - 1].children : root).push(node);
+    stack.push(node);
+  });
+  return root;
+}
+
+/** 목차 세션 작성 진행: 서버 진행 문구, 목차 나무(잎 상태·PPT 장표 목록), 멈춤 상태의 장표 다시 쓰기·잎 다시 기획·워드 단위 고치기·목차 바꾸기.
+ * 진행 문구는 자주 바뀌어 알림 영역에 넣지 않고, 화면 읽기 프로그램에는 잎이 끝날 때만 바뀌는 짧은 알림을 준다. 나무는 칸 안에서 스크롤한다. */
+function OutlineProgress({ session, busy, onPause, onResume, onEdit, onOutline, onRedo, onRedoSlide, onReplan }) {
+  const [editing, setEditing] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [rows, setRows] = useState(null);
+  const [touched, setTouched] = useState(false);
+  const [pagesInvalid, setPagesInvalid] = useState(false);
+  const [impact, setImpact] = useState(null);
+  const [agree, setAgree] = useState(false);
+  const units = session.units ?? [];
+  const paused = session.state === "paused";
+  const pptx = (session.output_formats ?? [])[0] === "pptx";
+  const fmt = pptx ? "pptx" : "docx";
+  const writingKey = session.state === "generating" ? units.find((unit) => unit.status === "pending")?.outline_key ?? null : null;
+  const byLeaf = new Map();
+  for (const unit of units) {
+    if (!byLeaf.has(unit.outline_key)) byLeaf.set(unit.outline_key, []);
+    byLeaf.get(unit.outline_key).push(unit);
+  }
+  const leaves = session.outline.filter((_, index) => isLeafAt(session.outline, index));
+  const states = new Map(leaves.map((item) => [item.key, leafState(byLeaf.get(item.key) ?? [], writingKey === item.key)]));
+  const leavesDone = leaves.filter((item) => FINISHED.has(states.get(item.key))).length;
+  const titlesOf = (keys) => [...new Set((keys ?? []).map((key) => units.find((unit) => unit.key === key)?.title ?? key))].join(", ");
+  const openOutline = () => { setRows(withRowIds(session.outline)); setTouched(false); setImpact(null); setAgree(false); };
+  const closeOutline = () => { setRows(null); setImpact(null); setAgree(false); };
+  const changeRows = (next) => { setRows(next); setTouched(true); setImpact(null); setAgree(false); };
+  const preview = async () => setImpact((await onOutline(withoutRowIds(rows), false)) ?? null);
+  const apply = async () => { const result = await onOutline(withoutRowIds(rows), true); if (result?.applied) closeOutline(); };
+  const save = async (key) => { await onEdit(key, draft.split(/\n\s*\n/u).map((part) => part.trim()).filter(Boolean)); setEditing(null); };
+  const removedLocked = impact?.removed_locked ?? [];
+
+  const slideList = (item, unit) => <ol className="studio-outline-progress__slides" aria-label={msg("authoring.tree.slides", { title: item.title })}>
+    {unit.slides.map((slide) => <li key={slide.slide_no} data-slide-state={slide.status}>
+      <span>{msg("authoring.tree.slide", { n: slide.slide_no, headline: slide.headline })}</span>{" "}
+      <small className="studio-badge">{SLIDE_LABEL[slide.status] ?? slide.status}</small>
+      {(slide.flags ?? []).some((code) => code !== "STORYLINE_FALLBACK") && <small> {(slide.flags ?? []).map(flagLabel).filter((label, j, all) => all.indexOf(label) === j).join(", ")}</small>}
+      {paused && !unit.locked && slide.status !== "pending" && <button type="button" className="studio-btn" disabled={busy}
+        aria-label={msg("authoring.tree.slide_redo_label", { n: slide.slide_no, headline: slide.headline })} onClick={() => onRedoSlide(unit.key, slide.slide_no)}>{msg("authoring.tree.slide_redo")}</button>}
+    </li>)}
+  </ol>;
+
+  const docxUnit = (unit) => <div key={unit.key} className="studio-outline-progress__part">
+    {unit.parts > 1 && <p><small>{msg("authoring.tree.part", { part: unit.part, parts: unit.parts })} · {UNIT_LABEL[unit.status] ?? unit.status}{unit.locked ? ` · ${msg("authoring.unit.locked")}` : ""}</small></p>}
+    {editing === unit.key ? <>
+      <textarea aria-label={msg("authoring.unit.body", { title: unit.title })} rows={8} style={{ width: "100%" }} value={draft} onChange={(event) => setDraft(event.target.value)} />
+      <button type="button" className="studio-btn studio-btn--primary" disabled={busy || !draft.trim()} onClick={() => void save(unit.key)}>{msg("authoring.unit.save")}</button>
+      <button type="button" className="studio-btn" disabled={busy} onClick={() => setEditing(null)}>{msg("authoring.unit.cancel")}</button>
+    </> : <>
+      {unit.paragraphs.map((paragraph, index) => <p key={index}>{paragraph.text}</p>)}
+      <button type="button" className="studio-btn" disabled={busy} aria-label={msg("authoring.tree.edit_label", { title: unit.title })}
+        onClick={() => { setEditing(unit.key); setDraft(unit.paragraphs.map((paragraph) => paragraph.text).join("\n\n")); }}>{msg("authoring.unit.edit")}</button>
+      {!unit.locked && <button type="button" className="studio-btn" disabled={busy} aria-label={msg("authoring.tree.redo_label", { title: unit.title })} onClick={() => onRedo(unit.key)}>{msg("authoring.tree.redo")}</button>}
+    </>}
+  </div>;
+
+  const leafNode = (item) => {
+    const state = states.get(item.key);
+    const leafUnits = byLeaf.get(item.key) ?? [];
+    const slideUnit = pptx ? leafUnits[0] : null;
+    return <li key={item.key} data-outline-leaf={item.key} data-leaf-state={state}>
+      <span className="studio-outline-progress__title">{item.title}</span>{" "}
+      <small className="studio-badge" data-state={state}>{UNIT_LABEL[state] ?? state}</small>
+      {leafUnits.some((unit) => unit.locked) && <small> · {msg("authoring.unit.locked")}</small>}
+      {paused && slideUnit && !slideUnit.locked && <button type="button" className="studio-btn" disabled={busy}
+        aria-label={msg("authoring.tree.replan_label", { title: item.title })} onClick={() => onReplan(slideUnit.key)}>{msg("authoring.tree.replan")}</button>}
+      {slideUnit?.slides?.length > 0 && slideList(item, slideUnit)}
+      {paused && !pptx && leafUnits.filter((unit) => unit.paragraphs?.length > 0).map(docxUnit)}
+    </li>;
+  };
+  const treeNode = (node) => (node.leaf ? leafNode(node.item)
+    : <li key={node.item.key} data-outline-group={node.item.key}>
+      <strong>{node.item.title}</strong>
+      <ul>{node.children.map(treeNode)}</ul>
+    </li>);
+
+  return <div className="studio-outline-progress" aria-label={msg("authoring.tree")}>
+    {session.progress?.text && <p className="studio-outline-progress__text">{session.progress.text}</p>}
+    <p className="sr-only" role="status">{msg("authoring.tree.done_sr", { done: leavesDone, total: leaves.length })}</p>
+    {paused && session.pause_reason && <p role="status">{REASON_LABEL[session.pause_reason] ?? REASON_LABEL.user}</p>}
+    {session.pause_requested && !paused && <p role="status">{msg("authoring.pause.requested")}</p>}
+    <div className="studio-row">
+      {session.state === "generating" && <button type="button" className="studio-btn" disabled={busy || session.pause_requested} onClick={onPause}>{msg("authoring.pause")}</button>}
+      {paused && <button type="button" className="studio-btn studio-btn--primary" disabled={busy || rows !== null} onClick={onResume}>{msg("authoring.resume")}</button>}
+      {paused && rows === null && <button type="button" className="studio-btn" disabled={busy} onClick={openOutline}>{msg("authoring.tree.outline")}</button>}
+    </div>
+    {paused && rows === null && <p><small>{msg("authoring.tree.help")}</small></p>}
+    {rows !== null ? <div className="studio-outline-progress__edit">
+      <OutlineEditor outline={rows} meta={session.outline_meta} fmt={fmt} target={session.target_pages == null ? "" : String(session.target_pages)} showTarget={false}
+        serverEstimate={session.outline_estimate ?? null} pristine={!touched} onChange={changeRows} onTarget={() => {}} onPagesInvalid={setPagesInvalid} />
+      {impact && <p role="status">{impact.affected?.length ? msg("authoring.tree.outline.affected", { titles: titlesOf(impact.affected) }) : msg("authoring.tree.outline.none")}</p>}
+      {removedLocked.length > 0 && <div className="studio-alert" role="alert">
+        <p>{msg("authoring.tree.outline.removed_locked", { titles: titlesOf(removedLocked) })}</p>
+        <label><input type="checkbox" checked={agree} onChange={(event) => setAgree(event.target.checked)} /> {msg("authoring.tree.outline.agree")}</label>
+      </div>}
+      <div className="studio-row">
+        <button type="button" className="studio-btn" disabled={busy || pagesInvalid || rows.some((row) => !row.title.trim())} onClick={() => void preview()}>{msg("authoring.tree.outline.preview")}</button>
+        {impact && <button type="button" className="studio-btn studio-btn--primary" disabled={busy || (removedLocked.length > 0 && !agree)} onClick={() => void apply()}>{msg("authoring.tree.outline.apply")}</button>}
+        <button type="button" className="studio-btn" disabled={busy} onClick={closeOutline}>{msg("authoring.tree.outline.cancel")}</button>
+      </div>
+    </div> : <div className="studio-outline-progress__scroll">
+      <ul className="studio-outline-progress__tree">{outlineTree(session.outline).map(treeNode)}</ul>
+    </div>}
+  </div>;
+}
+
 /** 작성 마법사: 세션을 만들거나 이어서 열고, 상태에 맞는 화면을 보여 준다. authoring = adapter.studioV2.authoring */
 export function AuthoringWizard({ studio, sources = [], outputId = null, onClose, onChanged, onOpenEvidence }) {
   const authoring = studio.authoring;
@@ -479,6 +625,9 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
   const resume = () => act(() => authoring.control(id, { action: "resume", expectedRevision: session.revision_no }));
   const applyMaterial = (unitKey, materialRefs) => act(async () => { const saved = await authoring.control(id, { action: "material", expectedRevision: session.revision_no, unitKey, materialRefs }); return authoring.control(id, { action: "resume", expectedRevision: saved.revision_no }); });
   const redoUnit = (unitKey) => act(() => authoring.control(id, { action: "redo", expectedRevision: session.revision_no, unitKey }));
+  const redoSlide = (unitKey, slideNo) => act(() => authoring.control(id, { action: "redo", expectedRevision: session.revision_no, unitKey, slideNo }));
+  const replanLeaf = (unitKey) => act(() => authoring.control(id, { action: "replan", expectedRevision: session.revision_no, unitKey }));
+  const changeOutlineTree = (outline, apply) => act(() => authoring.outline(id, { expectedRevision: session.revision_no, outline, confirm: apply }));
   const reopen = () => act(() => authoring.control(id, { action: "reopen", expectedRevision: session.revision_no }));
   const editUnit = (key, paragraphs) => act(() => authoring.editUnit(id, key, { expectedRevision: session.revision_no, paragraphs }));
   const changeOutline = (units, apply) => act(() => authoring.outline(id, { expectedRevision: session.revision_no, units, confirm: apply }));
@@ -510,8 +659,11 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
         <StepBar state={session.state} />
         {session.state === "collecting" && <Questions session={session} sources={sources} adapter={authoring} busy={busy} onSubmit={submit} />}
         {session.job_status !== "failed" && (session.state === "analyzing" || session.state === "generating") && <p role="status"><StudioIcon name="spinner" size={18} /> {session.state === "analyzing" ? (session.analysis === "base_document" ? msg("authoring.wait.base") : msg("authoring.wait.rfp")) : msg("authoring.wait.generating")}</p>}
-        {session.mode === "agent" && (session.state === "generating" || session.state === "paused") && session.units?.length > 0 && <UnitProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutline} onRedo={redoUnit} onMaterial={applyMaterial} />}
+        {session.mode === "agent" && (session.state === "generating" || session.state === "paused") && session.units?.length > 0 && (isOutlineSession(session)
+          ? <OutlineProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutlineTree} onRedo={redoUnit} onRedoSlide={redoSlide} onReplan={replanLeaf} />
+          : <UnitProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutline} onRedo={redoUnit} onMaterial={applyMaterial} />)}
         {session.mode === "agent" && session.state === "completed" && <button type="button" className="studio-btn" disabled={busy} onClick={reopen}>{msg("authoring.reopen")}</button>}
+        {session.state === "completed" && (session.analysis_warnings ?? []).includes("SLIDE_COUNT_MISMATCH") && <p role="note" className="studio-warning">{msg("authoring.warning.slide_count")}</p>}
         {(session.analysis_warnings ?? []).includes("TEMPLATE_UNAVAILABLE") && <p role="status">{msg("authoring.template.unavailable", { name: session.template_choice?.name ?? templateOriginLabel("none") })}</p>}
         {session.state === "review" && <Review session={session} sources={sources} busy={busy} onConfirm={confirm} />}
         {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_formats?.length ? session.output_formats : (session.output_choices ?? [])}

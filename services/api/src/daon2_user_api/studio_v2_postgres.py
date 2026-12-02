@@ -82,6 +82,12 @@ _PROGRESS_SQL = """(SELECT jsonb_build_object('pct',j.progress_pct,'note',j.prog
   ORDER BY j.updated_at DESC LIMIT 1)"""
 
 
+# 멈춘 목차 작성 세션(WO-N12 작업 12): 지금 리비전이 paused인 목차 세션. 출력 상태는 completed라 목록 카드가 완성처럼 보이지 않게 따로 알린다.
+_AUTHORING_PAUSED_SQL = """(o.type_id='authored_document' AND EXISTS(SELECT 1 FROM studio_v2_revisions r
+  WHERE r.tenant_id=o.tenant_id AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision
+    AND r.content_json->>'state'='paused' AND jsonb_typeof(r.content_json->'outline_meta')='object'))"""
+
+
 def _progress(value: object) -> dict[str, object] | None:
     if not isinstance(value, Mapping):
         return None
@@ -94,7 +100,8 @@ def _item(row: Sequence[object]) -> dict[str, object]:
     return {"output_id": row[0], "type_id": row[1], "format_id": row[2], "title": row[3], "status": row[4],
             "error_code": row[5], "source_count": int(row[6]), "current_revision": int(row[7]),
             "created_at": _iso(row[8]), "updated_at": _iso(row[9]), "stale": bool(row[10]),
-            "progress": _progress(row[11]) if len(row) > 11 else None}
+            "progress": _progress(row[11]) if len(row) > 11 else None,
+            **({"authoring_paused": bool(row[12])} if len(row) > 12 else {})}
 
 
 # 노트북의 준비된 소스 버전: 연결된 버전이 최신이고 떼어지지 않았으며 삭제되지 않았고 이해 결과나 근거 구간이 있다.
@@ -334,7 +341,8 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         params.append(limit + 1)
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             rows = connection.execute(
-                f"SELECT {_OUTPUT_COLUMNS}{_STALE_SQL} AS stale,{_PROGRESS_SQL} AS progress FROM studio_v2_outputs o "
+                f"SELECT {_OUTPUT_COLUMNS}{_STALE_SQL} AS stale,{_PROGRESS_SQL} AS progress,{_AUTHORING_PAUSED_SQL} AS authoring_paused "
+                "FROM studio_v2_outputs o "
                 "WHERE o.tenant_id=%s AND o.workspace_id=%s AND o.notebook_id=%s AND o.deleted_at IS NULL"
                 f"{keyset} ORDER BY o.created_at DESC,o.output_id DESC LIMIT %s", tuple(params)).fetchall()
         page = rows[:limit]

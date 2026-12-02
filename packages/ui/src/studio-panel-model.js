@@ -124,6 +124,8 @@ export function cardState(output) {
   if (output.status === "queued" || output.status === "generating") return "generating";
   if (output.status === "failed") return "failed";
   if (output.status === "cancelled") return "cancelled";
+  // 멈춘(멈춤·취소) 목차 작성 세션(WO-N12): 출력 상태는 completed지만 완성·내려받기가 아니라 멈춤과 이어 쓰기 안내로 보인다.
+  if (output.authoring_paused === true) return "paused";
   return output.stale ? "stale" : "ready";
 }
 

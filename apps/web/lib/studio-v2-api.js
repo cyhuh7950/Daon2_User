@@ -78,7 +78,12 @@ const validType = (t) => isObject(t) && typeof t.type_id === "string" && typeof 
 // 진행 중인 생성 작업의 진행률·진행 문구(WO-N1 NB4-F2). 진행 중이 아니면 null. 이전 서버 응답(키 없음)도 받는다.
 const validProgress = (p) => p === null || (exact(p, ["pct", "note"]) && Number.isSafeInteger(p.pct) && p.pct >= 0 && p.pct <= 100
   && (p.note === null || (typeof p.note === "string" && p.note.length <= 200)));
-export const validOutput = (o) => (exact(o, LIST_KEYS) || (exact(o, [...LIST_KEYS, "progress"]) && validProgress(o.progress)))
+// 덧붙는 키: progress(진행 중 작업), authoring_paused(멈춘 목차 작성 세션, WO-N12). 이전 서버 응답(키 없음)도 받는다.
+const OPTIONAL_LIST_KEYS = ["progress", "authoring_paused"];
+const listKeys = (o) => isObject(o) && LIST_KEYS.every((key) => Object.hasOwn(o, key))
+  && Object.keys(o).every((key) => LIST_KEYS.includes(key) || OPTIONAL_LIST_KEYS.includes(key));
+export const validOutput = (o) => listKeys(o) && (!Object.hasOwn(o, "progress") || validProgress(o.progress))
+  && (!Object.hasOwn(o, "authoring_paused") || typeof o.authoring_paused === "boolean")
   && OUTPUT_ID.test(o.output_id) && STATUSES.has(o.status)
   && typeof o.title === "string" && (o.error_code === null || ERROR_CODE.test(o.error_code))
   && Number.isSafeInteger(o.source_count) && Number.isSafeInteger(o.current_revision) && typeof o.stale === "boolean";
