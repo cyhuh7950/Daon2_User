@@ -220,7 +220,7 @@ class FactServiceTests(unittest.TestCase):
             def prepare(self, context):
                 return d2("제안서 작업")
 
-            def run(self, tgt, requests, extract_facts=None, answerability=None):
+            def run(self, tgt, requests, extract_facts=None):
                 test.extract = extract_facts
                 test.facts = extract_facts("제안서 미제출", FactParsingTests.CONDITIONS) if extract_facts else None
                 return (external(),)

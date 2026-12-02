@@ -5290,17 +5290,16 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                     metadata={"provider_kind": selection.provider_kind, **dropped}))
 
             def _answerability_audit(context, trace):  # type: ignore[no-untyped-def]
-                # 사실 값은 남기지 않는다. 용어·사실 이름·상태·고른 규칙 이름만 검수에 쓴다(WO-N13).
+                # 질문 원문·사실 값·내부 키는 남기지 않는다(WO-N13).
                 dependencies.audit_store.append(AuditEventDraft(
-                    event_id="kp-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
+                    event_id="qa-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
                     tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.answerability_flow", target_type="notebook",
-                    target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED, trace_id=context.trace_id, policy_version=context.policy_version,
-                    metadata={"packages": trace}))
+                    target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED if trace.get("state") != "failed" else AuditOutcome.FAILED,
+                    trace_id=context.trace_id, policy_version=context.policy_version, metadata=trace))
 
             question_answering_service.set_external_evidence(
                 knowledge_evidence.search, planner=knowledge_evidence, history=_recent_question_turns,
-                plan_audit=_knowledge_plan_audit, plan_dropped_audit=_knowledge_plan_dropped_audit,
-                answerability_audit=_answerability_audit)
+                plan_audit=_knowledge_plan_audit, plan_dropped_audit=_knowledge_plan_dropped_audit, answerability_audit=_answerability_audit)
     if studio_v2_service is not None:
         def _studio_v2_license_check(principal, workspace_id, request):  # type: ignore[no-untyped-def]
             if license_enforcement_enabled:

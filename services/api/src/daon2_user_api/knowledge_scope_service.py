@@ -122,6 +122,11 @@ class KnowledgeScopeService:
                           and item["connector_id"] not in exclude), None)
         return None if connector is None else (connector_context, connector["connector_id"])
 
+    def daon2_allows(self, context: KnowledgeScopeContext, connector_id: str, tool: str) -> bool:
+        """그 연결의 허용 도구에 들어 있는가."""
+        connector_context = ConnectorContext(context.tenant_id, context.actor_id, context.trace_id, context.workspace_id, context.policy_version, self._shared_connector_tenant)
+        return any(item["connector_id"] == connector_id and tool in (item.get("allowed_tools") or ()) for item in self._connectors.list(connector_context))
+
     def _page_size(self, connector_context: ConnectorContext, connector_id: str) -> int:
         reader = getattr(self._connectors, "tool_limit", None)
         try:

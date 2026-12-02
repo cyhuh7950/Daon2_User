@@ -123,6 +123,7 @@ class EvidenceTarget:
     packages: tuple[Mapping[str, str], ...]
     daon2_context: Any = None
     daon2_connector_id: str | None = None
+    answerability: bool = False  # 이 연결에서 answerability_check를 쓸 수 있는가(WO-N13, 질문 화면 경로만 읽는다)
 
     @property
     def kinds(self) -> tuple[str, ...]:
@@ -311,8 +312,6 @@ def run_planned(finder: Any, target: EvidenceTarget, requests: Sequence[tuple[st
     found = tuple(finder.run(target, requests, **options, **counted))
     if found or not requests or any(len(item) == 2 for item in requests):
         return found
-    if getattr(options.get("answerability"), "notice", None):
-        return found  # 사실을 묻거나 근거 없음을 알리고 끝낸다(WO-N13). 문서로 대신 찾지 않는다.
     remaining = MAX_PLAN_CALLS - (calls[0] if counted else len(requests))
     return tuple(finder.run(target, fallback[:remaining], **options, **counted)) if remaining > 0 else ()
 
@@ -362,7 +361,12 @@ class NotebookKnowledgeEvidence:
             return None
         daon2 = getattr(self._scopes, "daon2_target", lambda _context, **_options: None)(scope_context, **excluded)
         packages = tuple({**item, "alias": f"P{index + 1}", **self._source_tenant(approved[(item["project_id"], item["work_package_id"])])} for index, item in enumerate(usable))
-        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)))
+        allows = getattr(self._scopes, "daon2_allows", None)
+        answerability = False
+        if daon2 is not None and callable(allows):
+            with _knowledge_errors():
+                answerability = bool(allows(scope_context, daon2[1], "answerability_check"))
+        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)), answerability)
 
     @staticmethod
     def _source_tenant(row: Mapping[str, Any]) -> Mapping[str, str]:
@@ -371,17 +375,13 @@ class NotebookKnowledgeEvidence:
     COUNTS_CALLS = True  # run_planned가 호출 수 카운터(calls)를 넘겨도 된다는 표시
 
     def run(self, target: EvidenceTarget, requests: Sequence[tuple[str, ...]], limit: int = EXTERNAL_LIMIT, extract_facts: Any = None,
-            calls: list[int] | None = None, answerability: Any = None) -> tuple[ExternalEvidence, ...]:
+            calls: list[int] | None = None) -> tuple[ExternalEvidence, ...]:
         """extract_facts(검색어, 조건 목록) -> {조건 id: 값}: 규칙 판정에 쓸 사실을 LLM으로 뽑는 함수. 없으면 판정 대신 규칙 본문을 근거로 준다.
 
         calls: 같은 질문의 앞선 검색과 함께 쓰는 호출 수 카운터(run_planned가 넘긴다). 질문당 상한을 합쳐서 지킨다.
-        answerability: 답변 가능 여부 표준 흐름(WO-N13, AnswerabilityFlow). 없거나 도구를 쓸 수 없으면 기존 규칙 판정을 한다.
         """
         packages = {package["alias"]: package for package in target.packages}
         by_query: dict[tuple[str, str], list[ExternalEvidence]] = {}
-        if answerability is not None:
-            answerability.packages = frozenset((item["project_id"], item["work_package_id"]) for item in target.packages)
-            answerability.planned |= {(packages[item[0]]["project_id"], packages[item[0]]["work_package_id"]) for item in requests if item[2:] == ("judgment",)}
         counter = calls if calls is not None else [0]  # 호출할 때마다 바로 센다(예외로 끝나도 맞게 남는다)
         with _knowledge_errors():
             for request in requests[:MAX_PLAN_CALLS]:
@@ -392,7 +392,7 @@ class NotebookKnowledgeEvidence:
                 kind = request[2] if len(request) > 2 else "rag"
                 package = packages[alias]
                 if kind != "rag":
-                    found, used = self._daon2_evidence(target, package, query, kind, budget, extract_facts, answerability)
+                    found, used = self._daon2_evidence(target, package, query, kind, budget, extract_facts)
                     counter[0] += used
                     by_query.setdefault((kind, query), []).extend(found)
                     continue
@@ -431,6 +431,26 @@ class NotebookKnowledgeEvidence:
                     break
         return list(found.values())
 
+    def answerability(self, target: EvidenceTarget, extraction: Any, message: str, ask: Any) -> Any:
+        """질문 화면 경로의 답변 가능 여부 확인(WO-N13). ask(지시문, 내용)는 LLM 답 문자열이나 None을 돌려준다."""
+        from .question_answerability import MAX_PACKAGES, check_package, combine, failed
+
+        packages = [package for package in target.packages if package.get("tenant_id")]
+        if target.daon2_connector_id is None or not packages or len(packages) != len(target.packages):
+            return failed()
+        if len(packages) > MAX_PACKAGES:
+            return failed("too_many_packages")
+        verdicts = []
+        for package in packages:
+            def make(name: str, document_id: str, version_id: str, body: str, score: float, package: Mapping[str, str] = package) -> ExternalEvidence:
+                return self._named_evidence(target.daon2_connector_id or "", package, name, document_id, version_id, body, score)
+
+            try:
+                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask))
+            except McpError:
+                raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
+        return combine(verdicts)
+
     def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
         """업무 패키지 범위(tenant·project·work_package)를 붙여 Daon2 도구를 한 번 호출한다. 실패한 응답은 ExternalEvidenceError, McpError는 그대로 올린다."""
         if not package.get("tenant_id") or target.daon2_connector_id is None:
@@ -441,7 +461,7 @@ class NotebookKnowledgeEvidence:
             raise _unavailable()
         return result.structured
 
-    def _daon2_evidence(self, target: EvidenceTarget, package: Mapping[str, str], query: str, kind: str, budget: int, extract_facts: Any = None, answerability: Any = None) -> tuple[list[ExternalEvidence], int]:
+    def _daon2_evidence(self, target: EvidenceTarget, package: Mapping[str, str], query: str, kind: str, budget: int, extract_facts: Any = None) -> tuple[list[ExternalEvidence], int]:
         """온톨로지와 규칙을 근거 형태로 가져온다. 전문가 승인·게시된 것만 쓰고, 지식이 준비되지 않은 패키지는 건너뛴다."""
         if not package.get("tenant_id") or target.daon2_connector_id is None:
             return [], 0
@@ -461,9 +481,6 @@ class NotebookKnowledgeEvidence:
         readers = {"ontology": self._ontology, "ruleset": self._rulesets, "graphrag": self._graphrag, "approved": self._approved}
         try:
             if kind == "judgment":
-                judged = None if answerability is None else answerability.judge(call, target.daon2_connector_id, package, remaining)
-                if judged is not None:
-                    return judged, used[0]
                 return self._judgment(call, target.daon2_connector_id, package, query, remaining, extract_facts), used[0]
             return readers[kind](call, target.daon2_connector_id, package, query, budget, remaining), used[0]
         except McpError as error:

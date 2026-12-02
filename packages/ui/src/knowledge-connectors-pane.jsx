@@ -7,7 +7,7 @@ const KIND_LABEL = { daon2_rag: "Daon2-RAG", daon2: "Daon2", law: "법령" };
 // 서버 knowledge_connector_service.KIND_TOOLS와 같은 목록이다.
 const KIND_TOOLS = {
   daon2_rag: ["search_document_evidence", "get_document_evidence", "get_document_text", "list_approved_documents", "list_knowledge_scopes", "list_documents", "get_document_outline", "read_document_section", "get_document_version_status"],
-  daon2: ["ontology_search_concepts", "ontology_get_concept", "ontology_traverse", "graphrag_query", "ruleset_list", "ruleset_get", "ruleset_evaluate", "approved_knowledge_search", "approved_knowledge_read"],
+  daon2: ["ontology_search_concepts", "ontology_get_concept", "ontology_traverse", "graphrag_query", "ruleset_list", "ruleset_get", "ruleset_evaluate", "answerability_check", "approved_knowledge_search", "approved_knowledge_read"],
   law: ["search_law", "get_law_text"],
 };
 const STATUS_LABEL = { verified: "연결됨", registered: "확인 전", unverified: "확인 전", unavailable: "연결 안 됨", failed: "확인 실패", disabled: "사용 안 함" };

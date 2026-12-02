@@ -1,109 +1,160 @@
-"""질문 답변 가능 여부 표준 흐름(WO-N13).
+"""질문에 답할 수 있는지 Daon2 answerability_check로 먼저 확인한다(WO-N13).
 
-「답할 수 있음 / 필요한 사실 빠짐 / 승인 근거 없음」은 Daon2가 판정한다. 사용자 앱은 질문에서 용어와 사실을 읽고,
-필요할 때만 질문과 직접 관련된 규칙으로 한 번 좁힌다. 상태를 바꾸거나 덮어쓰지 않는다.
-업무 패키지마다 answerability_check는 최대 3회다: 첫 호출, 사실을 채운 재호출, 규칙을 좁힌 재호출.
+판정은 Daon2가 한다. 여기서는 질문에서 용어와 사실을 뽑아 부르고, 필요할 때만 관련 규칙으로 좁혀 한 번 더 부른다.
+실패하거나 확실하지 않으면 「답할 수 있음」으로 바꾸지 않는다.
 """
 
 from __future__ import annotations
 
 import math
 import re
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Callable, Mapping, Sequence
 
+from .knowledge_connector_service import ConnectorError
 from .mcp_client import McpError
-from .question_external_evidence import (
-    DAON2_APPROVED, JUDGMENT_FACT_LIMIT, JUDGMENT_RESULT, REJECTED_CONNECTION, ExternalEvidence, ExternalEvidenceError,
-    NotebookKnowledgeEvidence, _load_plan, build_facts_prompt,
-)
+from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, JUDGMENT_RESULT, REJECTED_CONNECTION, ExternalEvidence, ExternalEvidenceError, _load_plan
 
 TOOL = "answerability_check"
-MAX_TERMS = 20
-MAX_TERM_CHARS = 200
-MAX_TYPE_READS = 5
-MAX_TRACE_NAMES = 20
-CHECK_LIMIT = 3
-MAX_BASIS_READS = 3
-STATES = frozenset({"answerable", "missing_facts", "no_approved_basis"})
-_WRAP_RULE = 'Return one JSON object with exactly one key, "answer". Its value must be a string containing the result as JSON, with no other words. Example: '
-TERMS_SYSTEM = (
-    "You are a term extractor. Never answer the user and never ask the user anything. From the user's question and the recent conversation, list the short business terms "
-    "that name what the question is about, exactly as people say them. Keep terms as short nouns, at most 20, and never include names, phone numbers or other personal data. "
-    + _WRAP_RULE + '{"answer":"{\\"terms\\":[\\"주소\\"]}"}.'
+MAX_TERMS = 3
+MAX_PACKAGES = 3
+MAX_PROPERTIES = 40
+MAX_FACTS = 20
+LOOKUP_LIMIT = 30
+RULE_TEXT_LIMIT = 2
+RULE_READ_LIMIT = 10
+ATTEMPTS = 2  # 판본이 바뀌면 1회차부터 한 번만 다시 한다
+
+ANSWERABLE, MISSING, NO_BASIS, FAILED = "answerable", "missing_facts", "no_approved_basis", "failed"
+# 여러 업무 패키지의 결과를 하나로 합칠 때 앞에 있는 것이 이긴다.
+CAUTION = (FAILED, MISSING, ANSWERABLE, NO_BASIS)
+
+MISSING_PREFIX = "승인된 규칙으로 답하려면 사실을 더 알아야 합니다. 아래 내용을 알려 주세요."
+NO_BASIS_NOTICE = "승인 근거 없음: 이 질문에 답할 승인된 규칙이나 판단 기준이 없습니다."
+FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
+FAILED_HINTS = {
+    "no_terms": "질문에 무엇에 대한 것인지 나타내는 말을 넣어 다시 질문해 주세요.",
+    "too_many_packages": f"업무 패키지를 {MAX_PACKAGES}개 이하로 선택하고 다시 질문해 주세요.",
+    "LIMIT_EXCEEDED": "관련 규칙이 너무 많거나 요청이 몰렸습니다. 질문을 더 구체적으로 쓰거나 잠시 뒤 다시 질문해 주세요.",
+}
+FAILED_DEFAULT_HINT = "잠시 뒤 다시 질문해 주세요."
+
+EXTRACT_SYSTEM = (
+    "You are a term extractor. Never answer the user and never ask the user anything. "
+    "kind is how the message must be handled: "
+    "\"rule\" (the default) for every question about what applies, is allowed, required, covered, paid, valid, who is responsible or entitled, when or how something is decided or treated, "
+    "and for a message that only supplies facts for such an earlier question; "
+    "\"other\" only for an explicit request to summarize, define a word, list or find documents, write or edit text, or for small talk. When unsure, use \"rule\". "
+    "terms are 1 to 3 short nouns naming the specific subject of the message, most specific first, each copied exactly as written there or in the earlier question, without particles or endings. "
+    "Give at least one term for \"rule\". Never use words so general that they fit almost any question of that business field. Never translate, rephrase or invent a term. "
+    "follow_up is true only when an earlier question is shown and the message answers the facts requested there; a message that asks a new question is not a follow_up. "
+    'Return one JSON object with exactly one key, "answer". Its value must be a string containing the result as JSON, with no other words. Examples: '
+    'message "회의실을 주말에도 빌릴 수 있나요?" gives {"answer":"{\\"kind\\":\\"rule\\",\\"terms\\":[\\"회의실\\",\\"주말\\"],\\"follow_up\\":false}"}; '
+    'message "회의실 안내문을 요약해줘" gives {"answer":"{\\"kind\\":\\"other\\",\\"terms\\":[\\"회의실\\"],\\"follow_up\\":false}"}.'
 )
-FACTS_SYSTEM = (
-    "You are a fact extractor. Never answer the user and never ask the user anything. Decide the value of each listed condition only when the user stated it as their situation. "
-    "Asking whether something is required or allowed is not stating it. Skip a condition the user did not state and never guess or calculate. "
-    "Use true or false for boolean conditions and a number for numbers, only in the same unit as the condition. When the condition lists allowed wordings, use one of them exactly or skip it. "
-    "For every fact copy the user's own words that state it into quote, exactly as written. "
-    + _WRAP_RULE + '{"answer":"{\\"facts\\":[{\\"id\\":\\"F1\\",\\"value\\":2,\\"quote\\":\\"2명이에요\\"}]}"}.'
+QUOTED_FACTS_SYSTEM = (
+    "You are a fact extractor. Never answer the user and never ask the user anything. For each listed condition, give a value only when the user's message states it as given, "
+    "including as an if-clause. What the message asks about is never a fact. Never guess and never infer a fact from common knowledge. Skip everything else. "
+    "Use true or false for yes/no conditions, a number for numbers, and otherwise short text copied from the message. "
+    "quote is the part of the message that states the fact, copied exactly. "
+    'Return one JSON object with exactly one key, "answer". Its value must be a string containing the facts as JSON, with no other words. Example: '
+    '{"answer":"{\\"facts\\":[{\\"id\\":\\"F1\\",\\"value\\":false,\\"quote\\":\\"exact words\\"}]}"}.'
 )
-RULES_SYSTEM = (
-    "You are a rule selector. Never answer the user and never ask the user anything. From the listed rule names, choose only the rules the question directly asks about. "
-    "Judge only by the question and the names. Do not choose a rule just to reach a conclusion. "
-    "If the question is ambiguous or touches several unrelated rules, return an empty list. "
-    + _WRAP_RULE + '{"answer":"{\\"rules\\":[\\"R1\\"]}"}.'
+CHOOSE_SYSTEM = (
+    "You are a rule selector. Never answer the user and never ask the user anything. From the listed rule names choose the rules the question directly asks about, "
+    "plus any listed rule that is an exception or limit able to change the conclusion of a chosen rule. Use only the question and the names. "
+    "If the question is ambiguous, spans several unrelated rules, or no name clearly matches, set sure to false. "
+    'Return one JSON object with exactly one key, "answer". Its value must be a string containing the choice as JSON, with no other words. Example: '
+    '{"answer":"{\\"sure\\":true,\\"rules\\":[\\"R1\\"]}"}.'
 )
-NO_BASIS_NOTICE = "승인된 근거가 없어 답변할 수 없습니다."
-_ASK_START, _ASK_END = "승인된 지식으로 확인하려면 다음 사실이 더 필요합니다: ", ". 알려 주시면 다시 확인하겠습니다."
-_NAMELESS_NOTICE = "판단에 필요한 사실이 더 있습니다. 상황을 더 알려 주시면 다시 확인하겠습니다."
+
+AskLlm = Callable[[str, str], "str | None"]
+Call = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
 
 
-class KnowledgeFound(tuple):
-    """찾은 근거. notice가 있으면 답변 모델 없이 그 안내로 끝내고, disclosure는 답변 뒤에 붙인다."""
-
-    notice: str | None
-    disclosure: str
-
-    def __new__(cls, items: Sequence[ExternalEvidence], notice: str | None = None, disclosure: str = "") -> "KnowledgeFound":
-        found = super().__new__(cls, items)
-        found.notice, found.disclosure = notice, disclosure
-        return found
+class PreCallNotAllowed(RuntimeError):
+    """외부 전송 정책이 확인용 LLM 호출 자체를 허용하지 않는다."""
 
 
-def typed_value(value: Any, datatype: Any) -> Any:
-    """규칙 조건의 값 종류에 맞는 값만 돌려준다. 종류를 모르거나 안 맞으면 None(사실을 넣지 않는다)."""
-    if datatype == "boolean":
-        if isinstance(value, bool):
-            return value
-        return {"true": True, "false": False}.get(value.strip().lower()) if isinstance(value, str) else None
-    if datatype in {"integer", "decimal"}:
-        if isinstance(value, bool):
-            return None
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(number) or (datatype == "integer" and not number.is_integer()):
-            return None
-        return int(number) if number.is_integer() else number
-    if not isinstance(value, str):
+class _Stale(RuntimeError):
+    """두 번째 호출이 첫 호출과 다른 판본을 보았다."""
+
+
+@dataclass(frozen=True, slots=True)
+class Extraction:
+    judgment: bool
+    terms: tuple[str, ...]
+    follow_up: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    state: str
+    missing: tuple[str, ...] = ()
+    judged: int = 0
+    unjudged: int = 0
+    evidence: tuple[ExternalEvidence, ...] = ()
+    reason: str | None = None
+    trace: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def blocking(self) -> bool:
+        return self.state != ANSWERABLE
+
+    def unjudged_notice(self) -> str:
+        return (f"※ 질문과 직접 관련된 규칙 {self.judged}개로 판정했습니다. 함께 검색된 다른 규칙 {self.unjudged}개는 판정하지 않았으며, 결론에 영향을 줄 수 있습니다."
+                if self.unjudged else "")
+
+    def notice(self) -> str:
+        """답변 모델 없이 끝낼 때 보여 줄 문장. 내부 키는 넣지 않는다."""
+        if self.state == NO_BASIS:
+            return NO_BASIS_NOTICE
+        if self.state == MISSING:
+            lines = [MISSING_PREFIX, *(f"- {name}" for name in self.missing)]
+            if not self.missing:
+                lines.append("- 질문한 상황을 더 자세히 적어 주세요.")
+            return "\n".join([*lines, *(["", self.unjudged_notice()] if self.unjudged else [])])
+        return f"{FAILED_NOTICE} {FAILED_HINTS.get(self.reason or '', FAILED_DEFAULT_HINT)}"
+
+
+class GatedEvidence(tuple):  # type: ignore[type-arg]
+    """승인 근거 묶음에 판정 결과를 함께 들고 다닌다."""
+
+    verdict: Verdict
+
+    @classmethod
+    def of(cls, evidence: Sequence[ExternalEvidence], verdict: Verdict) -> "GatedEvidence":
+        out = cls(evidence)
+        out.verdict = verdict
+        return out
+
+
+def _plain(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def parse_extraction(raw: str | None, message: str) -> Extraction | None:
+    """용어는 질문에 글자 그대로 있는 것만 쓴다. 읽을 수 없으면 None."""
+    loaded = _load_plan(raw) if isinstance(raw, str) else None
+    if not isinstance(loaded, Mapping) or loaded.get("kind") not in {"rule", "other"}:
         return None
-    text = value.strip()
-    if datatype in {"string", "uri"}:
-        return text or None
-    try:  # Daon2는 날짜도 글자로 비교하므로 자릿수가 같은 표준 형식만 쓴다.
-        if datatype == "date":
-            return text if date.fromisoformat(text).isoformat() == text else None
-        if datatype == "datetime":
-            return text if datetime.fromisoformat(text).isoformat() == text else None
-    except ValueError:
-        return None
-    return None
+    source, terms = _plain(message), {}
+    rows = loaded.get("terms")
+    for item in rows if isinstance(rows, list) else []:
+        if isinstance(item, str) and item.strip() and len(item) <= 200 and _plain(item) in source:
+            terms.setdefault(_plain(item), item.strip())
+    return Extraction(loaded["kind"] == "rule", tuple(terms.values())[:MAX_TERMS], loaded.get("follow_up") is True)
 
 
 _COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
-_COUNTED = re.compile(r"(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:명|번|개|회|살|달|건|차례)")
+_COUNTED = re.compile(r"(?<![가-힣])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:명|번|개|회|살|달|건|차례)")
 _UNITS = (("월", re.compile(r"\d\s*(?:개월|달)"), ("개월", "월수")), ("년", re.compile(r"\d\s*년"), ("년수", "연수")),
           ("주", re.compile(r"\d\s*주"), ("주수",)), ("일", re.compile(r"\d\s*일"), ("일수",)))
 
 
-def _flat(text: str) -> str:
-    return re.sub(r"\s+", "", text)
-
-
-def number_stated(value: float, quote: str, label: str) -> bool:
+def _number_stated(value: float, quote: str, label: str) -> bool:
     """사용자가 말한 숫자 그대로이고 단위가 다르지 않은지 본다(3개월을 일수 3으로 쓰지 않는다)."""
     said = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", quote.replace(",", ""))] or [float(_COUNTS[item]) for item in _COUNTED.findall(quote)]
     if float(value) not in said:
@@ -113,275 +164,286 @@ def number_stated(value: float, quote: str, label: str) -> bool:
     return not asked or not spoken or bool(asked & spoken)
 
 
-def _texts(rows: Any, limit: int) -> list[str]:
-    found = [row.strip()[:MAX_TERM_CHARS] for row in rows if isinstance(row, str) and row.strip()] if isinstance(rows, list) else []
-    return list(dict.fromkeys(found))[:limit]
+def _stated(value: Any, quote: str, label: str) -> bool:
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return _number_stated(value, quote, label)
+    return bool(value.strip()) and _plain(value) in _plain(quote)
 
 
-def _rows(result: Mapping[str, Any], name: str) -> list[Mapping[str, Any]]:
-    rows = result.get(name)
-    return [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
+def parse_quoted_facts(raw: str | None, properties: Sequence[tuple[str, str]], message: str) -> dict[str, Any]:
+    """인용이 질문에 글자 그대로 있고 값이 인용과 맞는 사실만 남긴다. 같은 속성에 다른 값이 오면 버린다."""
+    loaded = _load_plan(raw) if isinstance(raw, str) else None
+    rows = loaded.get("facts") if isinstance(loaded, Mapping) else None
+    keys = {f"F{index}": key for index, (key, _) in enumerate(properties, start=1)}
+    labels = dict(properties)
+    source, found, conflicted = _plain(message), {}, set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, Mapping) or row.get("id") not in keys or not isinstance(row.get("value"), (bool, int, float, str)):
+            continue
+        key, value, quote = keys[row["id"]], row["value"], row.get("quote")
+        if not isinstance(quote, str) or not quote.strip() or _plain(quote) not in source or not _stated(value, quote, labels[key]):
+            continue
+        if key in found and (type(found[key]) is not type(value) or found[key] != value):
+            conflicted.add(key)
+        found.setdefault(key, value)
+    return dict([(key, value) for key, value in found.items() if key not in conflicted][:MAX_FACTS])
 
 
-def _missing_names(result: Mapping[str, Any]) -> list[str]:
-    return list(dict.fromkeys(row["name"] for row in _rows(result, "missing_facts") if isinstance(row.get("name"), str) and row["name"]))
+def parse_choice(raw: str | None, count: int) -> tuple[int, ...] | None:
+    """확실하다고 답했고 전부 아는 규칙이며 후보 일부만 골랐을 때만 쓴다."""
+    loaded = _load_plan(raw) if isinstance(raw, str) else None
+    rows = loaded.get("rules") if isinstance(loaded, Mapping) and loaded.get("sure") is True else None
+    known = {f"R{index + 1}": index for index in range(count)}
+    if not isinstance(rows, list) or not rows or any(not isinstance(item, str) or item not in known for item in rows):
+        return None
+    chosen = tuple(sorted({known[item] for item in rows}))
+    return chosen if len(chosen) < count else None
 
 
-class AnswerabilityFlow:
-    """질문 한 번의 판정 흐름. ask(사용자 내용, 지시문) -> LLM 답 문자열 또는 None."""
+def pending_questions(history: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    """바로 앞 답이 사실을 물은 안내였다면 그 안내로 이어진 질문들."""
+    found: list[str] = []
+    for asked, answered in reversed(history):
+        if not answered.startswith(MISSING_PREFIX):
+            break
+        found.insert(0, asked)
+    return tuple(found)
 
-    def __init__(self, question: str, history: Sequence[tuple[str, str]], ask: Callable[[str, str], str | None]) -> None:
-        self._question, self._history, self._ask = question.strip(), tuple(history)[-3:], ask
-        self._terms: list[str] | None = None
-        self._follow, self._asked = self._continuation()
-        self._judged: dict[tuple[str, str], bool] = {}
-        self.planned: frozenset[tuple[str, str]] = frozenset()  # 이번 계획이 판정하려는 업무 패키지(검색기가 채운다).
-        self.packages: frozenset[tuple[str, str]] = frozenset()  # 노트북에서 선택한 업무 패키지(검색기가 채운다).
-        self.trace: list[dict[str, Any]] = []  # 검수 기록. 사실 값과 내부 키는 담지 않는다.
-        self._missing: list[str] = []
-        self._disclosures: list[str] = []
 
-    # ------------------------------------------------------------ 결과
-    @property
-    def disclosure(self) -> str:
-        skipped = len(self.planned - self._judged.keys())
-        return " ".join([*dict.fromkeys(self._disclosures), *([f"선택한 업무 패키지 {skipped}개는 호출 한도 때문에 판정하지 못했습니다."] if skipped else [])])
+def extraction_prompt(message: str, pending: Sequence[str], requested: str = "") -> str:
+    lines = ["[앞선 질문]", *pending, "", "[앞서 요청한 사실]", requested, ""] if pending else []
+    return "\n".join([*lines, "[이번 메시지]", message.strip()])
 
-    @property
-    def notice(self) -> str | None:
-        states = {item["state"] for item in self.trace}
-        if "missing_facts" in states:
-            names = list(dict.fromkeys(self._missing))
-            text = f"{_ASK_START}{', '.join(names)}{_ASK_END}" if names else _NAMELESS_NOTICE
-            return f"{text}\n\n{self.disclosure}" if self.disclosure else text
-        # 선택한 패키지 중 판정하지 못한 것이 하나라도 있으면 「승인 근거 없음」이라고 단정하지 않는다.
-        complete = bool(self._judged) and all(self._judged.values()) and self.packages <= self._judged.keys()
-        return NO_BASIS_NOTICE if states == {"no_approved_basis"} and complete else None
 
-    # ------------------------------------------------------------ 판정
-    def judge(self, call: Any, connector_id: str, package: Mapping[str, str], remaining: Callable[[], int]) -> list[ExternalEvidence] | None:
-        """업무 패키지 하나를 판정한다. None이면 이 흐름을 쓸 수 없어 기존 판정을 해야 한다."""
-        key = (package["project_id"], package["work_package_id"])
-        if key in self._judged:
-            return [] if self._judged[key] else None
-        self._judged[key] = False
-        # 아직 판정하지 않은 패키지 몫을 남긴다.
-        reserved = CHECK_LIMIT * len(self.planned - self._judged.keys())
-        found = self._judge(call, connector_id, package, lambda: remaining() - reserved)
-        self._judged[key] = found is not None
-        return found
+def failed(reason: str | None = None) -> Verdict:
+    return Verdict(FAILED, reason=reason, trace={"state": FAILED, "reason": reason or ""})
 
-    def _judge(self, call: Any, connector_id: str, package: Mapping[str, str], remaining: Callable[[], int]) -> list[ExternalEvidence] | None:
-        terms = self._read_terms()
-        if not terms:
-            return None
-        result = first = self._check(call, terms, [])
-        if result is None or first is None:
-            return None
-        steps = [result]
-        facts: list[dict[str, Any]] = []
-        names: dict[str, str] = {}
-        rules: dict[str, Mapping[str, Any]] = {}
-        picked: list[Mapping[str, Any]] = []
-        narrowed = 0
-        if result["state"] == "missing_facts":
-            candidates = [row for row in _rows(result, "rulesets") if isinstance(row.get("ruleset_id"), str)]
-            picked = self._pick(candidates)
-            readable = self._read_rules(call, candidates, picked, rules, remaining)
-            facts, names = self._fill(result, readable, rules)
-            # 값 종류를 확인하지 못한 규칙이 있으면 전체를 다시 판정하지 않는다(틀린 종류의 값은 「불충족」으로 확정된다).
-            if facts and len(readable) == len(candidates) and remaining() > 0:
-                result = self._next(call, first, terms, facts, steps) or result
-            if result["state"] == "missing_facts" and picked and len(picked) < len(candidates) and remaining() > 0:
-                after = self._next(call, first, terms, facts, steps, [str(row["ruleset_id"]) for row in picked])
-                if after is not None:
-                    result, narrowed = after, len(candidates) - len(picked)
-        disclosure = ""
-        if narrowed:
-            disclosure = f"질문과 직접 관련된 규칙 {len(_rows(result, 'rulesets'))}개로 판정했고, 함께 찾은 다른 규칙 {narrowed}개는 판정하지 않았습니다. 다른 규칙에 따라 결론이 달라질 수 있습니다."
-            self._disclosures.append(disclosure)
-        self._missing += _missing_names(result) if result["state"] == "missing_facts" else []
-        # 승인 지식에 있는 용어만 남긴다. 나머지는 개인 정보가 섞일 수 있어 개수만 남긴다.
-        resolved = {row.get("term") for row in _rows(first, "resolved_terms")}
-        known = [term for term in terms if term in resolved]
-        self.trace.append({
-            "state": result["state"], "terms": known[:MAX_TRACE_NAMES], "other_terms": len(terms) - len(known),
-            "fact_names": [names[item["key"]] for item in facts][:MAX_TRACE_NAMES], "missing": _missing_names(result)[:MAX_TRACE_NAMES],
-            "calls": [{"state": step["state"], "candidates": len(_rows(step, "rulesets"))} for step in steps], "narrowed": bool(narrowed),
-            "picked": [str(row.get("name") or "") for row in picked]})
-        if result["state"] != "answerable":
-            return []
-        given = ", ".join(f"{names[item['key']]} = {NotebookKnowledgeEvidence._fact_text(item['value'])}" for item in facts) or "없음"  # noqa: SLF001
-        return self._evidence(call, connector_id, package, result, given, rules, remaining)
 
-    def _continuation(self) -> tuple[list[str], list[str]]:
-        """직전 답이 사실을 알려 달라는 안내였을 때만 앞 질문과 물어본 항목을 이어 쓴다. 다른 사건의 사실을 섞지 않는다."""
-        questions: list[str] = []
-        asked: list[str] = []
-        for question, answered in reversed(self._history):
-            if not answered.startswith((_ASK_START, _NAMELESS_NOTICE)):
-                break
-            questions.insert(0, question)
-            if not asked and answered.startswith(_ASK_START):
-                asked = answered[len(_ASK_START):].split(_ASK_END)[0].split(", ")
-        return questions, asked
+def combine(verdicts: Sequence[Verdict]) -> Verdict:
+    """업무 패키지별 결과를 가장 조심스러운 하나로 합친다."""
+    if not verdicts:
+        return failed()
+    state = next(item for item in CAUTION if any(v.state == item for v in verdicts))
+    same = [v for v in verdicts if v.state == state]
+    if len(verdicts) == 1:
+        return verdicts[0]
+    traces = [dict(v.trace) for v in verdicts]
+    return Verdict(state, tuple(dict.fromkeys(name for v in same for name in v.missing)), sum(v.judged for v in same), sum(v.unjudged for v in same),
+                   tuple(item for v in same for item in v.evidence), same[0].reason, {**same[0].trace, "packages": len(traces), "package_states": [t.get("state", "") for t in traces]})
 
-    def _read_terms(self) -> list[str]:
-        if self._terms is None:
-            lines = ["[최근 대화]", *(f"질문: {asked[:300]}\n답변: {answered[:400]}" for asked, answered in self._history), ""] if self._history else []
-            loaded = _load_plan(self._ask("\n".join([*lines, "[이번 질문]", self._question]), TERMS_SYSTEM) or "")
-            self._terms = _texts(loaded.get("terms") if isinstance(loaded, Mapping) else None, MAX_TERMS)
-        return self._terms
 
-    @staticmethod
-    def _check(call: Any, terms: list[str], facts: list[dict[str, Any]], ruleset_ids: list[str] | None = None) -> Mapping[str, Any] | None:
-        """한 번 판정한다. 쓸 수 없는 응답은 None, 거절된 토큰(401)은 그대로 올린다."""
+def _properties(call: Call, terms: Sequence[str]) -> list[tuple[str, str]]:
+    """용어와 관련된 속성(키, 이름). Daon2 facts는 속성 키를 요구하므로 먼저 찾는다."""
+    found: dict[str, str] = {}
+
+    def add(row: Any) -> None:
+        if isinstance(row, Mapping) and row.get("node_type") == "PROPERTY" and isinstance(row.get("concept_id"), str) and isinstance(row.get("label"), str) and row["label"]:
+            if len(found) < MAX_PROPERTIES:
+                found.setdefault(row["concept_id"], row["label"])
+
+    for term in terms:
+        listed = call("ontology_search_concepts", {"query": term, "limit": LOOKUP_LIMIT}).get("concepts")
+        rows = [row for row in listed if isinstance(row, Mapping) and row.get("provenance") == DAON2_APPROVED] if isinstance(listed, list) else []
+        for row in rows:
+            add(row)
+        concept = next((row["concept_id"] for row in rows if row.get("node_type") in {"CLASS", "INSTANCE"} and isinstance(row.get("concept_id"), str)), None)
+        if concept is None:
+            continue
         try:
-            result = call(TOOL, {"terms": terms, "facts": facts, **({} if ruleset_ids is None else {"ruleset_ids": ruleset_ids})})
+            nodes = call("ontology_traverse", {"concept_id": concept, "depth": 1, "max_nodes": LOOKUP_LIMIT, "relation_types": ["PROPERTY_OF"]}).get("nodes")
+        except McpError as error:
+            if error.code != "NOT_FOUND":
+                raise
+            continue
+        for node in nodes if isinstance(nodes, list) else []:
+            add(node)
+    return list(found.items())
+
+
+def _checked(result: Mapping[str, Any]) -> Mapping[str, Any]:
+    """판정 응답이 스스로 맞는지 본다. 어긋나면 실패로 본다."""
+    rulesets, criteria, missing, state = result.get("rulesets"), result.get("criteria"), result.get("missing_facts"), result.get("state")
+    if result.get("provenance") != DAON2_APPROVED or not all(isinstance(item, list) for item in (rulesets, criteria, missing)):
+        raise ValueError
+    if any(not isinstance(row, Mapping) or not isinstance(row.get("ruleset_id"), str) or row.get("published") is not True for row in rulesets):  # type: ignore[union-attr]
+        raise ValueError
+    review = any(row.get("result") not in {"satisfied", "not_satisfied"} for row in rulesets)  # type: ignore[union-attr]
+    consistent = {ANSWERABLE: not review and not missing and bool(rulesets or criteria), MISSING: review, NO_BASIS: not rulesets and not criteria and not missing}
+    if not isinstance(state, str) or not consistent.get(state, False):
+        raise ValueError
+    return result
+
+
+def _version(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return row["ruleset_id"], row.get("revision"), row.get("package_id"), row.get("package_version")
+
+
+def _narrow(call: Call, request: Mapping[str, Any], chosen: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
+    try:
+        second = _checked(call(TOOL, {**request, "ruleset_ids": [row["ruleset_id"] for row in chosen]}))
+    except McpError as error:
+        if error.code in {"NOT_FOUND", *DAON2_NOT_READY}:
+            raise _Stale from None
+        raise
+    if {_version(row) for row in second["rulesets"]} != {_version(row) for row in chosen}:
+        raise _Stale
+    return second
+
+
+def _conditions(node: Any) -> list[Mapping[str, Any]]:
+    """조건과 예외를 가리지 않고 사실을 쓰는 항목을 모은다."""
+    if isinstance(node, Mapping):
+        own = [node] if "subject" in node and "datatype" in node else []
+        return own + [item for value in node.values() for item in _conditions(value)]
+    return [item for value in node for item in _conditions(value)] if isinstance(node, list) else []
+
+
+def _fits(value: Any, datatype: Any) -> bool:
+    """값이 규칙이 요구하는 종류와 형식에 그대로 맞는지 본다. 바꿔 맞추지 않는다."""
+    if datatype == "boolean":
+        return isinstance(value, bool)
+    if datatype in {"integer", "decimal"}:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and (datatype == "decimal" or float(value).is_integer())
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        if datatype == "date":
+            return date.fromisoformat(value).isoformat() == value
+        if datatype == "datetime":
+            return datetime.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+    return datatype in {"string", "uri"}
+
+
+def _usable(value: Any, item: Mapping[str, Any]) -> bool:
+    listed, operator, datatype = item.get("value"), item.get("operator"), item.get("datatype")
+    if operator == "CONTAINS" or (operator == "IN" and not isinstance(listed, list)) or not _fits(value, datatype):
+        return False
+    expected = [row for row in (listed if isinstance(listed, list) else [listed]) if row is not None]
+    if any(not _fits(row, datatype) for row in expected):
+        return False
+    if datatype in {"string", "uri"}:
+        return value in expected
+    # 시간대가 다르면 글자 비교가 틀린다.
+    return datatype != "datetime" or all(value[19:] == row[19:] for row in expected)
+
+
+def _unfit_facts(call: Call, rows: Sequence[Mapping[str, Any]], facts: Mapping[str, Any]) -> set[str]:
+    """Daon2는 종류가 다른 값을 「불충족」으로 확정한다. 판정에 쓴 규칙에서 종류가 맞지 않는 사실을 찾는다. 규칙을 못 읽으면 실패다."""
+    if not facts or not rows:
+        return set()
+    if len(rows) > RULE_READ_LIMIT:
+        raise McpError("LIMIT_EXCEEDED")
+    unfit: set[str] = set()
+    for row in rows:
+        try:
+            rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
         except McpError as error:
             if error.code == REJECTED_CONNECTION:
                 raise
-            return None
-        except ExternalEvidenceError:
-            return None
-        return result if result.get("provenance") == DAON2_APPROVED and result.get("state") in STATES else None
+            raise ValueError from None  # 규칙을 못 읽은 것은 「승인 근거 없음」이 아니다.
+        if rule.get("provenance") != DAON2_APPROVED or rule.get("published") is not True or rule.get("revision") != row.get("revision") or not isinstance(rule.get("formal"), Mapping):
+            raise ValueError
+        unfit |= {item["subject"] for item in _conditions(rule["formal"]) if item["subject"] in facts and not _usable(facts[item["subject"]], item)}
+    return unfit
 
-    def _next(self, call: Any, first: Mapping[str, Any], terms: list[str], facts: list[dict[str, Any]], steps: list[Mapping[str, Any]],
-              ruleset_ids: list[str] | None = None) -> Mapping[str, Any] | None:
-        """다시 판정한다. 1회차와 판본이나 규칙 목록이 달라졌으면 쓰지 않는다(빠진 사실을 그대로 묻는다)."""
-        result = self._check(call, terms, facts, ruleset_ids)
-        if result is None:
-            return None
-        pins = self._pins(first)
-        if ruleset_ids is not None:
-            pins = {key: pin for key, pin in pins.items() if key in ruleset_ids}
-        if self._pins(result) != pins:
-            return None
-        steps.append(result)
-        return result
 
-    @staticmethod
-    def _pins(result: Mapping[str, Any]) -> dict[Any, tuple[Any, Any]]:
-        return {row.get("ruleset_id"): (row.get("revision"), row.get("package_version")) for row in _rows(result, "rulesets")}
+def _rule_text(call: Call, row: Mapping[str, Any]) -> list[str]:
+    try:
+        rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
+    except (McpError, ConnectorError, ExternalEvidenceError):
+        return []
+    if rule.get("provenance") != DAON2_APPROVED or rule.get("published") is not True or rule.get("revision") != row.get("revision"):
+        return []
+    return [f"규칙 목적: {rule['purpose']}"] if isinstance(rule.get("purpose"), str) and rule["purpose"] else []
 
-    def _pick(self, candidates: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-        """질문이 직접 묻는 규칙. 이름만 보고 고르며, 고를 수 없으면 빈 목록이다."""
-        named = [row for row in candidates if isinstance(row.get("ruleset_id"), str) and isinstance(row.get("name"), str) and row["name"]]
-        if len(candidates) < 2 or not named:
-            return []
-        by_alias = {f"R{index}": row for index, row in enumerate(named, start=1)}
-        text = "\n".join(["[질문]", self._spoken(), "", "[규칙]", *(f"- {alias}: {row['name']}" for alias, row in by_alias.items())])
-        loaded = _load_plan(self._ask(text, RULES_SYSTEM) or "")
-        return [by_alias[alias] for alias in _texts(loaded.get("rules") if isinstance(loaded, Mapping) else None, len(named)) if alias in by_alias]
 
-    def _spoken(self) -> str:
-        """사용자가 한 말만 모은다(앞선 답변은 넣지 않는다)."""
-        return "\n".join([*(question[:300] for question in self._follow), self._question])
+def _fact_text(value: Any) -> str:
+    return "예" if value is True else "아니오" if value is False else str(value)
 
-    def _read_rules(self, call: Any, candidates: list[Mapping[str, Any]], picked: list[Mapping[str, Any]], rules: dict[str, Mapping[str, Any]],
-                    remaining: Callable[[], int]) -> set[str]:
-        """값 종류를 확인한 규칙. 후보 전체를 못 읽으면 질문이 가리키는 규칙만, 그것도 다 못 읽으면 비운다."""
-        for group in (candidates, picked):
-            ids = {str(row["ruleset_id"]) for row in group}
-            if not ids or len(ids) > MAX_TYPE_READS or len(ids - rules.keys()) > remaining() - 2:  # 재호출과 좁히기 몫을 남긴다.
+
+def _evidence(call: Call, make: Callable[..., ExternalEvidence], result: Mapping[str, Any], used: str) -> tuple[ExternalEvidence, ...]:
+    found = []
+    for index, row in enumerate(result["rulesets"]):
+        name = row.get("name") if isinstance(row.get("name"), str) and row["name"] else "승인 규칙"
+        lines = [f"승인 규칙 판정: {name}", f"결과: {JUDGMENT_RESULT.get(str(row.get('result')), '확인 필요')}", f"사용한 사실: {used}"]
+        lines += _rule_text(call, row) if index < RULE_TEXT_LIMIT else []
+        found.append(make(f"규칙 판정 · {name}", row["ruleset_id"], f"answerability-rev-{row.get('revision')}", "\n".join(lines), 0.9))
+    for row in result["criteria"]:
+        if isinstance(row, Mapping) and isinstance(row.get("criterion_id"), str) and isinstance(row.get("title"), str):
+            found.append(make(f"규칙 판정 · {row['title']}", row["criterion_id"], f"criterion-rev-{row.get('revision')}", f"승인 판단 기준: {row['title']}\n사용한 사실: {used}", 0.8))
+    return tuple(found)
+
+
+def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm) -> Verdict:
+    """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다)."""
+    if not extraction.terms:
+        return failed("no_terms")
+    checks = [0]
+
+    def counted(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        checks[0] += tool == TOOL
+        return call(tool, arguments)
+
+    trace: dict[str, Any] = {"narrowed": False, "candidates": 0, "chosen": [], "fact_names": [], "term_labels": [], "unresolved_terms": 0}
+
+    def done(state: str, **values: Any) -> Verdict:
+        trace.update(state=state, checks=checks[0], reason=values.get("reason") or "")
+        return Verdict(state, trace=dict(trace), **values)
+
+    try:
+        properties = _properties(counted, extraction.terms)
+        facts: dict[str, Any] = {}
+        if properties:
+            listed = "\n".join(["[조건]", *(f"- F{i}: {label}" for i, (_, label) in enumerate(properties, start=1)), "", "[메시지]", message])
+            facts = parse_quoted_facts(ask(QUOTED_FACTS_SYSTEM, listed), properties, message)
+        labels = dict(properties)
+        for _ in range(ATTEMPTS):
+            trace.update(fact_names=[labels[key] for key in facts], narrowed=False, chosen=[])
+            used = ", ".join(f"{labels[key]} = {_fact_text(value)}" for key, value in facts.items()) or "없음"
+            request = {"terms": list(extraction.terms), "facts": [{"key": key, "value": value} for key, value in facts.items()]}
+            result = first = _checked(counted(TOOL, request))
+            trace["candidates"] = len(first["rulesets"])
+            resolved = first.get("resolved_terms")
+            trace["term_labels"] = list(dict.fromkeys(str(row.get("label")) for row in resolved if isinstance(row, Mapping)))[:20] if isinstance(resolved, list) else []
+            trace["unresolved_terms"] = len(first["unresolved_terms"]) if isinstance(first.get("unresolved_terms"), list) else 0
+            unjudged = 0
+            if first["state"] == MISSING and len(first["rulesets"]) >= 2:
+                names = [str(row.get("name") or "") for row in first["rulesets"]]
+                prompt = "\n".join(["[질문]", message, "", "[규칙]", *(f"- R{i}: {name}" for i, name in enumerate(names, start=1))])
+                picked = parse_choice(ask(CHOOSE_SYSTEM, prompt), len(names))
+                if picked is not None:
+                    try:
+                        result = _narrow(counted, request, [first["rulesets"][index] for index in picked])
+                    except _Stale:
+                        continue
+                    trace.update(narrowed=True, chosen=[names[index] for index in picked])
+                    unjudged = len(names) - len(picked)
+            if result["state"] == NO_BASIS:
+                return done(NO_BASIS)
+            judged = len(result["rulesets"])
+            if result["state"] == MISSING:
+                missing = tuple(dict.fromkeys(row["name"] for row in result["missing_facts"] if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
+                trace["missing_names"] = list(missing)
+                return done(MISSING, missing=missing, judged=judged, unjudged=unjudged)
+            unfit = _unfit_facts(counted, result["rulesets"], facts)
+            if unfit:  # 맞지 않는 사실을 빼고 1회차부터 다시 한다. 빠진 사실이면 Daon2가 알려 준다.
+                facts = {key: value for key, value in facts.items() if key not in unfit}
                 continue
-            if all([self._rule(call, str(row["ruleset_id"]), rules).get("revision") == row.get("revision") for row in group]):
-                return ids
-        return set()
+            return done(ANSWERABLE, judged=judged, unjudged=unjudged, evidence=_evidence(counted, make, result, used))
+        return done(FAILED, reason="stale")
+    except McpError as error:
+        if error.code == REJECTED_CONNECTION:
+            raise
+        return done(NO_BASIS) if error.code in DAON2_NOT_READY else done(FAILED, reason=error.code)
+    except ConnectorError as error:
+        return done(FAILED, reason=error.code)
+    except (ExternalEvidenceError, PreCallNotAllowed, ValueError, KeyError, TypeError, AttributeError):
+        return done(FAILED, reason="invalid")
 
-    def _fill(self, result: Mapping[str, Any], readable: set[str], rules: Mapping[str, Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
-        """빠진 사실의 값을 사용자가 한 말에서 찾는다. 사용자의 말을 그대로 인용한 값만 넣는다."""
-        used = {key: rule for key, rule in rules.items() if key in readable}
-        conditions, by_id = [], {}
-        for index, row in enumerate(_rows(result, "missing_facts")[:JUDGMENT_FACT_LIMIT], start=1):
-            if not isinstance(row.get("key"), str) or not isinstance(row.get("name"), str) or not row["name"]:
-                continue
-            datatype, words = self._datatype(row["key"], used)
-            if datatype is None:
-                continue
-            by_id[f"F{index}"] = (row["key"], row["name"], datatype, words)
-            hint = f", 쓸 수 있는 표현: {', '.join(words)}" if words else ""
-            conditions.append({"id": f"F{index}", "label": row["name"], "datatype": datatype + hint})
-        if not conditions:
-            return [], {}
-        spoken = self._spoken()
-        text = build_facts_prompt(spoken, conditions)
-        if self._asked:
-            text += "\n\n[앞에서 물어본 항목]\n" + "\n".join(f"- {name}" for name in self._asked)
-        loaded = _load_plan(self._ask(text, FACTS_SYSTEM) or "")
-        facts, names = [], {}
-        for item in _rows(loaded, "facts") if isinstance(loaded, Mapping) else []:
-            if item.get("id") not in by_id or not isinstance(item.get("quote"), str) or not _flat(item["quote"]) or _flat(item["quote"]) not in _flat(spoken):
-                continue
-            key, name, datatype, words = by_id[item["id"]]
-            value = typed_value(item.get("value"), datatype)
-            if value is None or key in names or (datatype in {"string", "uri"} and value not in words):
-                continue
-            if datatype == "datetime" and any(value[19:] != word[19:] for word in words):  # 초 아래 자리와 시간대가 다르면 글자 비교가 틀린다.
-                continue
-            if datatype in {"integer", "decimal"} and not number_stated(value, item["quote"], name):
-                continue
-            facts.append({"key": key, "value": value})
-            names[key] = name
-        return facts, names
 
-    @staticmethod
-    def _rule(call: Any, ruleset_id: str, rules: dict[str, Mapping[str, Any]]) -> Mapping[str, Any]:
-        if ruleset_id not in rules:
-            rules[ruleset_id] = {}
-            try:
-                rule = call("ruleset_get", {"ruleset_id": ruleset_id})
-            except McpError as error:
-                if error.code == REJECTED_CONNECTION:
-                    raise
-            except ExternalEvidenceError:
-                pass
-            else:
-                if rule.get("provenance") == DAON2_APPROVED and rule.get("published") is True:
-                    rules[ruleset_id] = rule
-        return rules[ruleset_id]
-
-    @classmethod
-    def _datatype(cls, key: str, rules: Mapping[str, Mapping[str, Any]]) -> tuple[str | None, list[str]]:
-        """사실의 값 종류와 규칙에서 쓰는 표현. 규칙마다 종류가 다르거나 규칙에 적힌 값과 종류가 어긋나면 모르는 것으로 본다."""
-        found = [item for rule in rules.values() for item in cls._conditions(rule.get("formal")) if item.get("subject") == key]
-        kinds = {item.get("datatype") for item in found}
-        if len(kinds) != 1 or not isinstance(next(iter(kinds)), str):
-            return None, []
-        datatype = next(iter(kinds))
-        if any(item.get("operator") == "CONTAINS" or (item.get("operator") == "IN" and not isinstance(item.get("value"), list)) for item in found):
-            return None, []  # 글자 일부만 같아도 참이 되는 비교라 값을 넣지 않고 묻는다.
-        expected = [value for item in found for value in (item["value"] if isinstance(item.get("value"), list) else [item.get("value")]) if value is not None]
-        if any(type(value) is not type(typed_value(value, datatype)) and not (type(value) in (int, float) and typed_value(value, datatype) is not None) for value in expected):
-            return None, []
-        return datatype, list(dict.fromkeys(value for value in expected if isinstance(value, str)))[:10]
-
-    @classmethod
-    def _conditions(cls, node: Any) -> list[Mapping[str, Any]]:
-        """조건(if)과 예외(unless)를 가리지 않고 사실 대상이 적힌 항목을 모은다."""
-        if isinstance(node, Mapping):
-            own = [node] if "subject" in node and "datatype" in node else []
-            return own + [item for value in node.values() for item in cls._conditions(value)]
-        return [item for value in node for item in cls._conditions(value)] if isinstance(node, list) else []
-
-    def _evidence(self, call: Any, connector_id: str, package: Mapping[str, str], result: Mapping[str, Any], given: str, rules: dict[str, Mapping[str, Any]],
-                  remaining: Callable[[], int]) -> list[ExternalEvidence]:
-        """판정 결과를 근거 하나로 묶는다. 규칙 일부만 답변 모델에 전해지지 않게 나누지 않는다."""
-        judged = [row for row in _rows(result, "rulesets") if isinstance(row.get("ruleset_id"), str)]
-        criteria = [str(row["title"]) for row in _rows(result, "criteria") if isinstance(row.get("title"), str) and row["title"]]
-        if not judged and not criteria:
-            return []
-        title = str(judged[0].get("name") or "승인 규칙") if judged else criteria[0]
-        count = len(judged) if judged else len(criteria)
-        lines = ["규칙 판정(참고 판정, 저장되지 않는 시뮬레이션)", f"사용한 사실: {given}"]
-        for index, row in enumerate(judged):
-            if index < MAX_BASIS_READS and (row["ruleset_id"] in rules or remaining() > 0):
-                self._rule(call, row["ruleset_id"], rules)
-            lines += [f"규칙: {row.get('name') or '이름 없음'}", f"결과: {JUDGMENT_RESULT.get(str(row.get('result')), '확인 필요')}"]
-            purpose = rules.get(row["ruleset_id"], {}).get("purpose")
-            lines += [f"규칙 목적: {purpose}"] if purpose else []
-        lines += [f"관련 판단 기준: {item}" for item in criteria]
-        document_id = judged[0]["ruleset_id"] if judged else str(_rows(result, "criteria")[0].get("criterion_id") or "criteria")
-        version = judged[0].get("revision") if judged else _rows(result, "criteria")[0].get("revision")
-        name = f"규칙 판정 · {title}" + (f" 외 {count - 1}개" if count > 1 else "")
-        return [NotebookKnowledgeEvidence._named_evidence(connector_id, package, name, document_id, f"judgment-rev-{version}", "\n".join(lines), 0.65)]  # noqa: SLF001
+__all__ = ["Extraction", "GatedEvidence", "Verdict", "PreCallNotAllowed", "check_package", "combine", "parse_choice", "parse_extraction",
+           "parse_quoted_facts", "pending_questions", "extraction_prompt", "failed"]
