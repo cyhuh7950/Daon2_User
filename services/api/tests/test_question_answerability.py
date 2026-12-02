@@ -86,6 +86,20 @@ class Llm:
         return self.choice if self.choice is None or isinstance(self.choice, str) else json.dumps(self.choice)
 
 
+class Rereading(Llm):
+    """처음에는 사실을 못 읽고, 규칙 조건을 보고 다시 물으면 읽는다."""
+
+    def __init__(self, second, choice=None):
+        super().__init__(facts=[], choice=choice)
+        self.second, self.reads = list(second), 0
+
+    def __call__(self, system, user):
+        if "fact extractor" in system:
+            self.reads += 1
+            self.facts = [] if self.reads % 2 else self.second
+        return super().__call__(system, user)
+
+
 def run(connectors, llm, question=QUESTION, terms=("계약자",), target=None):
     finder = NotebookKnowledgeEvidence(_Scopes([]), connectors)
     return finder.answerability(target or daon2_target("약관"), Extraction(True, tuple(terms), False), question, llm)
@@ -136,6 +150,11 @@ class ParsingTests(unittest.TestCase):
         self.assertIsNone(parse_extraction("문장", QUESTION))
         self.assertIsNone(parse_extraction('{"terms":["계약자"]}', QUESTION))
 
+    def test_search_words_must_be_in_the_question(self):
+        found = parse_extraction('{"kind":"rule","terms":["계약자"],"search":["의무","보험료","함께"]}', QUESTION)
+        self.assertEqual((found.terms, found.search), (("계약자",), ("의무", "함께")))
+        self.assertEqual(parse_extraction('{"kind":"rule","terms":["계약자"],"search":7}', QUESTION).search, ())
+
     def test_fact_needs_a_verbatim_quote(self):
         props = [("p", "계약자 수")]
         self.assertEqual(parse_quoted_facts(json.dumps({"facts": [FACT]}), props, QUESTION), {"p": 2})
@@ -163,6 +182,15 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(read("회의실 이용 제한 가능성", "회의실을 어기고 쓰면", asked), {})
         self.assertEqual(read("회의실 위반 여부", "회의실을 어기고 쓰면", asked), {"k": True})
         self.assertEqual(read("예약 완료 여부", "예약했어요", "예약했어요. 바꿀 수 있나요?"), {"k": True})
+
+    def test_false_needs_a_negation_about_that_condition(self):
+        def read(label, quote):
+            text = quote + " 되나요?"
+            return parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": False, "quote": quote}]}, ensure_ascii=False), [("k", label)], text)
+        self.assertEqual(read("도서 연체 여부", "책 세 권을 빌렸는데"), {})
+        self.assertEqual(read("도서 연체 여부", "신고는 안 했으면"), {})
+        self.assertEqual(read("분실 신고 여부", "신고는 안 했으면"), {"k": False})
+        self.assertEqual(read("예약자 존재 여부", "예약한 사람이 없으면"), {"k": False})
 
     def test_text_value_must_be_inside_the_quote(self):
         question, props = "1종 계약을 해지하면 환급금이 있나요?", [("p", "계약 종류")]
@@ -192,7 +220,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(verdict.state, "answerable")
         self.assertEqual(len(c.checks()), 1)
         self.assertNotIn("ruleset_ids", c.checks()[0])
-        self.assertEqual((c.checks()[0]["terms"], c.checks()[0]["facts"]), (["계약자"], [{"key": "p-count", "value": 2}]))
+        self.assertEqual((c.checks()[0]["terms"], c.checks()[0]["facts"]), (["계약자", "계약자 수"], [{"key": "p-count", "value": 2}]))
 
     def test_broad_term_narrows_once_with_same_terms_and_facts(self):
         c = Connectors([checked("missing_facts", R1, R2, missing=["새 계약자 동의 여부"]), checked("answerable", R1)])
@@ -314,6 +342,82 @@ class FlowTests(unittest.TestCase):
         for body in ([McpError("NOT_FOUND")], rule_body(revision=2), rule_body(published=False), rule_body(formal=None)):
             c = Connectors([checked("answerable", R1)], ruleset_get=body)
             self.assertEqual((run(c, Llm()).state, len(c.checks())), ("failed", 1), body)
+
+    def test_number_given_as_text_is_used_when_the_rule_wants_a_number(self):
+        for value in ("2", "2명"):
+            c = Connectors([checked("answerable", R1, result="not_satisfied"), checked("answerable", R1)])
+            verdict = run(c, Llm(facts=[{"id": "F1", "value": value, "quote": "계약자가 2명"}]))
+            self.assertEqual((verdict.state, c.checks()[-1]["facts"]), ("answerable", [{"key": "p-count", "value": 2}]), value)
+
+    def test_text_number_with_another_unit_is_never_used(self):
+        props = [{"concept_id": "p-days", "label": "경과일수", "node_type": "PROPERTY", "provenance": APPROVED}]
+        for value in ("3", "3개월"):
+            c = Connectors([checked("answerable", R1, result="not_satisfied"), checked("missing_facts", R1, missing=["경과일수"])],
+                           ontology_search_concepts=[{"concepts": props}], ruleset_get=rule_body(formal=formal(subject="p-days")))
+            run(c, Llm(facts=[{"id": "F1", "value": value, "quote": "3개월 지났"}]), question="3개월 지났으면 되나요?", terms=("지났",))
+            self.assertNotIn(3, [f["value"] for a in c.checks() for f in a["facts"]])
+
+    def missed(self, *keys, ids=(R1,)):
+        response = checked("missing_facts", *ids)
+        response["missing_facts"] = [{"key": key, "name": name, "required_by": []} for key, name in keys]
+        return response
+
+    def test_missed_fact_is_read_again_from_the_rule_and_checked_once_more(self):
+        c = Connectors([self.missed(("p-count", "계약자 수")), checked("answerable", R1)])
+        llm = Rereading(second=[FACT])
+        self.assertEqual(run(c, llm).state, "answerable")
+        first, second = c.checks()
+        self.assertEqual((first["facts"], second["facts"]), ([], [{"key": "p-count", "value": 2}]))
+        self.assertNotIn("ruleset_ids", second)
+        self.assertEqual(first["terms"], second["terms"])
+        self.assertIn("계약자 수 (숫자)", llm.prompts[-1][1])
+
+    def test_rereading_and_narrowing_share_the_second_call(self):
+        c = Connectors([self.missed(("p-count", "계약자 수"), ids=(R1, R2)), checked("answerable", R1)])
+        verdict = run(c, Rereading(second=[FACT], choice=PICK_R1))
+        self.assertEqual((verdict.state, verdict.unjudged, len(c.checks())), ("answerable", 1, 2))
+        self.assertEqual((c.checks()[1]["ruleset_ids"], c.checks()[1]["facts"]), ([R1], [{"key": "p-count", "value": 2}]))
+
+    def test_rereading_never_calls_more_than_twice_and_needs_a_quote(self):
+        wide = self.missed(("p-count", "계약자 수"))
+        c = Connectors([wide])
+        self.assertEqual((run(c, Rereading(second=[{**FACT, "quote": "셋"}])).state, len(c.checks())), ("missing_facts", 1))
+        c = Connectors([wide])
+        self.assertEqual((run(c, Rereading(second=[FACT])).state, len(c.checks())), ("missing_facts", 2))
+
+    def test_rereading_rejects_a_value_the_rule_cannot_use(self):
+        c = Connectors([self.missed(("p-count", "계약자 수"))], ruleset_get=rule_body(formal=formal("boolean", True)))
+        self.assertEqual((run(c, Rereading(second=[FACT])).state, len(c.checks())), ("missing_facts", 1))
+
+    def test_rereading_is_skipped_when_the_rule_cannot_be_read(self):
+        c = Connectors([self.missed(("p-count", "계약자 수"))], ruleset_get=[McpError("NOT_FOUND")])
+        self.assertEqual((run(c, Rereading(second=[FACT])).state, len(c.checks())), ("missing_facts", 1))
+
+    def test_rereading_restarts_when_the_version_changed(self):
+        wide = self.missed(("p-count", "계약자 수"))
+        c = Connectors([wide, checked("answerable", R1, version=7), wide, checked("answerable", R1, version=7)])
+        self.assertNotEqual(run(c, Rereading(second=[FACT])).state, "answerable")
+        self.assertEqual([a["facts"] for a in c.checks()][:2], [[], [{"key": "p-count", "value": 2}]])
+        self.assertEqual(len(c.checks()), 3)
+
+    def test_allowed_text_values_are_shown_but_numbers_are_not(self):
+        text = formal("string", ["1종", "2종"], "IN")
+        c = Connectors([self.missed(("p-count", "계약 종류")), checked("answerable", R1)], ruleset_get=rule_body(formal=text))
+        llm = Rereading(second=[{"id": "F1", "value": "1종", "quote": "1종 계약"}])
+        self.assertEqual(run(c, llm, question="1종 계약이면 되나요?", terms=("계약",)).state, "answerable")
+        self.assertIn("계약 종류 (글자: 1종, 2종)", llm.prompts[-1][1])
+
+    def test_name_of_a_stated_fact_is_added_to_the_terms(self):
+        c = Connectors([checked("answerable", R1)])
+        run(c, Llm())
+        self.assertEqual(c.checks()[0]["terms"], ["계약자", "계약자 수"])
+
+    def test_search_words_find_properties_but_are_not_terms(self):
+        c = Connectors([checked("answerable", R1)])
+        finder = NotebookKnowledgeEvidence(_Scopes([]), c)
+        finder.answerability(daon2_target("약관"), Extraction(True, ("계약자",), False, ("의무", "계약자")), QUESTION, Llm(facts=[]))
+        self.assertEqual([a["query"] for t, a in c.calls if t == "ontology_search_concepts"], ["계약자", "의무"])
+        self.assertEqual(c.checks()[0]["terms"], ["계약자"])
 
     def test_never_calls_ruleset_evaluate(self):
         c = Connectors([checked("answerable", R1)])
