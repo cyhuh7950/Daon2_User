@@ -444,11 +444,34 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 "SELECT 1 FROM studio_v2_jobs WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND state IN ('leased','generating')",
                 (context.tenant_id, context.workspace_id, output_id)).fetchone()
             if running is None:
+                self._pause_cancelled_authoring(connection, context, output_id)  # 대기 중 작업만 지웠다(이어 건 작업 등)
                 connection.execute(
                     "UPDATE studio_v2_outputs SET status=CASE WHEN current_revision>0 THEN 'completed' ELSE 'cancelled' END,"
                     "error_code=NULL,updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s",
                     (context.tenant_id, context.workspace_id, output_id))
         return {"output_id": output_id, "cancel_requested": True}
+
+    def pause_cancelled_authoring(self, context: StudioContext, output_id: str) -> bool:
+        """작업자가 취소를 받은 뒤 부른다. `_pause_cancelled_authoring` 참고."""
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
+            return self._pause_cancelled_authoring(connection, context, output_id)
+
+    def _pause_cancelled_authoring(self, connection, context: StudioContext, output_id: str) -> bool:
+        """목차 세션 작성 도중(이어 건 작업 사이 포함) 취소되면 세션을 paused(pause_reason "cancelled")로 쌓는다(WO-N12 Ruling 8).
+        작성자가 멈춤 때처럼 이어 쓰거나 다시 열 수 있다. 목차 세션이 아니거나 작성 중(generating)이 아니면 그대로 둔다."""
+        row = connection.execute(
+            "SELECT o.type_id,r.content_json FROM studio_v2_outputs o JOIN studio_v2_revisions r ON r.tenant_id=o.tenant_id "
+            "AND r.workspace_id=o.workspace_id AND r.output_id=o.output_id AND r.revision_no=o.current_revision "
+            "WHERE o.tenant_id=%s AND o.workspace_id=%s AND o.output_id=%s AND o.deleted_at IS NULL",
+            (context.tenant_id, context.workspace_id, output_id)).fetchone()
+        if row is None or row[0] != "authored_document" or not isinstance(row[1], Mapping):
+            return False
+        content = row[1]
+        if not content.get("outline_meta") or content.get("state") != "generating":
+            return False
+        paused = {**dict(content), "state": "paused", "pause_requested": False, "pause_reason": "cancelled"}
+        self.add_revision(context, output_id, "generated", paused, connection=connection)
+        return True
 
     # -- 리비전 ---------------------------------------------------------------
     def add_revision(self, context: StudioContext, output_id: str, revision_type: str, content: Mapping[str, object], *,

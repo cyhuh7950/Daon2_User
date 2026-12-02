@@ -5,7 +5,7 @@ import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from daon2_user_api.studio_v2_generation import GenerationResult, GeneratorRegistry
+from daon2_user_api.studio_v2_generation import GenerationResult, GeneratorRegistry, StudioCancelled
 from daon2_user_api.studio_v2_postgres import opaque
 from daon2_user_api.studio_v2_queue import PostgresStudioV2Queue, StudioV2Job, StudioV2QueueError
 from daon2_user_api.studio_v2_worker import StudioV2Worker
@@ -42,7 +42,11 @@ class ChainQueue:
 
 class Repo:
     def __init__(self):
-        self.revisions, self.titles = [], []
+        self.revisions, self.titles, self.paused = [], [], []
+
+    def pause_cancelled_authoring(self, context, output_id):
+        self.paused.append(output_id)
+        return True
 
     def require_scope(self, *a):
         return None
@@ -62,6 +66,13 @@ class _Cloud:
     @contextmanager
     def _transaction(self, scope):
         yield None
+
+
+class Cancelling:
+    type_id = "authored_document"
+
+    def generate(self, ctx):
+        raise StudioCancelled()
 
 
 class Chaining:
@@ -118,8 +129,26 @@ class WorkerChainTests(unittest.TestCase):
         worker(queue, repo, Chaining())
         self.assertEqual(queue.chained, [{"step": "generate"}])
         self.assertEqual(queue.finished, [])  # finish 대신 chain(출력은 queued로 남는다)
-        self.assertEqual([kind for kind, _ in repo.revisions], ["generated"])
         self.assertEqual(repo.titles, [])  # 이어 걸 때 제목 갱신 건너뜀
+
+    def test_chain_does_not_add_revision_over_checkpoint(self):
+        """이어 걸 때는 마지막 체크포인트가 곧 내용이다. 같은 내용을 다시 쌓아 그 사이 저장된 pause_requested를 덮지 않는다."""
+        queue, repo = ChainQueue(), Repo()
+        worker(queue, repo, Chaining())
+        self.assertEqual(repo.revisions, [])
+        self.assertEqual(queue.chained, [{"step": "generate"}])
+
+    def test_cancel_pauses_outline_session(self):
+        queue, repo = ChainQueue(), Repo()
+        worker(queue, repo, Cancelling())  # 작성 도중 취소
+        self.assertEqual(queue.finished, [("cancelled", None)])
+        self.assertEqual(repo.paused, [JOB.output_id])
+        queue, repo = ChainQueue(chain_result=False), Repo()
+        worker(queue, repo, Chaining())  # 이어 걸기 직전 취소
+        self.assertEqual(repo.paused, [JOB.output_id])
+        queue, repo = ChainQueue(), Repo()
+        worker(queue, repo, Chaining(next_step=None), mode="create")
+        self.assertEqual(repo.paused, [])
 
     def test_no_next_step_finishes_as_before(self):
         queue, repo = ChainQueue(), Repo()
@@ -132,6 +161,7 @@ class WorkerChainTests(unittest.TestCase):
         worker(queue, repo, Chaining())
         self.assertEqual(queue.chained, [{"step": "generate"}])
         self.assertEqual(queue.finished, [])  # chain이 이미 취소로 끝냈다
+        self.assertEqual(repo.paused, [JOB.output_id])  # 세션은 paused(cancelled)로 — 이어 쓰기 가능
         cloud = FakeCloud(cancel_requested=True)
         self.assertFalse(PostgresStudioV2Queue(cloud).chain(JOB, "w", settings={"step": "generate"}))
         sql = statements(cloud)

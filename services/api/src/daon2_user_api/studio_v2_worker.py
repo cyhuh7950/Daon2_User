@@ -135,13 +135,14 @@ class StudioV2Worker:
                 language=str(settings.get("language", "ko")), mode=str(request.get("mode", "create")),
                 progress=progress, cancel_check=cancel_check))
             cancel_check()
+            if result.next_step:  # 긴 작성(WO-N12 작업 9): 내용은 마지막 체크포인트다. 다시 쌓으면 그 사이 저장된 멈춤 요청을 덮는다
+                if not self._queue.chain(job, worker, settings={**settings, "step": result.next_step}):
+                    self._pause_cancelled(job)  # 이어 걸기 직전 취소
+                return
             self._repository.add_revision(
                 context, job.output_id, "regenerated" if request.get("mode") == "regenerate" else "generated",
                 result.content, warnings=list(result.warnings), generated_with=result.generated_with,
                 sources=result.sources, evidence=result.evidence, assets=result.assets)
-            if result.next_step:  # 긴 작성(WO-N12 작업 9): 다음 작업을 이어 건다. 취소 요청이면 chain이 취소로 끝낸다
-                self._queue.chain(job, worker, settings={**settings, "step": result.next_step})
-                return
             if request.get("mode", "create") == "create":
                 try:
                     title = derive_title(result.content)
@@ -152,12 +153,23 @@ class StudioV2Worker:
             self._queue.finish(job, worker, state="completed")
         except StudioCancelled:
             self._queue.finish(job, worker, state="cancelled")
+            self._pause_cancelled(job)
         except StudioV2QueueError:
             raise
         except StudioError as error:
             self._fail(job, error.code, retryable=error.code in RETRYABLE)
         except Exception:
             self._fail(job, "STUDIO_JOB_PROCESSING_FAILED", retryable=True)
+
+    def _pause_cancelled(self, job: StudioV2Job) -> None:
+        """취소된 목차 세션을 paused(cancelled)로 둔다(WO-N12 Ruling 8). 실패해도 취소 처리는 끝난 것이다."""
+        pause = getattr(self._repository, "pause_cancelled_authoring", None)
+        if pause is None:
+            return
+        try:
+            pause(self._context(job), job.output_id)
+        except Exception:
+            _LOGGER.warning("STUDIO_V2_CANCEL_PAUSE_FAILED")
 
     def _process_chat_edit(self, job: StudioV2Job) -> None:
         """수정안만 만든다. 리비전과 자료 상태는 건드리지 않는다(WO-K5 §5.4)."""

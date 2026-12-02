@@ -151,7 +151,9 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         self.assertIsNone(self.queue.claim("it-worker-cancel"))
 
     def test_chained_authoring_job_runs_and_cancel_clears_queue(self):
-        """WO-N12 작업 9: 이어 걸기는 같은 거래에서 다음 작업을 넣고 출력을 queued로 둔다. 취소는 이어 건 작업까지 멈춘다."""
+        """WO-N12 작업 9: 이어 걸기는 같은 거래에서 다음 작업을 넣고 출력을 queued로 둔다. 취소는 이어 건 작업까지 멈추고,
+        목차 세션은 paused(cancelled)가 되어 이어 쓸 수 있다(Ruling 8). 목차 세션이 아닌 출력의 취소 규칙은 그대로."""
+        from daon2_user_api.authoring import session as S
         from daon2_user_api.cloud_storage import CloudAccessContext
 
         class Chaining:
@@ -162,16 +164,31 @@ class StudioV2PostgresIntegration(unittest.TestCase):
                 return GenerationResult(content={"schema": "studio.report.v1", "body": {"step": step}},
                                         generated_with={"prompt_version": "chain-it"}, next_step=None if step == "generate" else "generate")
 
+        class LongAuthoring:
+            type_id = "authored_document"
+
+            def __init__(self):
+                self.finish = False
+
+            def generate(self, ctx):
+                _, _, session = ctx_repo.latest_content(ctx.context, ctx.output_id)
+                if not self.finish:
+                    return GenerationResult(content=dict(session), next_step="generate")
+                return GenerationResult(content={**dict(session), "state": "completed", "language": "ko", "warnings": []})
+
         def jobs(oid):
             with self.store._transaction(CloudAccessContext(self.tenant, self.workspace, "it-actor", "studio.v2.read")) as c:
                 return c.execute("SELECT state,request_json->'settings'->>'step' FROM studio_v2_jobs WHERE tenant_id=%s AND workspace_id=%s "
                                  "AND output_id=%s ORDER BY created_at", (self.tenant, self.workspace, oid)).fetchall()
 
+        ctx_repo = self.repo
         self.drain()
         registry = GeneratorRegistry()
         registry.register(Chaining())
+        authoring = LongAuthoring()
+        registry.register(authoring)
         worker = StudioV2Worker(self.queue, self.repo, registry, self.store, worker_id="it-worker-chain")
-        # 1) 이어 건 작업이 끝까지 돈다
+        # 1) 이어 건 작업이 끝까지 돈다(이어 걸 때는 리비전을 다시 쌓지 않는다)
         done = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
         self.assertTrue(worker.run_once())
         self.assertEqual(self.repo.get_output(self.ctx, done)["status"], "queued")  # 화면은 계속 작성 중
@@ -179,15 +196,33 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         self.assertTrue(worker.run_once())
         detail = self.repo.get_output(self.ctx, done)
         self.assertEqual(detail["status"], "completed")
-        self.assertEqual(detail["current_revision"], 2)
-        # 2) 이어 건 작업이 대기 중일 때 취소: 기존 request_cancel이 대기 작업을 지운다
+        self.assertEqual(detail["current_revision"], 1)
+        # 2) 목차 세션이 아닌 출력: 대기 중인 이어 건 작업 취소 → 기존 규칙(리비전 없음 → cancelled)
         waiting = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
         self.assertTrue(worker.run_once())
         self.repo.request_cancel(self.ctx, waiting)
         self.assertEqual([r[0] for r in jobs(waiting)], ["completed", "cancelled"])
-        self.assertEqual(self.repo.get_output(self.ctx, waiting)["status"], "completed")  # 리비전이 있으면 완료로 둔다(기존 규칙)
+        self.assertEqual(self.repo.get_output(self.ctx, waiting)["status"], "cancelled")
         self.assertIsNone(self.queue.claim("it-worker-chain"))
-        # 3) 이어 걸기 직전 취소 요청: 다음 작업을 넣지 않고 지금 작업을 취소로 끝낸다
+        # 3) 목차 세션: 이어 건 작업 사이 취소 → 새 작업 없음, 세션 paused(cancelled), 이어 쓰기로 계속
+        content = {"state": "generating", "mode": "agent", "outline_meta": {"origin": "file"}, "terms_review": None,
+                   "units": [{"key": "o1__u201", "status": "done"}, {"key": "o1__u301", "status": "pending"}]}
+        long_doc = self.repo.create_authoring_session(self.ctx, "긴 제안서", content, self.key())["output_id"]
+        self.repo.authoring_apply(self.ctx, long_doc, 1, lambda c: c, enqueue_step="generate")
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.repo.get_output(self.ctx, long_doc)["status"], "queued")
+        self.repo.request_cancel(self.ctx, long_doc)
+        self.assertEqual([r[0] for r in jobs(long_doc)], ["completed", "cancelled"])
+        revision, status, session = self.repo.latest_content(self.ctx, long_doc)
+        self.assertEqual((session["state"], session["pause_reason"]), ("paused", "cancelled"))
+        self.assertEqual(status, "completed")  # 출력은 멈춤과 같은 규칙(리비전이 있으면 completed)
+        self.assertIsNone(self.queue.claim("it-worker-chain"))
+        self.repo.authoring_apply(self.ctx, long_doc, revision, S.resume, enqueue_step="generate")
+        authoring.finish = True
+        self.assertTrue(worker.run_once())
+        _, status, session = self.repo.latest_content(self.ctx, long_doc)
+        self.assertEqual((status, session["state"]), ("completed", "completed"))
+        # 4) 이어 걸기 직전 취소 요청: 다음 작업을 넣지 않고 지금 작업을 취소로 끝낸다
         racing = self.repo.enqueue(self.ctx, {"type_id": "report"}, self.key())["output_id"]
         job = self.queue.start(self.queue.claim("it-worker-chain"), "it-worker-chain")
         self.assertEqual(job.output_id, racing)

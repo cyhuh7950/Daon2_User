@@ -140,3 +140,100 @@ def test_legacy_session_keeps_old_progress_and_never_chains():
     assert getattr(store.result, "next_step", None) is None
     assert any(note.startswith("소목차 작성 1/") for _pct, note in store.notes)
     assert "progress" not in store.session
+
+
+class RepoConnection:
+    """PostgresStudioV2Repository의 취소 경로용 가짜 연결."""
+
+    def __init__(self, content, *, type_id="authored_document", running=False):
+        self.content, self.type_id, self.running, self.sql = content, type_id, running, []
+
+    def execute(self, statement, params=()):
+        self.sql.append(statement)
+        if "JOIN studio_v2_revisions" in statement:
+            row = (self.type_id, copy.deepcopy(self.content))
+        elif statement.startswith("SELECT 1 FROM studio_v2_jobs"):
+            row = (1,) if self.running else None
+        else:
+            row = None
+        return SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [])
+
+
+def cancel_repo(connection):
+    from contextlib import contextmanager
+
+    from daon2_user_api.studio_v2_postgres import PostgresStudioV2Repository
+
+    class Cloud:
+        @contextmanager
+        def _transaction(self, scope):
+            yield connection
+
+    repo = PostgresStudioV2Repository(Cloud())
+    repo.saved = []
+    repo.add_revision = lambda context, output_id, kind, content, **kw: repo.saved.append((kind, copy.deepcopy(content))) or 9
+    repo._owned_output = lambda *a, **k: ("sv2-x", "authored_document", None, "t", "queued", None, {}, [], 3, "actor-1", None, None)
+    return repo
+
+
+def test_cancel_between_chained_jobs_pauses_session_and_resume_continues():
+    from daon2_user_api.authoring import session as S
+
+    clock = Clock()
+    first = run(ppt_session(THREE_LEAVES), TimedLlm(SlideLlm(), clock, 300), clock)
+    assert first.result.next_step == "generate"
+    checkpoint = first.session  # 이어 걸기 뒤 저장된 마지막 체크포인트(state generating)
+    connection = RepoConnection(checkpoint)
+    repo = cancel_repo(connection)
+    repo.request_cancel(CTX, "sv2-x")  # 이어 건 작업이 대기 중: 실행 중 작업 없음 → 세션 멈춤
+    assert len(repo.saved) == 1
+    kind, paused = repo.saved[0]
+    assert kind == "generated" and paused["state"] == "paused" and paused["pause_reason"] == "cancelled"
+    assert paused["pause_requested"] is False
+    assert any("UPDATE studio_v2_outputs SET status=CASE WHEN current_revision>0" in sql for sql in connection.sql)  # 출력은 멈춤과 같은 규칙
+    llm = SlideLlm()
+    after = run(S.resume(paused), TimedLlm(llm, clock, 300), clock)  # 이어 쓰기: 남은 잎부터
+    assert [unit["status"] for unit in after.session["units"]] == ["done"] * 3
+    assert [p.schema_name for p in llm.prompts].count("authoring_slide_write") == 1
+
+
+def test_cancel_pause_only_for_unfinished_outline_session():
+    clock = Clock()
+    session = ppt_session(THREE_LEAVES)
+    running = RepoConnection(session, running=True)
+    repo = cancel_repo(running)
+    repo.request_cancel(CTX, "sv2-x")
+    assert repo.saved == []  # 실행 중인 작업은 작업자가 취소를 받아 멈춘다
+    for content, type_id in ((session, "report"), ({**session, "state": "completed"}, "authored_document"),
+                             ({k: v for k, v in session.items() if k != "outline_meta"}, "authored_document")):
+        repo = cancel_repo(RepoConnection(content, type_id=type_id))
+        assert repo.pause_cancelled_authoring(CTX, "sv2-x") is False and repo.saved == []
+    repo = cancel_repo(RepoConnection(session))
+    assert repo.pause_cancelled_authoring(CTX, "sv2-x") is True
+    assert repo.saved[0][1]["state"] == "paused"
+    del clock
+
+
+def test_failed_slides_are_not_counted_done():
+    clock = Clock()
+    store = run(ppt_session(), TimedLlm(SlideLlm(fail_write_calls={2}), clock, 30), clock)
+    progress = [snap["progress"] for snap in store.snapshots]
+    assert [p["done"] for p in progress] == [3, 3, 4, 6]  # 실패한 장표 3장은 끝남에 넣지 않는다
+    assert progress[1]["text"].startswith("Ⅰ-1 시스템 구성 · 장표 3/7 · 전체 3/9")
+    assert progress[1]["eta_minutes"] == 1  # 남은 시간은 아직 쓸 장표(실패 제외)로 잰다
+
+
+def test_chain_clock_starts_at_job_start():
+    clock = Clock()
+
+    class SlowStore(Store):
+        def merge(self, context, output_id, mutate):  # 첫 저장(작성 준비)에서 시간이 걸린다
+            if not self.snapshots:
+                clock.now += 500
+            return super().merge(context, output_id, mutate)
+
+    session = ppt_session(THREE_LEAVES)
+    session["outline_meta"]["requirements_for"] = None  # 요구사항 잇기 저장이 작업 시작 쪽에서 일어난다
+    store = run(session, TimedLlm(SlideLlm(), clock, 100), clock, SlowStore(None))
+    assert store.result.next_step == "generate"  # 준비 500초 + 잎 1개 100초 = 600초
+    assert [unit["status"] for unit in store.result.content["units"]] == ["done", "pending", "pending"]

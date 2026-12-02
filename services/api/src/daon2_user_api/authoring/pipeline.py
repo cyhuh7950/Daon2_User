@@ -871,6 +871,7 @@ class AuthoringPipeline:
 
     def generate_units(self, ctx: GenerationContext, session: dict[str, Any]) -> GenerationResult:
         """소목차마다 묻고, 찾고, 쓰고, 검증하고, 저장한다. 멈췄다가도 저장소의 다음 미완료 소목차부터 이어진다(K-7)."""
+        started = self._clock()  # 이어 걸기 기준: 작업 시작(작성 준비·요구사항 잇기 포함)
         template = self._registry.get(session["template_id"], ctx.context.tenant_id, session.get("template_version"))
         session = self._prepare_template(ctx, session)
         if session.get("outline_meta"):
@@ -883,7 +884,6 @@ class AuthoringPipeline:
         current = session
         provider: tuple[str, str, str] = ("", "", "")
         outlined = bool(session.get("outline_meta"))
-        started = self._clock()
         recent = [float(v) for v in list((session.get("progress") or {}).get("recent_seconds") or [])][-RECENT_UNITS:] if outlined else []
         for index in range(total):
             ctx.cancel_check()
@@ -975,23 +975,25 @@ class AuthoringPipeline:
         """세션 progress. PPT는 장표(전체 = 잎 장수 합), 워드는 부분(전체 = 단위 수)을 센다. 남은 시간 = 최근 10단위 평균 × 남은 수."""
         pptx = content.get("output_formats") == ["pptx"]
         units = content.get("units") or []
-        if pptx:
-            def slides_done(row: Mapping[str, Any]) -> int:
-                n = max(1, int(row.get("target_slides") or 1))
+        if pptx:  # 실패한 장표는 "끝남"에 넣지 않는다. 남은 시간은 이번에 더 쓸 장표(대기)로 잰다
+            def slides(row: Mapping[str, Any], statuses: set[str]) -> int:
                 if row.get("slides"):
-                    return sum(1 for slide in row["slides"] if slide.get("status") != "pending")
-                return 0 if row.get("status") == "pending" else n
+                    return sum(1 for slide in row["slides"] if slide.get("status") in statuses)
+                return max(1, int(row.get("target_slides") or 1)) if row.get("status") in statuses else 0
+            finished = {"done", "flagged"}
             total = sum(max(1, int(row.get("target_slides") or 1)) for row in units)
-            done = sum(slides_done(row) for row in units)
-            in_unit, unit_total = slides_done(unit), max(1, int(unit.get("target_slides") or 1))
+            done = sum(slides(row, finished) for row in units)
+            waiting = sum(slides(row, {"pending"}) for row in units)
+            in_unit, unit_total = slides(unit, finished), max(1, int(unit.get("target_slides") or 1))
         else:
             total = len(units)
-            done = sum(1 for row in units if row.get("status") != "pending")
+            done = sum(1 for row in units if row.get("status") not in ("pending", "failed"))
+            waiting = sum(1 for row in units if row.get("status") == "pending")
             in_unit, unit_total = int(unit.get("part") or 1), int(unit.get("parts") or 1)
         if unit.get("status") == "pending" and not pptx:
             in_unit -= 1  # 쓰기 전 표시: 앞 부분까지 끝남
         label = outline_labels(content.get("outline") or []).get(str(unit.get("outline_key")), "")
-        eta = eta_minutes(recent, total - done)
+        eta = eta_minutes(recent, waiting)
         return {"text": progress_text(label, str(unit.get("title") or ""), in_unit, unit_total, done, total, eta, fmt="pptx" if pptx else "docx"),
                 "done": done, "total": total, "eta_minutes": eta, "recent_seconds": list(recent)[-RECENT_UNITS:]}
 
