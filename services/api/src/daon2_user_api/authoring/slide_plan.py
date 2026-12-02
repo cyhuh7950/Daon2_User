@@ -1115,14 +1115,22 @@ def _picked_refs(group: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(first + list(group["refs"])))[:FALLBACK_REFS]
 
 
-def name_sources(title: Any, passages: Sequence[Any], extra: Sequence[Any] = ()) -> list[str]:
+class NameSources(list):
+    """사업명 대조 범위(list[str]). titles는 RFP 제목 줄을 찾을 글(RFP 원문 첫 부분·RFP 소스 근거 heading)만 담는다(없으면 None)."""
+
+    titles: list[str] | None = None
+
+
+def name_sources(title: Any, passages: Sequence[Any], extra: Sequence[Any] = (), titles: Sequence[Any] | None = None) -> list[str]:
     """사업명 대조 범위(③ PPTX·④ DOCX 공용): 문서 제목, 근거 조각의 제목(heading)과 글, 더 준 원문(RFP 첫 부분·승인 지식 글).
     근거 묶음이 예산으로 잘려 원문 첫 제목 줄(사업명 전체)이 빠져도 heading·원문 첫 부분에서 찾게 한다."""
     out = [_lines(title)]
     out += [_lines(getattr(passage, "heading", None)) for passage in passages if getattr(passage, "heading", None)]
     out += [_lines(getattr(passage, "text", "")) for passage in passages]
     out += [_lines(text) for text in extra if text]
-    return [text for text in out if text]
+    result = NameSources(text for text in out if text)
+    result.titles = None if titles is None else [_lines(text) for text in titles if text]
+    return result
 
 
 def _lines(value: Any) -> str:
@@ -1130,18 +1138,23 @@ def _lines(value: Any) -> str:
     return "\n".join(line for line in (_s(row) for row in str(value or "").splitlines()) if line)
 
 
-_RFP_TITLE = re.compile(r"(.+?)\s+사업\s*(?:제안\s?요청서|과업\s?지시서|제안요청|RFP)")
+_RFP_TITLE = re.compile(r"(.+?)\s+사업\s*(?:제안\s?요청서|과업\s?지시서|제안요청|RFP)\s*(?:[(\[（]\s*안\s*[)\]）])?")
+_TITLE_LEAD = re.compile(r"^(?:\d+[.)]|[가-하][.)]|[□■○●◦·▪※\-]+)\s*")  # "1."·"가."·"□" 머리말(떼고 본다)
+_TITLE_NOT_FIRST = ("붙임", "별첨")
+_PARTICLES = ("에서", "으로", "은", "는", "이", "가", "을", "를", "의", "에", "로", "와", "과")  # 첫 낱말이 조사로 끝나면 본문 줄
 
 
-def _rfp_title_name(sources: Sequence[str]) -> str:
+def _rfp_title_name(sources: Sequence[str], *, min_words: int = 2) -> str:
     """원문 제목 줄 "<…> 사업 제안요청서|과업지시서|RFP"의 사업명(처음 나온 것, 2~BUSINESS_WORDS 낱말 + "사업"). 없으면 빈 글."""
     for text in sources:
         for line in str(text or "").splitlines():
-            found = _RFP_TITLE.fullmatch(_s(line))
+            found = _RFP_TITLE.fullmatch(_TITLE_LEAD.sub("", _s(line)))
             if not found:
                 continue
             words = found.group(1).split()
-            if not 2 <= len(words) <= BUSINESS_WORDS or words[0] in _DEMONSTRATIVES or not all(_NAME_WORD.fullmatch(w) for w in words):
+            if not min_words <= len(words) <= BUSINESS_WORDS or words[0] in _DEMONSTRATIVES \
+                    or words[0].startswith(_TITLE_NOT_FIRST) or words[0].endswith(_PARTICLES) \
+                    or not all(_NAME_WORD.fullmatch(w) for w in words):
                 continue
             name = " ".join([*words, "사업"])
             if len(name) <= HEADLINE_MAX:
@@ -1149,13 +1162,16 @@ def _rfp_title_name(sources: Sequence[str]) -> str:
     return ""
 
 
-def _business_name(request_text: str, sources: Sequence[str]) -> str:
+def _business_name(request_text: str, sources: Sequence[str], *, titles: Sequence[str] | None = None) -> str:
     """요청 글 사업명과 RFP 제목 줄 사업명 중 고른다: 요청 글 쪽이 없으면 RFP 제목, 요청 글 쪽이 RFP 제목의 끝부분(낱말 단위)이고
-    더 짧으면 RFP 제목, 그 밖에는 요청 글 쪽."""
+    더 짧으면 RFP 제목, 그 밖에는 요청 글 쪽. 제목 줄은 titles(없으면 sources의 `.titles`, 그것도 없으면 sources 전체)에서만 찾는다.
+    요청 글 사업명이 없을 때는 2낱말 이하("시스템 고도화 사업" 같은 두 줄로 끊긴 제목의 꼬리)면 쓰지 않는다."""
     asked = _requested_name(request_text, sources)
-    titled = _rfp_title_name(sources)
+    pool = titles if titles is not None else getattr(sources, "titles", None)
+    pool = sources if pool is None else pool
     if not asked:
-        return titled
+        return _rfp_title_name(pool, min_words=3)
+    titled = _rfp_title_name(pool)
     if titled and len(titled) > len(asked) and titled.split()[-len(asked.split()):] == asked.split():
         return titled
     return asked
@@ -1221,7 +1237,7 @@ def fallback_slides(document: Mapping[str, Any], *, chapters: Mapping[str, str] 
         groups[best:best + 2] = [_merge(groups[best], groups[best + 1])]
 
     titles = [group["title"] for group in groups]
-    cover = _clip(_business_name(request_text, [_s(document.get("title")), *sources]) or (titles[0] if titles else "")
+    cover = _clip(_business_name(request_text, [_s(document.get("title")), *sources], titles=getattr(sources, "titles", None)) or (titles[0] if titles else "")
                   or _s(document.get("title")) or "제안",
                   HEADLINE_MAX)
     subtitle = _s(document.get("title"))

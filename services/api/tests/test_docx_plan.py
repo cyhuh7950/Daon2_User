@@ -220,6 +220,7 @@ def test_drop_reason_codes_by_check_point():
     assert reasons(kpi_long_label) == ["kpi_label"]
     assert reasons({**table("c1__u1", [["a", "b"]]), "table": {"columns": [], "rows": []}}) == ["table_shape"]
     assert reasons(table("c1__u1", [["장비", "가" * 60]])) == ["table_cell"]
+    assert reasons(kpi("c1__u1", "1" * 30, "30대")) == ["kpi_value_long"]
     assert reasons(kpi("c1__u1", "99대", "30대")) == ["unsupported_number"]
     assert {"invalid_type", "empty_text", "pending_text", "callout_long", "kpi_count", "kpi_number", "kpi_label", "table_shape",
             "table_cell", "unsupported_number"} <= set(DROP_REASONS)

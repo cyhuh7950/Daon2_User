@@ -25,7 +25,7 @@ from .slide_plan import _FULL_STOP, _NUMBER, _PENDING, _TABLE_SCHEMA, DOCUMENT_C
 from .style_profile import _clean
 
 BLOCK_TYPES = ("callout", "kpi_row", "table")
-DROP_REASONS = ("invalid_type", "empty_text", "pending_text", "callout_long", "kpi_count", "kpi_number", "kpi_label",
+DROP_REASONS = ("invalid_type", "empty_text", "pending_text", "callout_long", "kpi_count", "kpi_number", "kpi_value_long", "kpi_label",
                 "table_shape", "table_cell", "unsupported_number", "over_budget", "repeat_kpi", "repeat_callout",
                 "run_limit")  # 검사에서 뺀 블록의 이유 코드(로그)
 SUMMARY_MAX = 3  # 요약 문장 수 상한
@@ -203,8 +203,8 @@ def _block(raw: Any, where: str, chapter: Mapping[str, Any], allowed: set[str], 
                 or not _NUMBER.search(item["value"]) for item in items):
             violations.append(f"{where}: kpi_row는 숫자 값 {KPI_RANGE[0]}~{KPI_RANGE[1]}개(값 {KPI_VALUE}자·라벨 {KPI_LABEL}자)여야 합니다")
             why.append("kpi_count" if not KPI_RANGE[0] <= len(items) <= KPI_RANGE[1]
-                       else "kpi_label" if all(item["value"] and len(item["value"]) <= KPI_VALUE and _NUMBER.search(item["value"])
-                                                for item in items) else "kpi_number")
+                       else "kpi_value_long" if any(len(item["value"]) > KPI_VALUE for item in items)
+                       else "kpi_label" if all(item["value"] and _NUMBER.search(item["value"]) for item in items) else "kpi_number")
             return None
         values = [item["value"] for item in items]
         block["items"] = items

@@ -1129,7 +1129,10 @@ class AuthoringPipeline:
                 raise
             except Exception:  # noqa: BLE001 — 사업명 대조 범위만 줄어든다
                 _LOG.warning("AUTHORING_BUSINESS_NAME_SOURCE_UNAVAILABLE")
-        return name_sources(document.get("title"), pack.passages, [*(str(k.get("text") or "") for k in knowledge), *heads])
+        rfp_versions = set(source_versions(primary)) if isinstance(primary, Mapping) else set()
+        titles = [*heads, *(str(p.heading) for p in pack.passages if p.heading and p.source_version_id in rfp_versions)]
+        return name_sources(document.get("title"), pack.passages, [*(str(k.get("text") or "") for k in knowledge), *heads],
+                            titles=titles)
 
     def _plan_docx(self, ctx: GenerationContext, document: Mapping[str, Any], chapters: list[dict[str, Any]],
                    profile: Mapping[str, Any] | None, evidence: Mapping[str, str],
