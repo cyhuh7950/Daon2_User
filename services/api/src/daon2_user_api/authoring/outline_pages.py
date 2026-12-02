@@ -16,17 +16,23 @@ AGENDA_PER_SLIDE = 8
 TOC_LINES_PER_PAGE = 40
 DEFAULT_LEAF_PAGES = {"pptx": 3, "docx": 2}
 SLIDE_BATCH = 3
-# 확인 단계 예상 시간: 호출 종류별 가중치(실서버 1차 실측 — 장표 기획 잎마다 약 120~180초, 장표 3장 묶음(자료 계획 + 작성)
-# 약 40~50초, 워드 단위(자료 계획 + 작성) 약 20~25초). 화면 packages/ui/src/authoring-outline.js의 ESTIMATE_SECONDS와 같은 값.
-PLAN_SECONDS = 150
-SLIDE_BATCH_SECONDS = 45
-DOCX_UNIT_SECONDS = 25
+# 확인 단계 예상 시간: 호출 종류별 가중치(초). 실서버 재시험 두 번(같은 목차 잎 7개·장표 23장 + 고정 5장: 1차 약 10분 — 취소·
+# 이어 쓰기 포함, 기획 일부 2~3분 / 2차 약 5분)의 가운데(약 8분)가 나오게 기획 40초·3장 묶음(자료 계획 + 작성) 20초.
+# 워드 단위(자료 계획 + 작성, 늘려 쓰기 포함)는 12단위 약 5분(25초)·6단위 약 5분 30초(55초, 늘려 쓰기 많음) 사이에서 30초.
+# 화면 packages/ui/src/authoring-outline.js의 ESTIMATE_SECONDS와 같은 값.
+PLAN_SECONDS = 40
+SLIDE_BATCH_SECONDS = 20
+DOCX_UNIT_SECONDS = 30
 MAX_OUTLINE_UNITS = 400
 MAX_PARTS = 99
-# 워드 목차 세션의 1쪽 = 본문 1,000자(작성 목표·쪽수 점검 모두). 실서버 워드(본문 약 10,200자 → LibreOffice 약 11쪽)와
-# ④ 내장 서식·학습 틀 합성 문서 실측(요약 상자·숫자 강조·제목 포함 쪽당 약 890~1,250자)의 가운데 값. PPT 단위·목차 세션이
-# 아닌 세션은 지금 1,500자(agent.CHARS_PER_PAGE) 그대로. 화면 packages/ui/src/authoring-outline.js와 같은 값.
-DOCX_CHARS_PER_PAGE = 1000
+# 워드 목차 세션의 쪽 기준은 둘이다.
+# - 작성 요청(잎 목표 글자·부분 나누기·확인 단계 단위 수) = 1쪽 1,500자. 모델은 요청보다 짧게 써서(실서버 약 60~70%)
+#   1,500자로 요청했을 때 본문이 목표에 가까웠다(본문 약 11/12쪽). 1,000자로 요청하면 본문 약 7/12쪽으로 짧아졌다(재시험).
+# - 쪽수 점검(docx_length) = 1쪽 1,000자. 실서버 워드(본문 약 10,200자 → LibreOffice 약 11쪽)와 ④ 내장·학습 틀 합성 문서
+#   실측(쪽당 약 890~1,250자)의 가운데 값.
+# 화면 packages/ui/src/authoring-outline.js와 같은 값.
+DOCX_WRITE_CHARS_PER_PAGE = 1500
+DOCX_MEASURE_CHARS_PER_PAGE = 1000
 
 
 def _split_int(total: int, weights: Sequence[Any], minimum: int = 1) -> list[int]:
@@ -176,11 +182,11 @@ def session_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, An
 
 
 def _part_chars(pages: int, parts: int) -> list[int]:
-    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, size)) for size in _split_int(pages * DOCX_CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
+    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, size)) for size in _split_int(pages * DOCX_WRITE_CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
 
 
 def _parts_of(pages: int) -> int:
-    return min(MAX_PARTS, max(1, ceil(pages * DOCX_CHARS_PER_PAGE / MAX_UNIT_CHARS)))
+    return min(MAX_PARTS, max(1, ceil(pages * DOCX_WRITE_CHARS_PER_PAGE / MAX_UNIT_CHARS)))
 
 
 def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,

@@ -120,7 +120,7 @@ def test_review_confirms_outline_docx_units():
     saved = studio.session
     assert saved["outline_alloc"]["o2"] == 6
     keys = [unit["key"] for unit in saved["units"]]
-    # 워드 6쪽 = 6,000자(쪽당 1,000자) → 3부분
+    # 워드 6쪽 = 작성 요청 9,000자(쪽당 1,500자) → 4부분
     assert keys[:3] == ["o1__u201", "o1__u202", "o1__u203"]
     assert all("target_slides" not in unit for unit in saved["units"])
     assert saved["target_pages"] == 1 + 1 + sum(saved["outline_alloc"].values())
@@ -197,7 +197,7 @@ def test_view_has_outline_and_estimate():
     assert estimate["units"] == 4
     assert estimate["calls"] == 4 + 2 * sum(-(-pages // 3) for pages in estimate["alloc"].values())
     batches = sum(-(-pages // 3) for pages in estimate["alloc"].values())
-    assert estimate["minutes"] == -(-(len(estimate["alloc"]) * 150 + batches * 45) // 60)  # 기획 150초·묶음 45초
+    assert estimate["minutes"] == -(-(len(estimate["alloc"]) * 40 + batches * 20) // 60)  # 기획 40초·묶음 20초
     # 목표가 너무 작으면 올린 목표를 보여 준다
     review(service, studio, target_pages=4)
     estimate = service.get(CTX, "sv2-x")["outline_estimate"]
@@ -431,7 +431,7 @@ def test_locked_unit_of_deleted_leaf_is_reported():
 def test_locked_docx_part_beyond_new_part_count_is_reported():
     service, studio = paused_outline("docx")
     parts = [unit for unit in studio.session["units"] if unit["outline_key"] == "o4"]
-    assert len(parts) == 3  # 워드 5쪽 = 5,000자(쪽당 1,000자) → 3부분
+    assert len(parts) == 4  # 워드 5쪽 = 작성 요청 7,500자(쪽당 1,500자) → 4부분
     _lock(studio, parts[0]["key"], "첫 부분")
     _lock(studio, parts[2]["key"], "셋째 부분")
     changed = copy.deepcopy(studio.session["outline"])

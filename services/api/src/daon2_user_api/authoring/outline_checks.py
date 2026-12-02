@@ -5,7 +5,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from .outline import outline_labels, strip_numbering
-from .outline_pages import DOCX_CHARS_PER_PAGE
+from .outline_pages import DOCX_MEASURE_CHARS_PER_PAGE
 from .rfp import overlap
 from .session import GROUNDING_WARNINGS
 
@@ -39,11 +39,11 @@ DOCX_LENGTH_TOLERANCE = 0.10  # 워드 분량 판정 ±10%(넘으면 경고만, 
 
 
 def _pages(chars: int) -> float:
-    return round(chars / DOCX_CHARS_PER_PAGE, 1)
+    return round(chars / DOCX_MEASURE_CHARS_PER_PAGE, 1)
 
 
 def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], labels: Mapping[str, str]) -> dict[str, Any]:
-    """워드 쪽수 점검: 잎마다(목차 순서)와 전체에서 |실제 − 목표| / 목표 > 10%인 것만. 실제 쪽 = 본문 글자 수 ÷ 1,000(`DOCX_CHARS_PER_PAGE`, 소수 한 자리)."""
+    """워드 쪽수 점검: 잎마다(목차 순서)와 전체에서 |실제 − 목표| / 목표 > 10%인 것만. 실제 쪽 = 본문 글자 수 ÷ 1,000(`DOCX_MEASURE_CHARS_PER_PAGE`, 작성 요청 1,500자와 다름, 소수 한 자리)."""
     chars: dict[str, int] = {}
     for section in document.get("sections") or []:
         key = section.get("outline_key")
@@ -54,7 +54,7 @@ def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], lab
     items: list[dict[str, Any]] = []
 
     def judge(location: str, target: int, written: int) -> None:
-        if target > 0 and abs(written / DOCX_CHARS_PER_PAGE - target) / target > DOCX_LENGTH_TOLERANCE:
+        if target > 0 and abs(written / DOCX_MEASURE_CHARS_PER_PAGE - target) / target > DOCX_LENGTH_TOLERANCE:
             items.append({"location": location, "target_pages": target, "actual_pages": _pages(written)})
 
     for key in order:

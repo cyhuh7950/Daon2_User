@@ -950,9 +950,9 @@ test("예상 문구(PPT 장·워드 쪽)", async () => {
     await view.flush();
     assert.ok(text(view).includes("장표 20장, 예상 모델 호출 약 15회, 예상 시간 약 5분"), text(view));
     await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
-    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 1쪽 = 1,000자라 부분 3 + 2 + 3 = 8, 호출 16, 단위 25초 × 8 = 200초.
+    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 작성 요청 1쪽 = 1,500자라 부분 5 + 3 + 5 = 13, 호출 26, 단위 30초 × 13 = 390초.
     assert.ok(text(view).includes("합계 6쪽 / 목표 20쪽"), text(view));
-    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 16회, 예상 시간 약 4분"), text(view));
+    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 26회, 예상 시간 약 7분"), text(view));
     assert.ok(!text(view).includes("장표 20장"));
   } finally { await view.close(); }
 });

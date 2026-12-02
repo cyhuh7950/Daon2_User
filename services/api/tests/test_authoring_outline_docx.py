@@ -115,13 +115,13 @@ def prompt_for(unit_key, session=None, template=None):
 def test_docx_leaf_prompt_has_path_and_part():
     template, session = outline_session()
     keys = [unit["key"] for unit in session["units"] if unit["outline_key"] == "o7"]
-    assert keys == ["o5__u701", "o5__u702", "o5__u703"]  # 6쪽 = 6,000자(워드 쪽당 1,000자) → 3부분
+    assert keys == ["o5__u701", "o5__u702", "o5__u703", "o5__u704"]  # 6쪽 = 작성 요청 9,000자(쪽당 1,500자) → 4부분
     second = prompt_for("o5__u702", session, template).user
     assert "[절] Ⅲ. 기술 부문 > Ⅲ-1 시스템 구성\n" in second
     assert "[작성할 소목차] 서버 구성\n" in second
-    assert "(2/3부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)" in second
+    assert "(2/4부분, 앞부분에 이어 씁니다. 제목을 다시 쓰지 마세요)" in second
     first = prompt_for("o5__u701", session, template).user
-    assert "(1/3부분" in first and "앞부분에 이어 씁니다" not in first
+    assert "(1/4부분" in first and "앞부분에 이어 씁니다" not in first
     single = prompt_for("o5__u901", session, template).user  # 부분이 하나면 부분 표시 없음
     assert "[절] Ⅲ. 기술 부문\n" in single and "부분" not in single.split("[목적]", 1)[1].split("\n", 1)[0]
     top = prompt_for("o3__u301", session, template).user  # 1단계 잎: 절은 그 장 자신
@@ -130,8 +130,8 @@ def test_docx_leaf_prompt_has_path_and_part():
 
 def test_docx_outline_unit_output_tokens_raised():
     template, session = outline_session()
-    assert prompt_for("o5__u701", session, template).max_output_tokens == 3600  # 2,000자 × 2 → 상한 3,600
-    assert prompt_for("o5__u801", session, template).max_output_tokens == 2000  # 워드 1쪽 = 1,000자 × 2
+    assert prompt_for("o5__u701", session, template).max_output_tokens == 3600  # 2,250자 × 2 → 상한 3,600
+    assert prompt_for("o5__u801", session, template).max_output_tokens == 3000  # 워드 1쪽 = 작성 요청 1,500자 × 2
     legacy_template = REGISTRY.get("rfp_response_proposal")
     legacy = copy.deepcopy(session)
     legacy.pop("outline_meta")
@@ -150,7 +150,7 @@ def run_pipeline(session, llm):
 
 def test_document_sections_carry_outline_key():
     _, session = outline_session()
-    result = run_pipeline(session, Llm())
+    result = run_pipeline(session, Llm(scale=0.7))  # 모델은 작성 요청(1쪽 1,500자)보다 짧게 쓴다 — 1쪽 1,050자는 점검 ±10% 안
     content = result.content
     assert content["state"] == "completed"
     document = content["document"]
@@ -161,6 +161,10 @@ def test_document_sections_carry_outline_key():
     length = next(check for check in document["checks"] if check["id"] == "docx_length")
     assert length["summary"]["issues"] == 0 and length["items"] == []
     assert document["docx_render"] == 1
+    # 작성 요청 글자를 그대로 다 쓰면(1쪽 1,500자) 실측 기준(1쪽 1,000자)으로 약 1.5배라 쪽수 점검 경고
+    _, session = outline_session()
+    full = next(check for check in run_pipeline(session, Llm()).content["document"]["checks"] if check["id"] == "docx_length")
+    assert full["summary"]["issues"] > 0 and full["summary"]["actual_pages"] == round(full["summary"]["target_pages"] * 1.5, 1)
 
 
 def test_docx_length_check_warns_beyond_10_percent():
@@ -174,7 +178,7 @@ def test_docx_length_check_warns_beyond_10_percent():
                 "sections": [{"key": "o1__u201", "outline_key": "o2", "part": 1, "paragraphs": [{"text": "가" * half}]},
                              {"key": "o1__u202", "outline_key": "o2", "part": 2, "paragraphs": [{"text": "나" * (chars - half)}]}]}
 
-    over = docx_length_check(document(11_200), {"o2": 10}, labels)  # 워드 1쪽 = 본문 1,000자
+    over = docx_length_check(document(11_200), {"o2": 10}, labels)  # 쪽수 점검 1쪽 = 본문 1,000자(작성 요청 1,500자와 다름)
     assert over["id"] == "docx_length" and over["title"] == "쪽수 점검" and over["status"] == "done"
     assert over["summary"] == {"target_pages": 10, "actual_pages": 11.2, "issues": 2}
     assert over["items"] == [{"location": "Ⅰ-1 시스템 구성", "target_pages": 10, "actual_pages": 11.2},
@@ -195,15 +199,15 @@ def test_docx_outline_pipeline_completes_100_page_outline():
     template, session = outline_session(outline, target=fixed + 100)
     assert len(leaves(outline)) == 40
     assert sum(session["outline_alloc"].values()) == 100 and set(session["outline_alloc"].values()) == {2, 3}  # 잎마다 2.5쪽
-    assert len(session["units"]) == 60  # 2쪽(2,000자) 1부분·3쪽(3,000자) 2부분
-    llm = Llm()
+    assert len(session["units"]) == 80  # 작성 요청 2쪽(3,000자)·3쪽(4,500자) 모두 2부분
+    llm = Llm(scale=0.7)  # 모델은 요청보다 짧게 쓴다(실서버 약 60~70%) — 1쪽 1,050자는 점검(1,000자) ±10% 안
     result = run_pipeline(session, llm)
     content = result.content
     assert content["state"] == "completed"
-    assert [p.schema_name for p in llm.prompts].count("authoring_unit") == 60
+    assert [p.schema_name for p in llm.prompts].count("authoring_unit") == 80
     assert all(unit["status"] == "done" for unit in content["units"])
     document = content["document"]
-    assert len(document["sections"]) == 60 and len(document["outline"]) == 44
+    assert len(document["sections"]) == 80 and len(document["outline"]) == 44
     length = next(check for check in document["checks"] if check["id"] == "docx_length")
     assert length["summary"]["target_pages"] == 100 and length["summary"]["issues"] == 0
     assert document["docx_render"] == 1
@@ -219,13 +223,13 @@ def _extend_prompts(llm):
 
 def test_short_docx_outline_unit_is_asked_once_to_extend():
     """워드 목차 세션: 한 부분이 목표 글자의 70% 미만이면 한 번 늘려 쓰기를 요청한다(늘어난 답만 받는다)."""
-    _, session = outline_session(OUTLINE[:2])  # 잎 하나(1쪽 = 1,000자)
+    _, session = outline_session(OUTLINE[:2])  # 잎 하나(1쪽 = 작성 요청 1,500자)
     llm = Llm(scale=0.6, again_scale=1.0)
     content = run_pipeline(session, llm).content
     prompts = _unit_prompts(llm)
-    assert len(prompts) == 2 and "[분량 부족]" in prompts[1].user and "앞 답변이 600자" in prompts[1].user
-    assert "약 1000자" in prompts[1].user and "보안 대책" in prompts[1].user.split("[분량 부족]", 1)[1]  # 앞 답을 이어 늘린다
-    assert len(content["units"][0]["paragraphs"][0]["text"]) == 1000
+    assert len(prompts) == 2 and "[분량 부족]" in prompts[1].user and "앞 답변이 900자" in prompts[1].user
+    assert "약 1500자" in prompts[1].user and "보안 대책" in prompts[1].user.split("[분량 부족]", 1)[1]  # 앞 답을 이어 늘린다
+    assert len(content["units"][0]["paragraphs"][0]["text"]) == 1500
     # 70% 이상이면 다시 묻지 않는다
     _, session = outline_session(OUTLINE[:2])
     llm = Llm(scale=0.7)
@@ -237,11 +241,11 @@ def test_extend_failure_or_shorter_answer_keeps_first():
     _, session = outline_session(OUTLINE[:2])
     llm = Llm(scale=0.5, fail_again=True)
     content = run_pipeline(session, llm).content
-    assert len(_unit_prompts(llm)) == 2 and len(content["units"][0]["paragraphs"][0]["text"]) == 500
+    assert len(_unit_prompts(llm)) == 2 and len(content["units"][0]["paragraphs"][0]["text"]) == 750
     _, session = outline_session(OUTLINE[:2])
     llm = Llm(scale=0.5, again_scale=0.4)  # 더 짧아지면 처음 답
     content = run_pipeline(session, llm).content
-    assert len(_unit_prompts(llm)) == 2 and len(content["units"][0]["paragraphs"][0]["text"]) == 500
+    assert len(_unit_prompts(llm)) == 2 and len(content["units"][0]["paragraphs"][0]["text"]) == 750
 
 
 def test_extend_only_for_outline_sessions():
