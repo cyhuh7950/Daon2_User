@@ -43,7 +43,7 @@ from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLA
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
 from .outline_pages import RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
-from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, budget_scale, storyline_chunks, unit_paragraphs, \
+from .storyline import DUPLICATE_NOTE, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, budget_scale, storyline_chunks, unit_paragraphs, \
     slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
@@ -1177,8 +1177,10 @@ class AuthoringPipeline:
                               part: tuple[int, int, int] | None, start: int, total: int, previous_types: list[str],
                               used: list[str]) -> list[dict[str, Any]]:
         """장표 기획 모델 호출 한 묶음(처음 + 위반·호출 실패 때 1회 더). 둘 다 못 쓰면 서버 기획(STORYLINE_FALLBACK 표시).
-        응답 형식 오류·잘림(STUDIO_VALIDATION_FAILED)은 "받았지만 못 씀"으로 보아 서버 기획으로 넘기고, 공급자 장애만 올린다."""
+        응답 형식 오류·잘림(STUDIO_VALIDATION_FAILED)은 "받았지만 못 씀"으로 보아 서버 기획으로 넘기고, 공급자 장애만 올린다.
+        다시 물어도 남은 위반이 헤드라인 중복뿐이면 그 장표 헤드라인만 서버 헤드라인으로 바꾼다(나머지 기획은 그대로)."""
         violations: list[str] = []
+        rows: list[dict[str, Any]] = []
         received, failure = False, None
         for _ in range(2):
             ctx.cancel_check()
@@ -1199,8 +1201,11 @@ class AuthoringPipeline:
                 return rows
         if not received and failure is not None:
             raise failure  # 공급자 장애는 영구 대체 기획이 되지 않게 작업 실패로 둔다(다시 시도하면 기획부터 다시)
+        if rows and len(rows) == n and violations and all(DUPLICATE_NOTE in v for v in violations):
+            _LOG.warning("AUTHORING_STORYLINE_DUPLICATE_HEADLINE")
+            return replace_duplicate_headlines(rows, unit, used, start=start, total=total)
         _LOG.warning("AUTHORING_STORYLINE_FALLBACK")
-        return fallback_storyline(unit, n, previous_types, start=start, total=total)
+        return fallback_storyline(unit, n, previous_types, start=start, total=total, used_headlines=used)
 
     def _write_slide_batch(self, ctx: GenerationContext, current: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
                            batch: Sequence[Mapping[str, Any]], pack: ContextPack, knowledge: list[dict[str, Any]],

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping, Sequence
 
 from ..studio_context_builder import ContextPack, Passage
@@ -36,6 +37,12 @@ OVERVIEW_REQUIREMENT_CHARS = 120
 USED_HEADLINES = 80  # 기획 프롬프트에 넣는 앞 헤드라인 수(덱 안 중복 금지)
 STORYLINE_CHUNK = 40  # 기획 한 번에 묻는 최대 장수(큰 잎은 나눠 묻는다: 출력 토큰 상한 안에서 잘리지 않게, 최종 검토 I2)
 REQUIREMENT_LINES = 20
+# 덱 안 헤드라인 중복 판정(실서버 재시험: 끝 마침표만 다른 헤드라인 4쌍). 끝 문장부호·공백·조사·높임 어미 차이를 무시하고,
+# 숫자가 같으면서 낱말 겹침(자카드) 0.8 이상이면 중복으로 본다. 숫자가 다르면("1단계"·"2/3") 다른 헤드라인.
+HEADLINE_OVERLAP = 0.8
+_JOSA = ("으로", "에서", "에게", "부터", "까지", "와", "과", "은", "는", "이", "가", "을", "를", "로", "에", "의", "도", "만")
+_ENDINGS = (("됩니다", "된다"), ("합니다", "한다"), ("입니다", "이다"), ("습니다", "다"))
+DUPLICATE_NOTE = "덱 안의 다른 장표와 중복됩니다"
 
 STORYLINE_SCHEMA = {"type": "object", "properties": {"slides": {"type": "array", "items": {"type": "object", "properties": {
     "slide_no": {"type": "integer"}, "headline": {"type": "string"}, "type": {"type": "string", "enum": list(STORYLINE_TYPES)},
@@ -80,6 +87,38 @@ SLIDE_WRITE_SYSTEM = (
 
 def _norm(text: str) -> str:
     return " ".join(str(text or "").split())
+
+
+def _word(token: str) -> str:
+    for long, short in _ENDINGS:
+        if token.endswith(long):
+            return token[: -len(long)] + short
+    for josa in _JOSA:
+        if token.endswith(josa) and len(token) > len(josa):
+            return token[: -len(josa)]
+    return token
+
+
+def _headline_words(text: str) -> list[str]:
+    plain = re.sub(r"[^\w\s/%.\-]", " ", str(text or "")).strip().rstrip(".-/ ")
+    return [_word(token.strip(".")) for token in plain.split() if token.strip(".")]
+
+
+def similar_headline(first: str, second: str) -> bool:
+    """덱 안 헤드라인 중복 판정: 끝 문장부호·공백·조사 차이를 뺀 글이 같거나, 숫자가 같고 낱말 겹침이 HEADLINE_OVERLAP 이상."""
+    a, b = _headline_words(first), _headline_words(second)
+    if not a or not b:
+        return False
+    if "".join(a) == "".join(b):
+        return True
+    if sorted(_numbers(str(first))) != sorted(_numbers(str(second))):
+        return False
+    left, right = set(a), set(b)
+    return len(left & right) / len(left | right) >= HEADLINE_OVERLAP
+
+
+def _duplicate_of(headline: str, seen: Sequence[str]) -> str | None:
+    return next((other for other in seen if similar_headline(headline, other)), None)
 
 
 def _json(value: Any) -> str:
@@ -165,7 +204,7 @@ def validate_storyline(data: Any, n: int, *, previous_types: Sequence[str],
     violations: list[str] = []
     if len(raw) != n:
         violations.append(f"장표 {len(raw)}장을 기획했습니다. 정확히 {n}장이어야 합니다")
-    seen = {_norm(h) for h in used_headlines if _norm(h)}
+    seen = [_norm(h) for h in used_headlines if _norm(h)]
     rows: list[dict[str, Any]] = []
     for number, item in enumerate(raw[:n], 1):
         item = _unescaped(item) if isinstance(item, Mapping) else {}
@@ -179,18 +218,32 @@ def validate_storyline(data: Any, n: int, *, previous_types: Sequence[str],
             violations.append(f"{number}번 장표: 헤드라인이 {HEADLINE_MAX}자를 넘습니다")
         if headline and _is_meta_headline(headline):
             violations.append(f"{number}번 장표: 헤드라인 '{headline}'은 장표가 하는 일을 설명합니다. 그 장표가 말할 주장·결론으로 쓰세요")
-        if headline and _norm(headline) in seen:
-            violations.append(f"{number}번 장표: 헤드라인 '{headline}'이 덱 안의 다른 장표와 중복됩니다")
-        seen.add(_norm(headline))
+        other = _duplicate_of(headline, seen) if headline else None
+        if other is not None:
+            violations.append(f"{number}번 장표: 헤드라인 '{headline}'이 '{other}'와 같거나 거의 같아 {DUPLICATE_NOTE}. "
+                              "이 장표의 헤드라인만 다른 주장으로 바꾸세요")
+        if headline:
+            seen.append(_norm(headline))
         rows.append(_row(number, headline, kind, _s(item.get("purpose")), _s(item.get("needs"))))
     violations.extend(_run_issues([row["type"] for row in rows], previous_types))
     return rows, violations
 
 
+def _unique_headline(base: str, seen: Sequence[str]) -> str:
+    """base가 seen과 중복(`similar_headline`)이면 " (2)"·" (3)"…을 붙여 중복이 아닌 첫 것(40자 이하)."""
+    headline, extra = _clip(base, HEADLINE_MAX), 2
+    while _duplicate_of(headline, seen) is not None and extra < 100:
+        suffix = f" ({extra})"
+        headline, extra = _clip(base, HEADLINE_MAX - len(suffix)) + suffix, extra + 1
+    return headline
+
+
 def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence[str], *, start: int = 0,
-                       total: int | None = None) -> list[dict[str, Any]]:
+                       total: int | None = None, used_headlines: Sequence[str] = ()) -> list[dict[str, Any]]:
     """서버 기획: 유형 cards·steps·compare·grid를 돌려 앞 장 유형과 이어지지 않게, 헤드라인은 잎 제목(장이 여럿이면 "제목 i/n").
-    큰 잎의 한 묶음만 대신할 때 start(앞 묶음 장수 합)·total(잎 전체 장수)로 번호를 잎 전체 기준으로 매긴다."""
+    큰 잎의 한 묶음만 대신할 때 start(앞 묶음 장수 합)·total(잎 전체 장수)로 번호를 잎 전체 기준으로 매긴다.
+    덱 안 다른 헤드라인(used_headlines)과 같은 규칙(`similar_headline`)으로 겹치면 " (2)"처럼 번호를 붙인다."""
+    seen = [_norm(h) for h in used_headlines if _norm(h)]
     total = n if total is None else total
     title = _s(unit.get("title")) or "제안 내용"
     purpose = _s(unit.get("purpose")) or title
@@ -200,9 +253,29 @@ def fallback_storyline(unit: Mapping[str, Any], n: int, previous_types: Sequence
     for index in range(n):
         kind = FALLBACK_TYPES[(rotate + index) % len(FALLBACK_TYPES)]
         suffix = f" {start + index + 1}/{total}" if total > 1 else ""
-        headline = _clip(title, HEADLINE_MAX - len(suffix)) + suffix
+        headline = _unique_headline(_clip(title, HEADLINE_MAX - len(suffix)) + suffix, seen)
+        seen.append(headline)
         rows.append(_row(index + 1, headline, kind, purpose, title, [FALLBACK_FLAG]))
     return rows
+
+
+def replace_duplicate_headlines(rows: Sequence[Mapping[str, Any]], unit: Mapping[str, Any], used_headlines: Sequence[str], *,
+                                start: int = 0, total: int | None = None) -> list[dict[str, Any]]:
+    """다시 물어도 헤드라인 중복만 남았을 때: 중복인 장표의 헤드라인만 서버 헤드라인(잎 제목 i/n, 겹치면 번호)으로 바꾸고
+    STORYLINE_FALLBACK을 표시한다. 다른 장표·유형·목적은 모델 기획 그대로."""
+    total = len(rows) if total is None else total
+    title = _s(unit.get("title")) or "제안 내용"
+    seen = [_norm(h) for h in used_headlines if _norm(h)]
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        row = dict(row)
+        if _duplicate_of(row["headline"], seen) is not None:
+            suffix = f" {start + index + 1}/{total}" if total > 1 else ""
+            row["headline"] = _unique_headline(_clip(title, HEADLINE_MAX - len(suffix)) + suffix, seen)
+            row["flags"] = [*row.get("flags", []), FALLBACK_FLAG]
+        seen.append(row["headline"])
+        out.append(row)
+    return out
 
 
 # ---------------------------------------------------------------- 장표 작성

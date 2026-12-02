@@ -79,6 +79,64 @@ def test_storyline_rejects_meta_and_duplicate_headlines():
     assert "2번 장표" not in text
 
 
+# 실서버 재시험 덱(out-n12fdeck)의 비슷한 헤드라인 4쌍 — 끝 마침표만 다름
+RETEST_PAIRS = [("전환 절차는 다섯 단계로 진행됩니다", "전환 절차는 다섯 단계로 진행됩니다."),
+                ("전환 단계별 역할은 이렇게 나뉩니다", "전환 단계별 역할은 이렇게 나뉩니다."),
+                ("신규 시스템과 기존 시스템이 병행 운영됩니다", "신규 시스템과 기존 시스템이 병행 운영됩니다."),
+                ("안전성 지표는 이 기준으로 관리합니다", "안전성 지표는 이 기준으로 관리합니다.")]
+
+
+@pytest.mark.parametrize("first,second", RETEST_PAIRS)
+def test_retest_deck_near_duplicate_headlines_are_duplicates(first, second):
+    _, violations = validate_storyline({"slides": [row(1, second, "steps")]}, 1, previous_types=[], used_headlines=[first])
+    assert any("1번 장표" in v and "중복" in v for v in violations)
+
+
+def test_similar_headline_normalizes_punctuation_spacing_josa_and_word_overlap():
+    from daon2_user_api.authoring.storyline import similar_headline
+    assert similar_headline("전환 절차는 다섯 단계로 진행됩니다", "전환 절차는 다섯단계로 진행됩니다!")  # 공백·문장부호
+    assert similar_headline("전환 절차가 다섯 단계로 진행된다", "전환 절차는 다섯 단계로 진행됩니다")  # 조사·어미
+    # 낱말 겹침 0.8 이상(9개 중 8개 같음)
+    assert similar_headline("관제 센터는 이중화 서버와 백업 회선으로 중단 없이 운영합니다",
+                            "관제 센터는 이중화 서버와 백업 회선으로 중단 없이 상시 운영합니다")
+    # 다른 주장·숫자는 중복 아님
+    assert not similar_headline("중단 없는 단계적 전환이 필수 조건이다", "중단 없는 단계적 전환을 실현한다")
+    assert not similar_headline("1단계에서 현황을 진단합니다", "2단계에서 현황을 진단합니다")
+    assert not similar_headline("시스템 구성 1/3", "시스템 구성 2/3")
+
+
+def test_storyline_duplicate_only_reask_then_replaces_only_that_headline():
+    """다시 물어도 중복만 남으면 대체 기획 전체가 아니라 그 장표 헤드라인만 서버가 바꾼다(나머지 장표는 모델 기획 그대로)."""
+    def dup_second(n, data):
+        if n > 2:
+            return data
+        slides = [dict(s) for s in data["slides"]]
+        slides[1]["headline"] = slides[0]["headline"] + "."
+        return {"slides": slides}
+    llm = Scripted(storyline=dup_second)
+    store = run(ppt_session(), llm)
+    asks = [p for p in llm.prompts if p.schema_name == "authoring_storyline"]
+    assert "2번 장표" in asks[1].user.split("[지난 응답에서 고칠 점]", 1)[1] and "중복" in asks[1].user  # 그 장표만 고칠 점
+    slides = store.session["units"][0]["slides"]
+    assert not any("STORYLINE_FALLBACK" in s["flags"] for i, s in enumerate(slides) if i != 1)
+    assert "STORYLINE_FALLBACK" in slides[1]["flags"]
+    from daon2_user_api.authoring.storyline import similar_headline
+    heads = [s["headline"] for s in slides]
+    assert not any(similar_headline(a, b) for i, a in enumerate(heads) for b in heads[i + 1:])
+    assert not heads[0].endswith(".")  # 첫 장표는 모델 기획 그대로
+
+
+def test_fallback_storyline_avoids_used_headlines_by_same_rule():
+    unit = {"title": "시스템 구성", "purpose": "기술 부문 > 시스템 구성"}
+    used = ["시스템 구성 1/3.", "시스템 구성 2/3"]
+    rows = fallback_storyline(unit, 3, [], used_headlines=used)
+    from daon2_user_api.authoring.storyline import similar_headline
+    heads = [r["headline"] for r in rows]
+    assert not any(similar_headline(h, u) for h in heads for u in used)
+    assert not any(similar_headline(a, b) for i, a in enumerate(heads) for b in heads[i + 1:])
+    assert all(len(h) <= 40 for h in heads)
+
+
 def test_storyline_fallback_after_reask_flags():
     rows = fallback_storyline({"title": "시스템 구성", "purpose": "기술 부문 > 시스템 구성"}, 7, ["cards", "cards"])
     assert len(rows) == 7 and all(r["flags"] == ["STORYLINE_FALLBACK"] and r["status"] == "pending" for r in rows)
