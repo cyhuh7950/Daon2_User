@@ -42,8 +42,8 @@ from .session import SESSION_SCHEMA, generation_versions, outline_version, refer
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_pages import RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
-from .storyline import SECTIONS_FROM_SLIDES, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, budget_scale, storyline_chunks, unit_paragraphs, \
+from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
+from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, budget_scale, storyline_chunks, unit_paragraphs, \
     slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
@@ -65,7 +65,7 @@ PASSAGE_CHARS = 1200
 PLACEHOLDER = "[작성 필요]"
 UNIT_REQUIREMENT_CHARS = 8000  # 소목차 하나를 쓰는 요청이 모델 호출 제한을 넘지 않게 한다.
 UNIT_OUTPUT_TOKENS = 1800  # 소목차 출력 토큰 상한(지금 경로)
-OUTLINE_UNIT_OUTPUT_TOKENS = 3600  # 목차 세션 단위(최대 2,400자) 출력 토큰 상한(WO-N12 작업 5)
+OUTLINE_UNIT_OUTPUT_TOKENS = 5400  # 목차 세션 단위(최대 2,400자, 프롬프트에는 1.5배인 3,600자) 출력 토큰 상한
 MAX_REVISION_BYTES = 2 * 1024 * 1024  # 리비전 크기 상한(studio_v2_postgres.MAX_REVISION_BYTES와 같다, 시험으로 고정)
 SIZE_LIMIT_CODE = "STUDIO_REVISION_TOO_LARGE"
 SIZE_LIMIT_WARNING = "REVISION_SIZE_LIMIT"  # 목차 세션이 리비전 크기 상한에 닿아 멈췄다(최종 검토 I3)
@@ -136,7 +136,9 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 _LOG = logging.getLogger(__name__)
 SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
 SLIDE_MISMATCH_WARNING = "SLIDE_COUNT_MISMATCH"  # 목차 PPT 세션: 조립한 장 수가 배정 잎 장수 + 고정 쪽(제외 포함)과 다르다
-SLIDE_OVERFLOW_CODE = "slide_overflow"  # 목차 PPT 세션: 장수를 지키느라 나누지 않고 남은 넘침(③ overflow 대신)
+SLIDE_OVERFLOW_CODE = "slide_overflow"  # 목차 PPT 세션: 장수를 지키느라 나누지 않고 렌더 뒤 끝까지 남은 넘침(③ overflow 대신)
+SLIDE_CUT_CODE = CUT_FLAG  # 줄이다가 문장 중간에서 잘린 장표(문제)
+SLIDE_SHORTENED_CODE = "slide_shortened"  # 목차 PPT 세션: 작성 때 글자 예산을 넘어 줄인 장표(참고, 문제 수에 넣지 않음)
 SLIDE_COUNT_WARNING = "SLIDE_COUNT_OVER_TARGET"  # 다시 물은 뒤에도 내용 슬라이드가 목표 장 수의 1.5배를 넘는다
 SLIDE_FALLBACK_WARNING = "SLIDE_PLAN_FALLBACK"  # 모델 구성을 쓸 수 없어 서버 구성(fallback_slides)으로 만들었다
 SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 묻기 1회 + 호출 실패 다시 부르기 1회)
@@ -660,14 +662,16 @@ class AuthoringPipeline:
             style_block = rendered + "\n\n"
         section_label, purpose = unit["section_title"], unit["purpose"]
         token_cap = UNIT_OUTPUT_TOKENS
+        prompt_chars = unit["target_chars"]  # 프롬프트에 적는 글자 수(판정은 늘 target_chars)
         if session.get("outline_meta") and unit.get("outline_key"):
             section_label, purpose = _outline_unit_heading(session.get("outline") or [], unit)
             token_cap = OUTLINE_UNIT_OUTPUT_TOKENS
+            prompt_chars = round(prompt_chars * PROMPT_CHARS_RATIO)
         prompt = StudioPrompt(system=system, user=(
-            f"[작성할 소목차] {unit['title']}\n[절] {section_label}\n[목적] {purpose}\n[목표 글자 수] 약 {unit['target_chars']}자\n"
+            f"[작성할 소목차] {unit['title']}\n[절] {section_label}\n[목적] {purpose}\n[목표 글자 수] 약 {prompt_chars}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
             f"{style_block}{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
-            json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, unit["target_chars"] * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
+            json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, prompt_chars * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         written = self._written_chars(generation.data)
         if session.get("outline_meta") and unit.get("outline_key") and 0 < written < unit["target_chars"] * UNDERSIZE_RATIO:
@@ -675,7 +679,7 @@ class AuthoringPipeline:
             # 실패하거나 더 늘지 않으면 처음 답을 쓴다.
             previous = json.dumps({"paragraphs": generation.data.get("paragraphs", [])}, ensure_ascii=False)
             longer = replace(prompt, user=(f"{prompt.user}\n\n[분량 부족] 앞 답변이 {written}자로 목표보다 크게 짧습니다. 근거와 앞 답변 내용을 "
-                                           f"유지하면서 근거 구간의 내용을 더 풀어 이어 써 약 {unit['target_chars']}자로 늘린 전체 JSON을 다시 쓰세요. "
+                                           f"유지하면서 근거 구간의 내용을 더 풀어 이어 써 약 {prompt_chars}자로 늘린 전체 JSON을 다시 쓰세요. "
                                            f"근거에 없는 내용을 지어내지 마세요.\n[앞 답변]\n{previous}"))
             try:
                 again = self._llm.generate(ctx.context, longer, cancel_check=ctx.cancel_check)
@@ -685,7 +689,8 @@ class AuthoringPipeline:
                 pass
         elif written > unit["target_chars"] * OVERSIZE_RATIO:
             # 분량은 제품이 관리한다. 넘치면 1회만 줄여 달라고 하고, 실패하면 처음 답을 쓴다.
-            shorter = replace(prompt, user=f"{prompt.user}\n\n[분량 초과] 앞 답변이 {written}자였습니다. 근거를 유지하면서 약 {unit['target_chars']}자로 줄여 다시 쓰세요.")
+            goal = prompt.user.replace(f"[목표 글자 수] 약 {prompt_chars}자", f"[목표 글자 수] 약 {unit['target_chars']}자", 1)
+            shorter = replace(prompt, user=f"{goal}\n\n[분량 초과] 앞 답변이 {written}자였습니다. 근거를 유지하면서 약 {unit['target_chars']}자로 줄여 다시 쓰세요.")
             try:
                 again = self._llm.generate(ctx.context, shorter, cancel_check=ctx.cancel_check)
                 if 0 < self._written_chars(again.data) < written:
@@ -1177,10 +1182,12 @@ class AuthoringPipeline:
                               part: tuple[int, int, int] | None, start: int, total: int, previous_types: list[str],
                               used: list[str]) -> list[dict[str, Any]]:
         """장표 기획 모델 호출 한 묶음(처음 + 위반·호출 실패 때 1회 더). 둘 다 못 쓰면 서버 기획(STORYLINE_FALLBACK 표시).
-        응답 형식 오류·잘림(STUDIO_VALIDATION_FAILED)은 "받았지만 못 씀"으로 보아 서버 기획으로 넘기고, 공급자 장애만 올린다."""
+        응답 형식 오류·잘림(STUDIO_VALIDATION_FAILED)은 "받았지만 못 씀"으로 보아 서버 기획으로 넘기고, 공급자 장애만 올린다.
+        남은 위반이 헤드라인 중복뿐이면 그 기획을 두고 그 장표 헤드라인만 바꾼다(첫 답이면 헤드라인만 한 번 더 묻고, 안 되면 서버 헤드라인)."""
         violations: list[str] = []
+        rows: list[dict[str, Any]] = []
         received, failure = False, None
-        for _ in range(2):
+        for attempt in range(2):
             ctx.cancel_check()
             prompt = storyline_prompt(unit, label=label, overview=overview, glossary=glossary, previous_types=previous_types,
                                       used_headlines=used, style_profile=profile, pattern_counts=counts, violations=violations,
@@ -1197,10 +1204,29 @@ class AuthoringPipeline:
             rows, violations = validate_storyline(data, n, previous_types=previous_types, used_headlines=used)
             if not violations:
                 return rows
+            if len(rows) == n and all(DUPLICATE_NOTE in v for v in violations):
+                if attempt == 0:
+                    rows = self._replace_headlines(ctx, rows, label=label, overview=overview, used=used)
+                if duplicate_numbers(rows, used):
+                    _LOG.warning("AUTHORING_STORYLINE_DUPLICATE_HEADLINE")
+                    rows = replace_duplicate_headlines(rows, unit, used, start=start, total=total)
+                return rows
         if not received and failure is not None:
             raise failure  # 공급자 장애는 영구 대체 기획이 되지 않게 작업 실패로 둔다(다시 시도하면 기획부터 다시)
         _LOG.warning("AUTHORING_STORYLINE_FALLBACK")
-        return fallback_storyline(unit, n, previous_types, start=start, total=total)
+        return fallback_storyline(unit, n, previous_types, start=start, total=total, used_headlines=used)
+
+    def _replace_headlines(self, ctx: GenerationContext, rows: list[dict[str, Any]], *, label: str, overview: str,
+                           used: Sequence[str]) -> list[dict[str, Any]]:
+        """중복인 장표의 헤드라인만 한 번 다시 묻는다. 실패하면 첫 기획 그대로."""
+        numbers = duplicate_numbers(rows, used)
+        ctx.cancel_check()
+        try:
+            prompt = headline_prompt(rows, numbers, label=label, overview=overview, used_headlines=used)
+            data = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+        except (StudioError, ValueError, KeyError, TypeError):
+            return rows
+        return apply_headlines(rows, data, numbers, used)
 
     def _write_slide_batch(self, ctx: GenerationContext, current: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
                            batch: Sequence[Mapping[str, Any]], pack: ContextPack, knowledge: list[dict[str, Any]],
@@ -1617,8 +1643,9 @@ class AuthoringPipeline:
                               reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], list[str]]:
         """목차 PPT 세션의 덱(WO-N12 작업 8): 작성 단위에 저장한 장표를 표지·목차·장 구분과 함께 조립(`assemble_deck`)하고
         나누지 않고(`fit_and_check(split=False)`, 줄이기 모델은 한 번) 틀 → 고정 Daon2 테마 순으로 그린다(서버 구성 대체 없음).
-        둘 다 못 그리면 (None, [], [])(세션 경고 SLIDE_COMPOSE_UNAVAILABLE은 `_finish_units`가). 남은 넘침은 코드 slide_overflow로,
-        작성 때 줄인 장표(행 표시 slide_overflow)도 같은 점검 목록에 넣고, 모든 항목에 목차 위치("Ⅲ-1 · 5/15")를 붙인다.
+        둘 다 못 그리면 (None, [], [])(세션 경고 SLIDE_COMPOSE_UNAVAILABLE은 `_finish_units`가). 렌더 뒤 남은 넘침은 코드 slide_overflow,
+        작성 때 줄인 장표(행 표시 slide_shortened, 배포 전 리비전은 slide_overflow)는 남은 넘침과 따로 참고 코드 slide_shortened로
+        같은 점검 목록에 넣고(요약 issues에서 빼고 shortened로 따로 셈), 모든 항목에 목차 위치("Ⅲ-1 · 5/15")를 붙인다.
         조립 장 수가 배정 잎 장수 합 + 고정 쪽(제외된 것 포함)과 다르면 경고 SLIDE_COUNT_MISMATCH. 취소는 그대로 올린다."""
         outline = session.get("outline") or []
         units = session.get("units") or []
@@ -1662,18 +1689,23 @@ class AuthoringPipeline:
         if fitted is None:
             return None, [], []
         issues = [{**issue, "code": SLIDE_OVERFLOW_CODE} if issue["code"] == "overflow" else dict(issue) for issue in issues]
-        marked = {issue["slide"] for issue in issues if issue["code"] == SLIDE_OVERFLOW_CODE}
         labels = outline_labels(outline)
-        reduced = set()  # 작성 때 글자 예산을 넘어 줄인 장표(행 표시 slide_overflow)의 위치
+        cut = set()  # 문장이 끝나지 않은 채 잘린 장표(행 표시 slide_cut)의 위치
+        reduced = set()  # 작성 때 글자 예산을 넘어 줄인 장표(행 표시 slide_shortened·옛 slide_overflow)의 위치
         for unit in units:
             rows = [row for row in unit.get("slides") or [] if isinstance(row, Mapping)]
             reduced.update(leaf_location(labels, unit, number, len(rows)) for number, row in enumerate(rows, 1)
-                           if SLIDE_OVERFLOW_CODE in (row.get("flags") or []))
+                           if {SHORTENED_FLAG, LEGACY_SHORTENED_FLAG} & set(row.get("flags") or []))
+            cut.update(leaf_location(labels, unit, number, len(rows)) for number, row in enumerate(rows, 1) if CUT_FLAG in (row.get("flags") or []))
         for number, location in enumerate(locations[:len(fitted)], 1):
-            if location in reduced and number not in marked:
-                issues.append({"slide": number, "code": SLIDE_OVERFLOW_CODE, "detail": "글자 예산을 넘어 줄였습니다"})
+            if location in cut:
+                issues.append({"slide": number, "code": SLIDE_CUT_CODE, "detail": "글자 예산에 맞춰 줄이다가 문장이 끝나지 않았습니다"})
+            if location in reduced:
+                issues.append({"slide": number, "code": SLIDE_SHORTENED_CODE, "detail": "작성 때 글자 예산을 넘어 줄였습니다"})
         issues.sort(key=lambda issue: issue["slide"])
         check = slide_check(fitted, issues)
+        shortened = sum(1 for issue in issues if issue["code"] == SLIDE_SHORTENED_CODE)
+        check["summary"] = {**check["summary"], "issues": len(issues) - shortened, "shortened": shortened}
         check["items"] = [{**item, "location": locations[item["slide"] - 1] if 0 < item["slide"] <= len(locations) else ""}
                           for item in check["items"]]
         checks = [check]

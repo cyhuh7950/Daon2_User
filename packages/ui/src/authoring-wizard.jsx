@@ -9,14 +9,22 @@ import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
-const SLIDE_CODES = ["slide_overflow", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order"];
+const SLIDE_CODES = ["slide_overflow", "slide_shortened", "slide_cut", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order"];
 const DOCX_CODES = ["old_text", "placeholder_token", "pattern_leftover", "empty_block", "table_too_wide", "cover_overflow", "direct_format"];
 const STATE_LABEL = { collecting: msg("authoring.state.collecting"), analyzing: msg("authoring.state.analyzing"), review: msg("authoring.state.review"), generating: msg("authoring.state.generating"), completed: msg("authoring.state.completed"), failed: msg("authoring.state.failed"), cancelled: msg("authoring.state.cancelled") };
 const STEPS = ["collecting", "analyzing", "review", "generating", "completed"];
 const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), needs_review: msg("authoring.unit.needs_review"), failed: msg("authoring.unit.failed"), material_review: msg("authoring.unit.material_review"),
   flagged: msg("authoring.unit.flagged"), writing: msg("authoring.unit.writing") };
 // 목차 세션(WO-N12) 확인 필요 표시 코드(장표 flags·단위 warnings·점검 flagged_review). 모르는 코드는 "기타 확인 항목".
-const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "STORYLINE_FALLBACK"]);
+const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK"]);
+// 예전에 완성된 덱은 작성 때 줄인 장표도 slide_overflow로 저장했다(이 설명 글로 구별) — 지금 코드(slide_shortened)와 셈에 맞춘다.
+const currentSlideCheck = (check) => {
+  const old = (item) => item.code === "slide_overflow" && item.detail === "글자 예산을 넘어 줄였습니다";
+  const count = (check.items ?? []).filter(old).length;
+  if (!count) return check;
+  return { ...check, summary: { ...check.summary, issues: Math.max(0, (check.summary?.issues ?? 0) - count), shortened: (check.summary?.shortened ?? 0) + count },
+    items: check.items.map((item) => (old(item) ? { ...item, code: "slide_shortened" } : item)) };
+};
 const flagLabel = (code) => msg(`authoring.flag_code.${FLAG_CODES.has(code) ? code : "other"}`);
 const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"), size_limit: msg("authoring.reason.size_limit"),
   material_review: msg("authoring.reason.material_review"), terms_review: msg("authoring.reason.terms_review"),
@@ -362,8 +370,8 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
         : c.id === "evidence_integrity" ? <><p>{msg("authoring.check.evidence", { verified: c.summary?.verified ?? 0, unverified: c.summary?.unverified ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}><span className="studio-badge">{msg("authoring.badge.unverified")}</span> {item.section_title} — {item.text}</li>)}</ul>}</>
         : c.id === "term_consistency" ? <><p>{msg("authoring.check.terms", { mixed: c.summary?.mixed ?? 0, synonym_only: c.summary?.synonym_only ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item.kind === "mixed" ? msg("authoring.term.mixed") : msg("authoring.term.review")} — {msg("authoring.term.item", { found: item.found, count: item.count, preferred: item.preferred })}</li>)}</ul>}</>
         : c.id === "style_match" ? <><p>{msg("authoring.check.style", { rate: c.summary?.match_rate ?? 0, dominant: msg(`authoring.ending.${c.summary?.dominant ?? "other"}`), document_dominant: msg(`authoring.ending.${c.summary?.document_dominant ?? "other"}`) })}</p>{(c.items ?? []).length > 0 && <><p>{msg("authoring.check.style_items")}</p><ul>{c.items.map((item, i) => <li key={i}>{item.section_title} — {item.text}</li>)}</ul></>}</>
-        : c.id === "slide_check" ? <><p>{msg("authoring.check.slide", { issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => { const shown = { code: msg(SLIDE_CODES.includes(item.code) ? `authoring.slide_code.${item.code}` : "authoring.slide_code.other"), detail: item.detail ? ` (${item.detail})` : "" };
-          return <li key={i}>{item.location ? msg("authoring.check.slide_item_at", { location: item.location, ...shown }) : msg("authoring.check.slide_item", { slide: item.slide, ...shown })}</li>; })}</ul>}</>
+        : c.id === "slide_check" ? ((c) => <><p>{msg("authoring.check.slide", { issues: c.summary?.issues ?? 0 })}</p>{(c.summary?.shortened ?? 0) > 0 && <p>{msg("authoring.check.slide_shortened", { count: c.summary.shortened })}</p>}{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => { const shown = { code: msg(SLIDE_CODES.includes(item.code) ? `authoring.slide_code.${item.code}` : "authoring.slide_code.other"), detail: item.detail ? ` (${item.detail})` : "" };
+          return <li key={i}>{item.location ? msg("authoring.check.slide_item_at", { location: item.location, ...shown }) : msg("authoring.check.slide_item", { slide: item.slide, ...shown })}</li>; })}</ul>}</>)(currentSlideCheck(c))
         : c.id === "docx_check" ? <><p>{msg("authoring.check.docx", { issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.docx_item", { location: item.location, code: msg(DOCX_CODES.includes(item.code) ? `authoring.docx_code.${item.code}` : "authoring.docx_code.other"), detail: item.detail ? ` (${item.detail})` : "" })}</li>)}</ul>}</>
         : c.id === "template_cleanup" ? <><p>{msg("authoring.check.template_cleanup", { texts: c.summary?.removed_texts ?? 0, pictures: c.summary?.removed_pictures ?? 0, kept: c.summary?.kept_small_pictures ?? 0 })}</p>{(c.summary?.kept_cover_pictures ?? 0) > 0 && <p>{msg("authoring.check.kept_cover_pictures")}</p>}{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item}</li>)}</ul>}</>
         : c.id === "terms_change_summary" ? <p>{msg("authoring.check.change_summary", { unchanged: c.summary?.unchanged ?? 0, modified: c.summary?.modified ?? 0, new: c.summary?.new ?? 0, delete_suggested: c.summary?.delete_suggested ?? 0 })}</p>

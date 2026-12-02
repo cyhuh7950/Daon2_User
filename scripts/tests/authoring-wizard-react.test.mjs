@@ -950,9 +950,9 @@ test("예상 문구(PPT 장·워드 쪽)", async () => {
     await view.flush();
     assert.ok(text(view).includes("장표 20장, 예상 모델 호출 약 15회, 예상 시간 약 5분"), text(view));
     await view.act(async () => reactProps(radio(view, "DOCX")).onChange());
-    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 1쪽 = 1,000자라 부분 3 + 2 + 3 = 8, 호출 16, 단위 25초 × 8 = 200초.
+    // 워드 목표 20: 고정 2(표지 1 + 목차 1), 정한 4, 남은 14를 7·7. 1쪽 = 1,000자라 부분 3 + 2 + 3 = 8, 호출 16, 단위 40초 × 8 = 320초.
     assert.ok(text(view).includes("합계 6쪽 / 목표 20쪽"), text(view));
-    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 16회, 예상 시간 약 4분"), text(view));
+    assert.ok(text(view).includes("20쪽, 예상 모델 호출 약 16회, 예상 시간 약 6분"), text(view));
     assert.ok(!text(view).includes("장표 20장"));
   } finally { await view.close(); }
 });
@@ -1239,9 +1239,29 @@ test("점검 탭 flagged_review·outline_rfp_missing·outline_requirements·docx
   } finally { await view.close(); }
 });
 
-test("slide_overflow 위치 표시", async () => {
+test("예전에 완성된 덱의 줄임 표시는 넘침이 아니라 줄임으로", async () => {
   const slide = { id: "slide_check", title: "슬라이드 점검", status: "done", summary: { slides: 15, issues: 2 },
-    items: [{ slide: 7, code: "slide_overflow", detail: "글자 예산을 넘어 줄였습니다", location: "Ⅲ-1 · 5/15" }, { slide: 2, code: "low_contrast", detail: "", location: "" }] };
+    items: [{ slide: 7, code: "slide_overflow", detail: "글자 예산을 넘어 줄였습니다", location: "Ⅲ-1 · 5/15" },
+      { slide: 8, code: "slide_cut", detail: "", location: "Ⅲ-1 · 6/15" }] };
+  const done = { ...base, output_formats: ["pptx"], state: "completed", pending_questions: [], requests: [], revision_no: 5,
+    document: { ...DOCUMENT, checks: [...DOCUMENT.checks, slide] } };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "점검"));
+    assert.ok(text(view).includes("슬라이드 점검: 문제 1건"), text(view));
+    assert.ok(text(view).includes("줄인 장표 1건"), text(view));
+    assert.ok(text(view).includes("Ⅲ-1 · 5/15 · 작성 때 글자를 줄임(참고)"), text(view));
+    assert.ok(text(view).includes("Ⅲ-1 · 6/15 · 글이 문장 중간에서 잘림"), text(view));
+    assert.ok(!text(view).includes("글자 넘침 남음"));
+  } finally { await view.close(); }
+});
+
+test("slide_overflow 위치 표시", async () => {
+  const slide = { id: "slide_check", title: "슬라이드 점검", status: "done", summary: { slides: 15, issues: 2, shortened: 1 },
+    items: [{ slide: 7, code: "slide_overflow", detail: "글 상자 'TextBox 4'의 글이 상자보다 20% 깁니다", location: "Ⅲ-1 · 5/15" },
+      { slide: 9, code: "slide_shortened", detail: "작성 때 글자 예산을 넘어 줄였습니다", location: "Ⅲ-1 · 7/15" },
+      { slide: 2, code: "low_contrast", detail: "", location: "" }] };
   const done = { ...base, output_formats: ["pptx"], state: "completed", pending_questions: [], requests: [], revision_no: 5, analysis_warnings: ["SLIDE_COUNT_MISMATCH"],
     document: { ...DOCUMENT, checks: [...DOCUMENT.checks, slide] } };
   const view = await mount(fakeStudio([done]), { outputId: OID });
@@ -1249,7 +1269,10 @@ test("slide_overflow 위치 표시", async () => {
     await view.flush();
     assert.ok(text(view).includes("만든 장표 수가 목표와 다릅니다"));
     await view.click(buttonByText(view.container, "점검"));
-    assert.ok(text(view).includes("Ⅲ-1 · 5/15 · 글자가 많아 줄임(장수 유지) (글자 예산을 넘어 줄였습니다)"), text(view));
+    assert.ok(text(view).includes("슬라이드 점검: 문제 2건"), text(view));
+    assert.ok(text(view).includes("작성 때 글자 예산을 넘어 줄인 장표 1건(참고, 문제 수에 넣지 않음)"), text(view));
+    assert.ok(text(view).includes("Ⅲ-1 · 5/15 · 글자 넘침 남음(장수 유지) (글 상자 'TextBox 4'의 글이 상자보다 20% 깁니다)"), text(view));
+    assert.ok(text(view).includes("Ⅲ-1 · 7/15 · 작성 때 글자를 줄임(참고) (작성 때 글자 예산을 넘어 줄였습니다)"), text(view));
     assert.ok(!text(view).includes("슬라이드 7"), "위치가 있으면 번호 대신 위치");
     assert.ok(text(view).includes("슬라이드 2 · 글자 대비 부족"), "위치가 없으면 번호");
   } finally { await view.close(); }
