@@ -5290,7 +5290,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                     metadata={"provider_kind": selection.provider_kind, **dropped}))
 
             def _answerability_audit(context, trace):  # type: ignore[no-untyped-def]
-                # 질문 원문·사실 값·내부 키는 남기지 않는다(WO-N13).
+                # 질문 전문·사실 값·내부 키는 남기지 않는다. 질문에서 고른 낱말은 남긴다(WO-N13).
                 dependencies.audit_store.append(AuditEventDraft(
                     event_id="qa-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
                     tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.answerability_flow", target_type="notebook",
