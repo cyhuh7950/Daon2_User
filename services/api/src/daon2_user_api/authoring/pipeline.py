@@ -33,14 +33,14 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
     render_options, validate_docx_plan
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
-from .slide_plan import _business_name, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
+from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_pages import SLIDE_BATCH
+from .outline_pages import SLIDE_BATCH, fixed_pages
 from .storyline import batches as slide_batches, business_overview, fallback_storyline, merge_glossary, slide_paragraphs, \
-    slide_write_prompt, storyline_prompt, validate_storyline, validate_written
+    slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -126,6 +126,8 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 
 _LOG = logging.getLogger(__name__)
 SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
+SLIDE_MISMATCH_WARNING = "SLIDE_COUNT_MISMATCH"  # 목차 PPT 세션: 조립한 장 수가 배정 잎 장수 + 고정 쪽(제외 포함)과 다르다
+SLIDE_OVERFLOW_CODE = "slide_overflow"  # 목차 PPT 세션: 장수를 지키느라 나누지 않고 남은 넘침(③ overflow 대신)
 SLIDE_COUNT_WARNING = "SLIDE_COUNT_OVER_TARGET"  # 다시 물은 뒤에도 내용 슬라이드가 목표 장 수의 1.5배를 넘는다
 SLIDE_FALLBACK_WARNING = "SLIDE_PLAN_FALLBACK"  # 모델 구성을 쓸 수 없어 서버 구성(fallback_slides)으로 만들었다
 SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 묻기 1회 + 호출 실패 다시 부르기 1회)
@@ -1047,12 +1049,12 @@ class AuthoringPipeline:
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block}
         ctx.cancel_check()
         generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
-        result = validate_written(generation.data, batch, evidence_texts, body_numbers, overview)
+        result = validate_written(generation.data, batch, evidence_texts, body_numbers, overview, label=label)
         if result[2]:
             ctx.cancel_check()
             try:
                 again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
-                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview)
+                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label)
                 if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
                     generation, result = again, second
             except StudioError:
@@ -1272,8 +1274,8 @@ class AuthoringPipeline:
         slide_warnings: list[str] = []
         if session.get("output_formats") == ["pptx"]:
             ctx.progress(95, "슬라이드 구성")
-            slides, slide_checks, slide_warnings = self._compose_slides(ctx, session, template, document, pack, knowledge,
-                                                                        reference_sources)
+            compose = self._compose_outline_deck if outline_meta else self._compose_slides  # 목차 세션: 장수 고정 덱 조립(작업 8)
+            slides, slide_checks, slide_warnings = compose(ctx, session, template, document, pack, knowledge, reference_sources)
             if slides is not None:
                 document["slides"] = slides
             checks.extend(slide_checks)
@@ -1379,6 +1381,81 @@ class AuthoringPipeline:
         if loaded is not None:
             checks.append(cleanup_check(info))
         return fitted, checks, slide_warnings
+
+    def _compose_outline_deck(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
+                              document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
+                              reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], list[str]]:
+        """목차 PPT 세션의 덱(WO-N12 작업 8): 작성 단위에 저장한 장표를 표지·목차·장 구분과 함께 조립(`assemble_deck`)하고
+        나누지 않고(`fit_and_check(split=False)`, 줄이기 모델은 한 번) 틀 → 고정 Daon2 테마 순으로 그린다(서버 구성 대체 없음).
+        둘 다 못 그리면 (None, [], [])(세션 경고 SLIDE_COMPOSE_UNAVAILABLE은 `_finish_units`가). 남은 넘침은 코드 slide_overflow로,
+        작성 때 줄인 장표(행 표시 slide_overflow)도 같은 점검 목록에 넣고, 모든 항목에 목차 위치("Ⅲ-1 · 5/15")를 붙인다.
+        조립 장 수가 배정 잎 장수 합 + 고정 쪽(제외된 것 포함)과 다르면 경고 SLIDE_COUNT_MISMATCH. 취소는 그대로 올린다."""
+        outline = session.get("outline") or []
+        units = session.get("units") or []
+        sources = name_sources(template.draft_title, pack.passages)
+        business = _business_name(str(session.get("request_text") or ""), list(sources), titles=getattr(sources, "titles", None))
+        slides, locations = assemble_deck(outline, units, title=template.draft_title, business=business)
+        loaded = load_template(ctx.context, session.get("template_choice"), store=self._templates, reader=self._original_reader)
+        content, info = (loaded.content, loaded.info) if loaded is not None else (None, {})
+        evidence = {p.ref: p.text for p in pack.passages}
+        evidence.update({str(k["ref"]): str(k.get("text") or "") for k in knowledge})
+        asked: list[bool] = []
+
+        def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
+            if asked:  # 덱 전체에서 한 번(고정 테마로 다시 그릴 때도 다시 묻지 않는다)
+                return None
+            asked.append(True)
+            try:
+                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except (StudioError, ValueError, KeyError, TypeError):
+                return None  # 줄이지 못하면 남은 넘침으로 둔다
+
+        removed = [str(text) for text in info.get("removed_texts") or []] + banned_terms([source.filename for source in reference_sources])
+        body = [document.get("title") or ""] + [text for slide in slides for text in [slide["headline"], *(_merged(i) for i in slide["items"])]]
+        banned = old_text_banned(removed, body, list(evidence.values()))
+        latest = [slides]
+        options = {"shorten": shorten, "banned_texts": banned, "title": template.draft_title, "closing_note": NOTICES[template.style],
+                   "cancel_check": ctx.cancel_check, "keep": lambda fitted: latest.append(fitted), "split": False}
+        fitted: list[dict[str, Any]] | None = None
+        issues: list[dict[str, Any]] = []
+        for attempt in (["template"] if content is not None else []) + ["fixed"]:
+            if attempt != "template":
+                loaded = None
+            try:
+                fitted, issues = fit_and_check(slides if attempt == "template" else latest[-1],
+                                               content if attempt == "template" else None, **options)
+                break
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001 — 고정 테마로 다시 그린다(작성 전체를 실패시키지 않는다)
+                _LOG.warning("AUTHORING_PPTX_RENDER_FAILED attempt=%s outline=1", attempt)
+        if fitted is None:
+            return None, [], []
+        issues = [{**issue, "code": SLIDE_OVERFLOW_CODE} if issue["code"] == "overflow" else dict(issue) for issue in issues]
+        marked = {issue["slide"] for issue in issues if issue["code"] == SLIDE_OVERFLOW_CODE}
+        labels = outline_labels(outline)
+        reduced = set()  # 작성 때 글자 예산을 넘어 줄인 장표(행 표시 slide_overflow)의 위치
+        for unit in units:
+            rows = [row for row in unit.get("slides") or [] if isinstance(row, Mapping)]
+            reduced.update(leaf_location(labels, unit, number, len(rows)) for number, row in enumerate(rows, 1)
+                           if SLIDE_OVERFLOW_CODE in (row.get("flags") or []))
+        for number, location in enumerate(locations[:len(fitted)], 1):
+            if location in reduced and number not in marked:
+                issues.append({"slide": number, "code": SLIDE_OVERFLOW_CODE, "detail": "글자 예산을 넘어 줄였습니다"})
+        issues.sort(key=lambda issue: issue["slide"])
+        check = slide_check(fitted, issues)
+        check["items"] = [{**item, "location": locations[item["slide"] - 1] if 0 < item["slide"] <= len(locations) else ""}
+                          for item in check["items"]]
+        checks = [check]
+        if loaded is not None:
+            checks.append(cleanup_check(info))
+        warnings: list[str] = []
+        alloc = session.get("outline_alloc") if isinstance(session.get("outline_alloc"), Mapping) else {}
+        expected = sum(int(pages) for pages in alloc.values()) + sum(fixed_pages(outline, "pptx", NO_EXCLUDES).values())
+        if len(fitted) != expected:
+            _LOG.warning("AUTHORING_SLIDE_COUNT_MISMATCH expected=%s actual=%s", expected, len(fitted))
+            warnings.append(SLIDE_MISMATCH_WARNING)
+        return fitted, checks, warnings
 
     def _plan_slides(self, ctx: GenerationContext, document: Mapping[str, Any], profile: Mapping[str, Any] | None,
                      counts: Mapping[str, int], evidence: Mapping[str, str],

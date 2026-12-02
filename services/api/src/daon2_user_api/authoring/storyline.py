@@ -15,10 +15,12 @@ from typing import Any, Mapping, Sequence
 from ..studio_context_builder import ContextPack, Passage
 from ..studio_text_generation import StudioPrompt
 from ..studio_validation import Warnings, check_anchors
+from .outline import outline_labels
+from .outline_pages import AGENDA_PER_SLIDE
 from .pptx_layouts import VISUALS
 from .slide_plan import (BUDGET_TEXT, HEADLINE_MAX, MAX_RUN, SLIDE_TYPES, _ITEM_SCHEMA, _TABLE_SCHEMA, _CHART_SCHEMA, _as,
                          _budget_issues, _business_name, _chart_cards, _clip, _coerce, _drop_pending, _is_meta_headline, _merged,
-                         _numbers, _profile_block, _s, _unescaped, _unsupported_numbers, slide_shape)
+                         _numbers, _parts, _profile_block, _s, _unescaped, _unsupported_numbers, slide_shape)
 from .style_profile import _clean
 
 STORYLINE_TYPES = tuple(visual for visual in VISUALS if visual not in ("cover", "agenda", "section", "requirements"))
@@ -267,23 +269,26 @@ def _shape_chart_kpi(slide: dict[str, Any], number: int, evidence_texts: Mapping
     return slide
 
 
-def _headline_numbers_missing(slide: Mapping[str, Any], evidence_texts: Mapping[str, str], body_numbers: set[str], overview: str) -> bool:
-    """헤드라인의 숫자가 그 장표 근거·사업 개요·본문(사용자 입력)·장표 본문에 하나도 없는 것이 있는가."""
+def _headline_numbers_missing(slide: Mapping[str, Any], evidence_texts: Mapping[str, str], body_numbers: set[str], overview: str,
+                              label: str = "") -> bool:
+    """헤드라인의 숫자가 그 장표 근거·사업 개요·본문(사용자 입력)·장표 본문·잎 번호와 제목(label, "Ⅲ-1 시스템 구성")에
+    하나도 없는 것이 있는가."""
     wanted = _numbers(str(slide.get("headline") or ""))
     if not wanted:
         return False
-    known = set(body_numbers) | _numbers(overview) | _numbers(_slide_text(slide))
+    known = set(body_numbers) | _numbers(overview) | _numbers(_slide_text(slide)) | _numbers(label)
     for ref in slide.get("refs") or []:
         known |= _numbers(evidence_texts.get(ref, ""))
     return not wanted <= known
 
 
 def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_texts: Mapping[str, str],
-                     body_numbers: set[str], overview: str = "") -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
+                     body_numbers: set[str], overview: str = "", *, label: str = ""
+                     ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
     """(장표 번호 → ③ 한 장, 장표 번호 → 표시 코드, 다시 물을 위반). visual·headline은 기획 값으로 둔다.
     표시 코드: UNKNOWN_REF(알 수 없는 근거 번호만 버림), NO_EVIDENCE(남은 근거 번호 없음), UNSUPPORTED_NUMBER(kpi·chart 숫자가
     근거·본문에 없어 cards로), ANCHOR_MISMATCH(장표 글의 숫자·날짜·식별자가 그 장표 근거 구간에 없음), slide_overflow(예산을 넘어 줄임).
-    응답에 없는 장표는 결과에 넣지 않는다(위반)."""
+    응답에 없는 장표는 결과에 넣지 않는다(위반). label(잎 번호·제목)의 숫자는 헤드라인 숫자 대조에서 알려진 숫자로 본다."""
     raw = data.get("slides") if isinstance(data, Mapping) else None
     by_no: dict[int, Mapping[str, Any]] = {}
     for item in raw if isinstance(raw, list) else []:
@@ -320,7 +325,7 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
             check_anchors(_slide_text(slide), slide["refs"], _evidence_pack(slide["refs"], evidence_texts), warnings, f"slides.{number}")
             if warnings.items:
                 flags.append("ANCHOR_MISMATCH")
-        if _headline_numbers_missing(slide, evidence_texts, body_numbers, overview):
+        if _headline_numbers_missing(slide, evidence_texts, body_numbers, overview, label):
             flags.append("ANCHOR_MISMATCH")  # 헤드라인은 근거를 찾기 전에 쓴 문장 — 지어낸 숫자는 표시만 한다(다시 묻지 않음)
         if overflow:
             flags.append("slide_overflow")
@@ -399,3 +404,68 @@ def business_overview(session: Mapping[str, Any], *, sources: Sequence[str] = ()
 
 def batches(rows: Sequence[Mapping[str, Any]], size: int) -> list[list[Mapping[str, Any]]]:
     return [list(rows[index:index + size]) for index in range(0, len(rows), size)] if size > 0 else [list(rows)]
+
+
+# ---------------------------------------------------------------- 덱 조립(WO-N12 작업 8)
+
+PENDING_SLIDE = "[작성 필요]"  # 장표 행에 쓴 장표가 없을 때(실패 등) 자리만 지키는 text 장표 글
+
+
+def _agenda_text(label: str, title: str) -> str:
+    return _clip(f"{label}. {title}" if label else title, SLIDE_TYPES["agenda"]["text"])
+
+
+def _agenda_slides(outline: Sequence[Mapping[str, Any]], labels: Mapping[str, str]) -> list[dict[str, Any]]:
+    """목차 장표: 1단계 제목 8개(`AGENDA_PER_SLIDE`)씩 고르게(장수 = ceil(1단계 수 / 8), 최소 1 — 고정 쪽 계산과 같다).
+    1단계가 agenda 최소 항목(3개)보다 적으면 2단계 제목까지 8개 안에서, 그래도 적으면 text 한 장."""
+    lo = SLIDE_TYPES["agenda"]["items"][0]
+    texts = [_agenda_text(labels.get(item["key"], ""), item["title"]) for item in outline if item["level"] == 1]
+    if len(texts) < lo:
+        texts = [_agenda_text(labels.get(item["key"], ""), item["title"]) for item in outline if item["level"] <= 2][:AGENDA_PER_SLIDE]
+    if len(texts) < lo:
+        return [slide_shape({"visual": "text", "headline": "목차", "items": [{"title": "", "text": " · ".join(texts)}] if texts else []})]
+    parts = _parts(texts, AGENDA_PER_SLIDE)
+    return [slide_shape({"visual": "agenda", "headline": "목차" if len(parts) == 1 else f"목차 ({index}/{len(parts)})",
+                         "items": [{"title": "", "text": text} for text in part]}) for index, part in enumerate(parts, 1)]
+
+
+def _leaf_slide(row: Mapping[str, Any]) -> dict[str, Any]:
+    slide = row.get("slide")
+    if isinstance(slide, Mapping):
+        return slide_shape(slide)
+    return slide_shape({"visual": "text", "headline": _clip(_s(row.get("headline")), HEADLINE_MAX) or PENDING_SLIDE,
+                        "items": [{"title": "", "text": PENDING_SLIDE}]})
+
+
+def leaf_location(labels: Mapping[str, str], unit: Mapping[str, Any], number: int, total: int) -> str:
+    """잎 장표의 점검 위치 "Ⅲ-1 · 5/15"(잎 번호표가 없으면 단위 제목)."""
+    short = labels.get(str(unit.get("outline_key") or ""), "") or _s(unit.get("title"))
+    return f"{short} · {number}/{total}"
+
+
+def assemble_deck(outline: Sequence[Mapping[str, Any]], units: Sequence[Mapping[str, Any]], *, title: str,
+                  business: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """목차 PPT 세션의 덱(③ 한 장 목록)과 장마다 점검 위치. 순서: 표지(헤드라인 = 사업명, 없으면 문서 제목) → 목차(`_agenda_slides`)
+    → 1단계마다 장 구분(section) → 그 아래 잎 장표(작성 단위 순). 위치는 "표지"·"목차"·"Ⅲ"·"Ⅲ-1 · 5/15"(잎 번호 · 몇째/잎 장수).
+    RFP 제외 규정이 있어도 고정 쪽은 모두 그린다(세지만 않는다). "(계속)" 나누기를 하지 않으므로 장 수 = 고정 쪽 + 잎 장표."""
+    labels = outline_labels(outline)
+    title = _s(title)
+    headline = _clip(_s(business) or title or "제안", HEADLINE_MAX)
+    cover = slide_shape({"visual": "cover", "headline": headline,
+                         "items": [{"title": "", "text": title}] if title and title != headline else []})
+    slides, locations = [cover], ["표지"]
+    agenda = _agenda_slides(outline, labels)
+    slides += agenda
+    locations += ["목차"] * len(agenda)
+    by_chapter: dict[str, list[Mapping[str, Any]]] = {}
+    for unit in units:
+        by_chapter.setdefault(str(unit.get("section_key") or ""), []).append(unit)
+    for chapter in (item for item in outline if item["level"] == 1):
+        slides.append(slide_shape({"visual": "section", "headline": _clip(chapter["title"], HEADLINE_MAX), "items": []}))
+        locations.append(labels.get(chapter["key"], ""))
+        for unit in by_chapter.get(chapter["key"], []):
+            rows = [row for row in unit.get("slides") or [] if isinstance(row, Mapping)]
+            for number, row in enumerate(rows, 1):
+                slides.append(_leaf_slide(row))
+                locations.append(leaf_location(labels, unit, number, len(rows)))
+    return slides, locations

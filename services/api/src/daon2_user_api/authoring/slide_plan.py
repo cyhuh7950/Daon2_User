@@ -989,9 +989,12 @@ def _relieve(slide: dict[str, Any], slots: Mapping[str, int | None], template: b
 
 def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None = None,
              keep: Callable[[list[dict[str, Any]]], None] | None = None,
-             cancel_check: Callable[[], None] | None = None) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
+             cancel_check: Callable[[], None] | None = None,
+             split: bool = True) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
     """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만.
-    cancel_check가 있으면 처음과 라운드마다 부른다(취소면 그 예외가 그대로 올라간다)."""
+    cancel_check가 있으면 처음과 라운드마다 부른다(취소면 그 예외가 그대로 올라간다).
+    split이 False면(목차 PPT 세션, 장수 고정) 줄이기·내장 틀 바꾸기만 하고 나누기·더 큰 유형(`_relieve`)·연속 깨기(`_break_runs`)를
+    하지 않는다 — 슬라이드 수가 그대로다."""
     def check() -> None:
         if cancel_check is not None:
             cancel_check()
@@ -1007,7 +1010,7 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
             found, used = _measure(slides, template)
     if _to_builtin(slides, found, used):  # 줄인 뒤에도 헤드라인이 넘친 패턴·틀 레이아웃 슬라이드는 내장 틀로
         found, used = _measure(slides, template)
-    for _ in range(FIT_ROUNDS):
+    for _ in range(FIT_ROUNDS if split else 0):
         if not found:
             break
         check()
@@ -1321,10 +1324,11 @@ def render_checked(template: bytes | None, slides: list[dict[str, Any]], *, bann
 def fit_and_check(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None, banned_texts: list[str],
                   title: str, closing_note: str,
                   cancel_check: Callable[[], None] | None = None,
-                  keep: Callable[[list[dict[str, Any]]], None] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                  keep: Callable[[list[dict[str, Any]]], None] | None = None,
+                  split: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """fit_plan → 렌더·자동 점검 → 넘침이 남으면 나누기·더 큰 유형으로 고쳐 다시 점검(최대 2회, 줄이기 모델은 처음 한 번만).
-    (슬라이드, 남은 점검 항목)."""
-    slides, _ = fit_plan(slides, template, shorten=shorten, keep=keep, cancel_check=cancel_check)
+    (슬라이드, 남은 점검 항목). split이 False면 나누지 않고(fit_plan 참고) 남은 넘침을 점검 항목으로 둔다."""
+    slides, _ = fit_plan(slides, template, shorten=shorten, keep=keep, cancel_check=cancel_check, split=split)
     if keep is not None:
         keep(copy.deepcopy(slides))
     issues: list[dict[str, Any]] = []
@@ -1332,7 +1336,7 @@ def fit_and_check(slides: list[dict[str, Any]], template: bytes | None, *, short
         if cancel_check is not None:
             cancel_check()
         _, issues = render_checked(template, slides, banned_texts=banned_texts, title=title, closing_note=closing_note)
-        if attempt == MAX_REPAIRS or not any(issue["code"] == "overflow" for issue in issues):
+        if not split or attempt == MAX_REPAIRS or not any(issue["code"] == "overflow" for issue in issues):
             break
         fixed, _ = fit_plan(slides, template, cancel_check=cancel_check)  # 줄이기 모델은 처음 한 번만
         if fixed == slides:

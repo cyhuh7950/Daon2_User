@@ -172,6 +172,16 @@ def test_slide_write_anchor_mismatch_flags():
     assert any("2번 장표" in v for v in violations)
 
 
+def test_headline_repeating_leaf_label_is_not_anchor_mismatch():
+    rows = [{**row(1, "Ⅲ-1 시스템 구성 2단계로 중단을 막습니다", "cards"), "status": "pending", "slide": None, "flags": []}]
+    data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"],
+                    "items": [item("관제", "24시간 운영"), item("처리", "처리 100건")], "table": None, "chart": None, "notes": ""})
+    _, flags, _ = validate_written(data, rows, EVIDENCE, set())
+    assert flags[1] == ["ANCHOR_MISMATCH"]  # 잎 번호를 모르면 "3"·"1"·"2"가 근거에 없다
+    _, flags, _ = validate_written(data, rows, EVIDENCE, set(), label="Ⅲ-1 시스템 구성 2단계")
+    assert flags[1] == []  # 잎 자신의 번호·제목 숫자는 알려진 숫자
+
+
 def test_glossary_first_wins_and_2kb_limit():
     glossary = merge_glossary([], [{"term": "관제", "value": "24시간"}, {"term": "가용성", "value": "99.9%"}])
     glossary = merge_glossary(glossary, [{"term": " 관제 ", "value": "12시간"}, {"term": "", "value": "x"}, "bad"])
