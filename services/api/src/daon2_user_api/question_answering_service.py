@@ -17,7 +17,7 @@ from .answer_process import blocked_answer_process, build_answer_process, policy
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions,
+    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, standalone_question,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
@@ -775,7 +775,7 @@ class QuestionAnsweringService:
             history = tuple(self._external_history(context)) if self._external_history is not None else ()
         except Exception:  # noqa: BLE001  최근 대화는 이어지는 답을 알아보는 보조 자료라 없어도 질문은 진행한다.
             history = ()
-        pending = pending_questions(history)
+        pending = () if standalone_question(question) else pending_questions(history)  # 모델이 새 질문을 이어지는 답으로 잘못 보는 일을 막는다.
         joined = "\n".join((*pending, question))
         prompt = extraction_prompt(question, pending, history[-1][1] if pending else "")
         for _ in range(2):

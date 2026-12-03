@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, message_words, parse_choice, parse_extraction, parse_quoted_facts, pending_questions,
+    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, message_words, parse_choice, parse_extraction, parse_quoted_facts, pending_questions, standalone_question,
 )
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
@@ -197,6 +197,20 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": "1종", "quote": "1종 계약"}]}), props, question), {"p": "1종"})
         self.assertEqual(parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": "2종", "quote": "1종 계약"}]}), props, question), {})
 
+    def test_text_for_a_yes_no_condition_is_read_only_when_the_quote_names_it(self):
+        def read(label, value, quote, text=None):
+            return parse_quoted_facts(json.dumps({"facts": [{"id": "F1", "value": value, "quote": quote}]}, ensure_ascii=False), [("k", label)], text or quote + " 쉴 수 있나요?")
+        label = "출근율 합산 80% 이상 여부"
+        for value in ("true", "예", "80% 이상", 80):
+            self.assertEqual(read(label, value, "출근율 합계가 80% 이상이면"), {"k": True}, value)
+        self.assertEqual(read(label, "true", "출근율 합계가 70% 이상이면"), {})
+        self.assertNotEqual(read(label, 80, "출근율 합계가 80% 미만이면"), {"k": True})
+        self.assertEqual(read(label, "true", "출근율 합계가 80% 이상이 아니면"), {})
+        self.assertEqual(read(label, "true", "어제 늦었는데"), {})
+        self.assertEqual(read("분실 신고 여부", "false", "분실 신고는 안 했으면"), {"k": False})
+        self.assertEqual(read("분실 신고 여부", "아니오", "책을 빌렸는데"), {})
+        self.assertEqual(read("신고 방법", "true", "신고하면"), {})
+
     def test_contradicting_facts_are_dropped(self):
         both = [FACT, {"id": "F1", "value": True, "quote": "계약자가 2명"}]
         self.assertEqual(parse_quoted_facts(json.dumps({"facts": both}), [("p", "계약자 수")], QUESTION), {})
@@ -263,6 +277,27 @@ class FlowTests(unittest.TestCase):
             c = Connectors([checked("missing_facts", R1, R2, missing=["계약자 수", "동의 여부"])])
             verdict = run(c, Llm(choice=choice))
             self.assertEqual((verdict.state, verdict.missing, len(c.checks())), ("missing_facts", ("계약자 수", "동의 여부"), 1))
+
+    def test_no_candidate_about_the_question_lowers_to_no_basis(self):
+        wide = {**checked("missing_facts", R1, R2, missing=["가"]), "unresolved_terms": [{"term": "주차 요금"}]}
+
+        class Related(Llm):
+            def __init__(self, related, facts=()):
+                super().__init__(facts=facts, choice={"sure": False, "rules": []})
+                self.related = related
+
+            def __call__(self, system, user):
+                return self.related if "criterion selector" in system else super().__call__(system, user)
+
+        for none in ('{"related":[]}', "[]"):
+            c = Connectors([wide])
+            verdict = run(c, Related(none))
+            self.assertEqual((verdict.state, verdict.trace["candidates_unrelated"], len(c.checks())), ("no_approved_basis", True, 1))
+        # 사실을 말했거나, 모든 말을 찾았거나, 관련 규칙이 있거나, 답을 읽을 수 없으면 낮추지 않는다.
+        self.assertEqual(run(Connectors([wide]), Related("[]", [FACT])).state, "missing_facts")
+        self.assertEqual(run(Connectors([checked("missing_facts", R1, R2, missing=["가"])]), Related("[]")).state, "missing_facts")
+        for other in ('{"related":["C1"]}', "모름", "{}", None):
+            self.assertEqual(run(Connectors([wide]), Related(other)).state, "missing_facts")
 
     def test_choice_never_sees_state_or_missing_facts(self):
         llm = Llm(choice=PICK_R1)
@@ -657,6 +692,25 @@ class ServiceTests(unittest.TestCase):
         service = self.service(history=lambda context: ((QUESTION, MISSING_PREFIX + "\n- 동의 여부"),))
         self.ask(service, "계약자 의무를 연대해서 지나요?")
         self.assertEqual(self.connectors.checks()[0]["facts"], [])
+
+    def test_new_question_is_not_joined_even_if_the_model_calls_it_a_follow_up(self):
+        service = self.service(extraction={**YES, "follow_up": True}, history=lambda context: ((QUESTION, MISSING_PREFIX + "\n- 동의 여부"),))
+        self.ask(service, "계약자 의무를 연대해서 지나요?")
+        self.assertEqual(self.connectors.checks()[0]["facts"], [])
+
+    def test_only_the_question_being_answered_is_pending(self):
+        asked = MISSING_PREFIX + "\n- 가"
+        rows = [("휴가는 며칠인가요?", asked), ("도서 연체료가 있나요?", asked)]
+        self.assertEqual(pending_questions(rows), ("도서 연체료가 있나요?",))
+        self.assertEqual(pending_questions([*rows, ("3일이에요", asked)]), ("도서 연체료가 있나요?", "3일이에요"))
+        self.assertEqual(pending_questions([*rows, ("답", "일반 답")]), ())
+
+    def test_standalone_question(self):
+        for text in ("도서 연체료가 있나요?", "연체료는 얼마인가요", "휴가를 쓸 수 있을까요?", "연체료가 있는지 알려 주세요", "도서 연체하면 어떻게 돼?", "휴가는 언제부터야？",
+                     "휴가가 1.5일이면 반려되나요?"):
+            self.assertTrue(standalone_question(text), text)
+        for text in ("2명이에요", "2명이면요?", "2명", "2명?", "네", "동의는 받지 않았어요.", "세 명인데요?", "3일이에요. 그럼 반려되나요?", "연체는 안 했죠?"):
+            self.assertFalse(standalone_question(text), text)
 
     def test_follow_up_claim_without_our_request_is_ignored(self):
         service = self.service(extraction={**YES, "follow_up": True}, history=lambda context: ((QUESTION, "일반 답"),))
