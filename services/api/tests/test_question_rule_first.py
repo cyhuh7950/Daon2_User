@@ -1,0 +1,289 @@
+"""WO-N13 규칙을 먼저 고르고 조건을 하나씩 읽는 시험."""
+from __future__ import annotations
+
+import json
+import unittest
+
+from daon2_user_api.mcp_client import McpError
+from daon2_user_api.question_rule_first import Condition, Rule, Stale, list_rules, pick_rules, read_conditions, read_facts
+
+APPROVED = "EXPERT_APPROVED"
+
+
+def row(n, **over):
+    return {"ruleset_id": f"r{n}", "revision": 1, "name": f"규칙{n}", "purpose": f"목적{n}", "package_id": "pk", "package_version": 3, "published": True, **over}
+
+
+def page(rows, cursor=None, provenance=APPROVED):
+    return {"rulesets": rows, "next_cursor": cursor, "provenance": provenance}
+
+
+class Pages:
+    def __init__(self, *pages):
+        self.pages, self.calls = list(pages), []
+
+    def __call__(self, tool, arguments):
+        self.calls.append((tool, dict(arguments)))
+        return self.pages.pop(0)
+
+
+def rule(n):
+    return Rule(f"r{n}", 1, f"규칙{n}", f"목적{n}", "pk", 3)
+
+
+class Ask:
+    def __init__(self, *answers):
+        self.answers, self.prompts = list(answers), []
+
+    def __call__(self, system, text):
+        self.prompts.append((system, text))
+        item = self.answers.pop(0)
+        return item if item is None or isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+
+
+class ListTests(unittest.TestCase):
+    def test_lists_every_page(self):
+        call = Pages(page([row(1), row(2)], "c1"), page([row(3)]))
+        self.assertEqual([item.ruleset_id for item in list_rules(call)], ["r1", "r2", "r3"])
+        self.assertEqual(call.calls[1], ("ruleset_list", {"limit": 20, "cursor": "c1"}))
+
+    def test_repeated_cursor_fails(self):
+        with self.assertRaises(ValueError):
+            list_rules(Pages(page([row(1)], "c1"), page([row(2)], "c1")))
+
+    def test_201_rules_fail(self):
+        def pages(total):
+            return Pages(*(page([row(n) for n in range(at, min(at + 20, total))], f"c{at}" if at + 20 < total else None) for at in range(0, total, 20)))
+
+        self.assertEqual(len(list_rules(pages(200))), 200)
+        with self.assertRaises(McpError) as caught:
+            list_rules(pages(201))
+        self.assertEqual(caught.exception.code, "LIMIT_EXCEEDED")
+
+    def test_too_many_short_pages_fail_instead_of_choosing_from_a_part(self):
+        with self.assertRaises(McpError):
+            list_rules(Pages(*(page([row(n)], f"c{n}") for n in range(30))))
+
+    def test_unapproved_list_fails(self):
+        for bad in (page([row(1)], provenance="DRAFT"), page([row(1, published=False)]), page([row(1, name="")]), page(None), page([row(1, revision="1")])):
+            with self.assertRaises(ValueError):
+                list_rules(Pages(bad))
+
+
+class PickTests(unittest.TestCase):
+    RULES = [rule(n) for n in range(1, 5)]
+
+    def test_picks_one_or_two(self):
+        for ids in (["R1"], ["R1", "R2"]):
+            picked = pick_rules(self.RULES, "질문", Ask({"sure": True, "rules": ids}))
+            self.assertEqual((picked.kind, [f"R{item.ruleset_id[1:]}" for item in picked.rules]), ("chosen", ids))
+
+    def test_three_or_unsure_is_ambiguous(self):
+        for answer in ({"sure": True, "rules": ["R1", "R2", "R3"]}, {"sure": False, "rules": ["R1"]}, {"sure": False, "rules": []}):
+            self.assertEqual(pick_rules(self.RULES, "질문", Ask(answer)).kind, "ambiguous")
+
+    def test_sure_empty_is_none(self):
+        self.assertEqual(pick_rules(self.RULES, "질문", Ask({"sure": True, "rules": []})).kind, "none")
+        self.assertEqual(pick_rules([], "질문", Ask()).kind, "none")
+
+    def test_unreadable_pick_fails(self):
+        for answer in (None, "모르겠습니다", {"sure": True, "rules": ["R9"]}, {"rules": ["R1"]}, {"sure": True}):
+            with self.assertRaises(ValueError):
+                pick_rules(self.RULES, "질문", Ask(answer))
+
+    def test_prompt_has_names_and_purposes_only(self):
+        ask = Ask({"sure": True, "rules": ["R1"]})
+        pick_rules([Rule("secret-id", 1, "이름", "목적", "pack-id", 3)], "물음", ask)
+        text = ask.prompts[0][1]
+        self.assertIn("R1: 이름 — 목적", text)
+        self.assertNotIn("secret-id", text)
+        self.assertNotIn("pack-id", text)
+
+
+def cond(label, datatype="boolean", value=True, key="k1", operator="EQUALS"):
+    return Condition(key, label, ({"subject": key, "datatype": datatype, "operator": operator, "value": value},))
+
+
+def said(value, quote):
+    return {"status": "said", "value": value, "quote": quote}
+
+
+def one(message, condition, answer):
+    return read_facts([condition], message, Ask(answer))
+
+
+class InventedFactTests(unittest.TestCase):
+    """말하지 않은 사실은 하나도 남지 않아야 한다."""
+
+    def none(self, message, condition, answer):
+        got = one(message, condition, answer)
+        self.assertEqual(got.facts, {}, got.results)
+        self.assertNotIn("used", got.results.values())
+
+    def test_quote_must_be_written(self):
+        self.none("회의실을 쓰나요?", cond("예약 여부"), said(True, "예약했으면"))
+
+    def test_asked_part_is_not_a_fact(self):
+        self.none("예약을 했나요?", cond("예약 여부"), said(True, "예약을 했나요"))
+        self.none("30일을 넘나요?", cond("대여 일수", "integer", 30), said(30, "30일을 넘나요"))
+
+    def test_denied_is_not_true(self):
+        self.none("예약을 안 했으면 쓸 수 있나요?", cond("예약 여부"), said(True, "예약을 안 했으면"))
+        self.none("예약을 안 했으면 쓸 수 있나요?", cond("예약 여부"), said("예", "예약을 안 했으면"))
+
+    def test_false_needs_denial(self):
+        self.none("예약했으면 쓸 수 있나요?", cond("예약 여부"), said(False, "예약했으면"))
+
+    def test_other_unit_number(self):
+        self.none("3개월 빌리면 되나요?", cond("대여 일수", "integer", 3), said(3, "3개월"))
+
+    def test_outcome_is_not_a_fact(self):
+        self.none("늦으면 불이익이 있나요?", cond("불이익"), said(True, "늦으면"))
+
+    def test_asked_only_is_not_a_fact(self):
+        self.none("무효 사유가 되나요?", cond("무효 사유 여부"), {"status": "asked_only"})
+
+    def test_not_said_is_not_a_fact(self):
+        self.none("회의실을 쓰나요?", cond("예약 여부"), {"status": "not_said", "value": True, "quote": "회의실을"})
+
+
+class FactTests(unittest.TestCase):
+    def test_true_forms_are_the_same(self):
+        for value in (True, "true", "예", "네"):
+            self.assertEqual(one("예약했으면 쓸 수 있나요?", cond("예약 여부"), said(value, "예약했으면")).facts, {"k1": True})
+
+    def test_false_forms_are_the_same(self):
+        for value in (False, "false", "아니오"):
+            self.assertEqual(one("예약을 안 했으면 쓸 수 있나요?", cond("예약 여부"), said(value, "예약을 안 했으면")).facts, {"k1": False})
+
+    def test_words_may_differ_from_label(self):
+        self.assertEqual(one("비번을 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said("예", "비번을 새로 정했으면")).facts, {"k1": True})
+
+    def test_condition_part_before_the_asked_part_counts(self):
+        self.assertEqual(one("비번을 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said(True, "비번을 새로 정했으면 알려야 하나요?")).facts, {"k1": True})
+
+    def test_denial_inside_the_label_may_be_true(self):
+        self.assertEqual(one("요금을 안 냈으면 막히나요?", cond("요금 미납 여부"), said(True, "요금을 안 냈으면")).facts, {"k1": True})
+
+    def test_same_number_goes_to_one_condition(self):
+        two = [cond("배차당 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
+        ask = Ask(said(100, "100일을 쓰면"), said(100, "100일"), {"owner": "F1"})
+        got = read_facts(two, "한 번 배차에 100일을 쓰면 되나요?", ask)
+        self.assertEqual(got.facts, {"a": 100})
+        self.assertEqual(got.results["b"], "number_of_other_condition")
+        self.assertEqual(len(ask.prompts), 3)
+
+    def test_unknown_number_owner_drops_both(self):
+        two = [cond("배차당 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
+        for owner in ("unknown", "F9"):
+            self.assertEqual(read_facts(two, "100일을 쓰면 되나요?", Ask(said(100, "100일"), said(100, "100일"), {"owner": owner})).facts, {})
+
+    def test_two_numbers_do_not_collide(self):
+        two = [cond("인원", "integer", 2, "a"), cond("시간", "integer", 2, "b")]
+        ask = Ask(said(2, "2명이"), said(2, "2시간 쓰면"))
+        self.assertEqual(read_facts(two, "2명이 2시간 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
+
+    def test_repeated_quote_collides(self):
+        two = [cond("빌린 일수", "integer", 2, "a"), cond("늦은 일수", "integer", 2, "b")]
+        ask = Ask(said(2, "2일"), said(2, "늦게 2일"), {"owner": "unknown"})
+        self.assertEqual(read_facts(two, "2일 빌려 늦게 2일 뒤 내면 되나요?", ask).facts, {})
+
+    def test_korean_count_position(self):
+        two = [cond("인원", "integer", 2, "a"), cond("횟수", "integer", 2, "b")]
+        ask = Ask(said(2, "두 명이"), said(2, "두 번 쓰면"))
+        self.assertEqual(read_facts(two, "두 명이 두 번 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
+
+    def test_unnamed_condition_is_not_asked(self):
+        ask = Ask()
+        got = read_facts([Condition("k", None, ({"subject": "k", "datatype": "boolean", "operator": "EQUALS", "value": True},))], "예약했으면?", ask)
+        self.assertEqual((got.facts, got.results["k"], ask.prompts), ({}, "no_name", []))
+
+    def test_same_name_keeps_keys_apart(self):
+        two = [cond("인원", "integer", 2, "a"), cond("인원", "integer", 3, "b")]
+        got = read_facts(two, "2명이 쓰나요, 3명이 쓰면 되나요?", Ask(said(2, "2명이"), {"status": "not_said"}))
+        self.assertEqual(got.facts, {"a": 2})
+
+    def test_ask_failure_fails(self):
+        for bad in (None, "모름", {"status": "maybe"}, {"answer": ""}):
+            with self.assertRaises(ValueError):
+                read_facts([cond("예약 여부", key="a"), cond("등록 여부", key="b")], "예약했으면 되나요?", Ask({"status": "not_said"}, bad))
+
+    def test_wrong_kind_is_dropped(self):
+        got = one("경차면 되나요?", cond("차종", "string", "승합차"), said("경차", "경차면"))
+        self.assertEqual((got.facts, got.results["k1"]), ({}, "wrong_kind"))
+        self.assertEqual(one("경차면 되나요?", cond("등록 여부"), said("경차", "경차면")).facts, {})
+
+    def test_number_given_as_text(self):
+        self.assertEqual(one("2명이면 되나요?", cond("인원", "integer", 2), said("2명", "2명이면")).facts, {"k1": 2})
+
+    def test_text_numbers_also_collide(self):
+        two = [cond("사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
+        self.assertEqual(read_facts(two, "100일을 쓰면 되나요?", Ask(said("100일", "100일"), said(100, "100일"), {"owner": "F1"})).facts, {"a": 100})
+
+    def test_one_condition_per_call(self):
+        ask = Ask({"status": "not_said"}, {"status": "not_said"})
+        read_facts([cond("예약 여부", key="a"), cond("인원", "integer", 2, "b")], "질문인가요?", ask)
+        self.assertIn("예약 여부 (예/아니오)", ask.prompts[0][1])
+        self.assertNotIn("인원", ask.prompts[0][1])
+        self.assertIn("인원 (숫자)", ask.prompts[1][1])
+        self.assertNotIn("예약", ask.prompts[1][1])
+
+    def test_results_hold_no_value_or_quote(self):
+        got = one("비번을 새로 정했으면 알려야 하나요?", cond("변경 여부"), said(True, "비번을 새로 정했으면"))
+        self.assertEqual(got.results, {"k1": "used"})
+
+
+class ConditionTests(unittest.TestCase):
+    @staticmethod
+    def item(key):
+        return {"subject": key, "datatype": "boolean", "operator": "EQUALS", "value": True}
+
+    def call(self, formal, names=None, **over):
+        self.calls = []
+
+        def call(tool, arguments):
+            self.calls.append((tool, dict(arguments)))
+            if tool == "ruleset_get":
+                return {**row(1), "formal": formal, "provenance": APPROVED, **over}
+            label = (names or {}).get(arguments["concept_id"])
+            if label is None:
+                raise McpError("NOT_FOUND")
+            return {"concept_id": arguments["concept_id"], "label": label, "node_type": "PROPERTY", "provenance": APPROVED}
+
+        return call
+
+    def test_exceptions_are_read(self):
+        call = self.call({"if": [self.item("a")], "then": [], "unless": [{"conditions": [self.item("b")]}]}, {"a": "예약 여부", "b": "관리자 여부"})
+        self.assertEqual([(c.key, c.label) for c in read_conditions(call, [rule(1)])], [("a", "예약 여부"), ("b", "관리자 여부")])
+
+    def test_name_lookup_once_per_property(self):
+        call = self.call({"if": [self.item("a"), self.item("a")], "then": [], "unless": []}, {"a": "예약 여부"})
+        got = read_conditions(call, [rule(1)])
+        self.assertEqual((len(got), len(got[0].items)), (1, 2))
+        self.assertEqual([tool for tool, _ in self.calls], ["ruleset_get", "ontology_get_concept"])
+
+    def test_missing_name_is_none(self):
+        self.assertIsNone(read_conditions(self.call({"if": [self.item("a")]}), [rule(1)])[0].label)
+
+    def test_rule_revision_must_match(self):
+        with self.assertRaises(Stale):
+            read_conditions(self.call({"if": []}, revision=2), [rule(1)])
+
+    def test_unapproved_rule_fails(self):
+        with self.assertRaises(ValueError):
+            read_conditions(self.call({"if": []}, provenance="DRAFT"), [rule(1)])
+
+    def test_13_conditions_fail(self):
+        for count in (12, 13):
+            keys = [f"k{n}" for n in range(count)]
+            call = self.call({"if": [self.item(key) for key in keys]}, {key: key for key in keys})
+            if count == 12:
+                self.assertEqual(len(read_conditions(call, [rule(1)])), 12)
+            else:
+                with self.assertRaises(McpError) as caught:
+                    read_conditions(call, [rule(1)])
+                self.assertEqual(caught.exception.code, "LIMIT_EXCEEDED")
+
+
+if __name__ == "__main__":
+    unittest.main()
