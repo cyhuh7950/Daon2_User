@@ -920,3 +920,15 @@
 - 담당 Claude. 신산님 「대기 시간 늘리기」로 접속 중계 서버(nginx-proxy-manager proxy_host/21.conf)의 이 사이트 읽기·쓰기 대기를 300초로 변경(백업 /data/nginx/21.conf.bak-n13-20261203, 관리 화면에서 다시 저장하면 지워질 수 있음).
 - 재검수 8건: 맞음 3, 판정만 맞음 1, 틀림 3, Daon2 호출 실패로 측정 불가 1. 최대 7건이라 불합격 확정. 22건 미실행. 상세: `docs/work_orders/WO-N13-answerability-acceptance.md`.
 - 남음: A05·A06·A07 원인 수정 여부 결정, 시험 노트북 2개(notebook-eba74b00…, notebook-5e17d332…) 삭제.
+
+## 2026-12-04 WO-N13 배포와 2차 재검수 불합격
+
+- 담당 Claude. 신산님 「배포 승인」「재검수 승인」. ysna에 67c29d59 배포(live·ready 200, DB 0091, 롤백 이미지 `rollback-acd4802-before-67c29d5`).
+- 30건과 처음 보는 질문 6건을 모두 실행. 답할 수 있음 6/10(기준 8)으로 불합격. 잘못 단정은 판정이 나온 18건에서 0건, 2건(M09·N03)은 측정 불가. A01·A06 조건은 통과. 처음 보는 질문 5/6.
+- 가장 큰 원인: 앞 답이 되묻기일 때 별개 질문까지 앞 질문과 합쳐짐. 상세: `docs/work_orders/WO-N13-answerability-acceptance.md`.
+- 남음: 수정 여부 결정, 시험 노트북 3개(notebook-eba74b00…, notebook-5e17d332…, notebook-28b136bb…) 삭제.
+
+## 2026-12-04 WO-N13 2차 재검수 뒤 수정(브랜치)
+
+- 담당 Claude. 신산님 「수정 승인」「2~4번도 이어서 고쳐줘」. 네 가지 수정. 전체 시험 새 실패 0. 병합·배포·재검수는 각각 별도 승인.
+- 남음: A08·A10 미해결, 시험 노트북 3개 삭제. 상세: `docs/work_orders/WO-N13-answerability-acceptance.md`.

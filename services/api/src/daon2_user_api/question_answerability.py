@@ -71,8 +71,8 @@ QUOTED_FACTS_SYSTEM = (
     'same conditions and message "주차 등록을 해야 하나요?" give {"answer":"{\\"facts\\":[]}"}.'
 )
 CHOOSE_SYSTEM = (
-    "You are a rule selector. Never answer the user and never ask the user anything. From the listed rule names choose the rules the question directly asks about, "
-    "plus any listed rule that is an exception or limit able to change the conclusion of a chosen rule. Use only the question and the names. "
+    "You are a rule selector. Never answer the user and never ask the user anything. From the listed rule names choose the rules the question directly asks about. "
+    "Use only the question and the names. "
     "A rule is directly asked about even when the user's situation may turn out not to meet it. "
     "If the question is ambiguous, spans several unrelated rules, or no name clearly matches, set sure to false. "
     'Return one JSON object with exactly one key, "answer". Its value must be a string containing the choice as JSON, with no other words. Example: '
@@ -248,6 +248,28 @@ def _stated(value: Any, quote: str, label: str) -> bool:
     return bool(value.strip()) and _plain(value) in _plain(quote)
 
 
+_YES, _NO = {"true", "예", "네", "yes"}, {"false", "아니오", "아니요", "no"}
+_BOUNDS = ("이상", "이하", "초과", "미만")
+
+
+def _yes_no(value: Any, quote: str, label: str) -> Any:
+    """예/아니오 조건에 글자나 숫자로 답했을 때만 예/아니오로 바꾼다. 「예」는 인용이 조건 이름의 낱말을 절반 넘게, 숫자와 이상·미만은 모두 담을 때만."""
+    if isinstance(value, bool) or not label.rstrip().endswith("여부"):
+        return value
+    text = _plain(value) if isinstance(value, str) else ""
+    if text in _NO:
+        return False
+    if text not in _YES and not _stated(value, quote, label):
+        return value
+    said = _plain(quote)
+    words = [_plain(word) for word in re.findall(r"[가-힣A-Za-z0-9]{2,}", label) if word not in {"여부", "존재", "해당"}]
+    needed = [*re.findall(r"\d+(?:\.\d+)?", label), *(word for word in _BOUNDS if word in label)]
+    numbers = set(re.findall(r"\d+(?:\.\d+)?", quote))
+    if _NEGATIONS.search(quote) or any((item not in numbers) if item[0].isdigit() else (item not in said) for item in needed):
+        return value
+    return True if words and sum(word in said for word in words) * 2 > len(words) else value
+
+
 def parse_quoted_facts(raw: str | None, properties: Sequence[tuple[str, str]], message: str, dropped: list[str] | None = None) -> dict[str, Any]:
     """인용이 질문에 글자 그대로 있고 값이 인용과 맞는 사실만 남긴다. 같은 속성에 다른 값이 오면 버린다.
 
@@ -272,6 +294,7 @@ def parse_quoted_facts(raw: str | None, properties: Sequence[tuple[str, str]], m
         if not isinstance(quote, str) or not quote.strip() or _plain(quote) not in source:
             drop(f"{labels[key]}: quote_not_in_message")
             continue
+        value = _yes_no(value, quote, labels[key])
         if not _stated(value, quote, labels[key]):
             drop(f"{labels[key]}: value_not_in_quote")
             continue
@@ -301,13 +324,38 @@ def parse_choice(raw: str | None, count: int) -> tuple[int, ...] | None:
     return chosen if len(chosen) < count else None
 
 
+_ASKING = re.compile(r".*(?:나요|까요?|[인은는한운된]가요|[는은인]지(?:\s*(?:알려|말해|궁금).*)?)$")
+_REPLYING = re.compile(r".*(?:면요?|이요|[데예에]요|죠)$")
+
+
+def _sentence_asks(sentence: str) -> bool:
+    text = sentence.strip()
+    bare = text.rstrip("?!. ")
+    if _ASKING.fullmatch(bare):
+        return True
+    return text.endswith("?") and len(bare.split()) >= 2 and not _REPLYING.fullmatch(bare)
+
+
+def _asks(message: str) -> list[bool]:
+    rows = re.findall(r"(?:[^?!.\n]|\.(?=\S))+[?!.]*", unicodedata.normalize("NFKC", message))
+    return [_sentence_asks(row) for row in rows if row.strip()]
+
+
+def standalone_question(message: str) -> bool:
+    """모든 문장이 묻는 문장이면 앞 요청에 대한 답이 아니라 새 질문이다."""
+    rows = _asks(message)
+    return bool(rows) and all(rows)
+
+
 def pending_questions(history: Sequence[tuple[str, str]]) -> tuple[str, ...]:
-    """바로 앞 답이 사실을 물은 안내였다면 그 안내로 이어진 질문들."""
+    """바로 앞 답이 사실을 물은 안내였다면 그 안내를 부른 질문과 그 뒤의 답들. 더 앞의 다른 질문은 넣지 않는다."""
     found: list[str] = []
     for asked, answered in reversed(history):
         if not answered.startswith(MISSING_PREFIX):
             break
         found.insert(0, asked)
+        if any(_asks(asked)):
+            break
     return tuple(found)
 
 
@@ -518,12 +566,24 @@ def _rule_conditions(call: Call, rows: Sequence[Mapping[str, Any]]) -> list[Mapp
     return conditions
 
 
+def _criteria_prompt(message: str, titles: Sequence[str]) -> str:
+    return "\n".join(["[질문]", message, "", "[판단 기준]", *(f"- C{i}: {title}" for i, title in enumerate(titles, start=1))])
+
+
+def _none_related(raw: str | None) -> bool:
+    """관련된 것이 하나도 없다고 분명히 답했는지. 읽을 수 없으면 아니다."""
+    if not isinstance(raw, str):
+        return False
+    loaded = _load_plan(raw)
+    return (isinstance(loaded, Mapping) and loaded.get("related") == []) or raw.strip() == "[]"
+
+
 def _related_criteria(criteria: Sequence[Any], message: str, ask: AskLlm) -> list[Any]:
     """규칙 없이 판단 기준만 나왔을 때, 질문과 직접 관련된 기준만 남긴다. 확인하지 못하면 남기지 않는다."""
     rows = [row for row in criteria if isinstance(row, Mapping) and isinstance(row.get("title"), str) and row["title"]]
     if not rows:
         return []
-    raw = ask(CRITERIA_SYSTEM, "\n".join(["[질문]", message, "", "[판단 기준]", *(f"- C{i}: {row['title']}" for i, row in enumerate(rows, start=1))]))
+    raw = ask(CRITERIA_SYSTEM, _criteria_prompt(message, [row["title"] for row in rows]))
     loaded = _load_plan(raw) if isinstance(raw, str) else None
     picked = loaded.get("related") if isinstance(loaded, Mapping) else None
     known = {f"C{i}" for i in range(1, len(rows) + 1)}
@@ -601,6 +661,9 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 names = [str(row.get("name") or "") for row in first["rulesets"]]
                 prompt = "\n".join(["[질문]", message, "", "[규칙]", *(f"- R{i}: {name}" for i, name in enumerate(names, start=1))])
                 picked = parse_choice(ask(CHOOSE_SYSTEM, prompt), len(names))
+                if picked is None and not stated and trace["unresolved_terms"] and _none_related(ask(CRITERIA_SYSTEM, _criteria_prompt(message, names))):  # 흔한 낱말만 걸린 질문. 낮추기만 하고 「답할 수 있음」으로는 올리지 않는다.
+                    trace["candidates_unrelated"] = True
+                    return done(NO_BASIS)
                 if picked is not None:
                     rows, narrowed = [first["rulesets"][index] for index in picked], True
                     trace.update(narrowed=True, chosen=[names[index] for index in picked])
@@ -655,4 +718,4 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
 
 
 __all__ = ["Extraction", "GatedEvidence", "Verdict", "PreCallNotAllowed", "check_package", "combine", "parse_choice", "parse_extraction",
-           "parse_quoted_facts", "pending_questions", "extraction_prompt", "failed", "message_words"]
+           "parse_quoted_facts", "pending_questions", "extraction_prompt", "failed", "message_words", "standalone_question"]
