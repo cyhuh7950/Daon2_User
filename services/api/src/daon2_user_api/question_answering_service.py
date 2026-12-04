@@ -17,7 +17,7 @@ from .answer_process import blocked_answer_process, build_answer_process, policy
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, standalone_question,
+    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
@@ -784,7 +784,7 @@ class QuestionAnsweringService:
             if extraction is None:
                 continue
             if pending and extraction.follow_up:
-                return extraction, joined
+                return replace(extraction, replies=reply_rows(history, pending, question)), joined
             return parse_extraction(raw, question), question  # 새 질문이면 앞선 질문의 용어를 쓰지 않는다.
         return None, question
 
