@@ -180,7 +180,7 @@ def _label_units(label: str) -> set[str]:
         return {"원"}
     if not label.rstrip().endswith("수"):
         return set()
-    people = {"명"} if re.search(r"(?:[가-힣]{2}자|(?:인|직|회|정|사|대|요|구성)원|학생|강생|[고관승문]객|사람|가족|명)\s*수$", label.rstrip()) else set()
+    people = {"명"} if re.search(r"(?:[가-힣]{2}자|(?:인|직|회|정|사|대|요|구성)원|학생|강생|[고관승문람광용숙]객|사람|가족|명)\s*수$", label.rstrip()) else set()
     return {"회", "개", "대", "권", "장", "건"} | people
 
 
@@ -195,19 +195,44 @@ def _label_words(label: str) -> list[str]:
     return [_plain(word) for word in words if len(word) >= 2 and word not in _PLAIN_WORDS]
 
 
+_CASE = r"(?:은|는|이|가|을|를|의|에|에서|도|만|로|으로|와|과|부터|까지)?"
+_VERB = r"(?:하(?:면|고|는|니|여|다|지|려면)?|해(?:서|도|요)?|했(?:고|는데|으면|어요|다|지만)?|한|할|함|되(?:면|고|는)?|된|됐(?:고|으면|어요|다)?)"
+
+
+def _is_word(word: str, said: str, ending: str = rf"(?:{_CASE}|{_VERB})") -> bool:
+    """낱말 전체가 같은지. 뒤에는 조사나 「하다」만 붙을 수 있다(「조리실」은 「조리」가 아니다)."""
+    return bool(re.fullmatch(re.escape(word) + ending, said))
+
+
+def _name_alone(quote: str, label: str) -> bool:
+    """인용이 조건 이름의 낱말뿐이라 그렇다고 말한 것이 아닌지. 이름의 낱말이 모두 있으면(「미성년 회원이」) 말한 것으로 본다."""
+    names = [_plain(word) for word in re.findall(r"[가-힣A-Za-z0-9]{2,}", _text(label)) if word not in {"여부", "존재", "해당"}]
+    said = [_plain(word) for word in re.findall(r"[가-힣A-Za-z0-9]+", _text(quote))]
+    if any(not any(_is_word(name, word, _CASE) for name in names) for word in said):
+        return False
+    return len(said) < 2 or any(not any(_is_word(name, word, _CASE) for word in said) for name in names)
+
+
+def _shares_name(said: str, label: str) -> bool:
+    """말한 부분에 조건 이름과 겹치는 낱말(두 글자 이상)이 있는지. 「사용」처럼 흔한 말은 세지 않는다."""
+    words = [re.sub(r"(?:여부|존재|해당|사용|이용|발생)", " ", word) for word in re.findall(r"[가-힣A-Za-z0-9]{2,}", _text(label))]
+    pairs = {part[i:i + 2] for word in words for part in word.casefold().split() for i in range(len(part) - 1)}
+    return any(pair in _plain(said) for pair in pairs)
+
+
 def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) -> bool:
     """조건 이름의 낱말이 숫자 바로 앞 낱말에 있거나 「12개의 화분」처럼 바로 뒤에 붙어 있는지."""
     before = text[part[0]:left].split()
     words = _label_words(label)
     if before and _HEAD.fullmatch(before[-1]):  # 「썰매 이용 시간이 5시간」: 이름의 나머지 낱말이 모두 그 앞에 있어야 한다.
         head = [_plain(word) for word in before[-len(_text(label).split()) - 1:]]
-        return bool(words) and all(any(word in said for said in head) for word in words)
+        return bool(words) and all(any(_is_word(word, said) for said in head) for word in words)
     before = before[-1:]
     spoken = _SPOKEN.match(text, right)
     end = spoken.end() if spoken else right
     modified = re.match(r"(?:의)?\s+([가-힣A-Za-z]+)", text[end:part[1]])
     near = [_plain(word) for word in [*before, *([modified.group(1)] if modified else [])]]
-    return any(word in said for word in words for said in near)
+    return any(_is_word(word, said) for word in words for said in near)
 
 
 def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool) -> bool:
@@ -258,8 +283,10 @@ def _reply_spans(replies: Replies, text: str, label: str) -> list[tuple[int, int
         start = end - len(_text(reply))
         if start < 0 or text[start:end] != _text(reply):
             return []
-        if len(names) == 1 and _plain(names[0]) == _plain(label) and _only_number(text[start:end], label):
-            found.append((start, end))
+        if len(names) == 1 and _plain(names[0]) == _plain(label):
+            if _only_number(text[start:end], label):
+                found.append((start, end))
+            break  # 같은 것을 다시 물었으면 마지막 답만 본다.
         end = start - 1
     return found
 
@@ -489,6 +516,8 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
         return None, "asked_or_outcome", set()
     if isinstance(value, str) and (not value.strip() or _plain(value) not in _plain(str(quote))):
         return None, "value_not_in_quote", set()
+    if value is True and _name_alone(str(quote), label):
+        return None, "name_only", set()
     number, places = _number(value), set()
     if isinstance(value, (int, float)) and not isinstance(value, bool) and number is None:
         return None, "value_not_in_quote", set()
@@ -499,8 +528,12 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
         said = [text[left:right] for left, right in parts]
         if value is True and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
             return None, "denied", set()
+        if value is True and not any(_shares_name(part, label) for part in said):
+            return None, "name_not_said", set()
         if value is False and not any(_denied(part, label) for part in said):
             return None, "not_denied", set()
+        if number is not None and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
+            return None, "denied", set()
         if number is not None:
             here = _places(number, span, parts, text, label, replies)
             if not here and not isinstance(value, str):

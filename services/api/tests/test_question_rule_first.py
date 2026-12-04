@@ -201,11 +201,12 @@ class FactTests(unittest.TestCase):
         for value in (False, "false", "아니오"):
             self.assertEqual(one("예약을 안 했으면 쓸 수 있나요?", cond("예약 여부"), said(value, "예약을 안 했으면")).facts, {"k1": False})
 
-    def test_words_may_differ_from_label(self):
-        self.assertEqual(one("비번을 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said("예", "비번을 새로 정했으면")).facts, {"k1": True})
+    def test_words_that_differ_from_the_label_are_asked_again(self):
+        got = one("비번을 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said("예", "비번을 새로 정했으면"))
+        self.assertEqual((got.facts, got.results["k1"]), ({}, "name_not_said"))
 
     def test_condition_part_before_the_asked_part_counts(self):
-        self.assertEqual(one("비번을 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said(True, "비번을 새로 정했으면 알려야 하나요?")).facts, {"k1": True})
+        self.assertEqual(one("비밀번호를 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said(True, "비밀번호를 새로 정했으면 알려야 하나요?")).facts, {"k1": True})
 
     def test_denial_inside_the_label_may_be_true(self):
         self.assertEqual(one("요금을 안 냈으면 막히나요?", cond("요금 미납 여부"), said(True, "요금을 안 냈으면")).facts, {"k1": True})
@@ -274,7 +275,7 @@ class FactTests(unittest.TestCase):
         self.assertNotIn("예약", ask.prompts[1][1])
 
     def test_results_hold_no_value_or_quote(self):
-        got = one("비번을 새로 정했으면 알려야 하나요?", cond("변경 여부"), said(True, "비번을 새로 정했으면"))
+        got = one("비밀번호를 새로 정했으면 알려야 하나요?", cond("비밀번호 변경 여부"), said(True, "비밀번호를 새로 정했으면"))
         self.assertEqual(got.results, {"k1": "used"})
 
 
@@ -367,11 +368,52 @@ class MissedTests(unittest.TestCase):
         for message, quote in (("앰프를 쓰나요?", "앰프를 쓰면"), ("앰프를 쓰지 않으면 신고하나요?", "앰프를 쓰면"), ("앰프를 사면 되나요?", "앰프를 쓰면"), ("앰프 규정이 바뀌면 되나요?", "앰프를 쓰면")):
             self.assertEqual(one(message, yes, said(True, quote)).facts, {}, message)
 
+    def test_part_of_another_word_is_not_the_name(self):
+        for message, label, value, quote in (("조리실이 10시간 여는데 되나요?", "조리 시간", 10, "조리실이 10시간 여는데"), ("화분대 12개를 들이면 되나요?", "반입 화분 수", 12, "화분대 12개를 들이면"),
+                                             ("지각비가 5회분이면 되나요?", "지각 횟수", 5, "지각비가 5회분이면"), ("12개의 화분대를 들이면 되나요?", "반입 화분 수", 12, "12개의 화분대를 들이면")):
+            self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {}, message)
+        for message, label, value, quote in (("조리를 3시간 하면 되나요?", "조리 시간", 3, "조리를 3시간 하면"), ("세 번 지각했으면 되나요?", "지각 횟수", 3, "세 번 지각했으면"), ("세 번 지각한 사람도 되나요?", "지각 횟수", 3, "세 번 지각한")):
+            self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {"k1": value}, message)
+
+    def test_name_alone_is_not_yes(self):
+        for message, label, quote in (("앰프 규정이 바뀌면 되나요?", "앰프 사용 여부", "앰프"), ("앰프를 새로 사면 되나요?", "앰프 사용 여부", "앰프를"), ("예약 규정이 바뀌면 되나요?", "예약 여부", "예약")):
+            self.assertEqual(one(message, cond(label), said(True, quote)).facts, {}, message)
+        for message, label, quote in (("예약했으면 되나요?", "예약 여부", "예약했으면"), ("미성년 회원이 오면 되나요?", "미성년 회원 여부", "미성년 회원이")):
+            self.assertEqual(one(message, cond(label), said(True, quote)).facts, {"k1": True}, message)
+
+    def test_yes_needs_a_word_of_the_name(self):
+        for message, label, quote in (("용접하면 되나요?", "불꽃 발생 여부", "용접하면"), ("조리하면 되나요?", "가스 사용 여부", "조리하면"), ("용접하면 되나요?\n3시간이에요.", "불꽃 발생 여부", "3시간이에요."),
+                                      ("버스를 사용하면 되나요?", "가스 사용 여부", "버스를 사용하면")):
+            self.assertEqual(one(message, cond(label), said(True, quote)).facts, {}, message)
+        for message, label, quote in (("불꽃이 튀면 되나요?", "불꽃 발생 여부", "불꽃이 튀면"), ("주소를 바꿨으면 되나요?", "주소변경여부", "주소를 바꿨으면")):
+            self.assertEqual(one(message, cond(label), said(True, quote)).facts, {"k1": True}, message)
+
+    def test_viewers_are_people(self):
+        self.assertEqual(one("야간 관람객이 45명이면 되나요?", cond("야간 관람객 수", "integer", 1), said(45, "야간 관람객이 45명이면")).facts, {"k1": 45})
+
     def test_readable_but_wrong_answer_is_not_asked_again(self):
         ask = Ask({"sure": True, "rules": ["R9"]})
         with self.assertRaises(ValueError):
             pick_rules([rule(1)], "질문", ask)
         self.assertEqual(len(ask.prompts), 1)
+
+
+class ReviewTests(unittest.TestCase):
+    def test_word_endings_that_are_not_doing(self):
+        for message, label, value, quote in (("직원한테 3번 전화했어요. 되나요?", "직원 수", 3, "직원한테 3번 전화했어요"), ("회원인증 3회 실패했어요. 되나요?", "회원 수", 3, "회원인증 3회 실패했어요"),
+                                             ("회원이고 3회 방문했어요. 되나요?", "회원 수", 3, "회원이고 3회 방문했어요")):
+            self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {}, message)
+        self.assertEqual(one("세 번 지각했으면 되나요?", cond("지각 횟수", "integer", 1), said(3, "세 번 지각했으면")).facts, {"k1": 3})
+
+    def test_only_the_last_reply_to_the_same_question_counts(self):
+        replies = [(("주차 시간",), "3시간"), (("주차 시간",), "5시간이요")]
+        message = "주차 요금이 얼마인가요?\n3시간\n5시간이요"
+        self.assertEqual(read_facts([cond("주차 시간", "integer", 1)], message, Ask(said(3, "3시간")), replies).facts, {})
+        self.assertEqual(read_facts([cond("주차 시간", "integer", 1)], message, Ask(said(5, "5시간이요")), replies).facts, {"k1": 5})
+
+    def test_denied_number_is_dropped(self):
+        self.assertEqual(one("가족 3명 말고 혼자 가면 되나요?", cond("가족 수", "integer", 1), said(3, "가족 3명 말고 혼자 가면")).facts, {})
+        self.assertEqual(one("회비를 안 내서 미납 3회이면 되나요?", cond("회비 미납 횟수", "integer", 1), said(3, "회비를 안 내서 미납 3회이면")).facts, {"k1": 3})
 
 
 class ConditionTests(unittest.TestCase):
