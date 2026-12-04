@@ -658,5 +658,132 @@ class ConditionTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "LIMIT_EXCEEDED")
 
 
+
+class AliasTests(unittest.TestCase):
+    """다른 이름 표기(이름 풀기·공통 동의어)와 묻는 문장 안의 부정 꾸밈말(WO-N13 4차 놓침)."""
+
+    ADDRESS = "주소·연락처 변경 시 지체 없는 통지 안내 요구"
+    DAYS = "1회 입원당 사용일수 180일 최고 한도 적용 1회 입원당 사용일수가 180일 최고 한도를 초과하면 입원간병인사용급여금을 적용하지 않음"
+    WAIVER = "장해지급률 합산 50% 이상 시 차회 이후 보험료 납입면제"
+    NURSE = "간병인을 사용하지 않은 날은 입원간병인사용급여금 미지급"
+
+    def keep(self, message, condition, answer, rule_text, expected):
+        self.assertEqual(one(message, condition, answer, rule_text).facts, {"k1": expected}, message)
+
+    def drop(self, message, condition, answer, rule_text):
+        self.assertEqual(one(message, condition, answer, rule_text).facts, {}, message)
+
+    def test_missed_in_review_four_are_kept(self):
+        address = cond("주소 또는 연락처 변경 여부")
+        self.keep("주소를 바꿨으면 회사에 알려야 하나요?", address, said(True, "주소를 바꿨으면"), self.ADDRESS, True)
+        self.keep("연락처가 바뀌었으면 보험회사에 알려야 하나요?", address, said(True, "연락처가 바뀌었으면"), self.ADDRESS, True)
+        days = cond("1회 입원당 사용일수", "integer", 180, operator="GREATER_THAN")
+        self.keep("1회 입원에 간병인을 200일 썼으면 한도가 적용되나요?", days, said(200, "200일"), self.DAYS, 200)
+        self.keep("간병인을 30일 썼으면 간병인 사용일수 한도 안인가요?", days, said(30, "30일"), self.DAYS, 30)
+        self.keep("간병인을 쓰지 않은 날도 급여금이 나오나요?", cond("간병인 실제 사용 여부", "boolean", False),
+                  said(False, "간병인을 쓰지 않은 날"), self.NURSE, False)
+
+    def test_two_conditions_of_one_rule(self):
+        same, rate = cond("동일 재해 또는 재해 이외 동일 원인 여부", key="k1"), cond("장해지급률 합산 50% 이상 여부", key="k2")
+        message = "같은 사고로 장해지급률 합계가 50% 이상이면 보험료가 면제되나요?"
+        got = read_facts([same, rate], message, Ask(said(True, "같은 사고로"), said(True, "장해지급률 합계가 50% 이상이면")), rule_text=self.WAIVER)
+        self.assertEqual(got.facts, {"k1": True, "k2": True})
+
+    def test_too_long_name_is_still_missed(self):
+        self.drop("1종 계약을 납입기간 중 해지하면 해약환급금이 있나요?", cond("1종(무해약환급금형) 중도 해지 시 해약환급금 미지급 구간 해당 여부"),
+                  said(True, "납입기간 중 해지하면"), "1종(무해약환급금형)의 납입기간 내 중도해지 시 해약환급금 없음 규칙")
+
+    def test_unseen_phrasings_written_before_the_change(self):
+        self.keep("전화번호를 바꿨으면 신고해야 하나요?", cond("주민등록 주소 또는 전화번호 변경 여부"), said(True, "전화번호를 바꿨으면"),
+                  "주소·전화번호 변경 신고", True)
+        self.keep("근무 시간이 바뀌었으면 수당이 바뀌나요?", cond("근무 장소 또는 근무 시간 변경 여부"), said(True, "근무 시간이 바뀌었으면"),
+                  "근무 시간 변경 시 수당 재산정", True)
+        self.keep("출장비 합계가 30만원 이상이면 결재를 받아야 하나요?", cond("출장비 합산 30만원 이상 여부"), said(True, "출장비 합계가 30만원 이상이면"),
+                  "출장비 합산 30만원 이상 시 결재", True)
+        self.keep("연차를 쓰지 않은 달도 수당이 나오나요?", cond("연차 사용 여부", "boolean", False), said(False, "연차를 쓰지 않은 달"),
+                  "연차를 사용하지 않은 달은 수당 지급", False)
+        self.keep("하루 9시간 근무했으면 초과 수당이 나오나요?", cond("1일 근무 시간", "integer", 8, operator="GREATER_THAN"), said(9, "9시간"),
+                  "1일 근무 시간 8시간 초과 시 초과 수당", 9)
+
+    def test_aliases_do_not_open_new_holes(self):
+        address = cond("주소 또는 연락처 변경 여부")
+        for message, quote in (("연락처 변경을 하려는데 알려야 하나요?", "연락처 변경을"), ("주소를 바꿨으면 와이프도 알려야 하나요?", "주소를 바꿨으면"),
+                               ("주소를 바꿀 예정이면 알려야 하나요?", "주소를 바꿀"), ("남편 주소가 바뀌었으면 알려야 하나요?", "주소가 바뀌었으면"),
+                               ("주소를 바꿨는지 알려야 하나요?", "주소를 바꿨는지"), ("주소 변경이요?", "주소 변경")):
+            self.drop(message, address, said(True, quote), self.ADDRESS)
+        days = cond("1회 입원당 사용일수", "integer", 180, operator="GREATER_THAN")
+        for message, quote in (("간병인을 200일 쓸 예정이면 한도가 적용되나요?", "200일"), ("200일 썼다고 하면 한도가 적용되나요?", "200일"),
+                               ("간병인을 200일 전에 썼으면 한도가 적용되나요?", "200일"), ("200일 지나서 썼으면 한도가 적용되나요?", "200일")):
+            self.drop(message, days, said(200, quote), self.DAYS)
+        nurse = cond("간병인 실제 사용 여부", "boolean", False)
+        for message, quote in (("간병인을 쓰지 않은 날이 있었나요?", "간병인을 쓰지 않은 날"), ("간병인을 쓰지 않은 날은 언제인가요?", "간병인을 쓰지 않은 날"),
+                               ("남편이 간병인을 쓰지 않은 날도 나오나요?", "간병인을 쓰지 않은 날")):
+            self.drop(message, nurse, said(False, quote), self.NURSE)
+        same, rate = cond("동일 재해 또는 재해 이외 동일 원인 여부", key="k1"), cond("장해지급률 합산 50% 이상 여부", key="k2")
+        for message, first, second in (("같은 사고였나요?", "같은 사고", "같은 사고"),
+                                       ("남편이 같은 사고로 장해지급률 합계가 50% 이상이면 면제되나요?", "같은 사고로", "장해지급률 합계가 50% 이상이면"),
+                                       ("같은 사고로 남편 장해지급률 합계가 50% 이상이면 면제되나요?", "같은 사고로", "장해지급률 합계가 50% 이상이면"),
+                                       ("같은 사고로 다쳤으면 면제되나요?", "같은 사고로", "같은 사고로")):
+            got = read_facts([same, rate], message, Ask(said(True, first), said(True, second)), rule_text=self.WAIVER)
+            self.assertEqual(got.facts, {}, message)
+
+
+
+class AliasReviewTests(unittest.TestCase):
+    """다른 이름 표기 검토에서 찾은 구멍(숫자 뒤 동사, 「~지 않은 날도」, 「·」 풀기)."""
+
+    DAYS = "1회 입원당 사용일수 180일 최고 한도 적용 1회 입원당 사용일수가 180일 최고 한도를 초과하면 입원간병인사용급여금을 적용하지 않음"
+    NURSE = "간병인을 사용하지 않은 날은 입원간병인사용급여금 미지급 간병인을 사용하지 않은 날에 대해서는 입원간병인사용급여금을 지급하지 않음"
+
+    def test_number_after_verb_needs_a_clean_sentence(self):
+        days = cond("1회 입원당 사용일수", "integer", 180, operator="GREATER_THAN")
+        for message in ("남편이 간병인을 200일 썼으면 한도가 적용되나요?", "친구가 200일 썼는데 한도가 적용되나요?",
+                        "1회 입원에 휴대폰을 200일 썼으면 한도가 적용되나요?", "연차를 200일 썼으면 간병인 한도가 적용되나요?",
+                        "간병인을 200일 쓰고 싶은데 한도가 적용되나요?", "간병인을 200일 썼으면 좋겠는데 한도가 적용되나요?",
+                        "만약 간병인을 200일 썼으면 한도가 적용되나요?", "간병인을 200일 썼으면 남편도 한도가 적용되나요?",
+                        "간병인을 200일 썼으면 한도가 적용되나요? 저는 아직 안 썼어요."):
+            self.assertEqual(one(message, days, said(200, "200일"), self.DAYS).facts, {}, message)
+        for label, message, value, rule_text in (("야간 근무 시간", "낮에 9시간 일했으면 야간 수당 나오나요?", 9, "야간 근무 시간 4시간 초과 시 야간 수당"),
+                                                 ("보험금 수령 횟수", "검사를 3번 받았으면 지급되나요?", 3, "보험금 수령 횟수 제한"),
+                                                 ("주소 변경 횟수", "직장이 3번 바뀌었으면 알려야 하나요?", 3, "주소 변경 횟수 통지"),
+                                                 ("안전모 착용 횟수", "모자를 3번 썼으면 되나요?", 3, "안전모 착용 횟수 확인")):
+            self.assertEqual(one(message, cond(label, "integer", 1, operator="GREATER_THAN"), said(value, message.split()[1]), rule_text).facts, {}, message)
+        self.assertEqual(one("1회 입원에 간병인을 200일 썼으면 한도가 적용되나요?", days, said(200, "200일"), self.DAYS).facts, {"k1": 200})
+
+    def test_not_used_day_needs_a_clean_sentence(self):
+        nurse = cond("간병인 실제 사용 여부", "boolean", False)
+        for message, quote in (("와이프가 간병인을 쓰지 않은 날도 급여금이 나오나요?", "간병인을 쓰지 않은 날"),
+                               ("신랑이 간병인을 쓰지 않은 날도 급여금이 나오나요?", "간병인을 쓰지 않은 날"),
+                               ("다른 사람이 간병인을 쓰지 않은 날도 급여금이 나오나요?", "간병인을 쓰지 않은 날"),
+                               ("간병인을 쓰지 않은 날도 남편은 급여금이 나오나요?", "간병인을 쓰지 않은 날"),
+                               ("간병인을 쓰지 않은 날도 급여금이 나오나요? 저는 매일 썼어요.", "간병인을 쓰지 않은 날"),
+                               ("간병인을 쓰지 않은 날도 있나요?", "간병인을 쓰지 않은 날"),
+                               ("간병인을 쓰지 않은 기간에는 얼마인가요?", "간병인을 쓰지 않은 기간"),
+                               ("간병인을 쓰지 않은 때도 되는지 궁금해요", "간병인을 쓰지 않은 때"),
+                               ("내년에 간병인을 쓰지 않은 날도 급여금이 나오나요?", "간병인을 쓰지 않은 날"),
+                               ("간병인 교육을 받지 않은 날도 급여금이 나오나요?", "간병인 교육을 받지 않은 날"),
+                               ("간병인이 오지 않은 날도 급여금이 나오나요?", "간병인이 오지 않은 날"),
+                               ("간병인 급여를 못한 날도 급여금이 나오나요?", "간병인 급여를 못한 날"),
+                               ("간병인 실제 사용을 확인하지 않은 날도 급여금이 나오나요?", "간병인 실제 사용을 확인하지 않은 날")):
+            self.assertEqual(one(message, nurse, said(False, quote), self.NURSE).facts, {}, message)
+
+    def test_middle_dot_is_not_or(self):
+        for label, message, quote in (("부부·자녀 동반 여부", "자녀 동반하면 할인되나요?", "자녀 동반하면"),
+                                      ("주민등록·실거주 일치 여부", "주민등록이 일치하면 지원금이 나오나요?", "주민등록이 일치하면"),
+                                      ("주계약·특약 동시 해지 여부", "특약 동시 해지하면 환급되나요?", "특약 동시 해지하면")):
+            self.assertEqual(one(message, cond(label), said(True, quote), label + " 할인 지원금 환급").facts, {}, message)
+
+    def test_every_one_word_choice_gets_the_tail(self):
+        label, rule_text = "주소 또는 직장 또는 연락처 변경 여부", "주소·직장·연락처 변경 시 통지"
+        for message, quote in (("직장이면 통지해야 하나요?", "직장이면"), ("직장했으면 통지해야 하나요?", "직장했으면")):
+            self.assertEqual(one(message, cond(label), said(True, quote), rule_text).facts, {}, message)
+        self.assertEqual(one("직장을 바꿨으면 통지해야 하나요?", cond(label), said(True, "직장을 바꿨으면"), rule_text).facts, {"k1": True})
+
+    def test_minor_findings(self):
+        self.assertEqual(one("본인 완료했으면 되나요?", cond("본인 확인 완료 여부"), said(True, "본인 완료했으면"), "본인 확인 완료").facts, {})
+        self.assertEqual(one("연락처가 바뀌었으면 회사가 알려야 하나요?", cond("주소 또는 연락처 변경 여부"), said(True, "연락처가 바뀌었으면"),
+                             "주소·연락처 변경 시 지체 없는 통지 안내 요구").facts, {})
+
+
 if __name__ == "__main__":
     unittest.main()
