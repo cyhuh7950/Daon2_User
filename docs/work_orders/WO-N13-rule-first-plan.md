@@ -105,7 +105,7 @@ Return one JSON object with exactly one key, "answer". Its value must be a strin
   - `read_conditions(call: Call, rules: Sequence[Rule]) -> list[Condition]`
   - `read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm) -> Reading`
 
-AI 답 형식: `{"status":"said|not_said|asked_only","value":…,"quote":"…"}`.  
+AI 답 형식: `{"status":"said|not_said|asked_only","value":…,"quote":"…"}`.
 `truncated`는 `}`로 끝나지 않아 읽지 못한 답의 수다. 이때도 확인 실패로 끝낸다.
 
 - [ ] **Step 1: 지어낸 사실을 막는 시험부터 쓴다(모두 사실 0개여야 함)**
