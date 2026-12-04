@@ -290,6 +290,28 @@ class FlowTests(unittest.TestCase):
         self.assertIn("함께 진다", text)
         self.assertNotIn("p-count", text)
 
+    def test_result_line_says_what_the_result_means(self):
+        # A03: 「결과: 충족」만 있으면 모델이 「한도가 적용되지 않고」처럼 판정과 어긋난 문장을 썼다. 뜻을 함께 적는다.
+        for result, meaning in (("satisfied", "결과: 충족(질문 상황이 이 규칙의 조건에 해당하고 예외에 해당하지 않아 규칙이 적용됨)"),
+                                ("not_satisfied", "결과: 미충족(질문 상황이 이 규칙의 조건에 해당하지 않아 규칙이 적용되지 않음)")):
+            verdict = run(Connectors([checked("answerable", R1, result=result)]), Llm())
+            self.assertIn(meaning, verdict.evidence[0].text, result)
+
+    def test_result_line_names_an_exception_when_one_applied(self):
+        # Daon2는 예외가 적용되면 조건이 맞아도 not_satisfied로 판정한다. 「조건에 해당하지 않아」라고 적으면 이유가 반대가 된다.
+        response = checked("answerable", R1, result="not_satisfied")
+        response["rulesets"][0]["applied_exception_ids"] = ["x1"]
+        verdict = run(Connectors([response]), Llm())
+        self.assertIn("결과: 미충족(질문 상황이 이 규칙의 예외에 해당해 규칙이 적용되지 않음)", verdict.evidence[0].text)
+        self.assertNotIn("x1", verdict.evidence[0].text)
+
+    def test_result_line_for_unknown_or_unreported_values(self):
+        from daon2_user_api.question_external_evidence import judgment_line
+        self.assertEqual(judgment_line("not_satisfied", None), "결과: 미충족(질문 상황이 이 규칙의 조건에 해당하지 않거나 예외에 해당해 규칙이 적용되지 않음)")
+        for unknown in (None, "odd"):
+            self.assertEqual(judgment_line(unknown, []), "결과: 확인 필요(사실이 모자라 규칙이 적용되는지 정하지 못함)")
+        self.assertEqual(judgment_line("needs_review", []), "결과: 확인 필요(사실이 모자라 규칙이 적용되는지 정하지 못함)")
+
     def test_evidence_keeps_the_users_own_words_for_a_quantity(self):
         # A03: 근거 글에 「= 200」만 있으면 답의 「200일」이 답 글 검사에서 막혔다. 질문에서 확인한 인용을 함께 둔다.
         from daon2_user_api.document_understanding_adapter import _evidence_anchors
