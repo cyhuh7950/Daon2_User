@@ -841,5 +841,29 @@ class FalseOwnCaseTests(unittest.TestCase):
             self.assertEqual(one(message, cond("주차 등록"), said(False, quote), self.PARKING).facts, {"k1": False}, message)
 
 
+class StatedWordsTests(unittest.TestCase):
+    """답 근거 글에 둘 「질문의 말」: 확인한 숫자와 단위만 담는다(A03)."""
+    DAYS = "1회 입원당 사용일수 180일 최고 한도 적용 1회 입원당 사용일수가 180일 최고 한도를 초과하면 입원간병인사용급여금을 적용하지 않음"
+    days = cond("1회 입원당 사용일수", "integer", 180, operator="GREATER_THAN")
+
+    def test_number_keeps_only_its_number_and_unit(self):
+        for quote in ("200일", "간병인을 200일 썼으면"):
+            reading = one("1회 입원에 간병인을 200일 썼으면 한도가 적용되나요?", self.days, said(200, quote), self.DAYS)
+            self.assertEqual((reading.facts, reading.quotes), ({"k1": 200}, {"k1": "200일"}), quote)
+
+    def test_other_numbers_in_a_long_quote_are_not_kept(self):
+        message = "1회 입원에 간병인을 200일 썼으면 365일 한도가 적용되나요?"
+        reading = one(message, self.days, said(200, message), self.DAYS)
+        self.assertEqual(reading.facts, {"k1": 200})
+        self.assertEqual(reading.quotes, {"k1": "200일"})
+
+    def test_yes_no_and_dropped_facts_have_no_words(self):
+        reading = one("주차 등록을 했으면 무료인가요?", cond("주차 등록 여부"), said(True, "주차 등록을 했으면"),
+                      "주차 등록 시 주차 요금 무료 주차 등록 차량은 주차 요금을 내지 않음 주차 시간")
+        self.assertEqual((reading.facts, reading.quotes), ({"k1": True}, {}))
+        dropped = one("친구가 간병인을 200일 썼는데 한도가 적용되나요?", self.days, said(200, "200일"), self.DAYS)
+        self.assertEqual((dropped.facts, dropped.quotes), ({}, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

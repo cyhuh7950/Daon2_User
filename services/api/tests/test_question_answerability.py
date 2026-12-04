@@ -290,6 +290,44 @@ class FlowTests(unittest.TestCase):
         self.assertIn("함께 진다", text)
         self.assertNotIn("p-count", text)
 
+    def test_evidence_keeps_the_users_own_words_for_a_quantity(self):
+        # A03: 근거 글에 「= 200」만 있으면 답의 「200일」이 답 글 검사에서 막혔다. 질문에서 확인한 인용을 함께 둔다.
+        from daon2_user_api.document_understanding_adapter import _evidence_anchors
+        question = "1회 입원에 간병인을 200일 썼으면 한도가 적용되나요?"
+        llm = Llm(fact={"status": "said", "value": 200, "quote": "200일"})
+        days = formal(value=180, operator="GREATER_THAN")
+        purpose = "간병인 1회 입원당 사용일수 180일 최고 한도"
+        listed = rule_list(R1)
+        listed["rulesets"][0]["purpose"] = purpose
+        c = Connectors([checked("answerable", R1)], ruleset_list=[listed], ontology_get_concept=[named("1회 입원당 사용일수")],
+                       ruleset_get=rule_body(purpose=purpose, formal=days))
+        verdict = run(c, llm, question=question, terms=("간병인",))
+        self.assertEqual(verdict.state, "answerable")
+        text = verdict.evidence[0].text
+        self.assertIn("1회 입원당 사용일수 = 200", text)
+        self.assertLessEqual(_evidence_anchors("간병인을 200일 쓰셨다면 한도가 적용됩니다."), _evidence_anchors(text))
+        self.assertNotIn("p-count", text)
+        self.assertNotIn("200일", json.dumps(verdict.trace, ensure_ascii=False))  # 감사 기록에는 말 그대로를 넣지 않는다.
+
+    def test_evidence_does_not_carry_a_number_the_user_only_asked_about(self):
+        from daon2_user_api.document_understanding_adapter import _evidence_anchors
+        question = "1회 입원에 간병인을 200일 썼으면 365일 한도가 적용되나요?"
+        purpose = "간병인 1회 입원당 사용일수 180일 최고 한도"
+        listed = rule_list(R1)
+        listed["rulesets"][0]["purpose"] = purpose
+        c = Connectors([checked("answerable", R1)], ruleset_list=[listed], ontology_get_concept=[named("1회 입원당 사용일수")],
+                       ruleset_get=rule_body(purpose=purpose, formal=formal(value=180, operator="GREATER_THAN")))
+        verdict = run(c, Llm(fact={"status": "said", "value": 200, "quote": question}), question=question, terms=("간병인",))
+        anchors = _evidence_anchors(verdict.evidence[0].text)
+        self.assertIn("quantity:200:day", anchors)
+        self.assertNotIn("quantity:365:day", anchors)
+
+    def test_evidence_has_no_quote_for_a_fact_the_message_did_not_carry(self):
+        verdict = run(Connectors([checked("answerable", R1)]), Llm(fact=NOT_SAID))
+        self.assertEqual(verdict.state, "answerable")
+        self.assertIn("사용한 사실: 없음", verdict.evidence[0].text)
+        self.assertNotIn("「", verdict.evidence[0].text)
+
     def test_value_another_judged_rule_cannot_use_leads_to_a_check_of_the_chosen_rule_only(self):
         other = rule_body(ruleset_id=R2, name=NAMES[R2], formal=formal("boolean", True))[0]
         c = Connectors([checked("answerable", R1, R2, result="not_satisfied"), checked("answerable", R1)], ruleset_get=[*rule_body(), other])

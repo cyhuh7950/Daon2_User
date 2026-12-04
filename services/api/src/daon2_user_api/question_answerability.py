@@ -373,7 +373,9 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
             if not related:
                 return done(NO_BASIS)
             result = {**result, "criteria": related}
-        used = ", ".join(f"{labels[key]} = {_fact_text(value)}" for key, value in facts.items()) or "없음"
+        # 질문에서 확인한 말을 함께 적는다. 「= 200」만 있으면 답의 「200일」이 답 글 검사에서 근거 없는 수량으로 막힌다(A03).
+        used = ", ".join(f"{labels[key]} = {_fact_text(value)}" + (f" (질문의 말: 「{reading.quotes[key]}」)" if reading.quotes.get(key) else "")
+                         for key, value in facts.items()) or "없음"
         return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(listed_call, make, result, used))
 
     try:
