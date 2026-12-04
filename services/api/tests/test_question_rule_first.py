@@ -785,5 +785,61 @@ class AliasReviewTests(unittest.TestCase):
                              "주소·연락처 변경 시 지체 없는 통지 안내 요구").facts, {})
 
 
+
+class FactPromptTests(unittest.TestCase):
+    """사실 뽑기 지시문의 예시(5차 뒤 원인 조사: 가정형 예/아니오를 AI가 「묻기만 함」으로 봄)."""
+
+    PARKING = "주차 등록 시 주차 요금 무료 주차 등록 차량은 주차 요금을 내지 않음 주차 시간"
+
+    def test_examples_show_yes_no_suppositions_and_a_pure_question(self):
+        from daon2_user_api.question_rule_first import FACT_EXAMPLES, FACT_SYSTEM
+        got = {(condition, message): result for condition, message, result in FACT_EXAMPLES}
+        self.assertEqual(got[("주차 등록 여부 (예/아니오)", "주차 등록을 했으면 무료인가요?")], said(True, "주차 등록을 했으면"))
+        self.assertEqual(got[("주차 등록 여부 (예/아니오)", "주차 등록을 하지 않았으면 요금을 내나요?")], said(False, "주차 등록을 하지 않았으면"))
+        self.assertEqual(got[("주차 등록 여부 (예/아니오)", "주차 등록을 해야 하나요?")], {"status": "asked_only"})
+        self.assertEqual(got[("주차 등록 여부 (예/아니오)", "친구가 주차 등록을 안 했으면 요금을 내나요?")], {"status": "not_said"})
+        for condition, message, result in FACT_EXAMPLES:
+            self.assertIn(message, FACT_SYSTEM)
+            self.assertIn(json.dumps(json.dumps(result, ensure_ascii=False, separators=(",", ":")), ensure_ascii=False), FACT_SYSTEM)
+        self.assertIn("even when the sentence ends as a question", FACT_SYSTEM)
+        self.assertIn("the user's own case", FACT_SYSTEM)
+
+    def test_examples_do_not_use_acceptance_question_words(self):
+        from daon2_user_api.question_rule_first import FACT_SYSTEM
+        for word in ("간병", "주소", "연락처", "보험", "계약", "장해", "해지", "해약", "입원", "사고", "급여", "분류", "수익자", "사망"):
+            self.assertNotIn(word, FACT_SYSTEM, word)
+
+    def test_code_checks_keep_what_the_examples_teach(self):
+        from daon2_user_api.question_rule_first import FACT_EXAMPLES
+        for condition, message, result in FACT_EXAMPLES:
+            if result.get("status") != "said" or "(예/아니오)" not in condition:
+                continue
+            label = condition.rsplit(" (", 1)[0]
+            got = one(message, cond(label), result, self.PARKING)
+            self.assertEqual(got.facts, {"k1": result["value"]}, message)
+
+
+
+class FalseOwnCaseTests(unittest.TestCase):
+    """「아니요」도 사용자 본인의 일이어야 한다(5차 뒤 지시문 예시 검토의 치명 지적)."""
+
+    PARKING = "주차 등록 시 주차 요금 무료 주차 등록 차량은 주차 요금을 내지 않음 주차 시간"
+
+    def test_others_wishes_and_pure_questions_are_not_a_no(self):
+        for message, quote in (("남편이 주차 등록을 안 했으면 요금 내나요?", "주차 등록을 안 했으면"),
+                               ("와이프가 주차 등록을 하지 않았으면 요금을 내나요?", "주차 등록을 하지 않았으면"),
+                               ("주차 등록을 하지 않았으면 좋겠는데 요금 내나요?", "주차 등록을 하지 않았으면"),
+                               ("주차 등록을 안 했는지 확인하려면?", "주차 등록을 안 했는지"),
+                               ("주차 등록을 안 했으면 요금 내나요? 친구 얘기예요.", "주차 등록을 안 했으면"),
+                               ("만약 주차 등록을 안 했으면 요금 내나요?", "주차 등록을 안 했으면"),
+                               ("주차 등록을 안 할 예정인데 요금 내나요?", "주차 등록을 안 할 예정인데")):
+            self.assertEqual(one(message, cond("주차 등록"), said(False, quote), self.PARKING).facts, {}, message)
+
+    def test_own_no_is_kept(self):
+        for message, quote in (("주차 등록을 하지 않았으면 요금을 내나요?", "주차 등록을 하지 않았으면"),
+                               ("저는 주차 등록을 안 했어요. 요금 내나요?", "주차 등록을 안 했어요")):
+            self.assertEqual(one(message, cond("주차 등록"), said(False, quote), self.PARKING).facts, {"k1": False}, message)
+
+
 if __name__ == "__main__":
     unittest.main()

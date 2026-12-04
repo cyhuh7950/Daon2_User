@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import unicodedata
@@ -29,15 +30,33 @@ PICK_SYSTEM = (
     '{"answer":"{\\"sure\\":true,\\"rules\\":[\\"R1\\"]}"}. '
     'With only the rule "주차장 2시간 초과 시 요금", the question "주차장에 3시간 세우면 돈을 내나요?" gives that rule, and the question "주차장 조명은 누가 고치나요?" gives {"answer":"{\\"sure\\":true,\\"rules\\":[]}"}.'
 )
+# 사실 뽑기 예시. 5차 재검수 뒤 원인 조사에서 가정형 예/아니오(「~했으면 …나요?」)를 AI가 「묻기만 함」으로 보는 일이 많아
+# 예/아니오 가정(예·아니오)과 순수한 물음을 더했다. 검수 질문의 말은 쓰지 않는다(주차 예시만 쓴다).
+FACT_EXAMPLES: tuple[tuple[str, str, Mapping[str, Any]], ...] = (
+    ("주차 시간 (숫자)", "경차를 4시간 세우면 요금이 얼마인가요?", {"status": "said", "value": 4, "quote": "4시간 세우면"}),
+    ("주차 등록 여부 (예/아니오)", "경차를 4시간 세우면 요금이 얼마인가요?", {"status": "not_said"}),
+    ("주차 등록 여부 (예/아니오)", "주차 등록을 했으면 무료인가요?", {"status": "said", "value": True, "quote": "주차 등록을 했으면"}),
+    ("주차 등록 여부 (예/아니오)", "주차 등록을 하지 않았으면 요금을 내나요?", {"status": "said", "value": False, "quote": "주차 등록을 하지 않았으면"}),
+    ("주차 등록 여부 (예/아니오)", "주차 등록을 해야 하나요?", {"status": "asked_only"}),
+    ("주차 등록 여부 (예/아니오)", "친구가 주차 등록을 안 했으면 요금을 내나요?", {"status": "not_said"}),
+)
+
+
+def _fact_example(condition: str, message: str, result: Mapping[str, Any]) -> str:
+    inner = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    return f'condition "{condition}" and message "{message}" give ' + json.dumps({"answer": inner}, ensure_ascii=False, separators=(",", ":"))
+
+
 FACT_SYSTEM = (
     "You read one fact. Never answer the user and never ask the user anything. Decide whether the message itself gives the value of the one listed condition. "
     "status is \"said\" when the user states or supposes it, also in other words with the same meaning; \"asked_only\" when the message only asks about it; otherwise \"not_said\". "
+    "A supposition about the user's own case and about this condition, such as \"...했으면\" or \"...하지 않았으면\" before the asked part, gives the value of a yes/no condition, so it is \"said\" even when the sentence ends as a question. Another person's case or a wish is \"not_said\"; "
+    "\"asked_only\" is only for a message that asks whether the condition itself holds. "
     "Never guess and never infer it from common knowledge. A number belongs to the condition only when the message says that number about exactly this condition. "
     "value is true or false for yes/no, a number for numbers, otherwise the listed value or short text copied from the message. "
     "quote is the part of the message that states it, copied exactly, without the asked part. "
     'Return one JSON object with exactly one key, "answer". Its value must be a string containing the result as JSON, with no other words. Examples: '
-    'condition "주차 시간 (숫자)" and message "경차를 4시간 세우면 요금이 얼마인가요?" give {"answer":"{\\"status\\":\\"said\\",\\"value\\":4,\\"quote\\":\\"4시간 세우면\\"}"}; '
-    'condition "주차 등록 여부 (예/아니오)" and the same message give {"answer":"{\\"status\\":\\"not_said\\"}"}.'
+    + "; ".join(_fact_example(*example) for example in FACT_EXAMPLES) + "."
 )
 OWNER_SYSTEM = (
     "You decide which one condition a number in the message is about. Never answer the user and never ask the user anything. Never guess. "
@@ -860,6 +879,8 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
             return None, "name_not_said", set()
         if value is False and not any(_denied(part, label) for part in said):
             return None, "not_denied", set()
+        if value is False and _not_own_no(text, said):
+            return None, "not_own_case", set()
         if number is not None and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
             return None, "denied", set()
         if number is not None:
@@ -871,6 +892,16 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
     if converted is not None and not isinstance(converted, (bool, str)) and not places:
         return None, "value_not_in_quote", set()
     return (None, "wrong_kind", set()) if converted is None else (converted, "used", places)
+
+
+# 「아니요」는 부정하는 말이 원래 들어 있어 「예」의 _UNSAID(없·아니 포함)를 쓸 수 없다. 남의 일·바람·가정·전해 들은 말만 본다.
+_NOT_OWN = re.compile(r"좋겠|싶|바람|텐데|예정|계획|생각|만약|만일|가정|얘기|이야기|라고|대요|래요")
+_NOT_OWN_ASK = re.compile(r"는지|려면|려고|려는")
+
+
+def _not_own_no(text: str, said: Sequence[str]) -> bool:
+    """메시지에 남(남편·와이프 등)·바람·가정이 있거나, 인용이 조건 자체를 묻는 꼴(「안 했는지」)이면 본인의 「아니요」가 아니다."""
+    return bool(_PERSON.search(text) or _OTHERS.search(text) or _NOT_OWN.search(text) or any(_NOT_OWN_ASK.search(part) for part in said))
 
 
 def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, set[int]]], results: dict[str, str], message: str, ask: AskLlm) -> None:
