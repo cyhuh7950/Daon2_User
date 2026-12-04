@@ -47,6 +47,7 @@ OWNER_SYSTEM = (
 
 AskLlm = Callable[[str, str], "str | None"]
 Call = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
+Replies = Sequence[tuple[tuple[str, ...], str]]  # (앱이 물은 사실 이름들, 사용자가 이어 답한 말)
 
 
 class Stale(RuntimeError):
@@ -176,7 +177,47 @@ def _label_units(label: str) -> set[str]:
         return found
     if re.search(r"(?:금액|[료비금])$", label.strip()):
         return {"원"}
-    return {"명", "회", "개", "대", "권", "장", "건"} if label.rstrip().endswith("수") else set()
+    if not label.rstrip().endswith("수"):
+        return set()
+    people = {"명"} if re.search(r"(?:자|원|인|생|객|명|사람|가족)\s*수$", label.rstrip()) else set()
+    return {"회", "개", "대", "권", "장", "건"} | people
+
+
+_CLEAR = {"개월", "년", "주", "일", "시간", "세", "%", "원", "명", "회"}
+_PARTICLE = re.compile(r"(?:이|가|은|는|을|를|의|로|으로|와|과|도|만|면|에|예|입|까지|부터|정도|쯤)")
+_RELATIVE = re.compile(r"\s*(?:전|뒤|후|이후|이전)(?:[가-힣]{0,2}(?:\s|$)|[^가-힣])")
+_PLAIN_WORDS = {"여부", "존재", "해당", "총", "기준", "최대", "최소", "수", "일수", "횟수", "개월수", "시간"}
+
+
+def _label_words(label: str) -> list[str]:
+    words = [re.sub(r"(?:일수|횟수|개월수|수)$", "", word) if len(word) > 2 else word for word in re.findall(r"[가-힣A-Za-z]{2,}", _text(label))]
+    return [_plain(word) for word in words if len(word) >= 2 and word not in _PLAIN_WORDS]
+
+
+def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) -> bool:
+    """조건 이름의 낱말이 숫자 바로 앞 낱말에 있거나 「12개의 화분」처럼 바로 뒤에 붙어 있는지."""
+    before = text[part[0]:left].split()
+    before = before[-2:] if before and re.match(r"(?:일수|횟수|개월수|수)(?:[가-힣]?$)", before[-1]) else before[-1:]
+    spoken = _SPOKEN.match(text, right)
+    end = spoken.end() if spoken else right
+    modified = re.match(r"(?:의)?\s+([가-힣A-Za-z]+)", text[end:part[1]])
+    near = [_plain(word) for word in [*before, *([modified.group(1)] if modified else [])]]
+    return any(word in said for word in _label_words(label) for said in near)
+
+
+def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool) -> bool:
+    """단위가 조건과 정확히 맞거나, 조건 이름이 바로 옆에 있거나, 그 조건 하나만 되물은 데 대한 답일 때만 그 조건의 숫자다."""
+    left, right, _, unit = row
+    units, spoken = _label_units(label), _SPOKEN.match(text, right)
+    end = spoken.end() if spoken else right
+    if units and unit and unit not in units:
+        return False
+    if not spoken and units and re.match(r"[가-힣A-Za-z]", text[end:]) and not _PARTICLE.match(text, end):
+        return False  # 모르는 단위
+    if unit in _CLEAR and _RELATIVE.match(text[end:]) and not any(word in label for word in ("전", "뒤", "후", "경과", "지난")):
+        return False  # 「3일 전」은 기간이 아니다.
+    clear = unit in _CLEAR and unit in units and len(units) <= 2  # 여러 단위를 받는 「~ 수」는 단위만으로 알 수 없다.
+    return clear or asked or _named(left, right, part, text, label)
 
 
 def _numbers(text: str) -> list[tuple[int, int, float, str]]:
@@ -196,11 +237,25 @@ def _numbers(text: str) -> list[tuple[int, int, float, str]]:
     return rows
 
 
-def _places(value: float, span: tuple[int, int], parts: Sequence[tuple[int, int]], text: str, label: str) -> set[int]:
+def _reply_spans(replies: Replies, text: str, label: str) -> list[tuple[int, int]]:
+    """이 조건 하나만 되물었고 숫자를 하나만 말한 답의 자리. 답은 합친 글의 끝에 차례로 놓여 있다."""
+    found, end = [], len(text)
+    for names, reply in reversed(replies):
+        start = end - len(_text(reply))
+        if start < 0 or text[start:end] != _text(reply):
+            return []
+        if len(names) == 1 and _plain(names[0]) == _plain(label) and len(_numbers(text[start:end])) == 1:
+            found.append((start, end))
+        end = start - 1
+    return found
+
+
+def _places(value: float, span: tuple[int, int], parts: Sequence[tuple[int, int]], text: str, label: str, replies: Replies) -> set[int]:
     """인용 속에서 값과 단위가 맞는 숫자의 자리. 숫자의 일부만 인용해도 숫자 전체로 본다."""
-    units = _label_units(label)
-    return {left for left, right, number, unit in _numbers(text)
-            if left < span[1] and span[0] < right and any(a <= left < b for a, b in parts) and number == value and (not units or not unit or unit in units)}
+    answers = _reply_spans(replies, text, label)
+    return {row[0] for row in _numbers(text) for part in parts
+            if row[0] < span[1] and span[0] < row[1] and part[0] <= row[0] < part[1] and row[2] == value
+            and _number_fits(row, part, text, label, any(a <= row[0] < b for a, b in answers))}
 
 
 def _number(value: Any) -> float | None:
@@ -402,7 +457,7 @@ def _given(value: Any, items: Sequence[Mapping[str, Any]]) -> Any:
     return value
 
 
-def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str) -> tuple[Any, str, set[int]]:
+def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str, replies: Replies) -> tuple[Any, str, set[int]]:
     """(쓸 값, "used", 숫자의 자리) 또는 (None, 버린 이유, 빈 묶음). 인용이 여러 곳에 있으면 모든 곳에서 맞아야 한다."""
     label, quote, text = condition.label or "", loaded.get("quote"), _text(message)
     value = _given(loaded.get("value"), condition.items)
@@ -426,7 +481,7 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
         if value is False and not any(_denied(part, label) for part in said):
             return None, "not_denied", set()
         if number is not None:
-            here = _places(number, span, parts, text, label)
+            here = _places(number, span, parts, text, label, replies)
             if not here and not isinstance(value, str):
                 return None, "value_not_in_quote", set()
             places |= here
@@ -456,7 +511,7 @@ def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, 
                 results[key] = "number_of_other_condition"
 
 
-def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm) -> Reading:
+def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, replies: Replies = ()) -> Reading:
     """조건마다 한 번씩 묻고, 인용과 값이 맞는 사실만 남긴다. 한 번이라도 답을 읽지 못하면 실패다."""
     found: dict[str, tuple[Any, set[int]]] = {}
     results: dict[str, str] = {}
@@ -472,7 +527,7 @@ def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm) -> Re
         if status != "said":
             results[condition.key] = status
             continue
-        value, results[condition.key], places = _checked_value(loaded, condition, message)
+        value, results[condition.key], places = _checked_value(loaded, condition, message, replies)
         if value is not None:
             found[condition.key] = (value, places)
     _one_owner({item.key: item for item in conditions}, found, results, message, ask)

@@ -278,6 +278,53 @@ class FactTests(unittest.TestCase):
         self.assertEqual(got.results, {"k1": "used"})
 
 
+class StrictNumberTests(unittest.TestCase):
+    """숫자는 단위가 조건과 정확히 맞거나 조건 이름의 낱말이 바로 옆에 있을 때만 쓴다."""
+
+    def test_dropped(self):
+        for message, label, value, quote in (
+            ("회원 15명이 온실에 가면 허가가 필요한가요?", "반입 화분 수", 15, "회원 15명이 온실에 가면"),
+            ("회원 15명이 화분을 들이면 허가가 필요한가요?", "반입 화분 수", 15, "회원 15명이 화분을 들이면"),
+            ("화분을 15명이 들이면 허가가 필요한가요?", "반입 화분 수", 15, "화분을 15명이 들이면"),
+            ("상자 15개를 들이면 허가가 필요한가요?", "반입 화분 수", 15, "상자 15개를 들이면"),
+            ("강아지 5마리를 데려오면 되나요?", "대여 일수", 5, "5마리를 데려오면"),
+            ("대여 5마리를 하면 되나요?", "대여 일수", 5, "대여 5마리를 하면"),
+            ("5를 빌리면 되나요?", "대여 일수", 5, "5를 빌리면"),
+            ("3일 전에 예약했으면 되나요?", "대여 일수", 3, "3일 전에 예약했으면"),
+            ("30이면 문을 닫나요?", "실내 온도", 30, "30이면"),
+        ):
+            self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {}, message)
+
+    def test_kept(self):
+        for message, label, value, quote in (
+            ("화분 12개를 들이면 되나요?", "반입 화분 수", 12, "화분 12개를 들이면"),
+            ("화분을 12개 들이면 되나요?", "반입 화분 수", 12, "화분을 12개 들이면"),
+            ("12개의 화분을 들이면 되나요?", "반입 화분 수", 12, "12개의 화분을 들이면"),
+            ("참석자 15명이 오면 되나요?", "참석자 수", 15, "참석자 15명이 오면"),
+            ("5일 빌리면 되나요?", "대여 일수", 5, "5일 빌리면"),
+            ("대여 일수가 5이면 되나요?", "대여 일수", 5, "대여 일수가 5이면"),
+            ("실내 온도가 30도면 문을 닫나요?", "실내 온도", 30, "실내 온도가 30도면"),
+            ("고장 난 지 3일 후면 되나요?", "고장 후 경과일수", 3, "3일 후면"),
+        ):
+            self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {"k1": value}, message)
+
+    def reply(self, replies, label="반입 화분 수", value=12, quote="12개예요", asked="온실에 화분을 들이면 되나요?"):
+        message = "\n".join([asked, *(text for _, text in replies)])
+        return read_facts([cond(label, "integer", 1)], message, Ask(said(value, quote)), replies).facts
+
+    def test_reply_to_the_only_requested_fact(self):
+        self.assertEqual(self.reply([(("반입 화분 수",), "12개예요.")]), {"k1": 12})
+        self.assertEqual(self.reply([(("반입 화분 수",), "12개예요."), (("허가 여부",), "네")]), {"k1": 12})
+        self.assertEqual(self.reply([(("반입 화분 수",), "12예요")], quote="12예요"), {"k1": 12})
+
+    def test_reply_that_is_not_clear_is_dropped(self):
+        self.assertEqual(self.reply([(("반입 화분 수", "대여 일수"), "12개예요.")]), {})
+        self.assertEqual(self.reply([(("상자 수",), "12개예요.")]), {})
+        self.assertEqual(self.reply([(("반입 화분 수",), "12명이에요")], quote="12명이에요"), {})
+        self.assertEqual(self.reply([(("반입 화분 수",), "상자 12개, 화분은 3개예요")], quote="상자 12개"), {})
+        self.assertEqual(self.reply([(("반입 화분 수",), "모르겠어요")], quote="상자 12개", asked="상자 12개를 들이면 되나요?"), {})
+
+
 class ConditionTests(unittest.TestCase):
     @staticmethod
     def item(key):

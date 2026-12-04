@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, standalone_question,
+    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
@@ -511,6 +511,12 @@ class ServiceTests(unittest.TestCase):
         service = self.service(extraction={**YES, "follow_up": True}, history=lambda context: ((QUESTION, MISSING_PREFIX + "\n- 동의 여부"),))
         self.ask(service, "계약자 의무를 연대해서 지나요?")
         self.assertEqual(self.connectors.checks()[0]["facts"], [])
+
+    def test_replies_keep_what_was_asked(self):
+        history = (("예전", "답"), ("화분을 들이면 되나요?", MISSING_PREFIX + "\n- 화분 수"), ("12개예요", MISSING_PREFIX + "\n- 허가 여부\n- 장소"))
+        pending = pending_questions(history)
+        self.assertEqual(reply_rows(history, pending, "네"), ((("화분 수",), "12개예요"), (("허가 여부", "장소"), "네")))
+        self.assertEqual(reply_rows(history, (), "새 질문"), ())
 
     def test_only_the_question_being_answered_is_pending(self):
         asked = MISSING_PREFIX + "\n- 가"

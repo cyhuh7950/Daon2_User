@@ -70,6 +70,7 @@ class Extraction:
     judgment: bool
     terms: tuple[str, ...]
     follow_up: bool
+    replies: tuple[tuple[tuple[str, ...], str], ...] = ()  # (앱이 물은 사실 이름들, 그에 이어 답한 말)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +159,13 @@ def pending_questions(history: Sequence[tuple[str, str]]) -> tuple[str, ...]:
         if any(_asks(asked)):
             break
     return tuple(found)
+
+
+def reply_rows(history: Sequence[tuple[str, str]], pending: Sequence[str], message: str) -> tuple[tuple[tuple[str, ...], str], ...]:
+    """되물은 안내마다 물은 사실의 이름과 사용자가 이어 답한 말."""
+    notices = [answered for _, answered in history[len(history) - len(pending):]]
+    names = [tuple(line[2:].strip() for line in notice.splitlines() if line.startswith("- ")) for notice in notices]
+    return tuple(zip(names, [*pending[1:], message]))
 
 
 def extraction_prompt(message: str, pending: Sequence[str], requested: str = "") -> str:
@@ -321,7 +329,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         pick = pick_rules(list_rules(counted), message, counted_ask)
         trace.update(pick=pick.kind, chosen=[rule.name for rule in pick.rules])
         conditions: list[Condition] = read_conditions(listed_call, pick.rules)
-        reading: Reading = read_facts(conditions, message, counted_ask)
+        reading: Reading = read_facts(conditions, message, counted_ask, extraction.replies)
         facts, labels = reading.facts, {item.key: item.label or "" for item in conditions}
         trace.update(fact_names=[labels[key] for key in facts], condition_results=[f"{labels[key] or '이름 없음'}: {result}" for key, result in reading.results.items()])
         # 말한 사실의 승인 이름을 용어에 더한다. 용어를 못 뽑았으면 고른 규칙의 조건 이름을 쓴다.
@@ -385,4 +393,4 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
 
 
 __all__ = ["Extraction", "GatedEvidence", "Verdict", "PreCallNotAllowed", "check_package", "combine", "parse_extraction",
-           "pending_questions", "extraction_prompt", "failed", "standalone_question"]
+           "pending_questions", "reply_rows", "extraction_prompt", "failed", "standalone_question"]
