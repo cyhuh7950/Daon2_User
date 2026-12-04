@@ -587,3 +587,11 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 남긴 Minor(기록만): 내부용 키(`not_satisfied_condition`/`_exception`)가 결과 값 사전에 섞여 있음. 모르는 결과 값도 「사실이 모자라」로 적힘. notebook 흐름의 미충족 결과 줄 시험이 없음.
 - 시험: 관련 4개 파일 335건 통과. 전체 실패 13건, 통과 5317건(기준 13건과 목록 같음).
 - 미실행: 병합·배포·화면 확인. 효과는 모델 출력이라 유료 화면 재확인으로만 볼 수 있다.
+
+## 판정 결과 줄 뜻 적기 배포(2026-12-05)
+
+- 병합: main d2a7faff(#239).
+- 배포: ysna-server, c193cd9d → d2a7faff, `ysna-deploy.sh api studio-v2-worker`. 신산님 승인 후 실행.
+- 롤백 태그: `daon2_user-api:rollback-c193cd9-before-d2a7faf`, `daon2_user-studio-v2-worker:rollback-c193cd9-before-d2a7faf`.
+- 확인: `question_external_evidence.py`·`question_answerability.py`·`question_rule_first.py` 지문이 서버 소스·api·worker에서 같음, `judgment_line` 들어감, 재시작 0, 건강 기록 0 0 0, 6분간 로그 오류 0.
+- 미실행: 화면 재확인(유료 호출, 별도 승인 필요).
