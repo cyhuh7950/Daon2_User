@@ -60,7 +60,15 @@ GRAPHRAG_EVIDENCE_LIMIT = 5
 TRAVERSE_NODE_LIMIT = 10
 JUDGMENT_RULE_LIMIT = 3
 JUDGMENT_FACT_LIMIT = 20
-JUDGMENT_RESULT = {"satisfied": "충족", "not_satisfied": "미충족", "needs_review": "확인 필요"}
+# 판정 결과의 뜻. 「결과: 충족」만 주면 모델이 규칙 이름의 「적용」과 목적의 「적용하지 않음」을 섞어 판정과 어긋난 문장을 썼다(A03).
+# Daon2는 조건이 모두 맞고 예외가 없으면 satisfied, 조건이 거짓이거나 예외가 적용되면 not_satisfied, 사실이 빠지면 needs_review다.
+JUDGMENT_MEANING = {
+    "satisfied": "충족(질문 상황이 이 규칙의 조건에 해당하고 예외에 해당하지 않아 규칙이 적용됨)",
+    "not_satisfied": "미충족(질문 상황이 이 규칙의 조건에 해당하지 않거나 예외에 해당해 규칙이 적용되지 않음)",
+    "not_satisfied_condition": "미충족(질문 상황이 이 규칙의 조건에 해당하지 않아 규칙이 적용되지 않음)",
+    "not_satisfied_exception": "미충족(질문 상황이 이 규칙의 예외에 해당해 규칙이 적용되지 않음)",
+    "needs_review": "확인 필요(사실이 모자라 규칙이 적용되는지 정하지 못함)",
+}
 UNPAGED_EVIDENCE = ("온톨로지 · ", "규칙 · ", "GraphRAG · ", "승인 자산 · ", "규칙 판정 · ")
 PLAN_SYSTEM = (
     "You are a retrieval planner. Never answer the user and never ask the user anything. Decide which knowledge must be fetched so the question can be answered later. "
@@ -91,6 +99,17 @@ ANSWER_RETRY_RULE = (
 )
 _TEXT_FIELDS = ("document_id", "version_id", "run_id", "block_id", "text")
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
+
+
+def judgment_line(result: object, exceptions: object) -> str:
+    """근거 글의 결과 줄. 미충족은 Daon2가 알려 준 적용 예외(applied_exception_ids)로 이유를 나누고, 알 수 없으면 두 이유를 함께 적는다.
+
+    모르는 결과는 「확인 필요」로 적는다. 예외 id는 적지 않는다.
+    """
+    key = str(result)
+    if key == "not_satisfied" and isinstance(exceptions, list):
+        key = "not_satisfied_exception" if exceptions else "not_satisfied_condition"
+    return "결과: " + JUDGMENT_MEANING.get(key, JUDGMENT_MEANING["needs_review"])
 
 
 class ExternalEvidenceError(RuntimeError):
@@ -626,7 +645,7 @@ class NotebookKnowledgeEvidence:
             if rule is None:
                 continue
             missing = [label_of.get(step.split(":", 1)[1], "") for step in outcome.get("resolution_trace") or [] if isinstance(step, str) and step.startswith("missing_fact:")]
-            lines = [f"규칙 판정(참고 판정, 저장되지 않는 시뮬레이션): {rule['name']}", f"결과: {JUDGMENT_RESULT.get(str(outcome.get('result')), '확인 필요')}",
+            lines = [f"규칙 판정(참고 판정, 저장되지 않는 시뮬레이션): {rule['name']}", judgment_line(outcome.get("result"), outcome.get("applied_exception_ids")),
                      f"사용한 사실: {given}", f"규칙 목적: {rule.get('purpose') or ''}"]
             if any(missing):
                 lines.insert(3, f"부족한 사실: {', '.join(m for m in dict.fromkeys(missing) if m)}")

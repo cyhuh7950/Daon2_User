@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .knowledge_connector_service import ConnectorError
 from .mcp_client import McpError
-from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, JUDGMENT_RESULT, REJECTED_CONNECTION, ExternalEvidence, ExternalEvidenceError, _load_plan
+from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, REJECTED_CONNECTION, judgment_line, ExternalEvidence, ExternalEvidenceError, _load_plan
 from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _plain, _sentence_asks, _usable, list_rules, pick_rules, read_conditions, read_facts
 
 TOOL = "answerability_check"
@@ -261,7 +261,7 @@ def _evidence(call: Call, make: Callable[..., ExternalEvidence], result: Mapping
     found = []
     for index, row in enumerate(result["rulesets"]):
         name = row.get("name") if isinstance(row.get("name"), str) and row["name"] else "승인 규칙"
-        lines = [f"승인 규칙 판정: {name}", f"결과: {JUDGMENT_RESULT.get(str(row.get('result')), '확인 필요')}", f"사용한 사실: {used}"]
+        lines = [f"승인 규칙 판정: {name}", judgment_line(row.get("result"), row.get("applied_exception_ids")), f"사용한 사실: {used}"]
         lines += _rule_text(call, row) if index < RULE_TEXT_LIMIT else []
         found.append(make(f"규칙 판정 · {name}", row["ruleset_id"], f"answerability-rev-{row.get('revision')}", "\n".join(lines), 0.9))
     for row in result["criteria"]:

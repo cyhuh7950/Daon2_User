@@ -158,14 +158,14 @@ class JudgmentTests(unittest.TestCase):
         evaluate = next(c for c in self.connectors.calls if c[2] == "ruleset_evaluate")[3]
         self.assertEqual((evaluate["ruleset_ids"], evaluate["facts"]), (["r1"], [{"key": "s-doc", "value": False}]))
         self.assertEqual(found[0].document_name, "규칙 판정 · 입찰무효_규칙")
-        for part in ("충족", "제안서 제출 = 아니오", "참고 판정"):
+        for part in ("결과: 충족(질문 상황이 이 규칙의 조건에 해당하고 예외에 해당하지 않아 규칙이 적용됨)", "제안서 제출 = 아니오", "참고 판정"):
             self.assertIn(part, found[0].text)
 
     def test_missing_facts_are_reported_as_needs_review(self):
         finder = self.finder(ruleset_evaluate={"results": [{"ruleset_id": "r1", "revision": 6, "result": "needs_review", "actual_action_ids": [], "applied_exception_ids": [],
                                                             "resolution_trace": ["missing_fact:s-doc"], "evidence_refs": [], "published": True}], "provenance": APPROVED})
         found = finder.run(daon2_target("A"), (("P1", "제안서", "judgment"),), extract_facts=lambda query, conditions: {})
-        self.assertIn("확인 필요", found[0].text)
+        self.assertIn("결과: 확인 필요(사실이 모자라 규칙이 적용되는지 정하지 못함)", found[0].text)
         self.assertIn("부족한 사실: 제안서 제출", found[0].text)
 
     def test_without_a_fact_extractor_rules_are_returned_as_text(self):
