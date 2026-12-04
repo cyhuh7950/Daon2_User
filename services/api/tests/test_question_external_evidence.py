@@ -432,6 +432,32 @@ class CitationLabelTests(unittest.TestCase):
         self.assertEqual(strip_citation_labels("서류입니다.\n\n출처: ext-0, ext-1", {"ext-0", "ext-1"}), "서류입니다.")
         self.assertEqual(strip_citation_labels("업체입니다. chunk_id: ext-0\n- 다음", {"ext-0"}), "업체입니다.\n- 다음")
 
+    def test_chunk_id_word_before_each_label_is_removed_with_it(self):
+        # A03 화면 재확인: 「[근거: chunk_id ext-…, chunk_id ext-…]」에서 번호만 지워져 「[근거: chunk_id , chunk_id ]」가 남았다.
+        ids = {"ext-0", "ext-1"}
+        for tail in ("[근거: chunk_id ext-0, chunk_id ext-1]", "근거: chunk_id ext-0, chunk_id ext-1", "[근거: chunk_id=ext-0, chunk id: ext-1]"):
+            self.assertEqual(strip_citation_labels(f"적용됩니다.\n\n{tail}", ids), "적용됩니다.", tail)
+        self.assertEqual(strip_citation_labels("근거: 제3조 chunk_id ext-0", ids), "근거: 제3조")
+        self.assertEqual(strip_citation_labels("chunk_id 설명은 따로 합니다. ext-0", ids), "chunk_id 설명은 따로 합니다.")
+
+    def test_answer_text_before_an_inline_source_stays(self):
+        ids = {"ext-0", "ext-1"}
+        for tail in ("(근거: ext-0)", "[근거: chunk_id ext-0, chunk_id ext-1]"):
+            self.assertEqual(strip_citation_labels(f"한도는 1억원입니다 {tail}", ids), "한도는 1억원입니다", tail)
+
+    def test_source_line_with_a_longer_lead_is_removed(self):
+        ids = {"ext-0", "ext-1"}
+        for tail in ("주요 인용 근거: ext-0, ext-1", "본 답변의 주요 근거 자료: ext-0"):
+            self.assertEqual(strip_citation_labels(f"적용됩니다.\n\n{tail}", ids), "적용됩니다.", tail)
+
+    def test_many_labels_on_a_line_that_does_not_match_stay_fast(self):
+        import time
+        ids = {f"ext-{n}" for n in range(30)}
+        line = "근거: " + ",".join(f"chunk_id  ext-{n}" for n in range(30)) + " 기타"
+        started = time.perf_counter()
+        strip_citation_labels(line, ids)
+        self.assertLess(time.perf_counter() - started, 1.0)
+
     def test_label_with_several_words_is_removed(self):
         self.assertEqual(strip_citation_labels("서류입니다.\n\n인용된 증거: [ext-0], [ext-1]", {"ext-0", "ext-1"}), "서류입니다.")
 
