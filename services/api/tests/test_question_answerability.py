@@ -323,7 +323,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((trace["pick"], trace["chosen"], trace["condition_results"]), ("chosen", [NAMES[R1]], ["계약자 수: quote_not_in_message"]))
         self.assertEqual((trace["llm_calls"], trace["truncated"], trace["fact_names"]), (2, 0, []))
         cut = run(Connectors([checked("answerable", R1)]), Llm(fact='{"status":"said","va')).trace
-        self.assertEqual((cut["state"], cut["llm_calls"], cut["truncated"]), ("failed", 2, 1))
+        self.assertEqual((cut["state"], cut["llm_calls"], cut["truncated"]), ("failed", 3, 2))
 
     def test_never_calls_ruleset_evaluate(self):
         c = Connectors([checked("answerable", R1)])

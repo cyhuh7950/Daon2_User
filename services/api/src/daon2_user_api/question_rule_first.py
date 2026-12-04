@@ -26,7 +26,8 @@ PICK_SYSTEM = (
     "Use only the question, the rule names and their purposes. A rule is directly asked about even when the user's situation may turn out not to meet it. "
     "Sharing only a general word is not enough. If no rule deals with what is asked, set sure to true and return an empty list. If more than two match or you cannot tell, set sure to false. "
     'Return one JSON object with exactly one key, "answer". Its value must be a string containing the choice as JSON, with no other words. Example: '
-    '{"answer":"{\\"sure\\":true,\\"rules\\":[\\"R1\\"]}"}.'
+    '{"answer":"{\\"sure\\":true,\\"rules\\":[\\"R1\\"]}"}. '
+    'With only the rule "주차장 2시간 초과 시 요금", the question "주차장에 3시간 세우면 돈을 내나요?" gives that rule, and the question "주차장 조명은 누가 고치나요?" gives {"answer":"{\\"sure\\":true,\\"rules\\":[]}"}.'
 )
 FACT_SYSTEM = (
     "You read one fact. Never answer the user and never ask the user anything. Decide whether the message itself gives the value of the one listed condition. "
@@ -185,7 +186,8 @@ def _label_units(label: str) -> set[str]:
 
 _PARTICLE = re.compile(r"(?:이|가|은|는|을|를|의|로|으로|와|과|도|만|면|에|예|입|까지|부터|정도|쯤)")
 _RELATIVE = re.compile(r"\s*(?:전|뒤|후|이후|이전|안|내|이내|만|마다|당)(?:[가-힣]{0,2}(?:\s|$)|[^가-힣])")
-_PLAIN_WORDS = {"여부", "존재", "해당", "총", "기준", "최대", "최소", "수", "일수", "횟수", "개월수", "시간"}
+_PLAIN_WORDS = {"여부", "존재", "해당", "총", "기준", "최대", "최소", "수", "일수", "횟수", "개월수", "시간", "금액", "이용", "사용"}
+_HEAD = re.compile(r"(?:일수|횟수|개월수|수|시간|금액)[가-힣]?")
 
 
 def _label_words(label: str) -> list[str]:
@@ -196,12 +198,16 @@ def _label_words(label: str) -> list[str]:
 def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) -> bool:
     """조건 이름의 낱말이 숫자 바로 앞 낱말에 있거나 「12개의 화분」처럼 바로 뒤에 붙어 있는지."""
     before = text[part[0]:left].split()
-    before = before[-2:] if before and re.match(r"(?:일수|횟수|개월수|수)(?:[가-힣]?$)", before[-1]) else before[-1:]
+    words = _label_words(label)
+    if before and _HEAD.fullmatch(before[-1]):  # 「썰매 이용 시간이 5시간」: 이름의 나머지 낱말이 모두 그 앞에 있어야 한다.
+        head = [_plain(word) for word in before[-len(_text(label).split()) - 1:]]
+        return bool(words) and all(any(word in said for said in head) for word in words)
+    before = before[-1:]
     spoken = _SPOKEN.match(text, right)
     end = spoken.end() if spoken else right
     modified = re.match(r"(?:의)?\s+([가-힣A-Za-z]+)", text[end:part[1]])
     near = [_plain(word) for word in [*before, *([modified.group(1)] if modified else [])]]
-    return any(word in said for word in _label_words(label) for said in near)
+    return any(word in said for word in words for said in near)
 
 
 def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool) -> bool:
@@ -351,11 +357,16 @@ def _kind(items: Sequence[Mapping[str, Any]]) -> str:
     return "글자: " + ", ".join(dict.fromkeys(str(row) for row in allowed if row is not None))
 
 
-def _loaded(raw: str | None) -> Mapping[str, Any]:
-    loaded = _load_plan(raw) if isinstance(raw, str) else None
-    if not isinstance(loaded, Mapping):
-        raise ValueError("unreadable")
-    return loaded
+def _loaded(ask: AskLlm, system: str, text: str) -> Mapping[str, Any]:
+    """AI 답을 읽는다. 글 모양이 깨져 읽을 수 없을 때만 한 번 더 묻는다."""
+    for _ in range(2):
+        raw = ask(system, text)
+        loaded = _load_plan(raw) if isinstance(raw, str) else None
+        if isinstance(loaded, Mapping):
+            return loaded
+        if not isinstance(raw, str):
+            break
+    raise ValueError("unreadable")
 
 
 def _rule(row: Any) -> Rule:
@@ -404,7 +415,7 @@ def pick_rules(rules: Sequence[Rule], message: str, ask: AskLlm) -> Pick:
     if not rules:
         return Pick("none")
     listed = [f"- R{i}: {rule.name}" + (f" — {rule.purpose}" if rule.purpose else "") for i, rule in enumerate(rules, start=1)]
-    loaded = _loaded(ask(PICK_SYSTEM, "\n".join(["[질문]", message, "", "[규칙]", *listed])))
+    loaded = _loaded(ask, PICK_SYSTEM, "\n".join(["[질문]", message, "", "[규칙]", *listed]))
     rows, known = loaded.get("rules"), {f"R{i}": rule for i, rule in enumerate(rules, start=1)}
     if type(loaded.get("sure")) is not bool or not isinstance(rows, list) or any(not isinstance(item, str) or item not in known for item in rows):
         raise ValueError("pick")
@@ -470,6 +481,8 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
     label, quote, text = condition.label or "", loaded.get("quote"), _text(message)
     value = _given(loaded.get("value"), condition.items)
     spans = _spans(quote, text) if isinstance(quote, str) else []
+    if not spans and value is True and isinstance(quote, str) and len(_plain(quote)) >= 5:
+        spans = _spans(quote.rstrip(" ,.?!")[:-1], text)  # 말끝 한 글자만 바꿔 적은 인용. 부정과 묻는 말은 토막 전체로 다시 본다.
     if not isinstance(value, (bool, int, float, str)) or not spans:
         return None, "quote_not_in_message", set()
     if label.rstrip().endswith(_OUTCOMES):
@@ -512,7 +525,7 @@ def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, 
         if len(keys) < 2:
             continue
         listed = [f"- F{i}: {conditions[key].label}" for i, key in enumerate(keys, start=1)]
-        owner = _loaded(ask(OWNER_SYSTEM, "\n".join(["[조건]", *listed, "", "[숫자]", str(found[keys[0]][0]), "", "[메시지]", message]))).get("owner")
+        owner = _loaded(ask, OWNER_SYSTEM, "\n".join(["[조건]", *listed, "", "[숫자]", str(found[keys[0]][0]), "", "[메시지]", message])).get("owner")
         for i, key in enumerate(keys, start=1):
             if owner != f"F{i}":
                 del found[key]
@@ -528,7 +541,7 @@ def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, repli
             results[condition.key] = "no_name"
             continue
         text = "\n".join(["[조건]", f"{condition.label} ({_kind(condition.items)})", "", "[메시지]", message])
-        loaded = _loaded(ask(FACT_SYSTEM, text))
+        loaded = _loaded(ask, FACT_SYSTEM, text)
         status = loaded.get("status")
         if status not in ("said", "not_said", "asked_only"):
             raise ValueError("status")

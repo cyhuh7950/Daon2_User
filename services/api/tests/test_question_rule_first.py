@@ -98,7 +98,7 @@ class PickTests(unittest.TestCase):
     def test_unreadable_pick_fails(self):
         for answer in (None, "모르겠습니다", {"sure": True, "rules": ["R9"]}, {"rules": ["R1"]}, {"sure": True}):
             with self.assertRaises(ValueError):
-                pick_rules(self.RULES, "질문", Ask(answer))
+                pick_rules(self.RULES, "질문", Ask(answer, answer))
 
     def test_prompt_has_names_and_purposes_only(self):
         ask = Ask({"sure": True, "rules": ["R1"]})
@@ -224,9 +224,9 @@ class FactTests(unittest.TestCase):
             self.assertEqual(read_facts(two, "경과 100일을 쓰면 되나요?", Ask(said(100, "100일"), said(100, "100일"), {"owner": owner})).facts, {})
 
     def test_two_numbers_do_not_collide(self):
-        two = [cond("인원", "integer", 2, "a"), cond("이용 시간", "integer", 2, "b")]
+        two = [cond("인원", "integer", 2, "a"), cond("연습 시간", "integer", 2, "b")]
         ask = Ask(said(2, "2명이"), said(2, "2시간 쓰면"))
-        self.assertEqual(read_facts(two, "인원 2명이 이용 2시간 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
+        self.assertEqual(read_facts(two, "인원 2명이 연습 2시간 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
 
     def test_repeated_quote_collides(self):
         two = [cond("빌린 일수", "integer", 2, "a"), cond("늦은 일수", "integer", 2, "b")]
@@ -251,7 +251,7 @@ class FactTests(unittest.TestCase):
     def test_ask_failure_fails(self):
         for bad in (None, "모름", {"status": "maybe"}, {"answer": ""}):
             with self.assertRaises(ValueError):
-                read_facts([cond("예약 여부", key="a"), cond("등록 여부", key="b")], "예약했으면 되나요?", Ask({"status": "not_said"}, bad))
+                read_facts([cond("예약 여부", key="a"), cond("등록 여부", key="b")], "예약했으면 되나요?", Ask({"status": "not_said"}, bad, bad))
 
     def test_wrong_kind_is_dropped(self):
         got = one("경차면 되나요?", cond("차종", "string", "승합차"), said("경차", "경차면"))
@@ -342,6 +342,36 @@ class StrictNumberTests(unittest.TestCase):
         self.assertEqual(self.reply([(("반입 화분 수",), "12명이에요")], quote="12명이에요"), {})
         self.assertEqual(self.reply([(("반입 화분 수",), "상자 12개, 화분은 3개예요")], quote="상자 12개"), {})
         self.assertEqual(self.reply([(("반입 화분 수",), "모르겠어요")], quote="상자 12개", asked="상자 12개를 들이면 되나요?"), {})
+
+
+class MissedTests(unittest.TestCase):
+    def test_name_ending_in_a_general_word(self):
+        for message, label, value, quote in (("썰매 이용 시간이 5시간이면 되나요?", "썰매 이용 시간", 5, "썰매 이용 시간이 5시간이면"), ("체납 금액이 80000원이면 되나요?", "체납 금액", 80000, "체납 금액이 80000원이면")):
+            self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {"k1": value}, message)
+
+    def test_general_words_alone_are_not_the_name(self):
+        for message, value, quote in (("버스 이용 시간이 5시간이면 되나요?", 5, "버스 이용 시간이 5시간이면"), ("버스 이용이 5시간이면 되나요?", 5, "버스 이용이 5시간이면"), ("회의 시간이 5시간이면 되나요?", 5, "회의 시간이 5시간이면")):
+            self.assertEqual(one(message, cond("썰매 이용 시간", "integer", 1), said(value, quote)).facts, {}, message)
+
+    def test_unreadable_answer_is_asked_once_more(self):
+        ask = Ask("{broken", {"sure": True, "rules": []})
+        self.assertEqual((pick_rules([rule(1)], "질문", ask).kind, len(ask.prompts)), ("none", 2))
+        with self.assertRaises(ValueError):
+            pick_rules([rule(1)], "질문", Ask("{broken", "{broken"))
+        ask = Ask("{broken", said(True, "예약했으면"))
+        self.assertEqual(read_facts([cond("예약 여부")], "예약했으면 되나요?", ask).facts, {"k1": True})
+
+    def test_quote_with_another_ending(self):
+        yes = cond("앰프 사용 여부")
+        self.assertEqual(one("앰프를 쓰고 공연하면 신고하나요?", yes, said(True, "앰프를 쓰면")).facts, {"k1": True})
+        for message, quote in (("앰프를 쓰나요?", "앰프를 쓰면"), ("앰프를 쓰지 않으면 신고하나요?", "앰프를 쓰면"), ("앰프를 사면 되나요?", "앰프를 쓰면"), ("앰프 규정이 바뀌면 되나요?", "앰프를 쓰면")):
+            self.assertEqual(one(message, yes, said(True, quote)).facts, {}, message)
+
+    def test_readable_but_wrong_answer_is_not_asked_again(self):
+        ask = Ask({"sure": True, "rules": ["R9"]})
+        with self.assertRaises(ValueError):
+            pick_rules([rule(1)], "질문", ask)
+        self.assertEqual(len(ask.prompts), 1)
 
 
 class ConditionTests(unittest.TestCase):
