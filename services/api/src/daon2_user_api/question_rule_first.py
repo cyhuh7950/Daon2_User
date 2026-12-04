@@ -220,6 +220,114 @@ def _shares_name(said: str, label: str) -> bool:
     return any(pair in _plain(said) for pair in pairs)
 
 
+# 「예」는 문장 전체가 「(저는/어제) + 조건 이름 + 했어요/했으면/하면 (+ 묻는 말)」 틀에 맞을 때만 받는다. 틀 밖의 말은 모두 받지 않는다.
+_LEAD = {"네", "예", "저는", "제가", "내가", "나는", "저도", "전", "저", "저희는", "저희가", "이미", "벌써", "미리", "새로", "직접", "정식으로", "무사히"}
+# 이름 앞에 올 수 있는 때의 말. 내일·내년처럼 앞날을 가리키는 말은 받지 않는다.
+_TIME = re.compile(r"(?:(?:19\d\d|20[0-2]\d)년|\d{1,2}(?:월|일)|이번|지난|저번|작년|재작년|올해|지난해|이번달|지난달|저번달|이번주|지난주|저번주|어제|어젯밤|그제|그저께|오늘|방금|아까|최근|"
+                   r"학기|달|주|주말|말|초|중순|오전|오후|아침|저녁|밤)(?:에|에는|엔|부터)?")
+_BETWEEN = {"이미", "다", "모두", "잘", "무사히", "정식으로"}
+_PAST = r"(?:으면|는데|고|지만|으니|다면|어요|습니다|다|음)"
+_JOINS = {"으면", "는데", "고", "지만", "으니", "다면", "면", "이면", "인데", "이라면", "있으면", "있는데", "있고"}
+_SAID = r"(?:했|됐)" + _PAST + r"|(?:하|되)면|한|된|이면|인데|이라면|이에요|예요|입니다|있" + r"(?:으면|는데|고|어요|습니다|다|음)"
+_SAME_ACT = {"보유": r"있(?:으면|는데|고|어요|습니다|다|음)", "착용": rf"(?:썼|꼈|입었|신었){_PAST}|(?:쓰|끼|입으|신으)면", "탑승": rf"탔{_PAST}|타면",
+             "수검": rf"받았{_PAST}|받으면", "이수": rf"마쳤{_PAST}|마치면", "사용": rf"썼{_PAST}|쓰(?:면|고)", "발생": rf"(?:났|생겼|튀었){_PAST}|(?:나|생기|튀)면",
+             "변경": rf"바꿨{_PAST}|바꾸면"}
+_HEADS = re.compile(r"(?:사람|분|경우)(?:도|은|는|이면|이라도)")
+# 같은 문장의 뒷말이나 메시지의 다른 문장에 이런 말이 있으면 본인이 한 일이라고 보지 않는다(바람, 짐작, 남의 일, 전해 들은 말, 취소).
+_UNSAID = re.compile(r"있는데|있어요|없|계세|싶|좋겠|좋았|텐데|바람|말겠|아직|같아|같은|줄\s*알|오해|착각|실수|잘못|정정|철회|취소|뻔|셈|모르|상관|관계없|무관|라고|"
+                     r"대요|래요|된대|준대|할까|던데|아니|말고|했지만|겠지만|봐요|보려|하려|예정|계획|생각|이혼|다시|농담|거짓|장난|사실|말하면|얘기|이야기|일인데|"
+                     r"가정|만약|만일|걱정|어쩌|복직|입사|돌아|이렇게|쓰면|적으면|서류|무효|반려|번복|가짜|게임|소설|예문|형식상|서류상|문자|번역|맞춤법|문장|기준이|건이|일이에요|말이에요|들었|들은|꿈|소문|뉴스|드라마|영화|대신|다녀|다니")
+_WISH = re.compile(r"(?:하|해|했)(?:는|는데|고|기|면|길|서|요|도|다|으니)?|했는데|했지만")
+_PARTICLE_START = re.compile(r"는|은|를|을|라는|라고|란|고|이|가|이라는")
+
+
+def _name_units(label: str) -> list[str]:
+    return [_plain(word) for word in re.sub(r"(?:여부|존재|해당)", " ", _text(label)).split() if len(word) >= 2]
+
+
+def _pieces(unit: str) -> list[str]:
+    """「주소변경」→「주소」「변경」, 「근로계약서」→「근로」「계약서」(남는 글자는 마지막 토막에 붙인다)."""
+    pieces = [unit[k:k + 2] for k in range(0, len(unit) - 1, 2)]
+    if len(unit) % 2:
+        pieces[-1] += unit[-1]
+    return pieces
+
+
+def _verb_at(words: Sequence[str], i: int, units: Sequence[str]) -> tuple[int, str] | None:
+    """units가 words[i]부터 차례로 놓이고 끝에 「했다·하면」 꼴이 붙으면 (동사 자리, 동사 끝말)."""
+    if not units or i >= len(words):
+        return None
+    unit, rest, word = units[0], units[1:], words[i]
+    if rest:
+        if unit == "지연" and word == "늦게" or _is_word(unit, word, _CASE):
+            return _verb_at(words, i + 1, rest)
+        return _verb_at(words, i, [*_pieces(unit), *rest]) if len(unit) >= 4 else None
+    if (found := re.fullmatch(re.escape(unit) + f"({_SAID})", word)):
+        return i, found.group(1)
+    if unit in _SAME_ACT and re.fullmatch(_SAME_ACT[unit], word):
+        return i, word
+    if _is_word(unit, word, _CASE):
+        j = i + 1
+        while j < len(words) and words[j] in _BETWEEN:
+            j += 1
+        if j < len(words) and (found := re.fullmatch(rf"(?:했|됐|받았)({_PAST})|(?:하|되|받으)(면)", words[j])):
+            return j, found.group(1) or found.group(2)
+        return None
+    return _verb_at(words, i, _pieces(unit)) if len(unit) >= 4 else None
+
+
+def _words(sentence: str) -> list[str]:
+    return [word for word in (_plain(item).strip(".,!~?") for item in sentence.split()) if word]
+
+
+def _frame_yes(text: str, span: tuple[int, int], label: str) -> bool:
+    """인용이 든 문장이 「(저는/어제) + 조건 이름 + 했어요/했으면/하면 (+ 묻는 말)」 틀에 통째로 맞는지.
+    이름 앞에는 허용한 말만 올 수 있고, 메시지의 다른 문장에 남의 일·취소·부정을 가리키는 말이 있으면 받지 않는다."""
+    sentences = list(_SENTENCES.finditer(text))
+    units = _name_units(label)
+    mine = [sentence for sentence in sentences if sentence.start() <= span[0] < sentence.end()]
+    if not units or not mine:
+        return False
+    sentence = mine[0]
+    for other in sentences:
+        if other is sentence:
+            continue
+        said = _words(other.group())
+        # 다른 문장은 남의 일·취소를 가리키지 않는 묻는 말만 둘 수 있다. 그 밖의 서술문이 하나라도 있으면 받지 않는다.
+        if not said or not (other.group().strip().endswith("?") or _sentence_asks(other.group().strip())):
+            return False
+        if _UNSAID.search(other.group()) or _PERSON.search(other.group()) or _NEGATIONS.search(other.group()) or _PARTICLE_START.fullmatch(said[0]):
+            return False
+    body = sentence.group().strip()
+    words = _words(body)
+    asks = body.endswith("?") or _sentence_asks(body)
+    free = next((k for k, word in enumerate(words) if not (word in _LEAD or _TIME.fullmatch(word))), len(words))
+    for start in range(min(free, len(words) - 1) + 1):
+        hit = _verb_at(words, start, units)
+        if not hit:
+            continue
+        at, end = hit
+        tail = words[at + 1:]
+        if end in {"한", "된"}:
+            if not tail or not _HEADS.fullmatch(tail[0]):
+                continue
+            tail = tail[1:]
+        elif not any(end.endswith(join) for join in _JOINS):
+            if not tail and not asks:
+                return True
+            continue
+        joined = " ".join(tail)
+        wish = end.endswith("면") and _WISH.fullmatch(tail[0]) if tail else False
+        if tail and asks and not wish and not _UNSAID.search(joined) and not _PERSON.search(joined) and not _NEGATIONS.search(joined):
+            return True
+    return False
+
+
+_NOT_DONE = re.compile(r"려다|려고|려는|려면|준비|예정|계획|생각|싶|대신|방법|절차|위치|구역|그만|궁금|알려|물어|문의|는지")
+_PERSON = re.compile(r"(친구|가족|동생|형|언니|누나|오빠|부모님?|엄마|아빠|어머니|아버지|남편|아내|동료|지인|이웃|아들|딸|손님|사촌|선배|후배|친척|삼촌|이모|고모|할머니|할아버지|배우자|직원|상사|[가-힣]+님|[가-힣]+분)"
+                     r"(?:이|가|은|는|도|의|을|를|에게|한테|께서)?")
+
+
 def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) -> bool:
     """조건 이름의 낱말이 숫자 바로 앞 낱말에 있거나 「12개의 화분」처럼 바로 뒤에 붙어 있는지."""
     before = text[part[0]:left].split()
@@ -528,7 +636,7 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
         said = [text[left:right] for left, right in parts]
         if value is True and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
             return None, "denied", set()
-        if value is True and not any(_shares_name(part, label) for part in said):
+        if value is True and not (any(_shares_name(part, label) for part in said) and _frame_yes(text, span, label)):
             return None, "name_not_said", set()
         if value is False and not any(_denied(part, label) for part in said):
             return None, "not_denied", set()
