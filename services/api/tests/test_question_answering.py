@@ -1506,6 +1506,22 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
         self.assertEqual(cleaned, "제안서는 PDF로 제출한다.")
         self.assertEqual(cited, (a, b))
 
+    def test_chunk_id_word_before_each_id_is_removed_with_it(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations
+        a, b = "ext-" + "a1b2c3d4" * 4, "ext-" + "e5f6a7b8" * 4
+        for tail in (f"[근거: chunk_id {a}, chunk_id {b}]", f"근거: chunk_id={a}, chunk id: {b}"):
+            cleaned, cited = reconcile_citations(f"한도가 적용됩니다.\n\n{tail}", (a, b), {a, b})
+            self.assertEqual((cleaned, cited), ("한도가 적용됩니다.", (a, b)), tail)
+        cleaned, _ = reconcile_citations(f"근거: 제3조 chunk_id {a}", (a,), {a})
+        self.assertEqual(cleaned, "근거: 제3조")
+
+    def test_answer_text_before_an_inline_source_stays(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations
+        a, c = "ext-" + "a1b2c3d4" * 4, "chunk-a72cd9210f48b63e"
+        for tail in (f"(근거: {c})", f"[근거: chunk_id {c}]", f"(근거: {c}, {a})"):
+            cleaned, _ = reconcile_citations(f"한도는 1억원입니다 {tail}", (a, c), {a, c})
+            self.assertEqual(cleaned, "한도는 1억원입니다", tail)
+
     def test_label_line_with_real_content_stays(self) -> None:
         from daon2_user_api.question_answering import reconcile_citations
         b = "chunk-a72cd9210f48b63e"
