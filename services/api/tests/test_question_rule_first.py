@@ -60,6 +60,15 @@ class ListTests(unittest.TestCase):
             list_rules(pages(201))
         self.assertEqual(caught.exception.code, "LIMIT_EXCEEDED")
 
+    def test_list_changed_between_pages_is_stale(self):
+        for code in ("CURSOR_INVALID", "MCP_RPC_ERROR"):
+            def call(tool, arguments, code=code):
+                if "cursor" in arguments:
+                    raise McpError(code)
+                return page([row(1)], "c1")
+            with self.assertRaises(Stale):
+                list_rules(call)
+
     def test_too_many_short_pages_fail_instead_of_choosing_from_a_part(self):
         with self.assertRaises(McpError):
             list_rules(Pages(*(page([row(n)], f"c{n}") for n in range(30))))
@@ -146,8 +155,44 @@ class InventedFactTests(unittest.TestCase):
     def test_not_said_is_not_a_fact(self):
         self.none("회의실을 쓰나요?", cond("예약 여부"), {"status": "not_said", "value": True, "quote": "회의실을"})
 
+    def test_short_quote_does_not_hide_a_denial(self):
+        for message, quote in (("예약을 안 했으면 쓸 수 있나요?", "했으면"), ("예약하지 않았으면 쓸 수 있나요?", "예약"), ("예약을 하지 않은 경우에 쓸 수 있나요?", "예약을")):
+            self.none(message, cond("예약 여부"), said(True, quote))
+
+    def test_short_quote_does_not_hide_the_asked_part(self):
+        for message, quote in (("예약을 했나요?", "예약을 했"), ("예약을 했나요?", "예약"), ("예약을 했는지 알려 주세요.", "예약을 했는지"), ("늦게 오면 예약이 취소되나요?", "예약이"), ("제한 되나요?", "제한"),
+                               ("30일을 넘나요?", "30일")):
+            self.none(message, cond("예약 여부"), said(True, quote))
+        self.none("30일을 넘나요?", cond("대여 일수", "integer", 30), said(30, "30일"))
+
+    def test_part_of_a_number_or_another_unit_is_not_the_number(self):
+        for message, label, value, quote in (("13일 빌리면 되나요?", "대여 일수", 3, "3일 빌리면"), ("3개월 전에 5일 빌렸으면 되나요?", "대여 일수", 3, "3개월 전에 5일 빌렸으면"),
+                                             ("5만원 냈으면 되나요?", "납부 금액", 5, "5만원 냈으면"), ("자전거 4대를 빌리면 되나요?", "대여 일수", 4, "4대를 빌리면"),
+                                             ("2일 지났으면 되나요?", "경과시간", 2, "2일 지났으면"), ("1,200원 냈으면 되나요?", "납부 금액", 200, "200원 냈으면")):
+            self.none(message, cond(label, "integer", 1), said(value, quote))
+
+    def test_words_that_only_look_like_a_denial(self):
+        self.none("미리 예약했으면 쓸 수 있나요?", cond("예약 여부"), said(False, "미리 예약했으면"))
+        self.none("예약했지만 회비를 안 냈으면 되나요?", cond("예약 여부"), said(False, "예약했지만 회비를 안 냈으면"))
+        self.none("미팅에 참석하지 않았으면 되나요?", cond("미팅 참석 여부"), said(True, "미팅에 참석하지 않았으면"))
+        self.none("그동안 예약했으면 되나요?", cond("예약 여부"), said(False, "그동안 예약했으면"))
+
+    def test_huge_number_is_dropped(self):
+        self.none("2명이면 되나요?", cond("인원", "integer", 2), said(10 ** 400, "2명이면"))
+
 
 class FactTests(unittest.TestCase):
+    def test_words_that_only_look_like_a_denial_do_not_block(self):
+        self.assertEqual(one("미리 예약했으면 쓸 수 있나요?", cond("예약 여부"), said(True, "미리 예약했으면")).facts, {"k1": True})
+        self.assertEqual(one("예약했지만 회비를 안 냈으면 되나요?", cond("예약 여부"), said(True, "예약했지만")).facts, {"k1": True})
+
+    def test_money_in_ten_thousands(self):
+        self.assertEqual(one("5만원 냈으면 되나요?", cond("납부 금액", "integer", 1), said(50000, "5만원 냈으면")).facts, {"k1": 50000})
+
+    def test_stated_part_of_the_asking_clause(self):
+        self.assertEqual(one("늦게 반납한 사람도 또 빌릴 수 있나요?", cond("지연 반납 여부"), said(True, "늦게 반납한")).facts, {"k1": True})
+        self.assertEqual(one("3명까지 같이 쓸 수 있나요?", cond("인원", "integer", 2), said(3, "3명까지")).facts, {"k1": 3})
+
     def test_true_forms_are_the_same(self):
         for value in (True, "true", "예", "네"):
             self.assertEqual(one("예약했으면 쓸 수 있나요?", cond("예약 여부"), said(value, "예약했으면")).facts, {"k1": True})

@@ -264,8 +264,10 @@ class FlowTests(unittest.TestCase):
 
     def test_unpublished_package_has_no_approved_basis(self):
         for code in ("NOT_READY", "SCOPE_FORBIDDEN"):
-            self.assertEqual(run(Connectors([McpError(code)]), Llm()).state, "no_approved_basis")
             self.assertEqual(run(Connectors([], ruleset_list=[McpError(code)]), Llm()).state, "no_approved_basis")
+            # 목록을 읽은 뒤의 실패는 「승인 근거 없음」이 아니다.
+            for over in ({"answerability_check": [McpError(code)]}, {"ruleset_get": [McpError(code)]}, {"ontology_get_concept": [McpError(code)]}):
+                self.assertEqual(run(Connectors([checked("answerable", R1)], **over), Llm()).state, "failed", over)
 
     def test_rejected_token_asks_to_check_the_connection(self):
         for c in (Connectors([McpError("MCP_UNAUTHENTICATED")]), Connectors([], ruleset_list=[McpError("MCP_UNAUTHENTICATED")]), Connectors([], ontology_get_concept=[McpError("MCP_UNAUTHENTICATED")])):
@@ -290,7 +292,7 @@ class FlowTests(unittest.TestCase):
 
     def test_value_another_judged_rule_cannot_use_leads_to_a_check_of_the_chosen_rule_only(self):
         other = rule_body(ruleset_id=R2, name=NAMES[R2], formal=formal("boolean", True))[0]
-        c = Connectors([checked("answerable", R1, R2, result="not_satisfied"), checked("answerable", R1)], ruleset_get=[*rule_body(), *rule_body(), other, *rule_body()])
+        c = Connectors([checked("answerable", R1, R2, result="not_satisfied"), checked("answerable", R1)], ruleset_get=[*rule_body(), other])
         verdict = run(c, Llm())
         self.assertEqual((verdict.state, verdict.unjudged, [a.get("ruleset_ids") for a in c.checks()]), ("answerable", 1, [None, [R1]]))
 

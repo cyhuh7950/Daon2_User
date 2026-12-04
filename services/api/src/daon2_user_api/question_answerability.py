@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .knowledge_connector_service import ConnectorError
 from .mcp_client import McpError
 from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, JUDGMENT_RESULT, REJECTED_CONNECTION, ExternalEvidence, ExternalEvidenceError, _load_plan
-from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _plain, _usable, list_rules, pick_rules, read_conditions, read_facts
+from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _plain, _sentence_asks, _usable, list_rules, pick_rules, read_conditions, read_facts
 
 TOOL = "answerability_check"
 MAX_TERMS = 3
@@ -137,18 +137,6 @@ def parse_extraction(raw: str | None, message: str) -> Extraction | None:
     return Extraction(loaded["kind"] == "rule", written(loaded.get("terms"))[:MAX_TERMS], loaded.get("follow_up") is True)
 
 
-_ASKING = re.compile(r".*(?:나요|까요?|[인은는한운된]가요|[는은인]지(?:\s*(?:알려|말해|궁금).*)?)$")
-_REPLYING = re.compile(r".*(?:면요?|이요|[데예에]요|죠)$")
-
-
-def _sentence_asks(sentence: str) -> bool:
-    text = sentence.strip()
-    bare = text.rstrip("?!. ")
-    if _ASKING.fullmatch(bare):
-        return True
-    return text.endswith("?") and len(bare.split()) >= 2 and not _REPLYING.fullmatch(bare)
-
-
 def _asks(message: str) -> list[bool]:
     rows = re.findall(r"(?:[^?!.\n]|\.(?=\S))+[?!.]*", unicodedata.normalize("NFKC", message))
     return [_sentence_asks(row) for row in rows if row.strip()]
@@ -250,7 +238,7 @@ def _related_criteria(criteria: Sequence[Any], message: str, ask: AskLlm) -> lis
 def _rule_text(call: Call, row: Mapping[str, Any]) -> list[str]:
     try:
         rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
-    except (McpError, ConnectorError, ExternalEvidenceError):
+    except (McpError, ConnectorError, ExternalEvidenceError, Stale):
         return []
     if rule.get("provenance") != DAON2_APPROVED or rule.get("published") is not True or rule.get("revision") != row.get("revision"):
         return []
@@ -313,9 +301,26 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
 
     def attempt() -> Verdict:
         trace.update(narrowed=False, chosen=[], fact_names=[], condition_results=[])
+        bodies: dict[str, Mapping[str, Any]] = {}
+
+        def listed_call(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+            """목록을 읽은 뒤의 호출. 같은 규칙은 한 번만 읽고, 그사이 준비 안 됨이 되면 처음부터 다시 한다."""
+            key = str(arguments.get("ruleset_id")) if tool == "ruleset_get" else ""
+            if key in bodies:
+                return bodies[key]
+            try:
+                found = counted(tool, arguments)
+            except McpError as error:
+                if error.code in DAON2_NOT_READY:
+                    raise Stale from None
+                raise
+            if key:
+                bodies[key] = found
+            return found
+
         pick = pick_rules(list_rules(counted), message, counted_ask)
         trace.update(pick=pick.kind, chosen=[rule.name for rule in pick.rules])
-        conditions: list[Condition] = read_conditions(counted, pick.rules)
+        conditions: list[Condition] = read_conditions(listed_call, pick.rules)
         reading: Reading = read_facts(conditions, message, counted_ask)
         facts, labels = reading.facts, {item.key: item.label or "" for item in conditions}
         trace.update(fact_names=[labels[key] for key in facts], condition_results=[f"{labels[key] or '이름 없음'}: {result}" for key, result in reading.results.items()])
@@ -325,7 +330,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         if not terms:
             return done(FAILED, reason="no_terms")
         request = {"terms": terms, "facts": [{"key": key, "value": value} for key, value in facts.items()]}
-        result = first = _checked(counted(TOOL, request))
+        result = first = _checked(listed_call(TOOL, request))
         resolved = first.get("resolved_terms")
         trace.update(candidates=len(first["rulesets"]), term_labels=list(dict.fromkeys(str(row.get("label")) for row in resolved if isinstance(row, Mapping)))[:20] if isinstance(resolved, list) else [],
                      unresolved_terms=len(first["unresolved_terms"]) if isinstance(first.get("unresolved_terms"), list) else 0)
@@ -344,11 +349,11 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 if {_version(row) for row in first["rulesets"] if row["ruleset_id"] in wanted} - {_version(row) for row in expected}:
                     raise Stale
                 same = judged == wanted
-                kept = same if first["state"] == MISSING else same or (wanted <= judged and _fits_every_rule(counted, first["rulesets"], facts))
+                kept = same if first["state"] == MISSING else same or (wanted <= judged and _fits_every_rule(listed_call, first["rulesets"], facts))
                 if not kept:
                     trace["narrowed"] = True
                     unjudged = len(judged - wanted)
-                    result = _recheck(counted, request, expected)
+                    result = _recheck(listed_call, request, expected)
         if result["state"] == MISSING:
             missing = tuple(dict.fromkeys(row["name"] for row in result["missing_facts"] if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
             trace["missing_names"] = list(missing)
@@ -360,7 +365,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 return done(NO_BASIS)
             result = {**result, "criteria": related}
         used = ", ".join(f"{labels[key]} = {_fact_text(value)}" for key, value in facts.items()) or "없음"
-        return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(counted, make, result, used))
+        return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(listed_call, make, result, used))
 
     try:
         for _ in range(ATTEMPTS):

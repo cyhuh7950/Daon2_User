@@ -13,7 +13,7 @@ from datetime import date, datetime
 from typing import Any, Callable, Literal, Mapping, Sequence
 
 from .mcp_client import McpError
-from .question_external_evidence import DAON2_APPROVED, _load_plan
+from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, _load_plan
 
 MAX_RULES = 200
 MAX_PICKED = 2
@@ -89,16 +89,68 @@ def _plain(text: str) -> str:
 _OUTCOMES = ("가능성", "불이익", "결과", "효과")
 
 
-def _asked_part(quote: str, message: str) -> bool:
-    """인용이 질문 문장의 끝(묻는 말)까지 담고 있는지 본다."""
-    said = _plain(quote).rstrip("?!.")
-    return any(_plain(sentence).rstrip("?!.").endswith(said) for sentence in re.findall(r"[^?!.\n]*\?", message.replace("？", "?")))
+_ASKING = re.compile(r".*(?:나요|까요?|[인은는한운된]가요|[는은인]지(?:\s*(?:알려|말해|궁금).*)?)$")
+_REPLYING = re.compile(r".*(?:면요?|이요|[데예에]요|죠)$")
 
 
-_CONDITION_END = re.compile(r"^.*(?:으|이|하|되|다|라|지|나|가|오|기|쓰|주|내)면(?=[\s,])")
+def _sentence_asks(sentence: str) -> bool:
+    text = sentence.strip()
+    bare = text.rstrip("?!. ")
+    if _ASKING.fullmatch(bare):
+        return True
+    return text.endswith("?") and len(bare.split()) >= 2 and not _REPLYING.fullmatch(bare)
 
 
-_NEGATIONS = re.compile(r"않|안\s|안[했된되한]|못|없|아니|아닌|미[가-힣]|불[가-힣]|말고")
+_SENTENCES = re.compile(r"(?:[^?!.\n]|\.(?=\S))+[?!.]*")
+_NOUNS = r"(?<!화)(?<!서)(?<!반)(?<!측)(?<!장)(?<!표)(?<!전)(?<!정)(?<!지)(?<!방)"
+_BOUNDARY = re.compile(rf".*(?:[가-힣]{_NOUNS}면|지만|[는은한인된]데|[았었했됐]고|[하되않]고|[가-힣]*경우(?:에|에는|엔)?|[가-힣]*때(?:에|는|에는)?|[아어여]도|상태에서|거나),?$|.*,$")
+_STATED_END = re.compile(r".*(?:[가-힣]{2,}한|된|던|하는|되는|있는|없는|중에|후에|로)$")
+
+
+def _text(message: str) -> str:
+    return unicodedata.normalize("NFKC", message)
+
+
+def _spans(quote: str, text: str) -> list[tuple[int, int]]:
+    """인용이 질문의 어디에 있는지. 띄어쓰기는 달라도 된다."""
+    pattern = r"\s*".join(re.escape(letter) for letter in "".join(_text(quote).split()))
+    return [match.span(1) for match in re.finditer(f"(?=({pattern}))", text, re.IGNORECASE)] if pattern else []
+
+
+def _clauses(text: str) -> list[tuple[int, int, bool]]:
+    """질문을 「~면, ~지만」에서 나눈 토막(시작, 끝, 묻는 토막인지)."""
+    found: list[tuple[int, int, bool]] = []
+    for sentence in _SENTENCES.finditer(text):
+        words = [(sentence.start() + word.start(), sentence.start() + word.end(), word.group()) for word in re.finditer(r"\S+", sentence.group())]
+        start, asks = None, _sentence_asks(sentence.group())
+        for index, (left, right, word) in enumerate(words):
+            start = left if start is None else start
+            last = index == len(words) - 1
+            if last or _BOUNDARY.fullmatch(word):
+                found.append((start, right, last and asks))
+                start = None
+    return found
+
+
+def _stated_parts(span: tuple[int, int], text: str, value: Any) -> list[tuple[int, int]]:
+    """인용이 놓인 토막 가운데 사용자가 말한 부분. 묻는 부분뿐이면 비어 있다."""
+    touched = [clause for clause in _clauses(text) if clause[0] < span[1] and span[0] < clause[1]]
+    plain = [(left, right) for left, right, asked in touched if not asked]
+    if plain or not touched:
+        return plain
+    left, right, _ = touched[-1]
+    end = span[1]
+    while end < right and not text[end].isspace():
+        end += 1  # 낱말 중간에서 자른 인용은 낱말 끝까지 본다.
+    after, said = text[end:right].split(), text[left:end].split()
+    if isinstance(value, bool):
+        stated = len(after) >= 2 and bool(_STATED_END.fullmatch(said[-1]))
+    else:
+        stated = len(after) >= (1 if isinstance(value, str) else 2)
+    return [(left, end)] if stated else []
+
+
+_NEGATIONS = re.compile(r"않|(?<![가-힣])안\s|(?<![가-힣])안[가-힣]{0,2}[했된되한하]|(?<!잘)못|없|아니|아닌|말고|미(?:납|제출|지정|등록|신고|동의|반납|가입|달|사용|이행|참석|완료|수금|지급|발급|승인|확인|해결|보유)|불(?:가|참|이행|응|합격|인정|허|수리)|무(?:단|효|자격|면허)")
 
 
 def _denied(quote: str, label: str) -> bool:
@@ -110,26 +162,58 @@ def _denied(quote: str, label: str) -> bool:
 
 _COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
 _COUNTED = re.compile(r"(?<![가-힣])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:명|번|개|회|살|달|건|차례)")
-_UNITS = (("월", re.compile(r"\d\s*(?:개월|달)"), ("개월", "월수")), ("년", re.compile(r"\d\s*년"), ("년수", "연수")),
-          ("주", re.compile(r"\d\s*주"), ("주수",)), ("일", re.compile(r"\d\s*일"), ("일수",)))
+_SCALES = {"": 1, "백": 10 ** 2, "천": 10 ** 3, "만": 10 ** 4, "백만": 10 ** 6, "천만": 10 ** 7, "억": 10 ** 8}
+_NUMBER = re.compile(r"(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(천만|백만|억|만|천|백)?")
+_SPOKEN = re.compile(r"\s*(개월|달|년|주|일|시간|분|초|회|번|차례|명|인|사람|개|대|권|장|건|원|%|퍼센트|살|세)")
+_UNIT_NAMES = {"달": "개월", "번": "회", "차례": "회", "인": "명", "사람": "명", "퍼센트": "%", "살": "세"}
+_LABEL_UNITS = ((("개월", "월수"), {"개월"}), (("년수", "연수"), {"년"}), (("주수",), {"주"}), (("일수",), {"일"}), (("시간",), {"시간"}), (("횟수", "회수"), {"회", "건"}),
+                (("인원", "명수"), {"명"}), (("나이", "연령"), {"세"}), (("비율", "률", "%"), {"%"}))
 
 
-def _number_stated(value: float, quote: str, label: str) -> bool:
-    """사용자가 말한 숫자 그대로이고 단위가 다르지 않은지 본다(3개월을 일수 3으로 쓰지 않는다)."""
-    said = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", quote.replace(",", ""))] or [float(_COUNTS[item]) for item in _COUNTED.findall(quote)]
-    if float(value) not in said:
-        return False
-    asked = {name for name, _, words in _UNITS if any(word in label for word in words)}
-    spoken = {name for name, pattern, _ in _UNITS if pattern.search(quote)}
-    return not asked or not spoken or bool(asked & spoken)
+def _label_units(label: str) -> set[str]:
+    found = {unit for words, units in _LABEL_UNITS if any(word in label for word in words) for unit in units}
+    if found:
+        return found
+    if re.search(r"(?:금액|[료비금])$", label.strip()):
+        return {"원"}
+    return {"명", "회", "개", "대", "권", "장", "건"} if label.rstrip().endswith("수") else set()
 
 
-def _stated(value: Any, quote: str, label: str) -> bool:
+def _numbers(text: str) -> list[tuple[int, int, float, str]]:
+    """질문에 적힌 숫자(시작, 끝, 값, 단위). 「3만 5천」처럼 이어진 것은 값을 짐작하지 않는다."""
+    digits = [(match.start(), match.end(), float(match.group(1).replace(",", "")) * _SCALES[match.group(2) or ""], bool(match.group(2))) for match in _NUMBER.finditer(text)]
+    found = []
+    for index, (left, right, number, scaled) in enumerate(digits):
+        near = [digits[i] for i in (index - 1, index + 1) if 0 <= i < len(digits)]
+        if any((other[3] or scaled) and (not text[other[1]:left].strip() if other[0] < left else not text[right:other[0]].strip()) for other in near):
+            continue
+        found.append((left, right, number))
+    found += [(match.start(), match.end(1), float(_COUNTS[match.group(1)])) for match in _COUNTED.finditer(text)]
+    rows = []
+    for left, right, number in found:
+        unit = _SPOKEN.match(text, right)
+        rows.append((left, right, number, _UNIT_NAMES.get(unit.group(1), unit.group(1)) if unit else ""))
+    return rows
+
+
+def _places(value: float, span: tuple[int, int], parts: Sequence[tuple[int, int]], text: str, label: str) -> set[int]:
+    """인용 속에서 값과 단위가 맞는 숫자의 자리. 숫자의 일부만 인용해도 숫자 전체로 본다."""
+    units = _label_units(label)
+    return {left for left, right, number, unit in _numbers(text)
+            if left < span[1] and span[0] < right and any(a <= left < b for a, b in parts) and number == value and (not units or not unit or unit in units)}
+
+
+def _number(value: Any) -> float | None:
     if isinstance(value, bool):
-        return True
-    if isinstance(value, (int, float)):
-        return _number_stated(value, quote, label)
-    return bool(value.strip()) and _plain(value) in _plain(quote)
+        return None
+    if isinstance(value, str):
+        said = re.findall(r"\d+(?:\.\d+)?", value.replace(",", "")) or [str(_COUNTS[item]) for item in _COUNTED.findall(value)]
+        return float(said[0]) if len(said) == 1 and re.match(r"\s*\d", value) else None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 _YES, _NO = {"true", "예", "네", "yes"}, {"false", "아니오", "아니요", "no"}
@@ -184,9 +268,9 @@ def _converted(value: Any, items: Sequence[Mapping[str, Any]], label: str) -> An
 
 def _other_kinds(value: Any, label: str) -> tuple[Any, ...]:
     if isinstance(value, str):
-        said = re.findall(r"\d+(?:\.\d+)?", value.replace(",", "")) or [str(_COUNTS[item]) for item in _COUNTED.findall(value)]
-        if len(said) == 1 and _number_stated(float(said[0]), value, label):
-            return (float(said[0]) if "." in said[0] else int(said[0]),)
+        numbers = _numbers(_text(value))
+        if len(numbers) == 1 and (not _label_units(label) or not numbers[0][3] or numbers[0][3] in _label_units(label)):
+            return (int(numbers[0][2]) if numbers[0][2].is_integer() else numbers[0][2],)
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         return (str(value),)
     return ()
@@ -228,7 +312,12 @@ def list_rules(call: Call) -> list[Rule]:
     seen: set[str] = set()
     cursor: str | None = None
     for _ in range(LIST_CALLS):
-        page = call("ruleset_list", {"limit": LIST_PAGE, **({"cursor": cursor} if cursor else {})})
+        try:
+            page = call("ruleset_list", {"limit": LIST_PAGE, **({"cursor": cursor} if cursor else {})})
+        except McpError as error:
+            if cursor and error.code in {"CURSOR_INVALID", "INVALID_PARAMS", "MCP_RPC_ERROR", "MCP_ARGUMENTS_INVALID", *DAON2_NOT_READY}:
+                raise Stale from None  # 읽는 사이에 게시된 판본이 바뀌었다.
+            raise
         rows = page.get("rulesets")
         if page.get("provenance") != DAON2_APPROVED or not isinstance(rows, list):
             raise ValueError("list")
@@ -313,57 +402,45 @@ def _given(value: Any, items: Sequence[Mapping[str, Any]]) -> Any:
     return value
 
 
-def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str) -> tuple[Any, str]:
-    """(쓸 값, 인용) 또는 (None, 버린 이유)."""
-    label, quote = condition.label or "", loaded.get("quote")
+def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str) -> tuple[Any, str, set[int]]:
+    """(쓸 값, "used", 숫자의 자리) 또는 (None, 버린 이유, 빈 묶음). 인용이 여러 곳에 있으면 모든 곳에서 맞아야 한다."""
+    label, quote, text = condition.label or "", loaded.get("quote"), _text(message)
     value = _given(loaded.get("value"), condition.items)
-    if not isinstance(value, (bool, int, float, str)) or not isinstance(quote, str) or not _plain(quote) or _plain(quote) not in _plain(message):
-        return None, "quote_not_in_message"
+    spans = _spans(quote, text) if isinstance(quote, str) else []
+    if not isinstance(value, (bool, int, float, str)) or not spans:
+        return None, "quote_not_in_message", set()
     if label.rstrip().endswith(_OUTCOMES):
-        return None, "asked_or_outcome"
-    if _asked_part(quote, message):
-        matched = _CONDITION_END.search(" ".join(quote.split()))  # 묻는 말까지 인용했으면 「~면」까지만 쓴다.
-        if matched is None:
-            return None, "asked_or_outcome"
-        quote = matched.group()
-    if value is True and _NEGATIONS.search(quote) and not _NEGATIONS.search(label):
-        return None, "denied"
-    if value is False and not _denied(quote, label):
-        return None, "not_denied"
-    if not _stated(value, quote, label):
-        return None, "value_not_in_quote"
-    value = _converted(value, condition.items, label)
-    return (None, "wrong_kind") if value is None else (value, quote)
+        return None, "asked_or_outcome", set()
+    if isinstance(value, str) and (not value.strip() or _plain(value) not in _plain(str(quote))):
+        return None, "value_not_in_quote", set()
+    number, places = _number(value), set()
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and number is None:
+        return None, "value_not_in_quote", set()
+    for span in spans:
+        parts = _stated_parts(span, text, value)
+        if not parts:
+            return None, "asked_or_outcome", set()
+        said = [text[left:right] for left, right in parts]
+        if value is True and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
+            return None, "denied", set()
+        if value is False and not any(_denied(part, label) for part in said):
+            return None, "not_denied", set()
+        if number is not None:
+            here = _places(number, span, parts, text, label)
+            if not here and not isinstance(value, str):
+                return None, "value_not_in_quote", set()
+            places |= here
+    converted = _converted(value, condition.items, label)
+    if converted is not None and not isinstance(converted, (bool, str)) and not places:
+        return None, "value_not_in_quote", set()
+    return (None, "wrong_kind", set()) if converted is None else (converted, "used", places)
 
 
-def _places(value: Any, quote: str, message: str) -> set[int]:
-    """인용 속 그 숫자가 질문의 어느 자리에 있는지. 인용이 여러 번 나오면 모두 넣는다."""
-    text = unicodedata.normalize("NFKC", message)
-    pattern = r"\s*".join(re.escape(letter) for letter in unicodedata.normalize("NFKC", "".join(quote.split())))
-    found: set[int] = set()
-    for span in re.finditer(f"(?=({pattern}))", text, re.IGNORECASE):
-        part, start = span.group(1), span.start()
-        said = [(match.start(), float(match.group().replace(",", ""))) for match in re.finditer(r"\d[\d,]*(?:\.\d+)?", part) if match.group().replace(",", "")]
-        said = said or [(match.start(), float(_COUNTS[match.group(1)])) for match in _COUNTED.finditer(part)]
-        found |= {start + at for at, number in said if number == float(value)}
-    return found
-
-
-def _number(value: Any) -> Any:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return value
-    return value if isinstance(value, str) and re.fullmatch(r"\d+(?:\.\d+)?", value) else None
-
-
-def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, str]], results: dict[str, str], message: str, ask: AskLlm) -> None:
+def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, set[int]]], results: dict[str, str], message: str, ask: AskLlm) -> None:
     """같은 자리의 숫자를 여러 조건이 쓰면 한 조건만 남긴다. 모르면 모두 버린다."""
     groups: list[tuple[set[int], list[str]]] = []
-    for key, (value, quote) in found.items():
-        if _number(value) is None:
-            continue
-        places, keys = _places(value, quote, message), [key]
+    for key, (_, spots) in found.items():
+        places, keys = spots, [key]
         for group in [item for item in groups if item[0] & places]:
             groups.remove(group)
             places, keys = places | group[0], [*group[1], *keys]
@@ -372,8 +449,7 @@ def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, 
         if len(keys) < 2:
             continue
         listed = [f"- F{i}: {conditions[key].label}" for i, key in enumerate(keys, start=1)]
-        number = str(found[keys[0]][0])
-        owner = _loaded(ask(OWNER_SYSTEM, "\n".join(["[조건]", *listed, "", "[숫자]", number, "", "[메시지]", message]))).get("owner")
+        owner = _loaded(ask(OWNER_SYSTEM, "\n".join(["[조건]", *listed, "", "[숫자]", str(found[keys[0]][0]), "", "[메시지]", message]))).get("owner")
         for i, key in enumerate(keys, start=1):
             if owner != f"F{i}":
                 del found[key]
@@ -382,7 +458,7 @@ def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, 
 
 def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm) -> Reading:
     """조건마다 한 번씩 묻고, 인용과 값이 맞는 사실만 남긴다. 한 번이라도 답을 읽지 못하면 실패다."""
-    found: dict[str, tuple[Any, str]] = {}
+    found: dict[str, tuple[Any, set[int]]] = {}
     results: dict[str, str] = {}
     for condition in conditions:
         if condition.label is None:
@@ -396,9 +472,8 @@ def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm) -> Re
         if status != "said":
             results[condition.key] = status
             continue
-        value, note = _checked_value(loaded, condition, message)
-        results[condition.key] = note if value is None else "used"
+        value, results[condition.key], places = _checked_value(loaded, condition, message)
         if value is not None:
-            found[condition.key] = (value, note)
+            found[condition.key] = (value, places)
     _one_owner({item.key: item for item in conditions}, found, results, message, ask)
     return Reading({key: value for key, (value, _) in found.items()}, results)
