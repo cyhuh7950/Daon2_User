@@ -101,6 +101,7 @@ class Condition:
 class Reading:
     facts: dict[str, Any] = field(default_factory=dict)
     results: dict[str, str] = field(default_factory=dict)  # 조건별 결과. 값과 인용은 넣지 않는다.
+    quotes: dict[str, str] = field(default_factory=dict)  # 쓴 숫자 사실마다 질문에서 확인한 「숫자+단위」. 답 근거 글에만 쓰고 감사 기록에는 넣지 않는다.
 
 
 def _plain(text: str) -> str:
@@ -924,11 +925,22 @@ def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, 
                 results[key] = "number_of_other_condition"
 
 
+def _number_words(text: str, places: set[int]) -> str:
+    """확인한 숫자 자리의 「숫자+단위」(예: 「200일」). 인용의 묻는 부분이나 다른 숫자는 담지 않는다. 숫자가 아닌 사실은 빈 글."""
+    said = []
+    for left, right, _, _ in _numbers(text):
+        if left in places:
+            spoken = _SPOKEN.match(text, right)
+            said.append("".join(text[left:spoken.end() if spoken else right].split()))
+    return ", ".join(dict.fromkeys(said))
+
+
 def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, replies: Replies = (), rule_text: str = "") -> Reading:
     """조건마다 한 번씩 묻고, 인용과 값이 맞는 사실만 남긴다. 한 번이라도 답을 읽지 못하면 실패다."""
     rule_text = " ".join([rule_text, *(item.label or "" for item in conditions)])
     found: dict[str, tuple[Any, set[int]]] = {}
     results: dict[str, str] = {}
+    quotes: dict[str, str] = {}
     for condition in conditions:
         if condition.label is None:
             results[condition.key] = "no_name"
@@ -944,5 +956,7 @@ def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, repli
         value, results[condition.key], places = _checked_value(loaded, condition, message, replies, rule_text, [item.label or "" for item in conditions])
         if value is not None:
             found[condition.key] = (value, places)
+            if words := _number_words(_text(message), places):
+                quotes[condition.key] = words
     _one_owner({item.key: item for item in conditions}, found, results, message, ask)
-    return Reading({key: value for key, (value, _) in found.items()}, results)
+    return Reading({key: value for key, (value, _) in found.items()}, results, {key: quotes[key] for key in found if quotes.get(key)})
