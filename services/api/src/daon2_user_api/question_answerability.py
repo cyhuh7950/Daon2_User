@@ -329,7 +329,8 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         pick = pick_rules(list_rules(counted), message, counted_ask)
         trace.update(pick=pick.kind, chosen=[rule.name for rule in pick.rules])
         conditions: list[Condition] = read_conditions(listed_call, pick.rules)
-        reading: Reading = read_facts(conditions, message, counted_ask, extraction.replies)
+        rule_text = " ".join(f"{rule.name} {rule.purpose}" for rule in pick.rules)
+        reading: Reading = read_facts(conditions, message, counted_ask, extraction.replies, rule_text)
         facts, labels = reading.facts, {item.key: item.label or "" for item in conditions}
         trace.update(fact_names=[labels[key] for key in facts], condition_results=[f"{labels[key] or '이름 없음'}: {result}" for key, result in reading.results.items()])
         # 말한 사실의 승인 이름을 용어에 더한다. 용어를 못 뽑았으면 고른 규칙의 조건 이름을 쓴다.

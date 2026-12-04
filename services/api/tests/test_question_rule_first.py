@@ -117,8 +117,15 @@ def said(value, quote):
     return {"status": "said", "value": value, "quote": quote}
 
 
-def one(message, condition, answer):
-    return read_facts([condition], message, Ask(answer))
+# 「예」로 받아야 하는 시험에 쓰는 규칙의 글(실제로는 고른 규칙의 이름·목적이 들어간다).
+RULES = ("시설 예약 규칙: 예약한 사람은 시설을 쓸 수 있고 회비를 내야 한다. 대여 규칙: 늦게 반납한 사람도 또 빌릴 수 있는지. "
+         "앰프를 쓰고 공연하면 신고한다. 요금을 미납하면 이용이 막힌다. 흡연 벌금. 결혼·출산 휴가. 주차 요금. 헬멧을 쓰면 탈 수 있다. "
+         "계약 연장 시 조건이 바뀐다. 전입 신고 지원금. 휴학 등록금. 퇴사 시 장비를 돌려줘야 하고 실업급여를 받는다. 여행자 보험 출장비. "
+         "해외 연수 일수 수당. 안전 교육을 이수하면 들어갈 수 있다. 반려동물 등록 할인. 통근 버스 교통비. 야근 식비.")
+
+
+def one(message, condition, answer, rule_text=RULES):
+    return read_facts([condition], message, Ask(answer), rule_text=rule_text)
 
 
 class InventedFactTests(unittest.TestCase):
@@ -537,6 +544,44 @@ class FrameTests(unittest.TestCase):
             ("퇴사했는데 복직했는데 되나요?", "퇴사 여부", "퇴사했는데"), ("퇴사했다. 이렇게 서류에 쓰면 되나요?", "퇴사 여부", "퇴사했다"), ("2030년에 퇴사했어요.", "퇴사 여부", "퇴사했어요"),
         ):
             self.assertEqual(one(message, cond(label), said(True, quote)).facts, {}, message)
+
+    def test_review_six_other_people_and_doubt_in_the_question(self):
+        rule_text = "퇴사한 근로자의 실업급여 지급과 장비 반납"
+        for message, quote in (
+            ("어제 퇴사했어요. 와이프 얘긴데 되나요?", "어제 퇴사했어요"), ("퇴사했는데 와이프가 했나요?", "퇴사했는데"),
+            ("퇴사하면 와이프 실업급여 되나요?", "퇴사하면"), ("퇴사했어요. 휴직이었나요?", "퇴사했어요"), ("퇴사했어요. 맞나요?", "퇴사했어요"),
+            ("퇴사했어요. 아마?", "퇴사했어요"), ("퇴사했어요. 로 적어도 되나요?", "퇴사했어요"), ("퇴사했어요. 하면 되나요?", "퇴사했어요"),
+            ("퇴사했으면 바라는데 되나요?", "퇴사했으면"), ("퇴사했으면 행복하겠는데 되나요?", "퇴사했으면"),
+            ("퇴사했는데 동생도 실업급여 되나요?", "퇴사했는데"), ("퇴사했으면 싶은데 실업급여 되나요?", "퇴사했으면"),
+            ("퇴사했다고 하면 실업급여 되나요?", "퇴사했다고"), ("퇴사했어요. 라고 쓰면 되나요?", "퇴사했어요"),
+        ):
+            self.assertEqual(one(message, cond("퇴사 여부"), said(True, quote), rule_text).facts, {}, message)
+        for message, quote in (("퇴사했으면 실업급여 되나요?", "퇴사했으면"), ("어제 퇴사했어요. 실업급여 받을 수 있나요?", "어제 퇴사했어요"),
+                               ("퇴사했는데 장비를 반납해야 하나요?", "퇴사했는데")):
+            self.assertEqual(one(message, cond("퇴사 여부"), said(True, quote), rule_text).facts, {"k1": True}, message)
+
+    def test_review_seven_is_not_yes(self):
+        r1, r2 = "퇴사한 근로자의 실업급여 지급과 장비 반납", "퇴사 장비 반납 규정 실업급여"
+        for message, quote, rule_text in (
+            ("퇴사했으면 실업급여 받을 수 있었을까요?", "퇴사했으면", r1), ("퇴사했으면 실업급여 받았을까요?", "퇴사했으면", r1),
+            ("퇴사했으면 장비 반납했어야 하나요?", "퇴사했으면", r1), ("퇴사했으면 지급되었을까요?", "퇴사했으면", r1),
+            ("퇴사했으면 실업급여 지급되었나요?", "퇴사했으면", r1),
+            ("퇴사했는데 과장도 실업급여 되나요?", "퇴사했는데", r1), ("퇴사했는데 과장이 실업급여 받나요?", "퇴사했는데", r1),
+            ("퇴사했어요. 과장 실업급여 되나요?", "퇴사했어요", r1), ("퇴사했는데 사장도 실업급여 되나요?", "퇴사했는데", r2),
+            ("퇴사했어요. 사장 장비 반납해야 하나요?", "퇴사했어요", r2),
+            ("퇴사했어요. 퇴사인가요?", "퇴사했어요", r1), ("퇴사했어요. 퇴사였나요?", "퇴사했어요", r1), ("퇴사했는데 퇴사일까요?", "퇴사했는데", r1),
+            ("퇴사했어요. 퇴사맞나요?", "퇴사했어요", r1), ("퇴사했는데 퇴사 맞나요?", "퇴사했는데", r2),
+            ("퇴사했는데 근로자가 실업급여 받나요?", "퇴사했는데", r1), ("퇴사했으면 하나요?", "퇴사했으면", r1),
+            ("퇴사했으면 할까요?", "퇴사했으면", r1), ("퇴사했어요. 의심되나요?", "퇴사했어요", "자의실업 " + r1),
+        ):
+            self.assertEqual(one(message, cond("퇴사 여부"), said(True, quote), rule_text).facts, {}, message)
+        for message, quote in (("퇴사했는데요, 실업급여는 언제 나오나요?", "퇴사했는데요"), ("퇴사했으면 장비를 반납해야 하나요?", "퇴사했으면"),
+                               ("퇴사했어요. 실업급여 신청은 어떻게 하나요?", "퇴사했어요")):
+            self.assertEqual(one(message, cond("퇴사 여부"), said(True, quote), r1 + " 신청").facts, {"k1": True}, message)
+
+    def test_without_rule_text_only_question_words_follow(self):
+        self.assertEqual(one("퇴사했으면 되나요?", cond("퇴사 여부"), said(True, "퇴사했으면"), "").facts, {"k1": True})
+        self.assertEqual(one("퇴사했으면 실업급여 되나요?", cond("퇴사 여부"), said(True, "퇴사했으면"), "").facts, {})
 
     def test_long_message_is_quick(self):
         import time
