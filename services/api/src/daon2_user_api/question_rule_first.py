@@ -134,6 +134,9 @@ def _clauses(text: str) -> list[tuple[int, int, bool]]:
     return found
 
 
+_NOT_HEAD = re.compile(r"(?:날|때|경우|기간|달)(?:도|에도|에는)")
+
+
 def _stated_parts(span: tuple[int, int], text: str, value: Any) -> list[tuple[int, int]]:
     """인용이 놓인 토막 가운데 사용자가 말한 부분. 묻는 부분뿐이면 비어 있다."""
     touched = [clause for clause in _clauses(text) if clause[0] < span[1] and span[0] < clause[1]]
@@ -217,7 +220,9 @@ def _shares_name(said: str, label: str) -> bool:
     """말한 부분에 조건 이름과 겹치는 낱말(두 글자 이상)이 있는지. 「사용」처럼 흔한 말은 세지 않는다."""
     words = [re.sub(r"(?:여부|존재|해당|사용|이용|발생)", " ", word) for word in re.findall(r"[가-힣A-Za-z0-9]{2,}", _text(label))]
     pairs = {part[i:i + 2] for word in words for part in word.casefold().split() for i in range(len(part) - 1)}
-    return any(pair in _plain(said) for pair in pairs)
+    spoken = _words(said)
+    return any(pair in _plain(said) for pair in pairs) or any(
+        _alias_word(unit, word) for form in _name_forms(label) for unit in form if len(_alts(unit)) > 1 for word in spoken)
 
 
 # 「예」는 문장 전체가 「(저는/어제) + 조건 이름 + 했어요/했으면/하면 (+ 묻는 말)」 틀에 맞을 때만 받는다. 틀 밖의 말은 모두 받지 않는다.
@@ -226,23 +231,67 @@ _LEAD = {"네", "예", "저는", "제가", "내가", "나는", "저도", "전", 
 _TIME = re.compile(r"(?:(?:19\d\d|20[0-2]\d)년|\d{1,2}(?:월|일)|이번|지난|저번|작년|재작년|올해|지난해|이번달|지난달|저번달|이번주|지난주|저번주|어제|어젯밤|그제|그저께|오늘|방금|아까|최근|"
                    r"학기|달|주|주말|말|초|중순|오전|오후|아침|저녁|밤)(?:에|에는|엔|부터)?")
 _BETWEEN = {"이미", "다", "모두", "잘", "무사히", "정식으로"}
-_PAST = r"(?:으면|는데|고|지만|으니|다면|어요|습니다|다|음)"
-_JOINS = {"으면", "는데", "고", "지만", "으니", "다면", "면", "이면", "인데", "이라면", "있으면", "있는데", "있고"}
+_PAST = r"(?:으면|는데요|는데|고|지만|으니|다면|어요|습니다|다|음)"
+_JOINS = {"으면", "는데", "는데요", "고", "지만", "으니", "다면", "면", "이면", "인데", "이라면", "있으면", "있는데", "있고"}
 _SAID = r"(?:했|됐)" + _PAST + r"|(?:하|되)면|한|된|이면|인데|이라면|이에요|예요|입니다|있" + r"(?:으면|는데|고|어요|습니다|다|음)"
 _SAME_ACT = {"보유": r"있(?:으면|는데|고|어요|습니다|다|음)", "착용": rf"(?:썼|꼈|입었|신었){_PAST}|(?:쓰|끼|입으|신으)면", "탑승": rf"탔{_PAST}|타면",
              "수검": rf"받았{_PAST}|받으면", "이수": rf"마쳤{_PAST}|마치면", "사용": rf"썼{_PAST}|쓰(?:면|고)", "발생": rf"(?:났|생겼|튀었){_PAST}|(?:나|생기|튀)면",
-             "변경": rf"바꿨{_PAST}|바꾸면"}
+             "변경": rf"(?:바꿨|바뀌었){_PAST}|(?:바꾸|바뀌)면", "근무": rf"일했{_PAST}|일하면", "수령": rf"받았{_PAST}|받으면"}
 _HEADS = re.compile(r"(?:사람|분|경우)(?:도|은|는|이면|이라도)")
 # 같은 문장의 뒷말이나 메시지의 다른 문장에 이런 말이 있으면 본인이 한 일이라고 보지 않는다(바람, 짐작, 남의 일, 전해 들은 말, 취소).
 _UNSAID = re.compile(r"있는데|있어요|없|계세|싶|좋겠|좋았|텐데|바람|말겠|아직|같아|같은|줄\s*알|오해|착각|실수|잘못|정정|철회|취소|뻔|셈|모르|상관|관계없|무관|라고|"
                      r"대요|래요|된대|준대|할까|던데|아니|말고|했지만|겠지만|봐요|보려|하려|예정|계획|생각|이혼|다시|농담|거짓|장난|사실|말하면|얘기|이야기|일인데|"
                      r"가정|만약|만일|걱정|어쩌|복직|입사|돌아|이렇게|쓰면|적으면|서류|무효|반려|번복|가짜|게임|소설|예문|형식상|서류상|문자|번역|맞춤법|문장|기준이|건이|일이에요|말이에요|들었|들은|꿈|소문|뉴스|드라마|영화|대신|다녀|다니")
 _WISH = re.compile(r"(?:하|해|했)(?:는|는데|고|기|면|길|서|요|도|다|으니)?|했는데|했지만")
+# 앞 문장을 따옴말로 만드는 첫 말(「퇴사했어요. 하면 되나요?」).
+_QUOTE_START = {"하면", "해도", "하고", "해서", "하니까", "라고", "이라고", "라면", "치면", "쓰면", "적으면"}
 _PARTICLE_START = re.compile(r"는|은|를|을|라는|라고|란|고|이|가|이라는")
 
 
 def _name_units(label: str) -> list[str]:
     return [_plain(word) for word in re.sub(r"(?:여부|존재|해당)", " ", _text(label)).split() if len(word) >= 2]
+
+
+# 공통 동의어(조건 이름의 낱말 하나를 바꿔 말한 것). 30건 질문을 보지 않고 보험·생활의 흔한 말로 만들었다. 뜻이 넓은 말(되다·하다·있다)은 넣지 않는다.
+_SAME_WORDS = (("합산", "합계"), ("동일", "같은"), ("재해", "사고"), ("중도", "도중"), ("통지", "알림"), ("청구", "신청"), ("해지", "해약"), ("수령", "수취"))
+_ALIASES = {word: group for group in _SAME_WORDS for word in group}
+_SOFT = {"구간", "실제"}
+
+
+def _alts(unit: str) -> tuple[str, ...]:
+    return _ALIASES.get(unit, (unit,))
+
+
+def _alias_word(unit: str, word: str) -> bool:
+    return any(_is_word(alt, word, _CASE) for alt in _alts(unit))
+
+
+def _name_forms(label: str) -> list[list[str]]:
+    """조건 이름의 표기들. 괄호 속 말을 빼고, 「또는·/」로 갈린 이름은 각각 표기로 만든다(한 낱말 토막에는 마지막 토막의 꼬리말을 붙인다).
+    「·」는 「그리고」일 수 있어 풀지 않는다. 「구간·실제」는 두 낱말 이상 남을 때만 뺀다. 이름을 핵심 낱말 하나로 줄이지는 않는다."""
+    plain = re.sub(r"\([^)]*\)", " ", _text(label))
+    parts = [part.split() for part in re.split(r"\s+또는\s+|/", plain) if part.split()]
+    if len(parts) > 1 and len(parts[-1]) > 1:
+        parts = [part + parts[-1][1:] if len(part) == 1 else part for part in parts[:-1]] + [parts[-1]]
+    forms = [_name_units(label)]
+    for part in parts:
+        units = [_plain(word) for word in part if word not in {"여부", "존재", "해당"} and len(word) >= 2]
+        soft = [unit for unit in units if unit not in _SOFT]
+        for form in (units, soft if len(soft) >= 2 else units):
+            if form and form not in forms:
+                forms.append(form)
+    return [form for form in forms if form]
+
+
+def _noun_at(words: Sequence[str], i: int, units: Sequence[str]) -> int | None:
+    """「같은 사고로」처럼 이름 낱말이 차례로 놓이고 마지막이 「~로·~으로」이면 그 낱말 자리."""
+    if not units or i + len(units) > len(words):
+        return None
+    for k, unit in enumerate(units[:-1]):
+        if not _alias_word(unit, words[i + k]):
+            return None
+    last = words[i + len(units) - 1]
+    return i + len(units) - 1 if any(re.fullmatch(re.escape(alt) + r"(?:로|으로)", last) for alt in _alts(units[-1])) else None
 
 
 def _pieces(unit: str) -> list[str]:
@@ -259,14 +308,15 @@ def _verb_at(words: Sequence[str], i: int, units: Sequence[str]) -> tuple[int, s
         return None
     unit, rest, word = units[0], units[1:], words[i]
     if rest:
-        if unit == "지연" and word == "늦게" or _is_word(unit, word, _CASE):
+        if unit == "지연" and word == "늦게" or _alias_word(unit, word):
             return _verb_at(words, i + 1, rest)
         return _verb_at(words, i, [*_pieces(unit), *rest]) if len(unit) >= 4 else None
-    if (found := re.fullmatch(re.escape(unit) + f"({_SAID})", word)):
-        return i, found.group(1)
+    for alt in _alts(unit):
+        if (found := re.fullmatch(re.escape(alt) + f"({_SAID})", word)):
+            return i, found.group(1)
     if unit in _SAME_ACT and re.fullmatch(_SAME_ACT[unit], word):
         return i, word
-    if _is_word(unit, word, _CASE):
+    if _alias_word(unit, word):
         j = i + 1
         while j < len(words) and words[j] in _BETWEEN:
             j += 1
@@ -280,29 +330,189 @@ def _words(sentence: str) -> list[str]:
     return [word for word in (_plain(item).strip(".,!~?") for item in sentence.split()) if word]
 
 
-def _frame_yes(text: str, span: tuple[int, int], label: str) -> bool:
+# 꼬리와 다른 문장에 올 수 있는 말: 고른 규칙의 글(이름·목적·조건 이름)에 낱말 머리로 나오는 말과 정해진 질문 말뿐이다.
+# 그 밖의 말(남, 휴직, 맞나요…)과 조건 이름 자체, 지난 일·반사실 어미, 남을 가리키는 말은 받지 않는다.
+_ASK_WORDS = {"그럼", "그러면", "혹시", "그래도", "이때", "어떻게", "언제", "언제까지", "얼마", "얼마나", "몇", "무엇", "뭐", "뭘", "어디", "어디서", "누가", "누구",
+              "수", "것", "건", "거", "게", "또", "꼭", "바로", "모두", "다", "저도", "저는", "제가", "경우", "경우에", "경우에는", "때", "때도", "때는", "이런", "그런",
+              "회사에", "회사에서", "보험회사에", "보험사에", "안인가요", "안인지", "이내인가요", "이내인지", "넘나요", "넘는지"}
+_ASK_HEADS = ("되", "돼", "될", "됩", "나오", "나와", "나올", "받", "있", "주", "줘", "줄", "드리", "가능", "해당",
+              "적용", "지급", "보장", "보상", "면제", "인정", "처리", "정해", "정하", "평가", "보나", "봐", "볼", "알려", "알리", "알릴", "빠지", "빠질",
+              "바뀌", "바뀔", "넘어", "할인", "돌려", "청구", "신청", "끝나", "제외", "포함", "환급", "물어야", "내야")
+# 「하다」 꼴은 「~해야 하나요」「어떻게 하나요」처럼 앞말에 기댈 때만 받는다(「퇴사했으면 하나요?」는 바람으로 읽힌다).
+_DO_WORDS = {"하나요", "하나", "합니까", "하죠", "할까요", "해요", "하면", "되나요"}
+_ASK_END = re.compile(r".*(?:나요|까요|가요|습니까|는지|은지|인지|죠|요|야|면|고|을|는|게|지)$")
+_STRIP = re.compile(r"(?:이랑|이나|에서|에게|으로|까지|부터|이면|이라도|이|가|을|를|은|는|도|만|에|로|의|와|과|나|면)$")
+_PAST_MARK = re.compile(r"[았었였했됐웠겠]")
+_OTHERS = re.compile(r"(?:근로자|노동자|사장|과장|부장|차장|팀장|대리|대표|회장|와이프|신랑|자녀|애들|아이들|남의|남이|남도|타인|상대방)")
+
+
+def _vocab(text: str, units: Sequence[str]) -> tuple[str, ...]:
+    """규칙의 글을 낱말로 나눠 조사를 뗀 머리를 모은다(한 글자 낱말은 「ㄹ 수」 비교에만 쓴다). 조건 이름으로 시작하는 낱말은 넣지 않는다."""
+    heads = []
+    for item in _text(text).split():
+        for word in re.split(r"[·/,]", _plain(item).strip(".,!?~:;()[]\"'「」")):
+            stem = _STRIP.sub("", word)
+            for head in {word, stem} if len(stem) >= 2 else {word}:
+                if head and not any(head.startswith(unit) for unit in units):
+                    heads.append(head)
+    return tuple(heads)
+
+
+def _loose(syllable: str) -> str:
+    """받침만 다른 글자를 모두 받는 글자 묶음(「힌」→「히·힌·힐…」)."""
+    code = ord(syllable) - 0xAC00
+    if not 0 <= code < 11172:
+        return re.escape(syllable)
+    base = 0xAC00 + code // 28 * 28
+    return f"[{chr(base)}-{chr(base + 27)}]"
+
+
+def _rule_word(word: str, vocab: Sequence[str], units: Sequence[str], before: str, after: str) -> bool:
+    """꼬리·다른 문장의 낱말 하나가 받을 수 있는 말인지."""
+    stem = _STRIP.sub("", word)
+    if _PAST_MARK.search(word) or _OTHERS.match(word):
+        return False
+    if any(word.startswith(unit) for unit in units):
+        # 조건 이름은 이름 그대로(조사만 붙은 꼴)일 때만 받는다. 「퇴사인가요」「퇴사였나요」는 받지 않는다.
+        return any(_is_word(unit, word, _CASE) for unit in units)
+    if word in _ASK_WORDS or re.fullmatch(r"\d+(?:[가-힣]{0,2}|%)(?:이면|이|가|을|를|은|는|도|에|면)?", word):
+        return True
+    if word.startswith(_ASK_HEADS) and _ASK_END.fullmatch(word):
+        return True
+    if word in _DO_WORDS and (before.endswith("야") or before in {"어떻게", "뭘", "무엇을", "언제"}):
+        return True
+    if any(len(head) >= 2 and (word.startswith(head) or (len(stem) >= 2 and head.startswith(stem))) for head in vocab):
+        return True
+    if len(stem) >= 3 and any(len(head) >= 6 and stem in head for head in vocab):
+        return True
+    # 「막히나요」(규칙: 막힌다)·「쓸 수」(규칙: 쓴다)처럼 끝 받침만 바뀐 꼴. 낱말 머리끼리만 비교한다.
+    if len(word) >= 3:
+        shape = re.compile(re.escape(word[0]) + _loose(word[1]))
+        return any(len(head) >= 2 and shape.match(head) for head in vocab)
+    if len(word) == 1 and after == "수":
+        return any(re.match(_loose(word), head) for head in vocab)
+    return False
+
+
+def _only_rule_words(words: Sequence[str], vocab: Sequence[str], units: Sequence[str]) -> bool:
+    return bool(words) and all(
+        _rule_word(word, vocab, units, words[k - 1] if k else "", words[k + 1] if k + 1 < len(words) else "") for k, word in enumerate(words))
+
+
+def _frame_yes(text: str, span: tuple[int, int], label: str, rule_text: str = "", others: Sequence[str] = ()) -> bool:
     """인용이 든 문장이 「(저는/어제) + 조건 이름 + 했어요/했으면/하면 (+ 묻는 말)」 틀에 통째로 맞는지.
-    이름 앞에는 허용한 말만 올 수 있고, 메시지의 다른 문장에 남의 일·취소·부정을 가리키는 말이 있으면 받지 않는다."""
+    이름 앞에는 허용한 말만 올 수 있고, 메시지의 다른 문장에 남의 일·취소·부정을 가리키는 말이 있으면 받지 않는다.
+    이름은 표기(_name_forms) 가운데 하나만 맞으면 된다. 같은 규칙의 다른 조건 이름이 「~로」 꼴로 앞에 오면(「같은 사고로 장해지급률 합계가 …」) 앞말로 받는다."""
     sentences = list(_SENTENCES.finditer(text))
-    units = _name_units(label)
+    forms = _name_forms(label)
     mine = [sentence for sentence in sentences if sentence.start() <= span[0] < sentence.end()]
-    if not units or not mine:
+    if not forms or not mine:
         return False
     sentence = mine[0]
-    for other in sentences:
-        if other is sentence:
-            continue
-        said = _words(other.group())
-        # 다른 문장은 남의 일·취소를 가리키지 않는 묻는 말만 둘 수 있다. 그 밖의 서술문이 하나라도 있으면 받지 않는다.
-        if not said or not (other.group().strip().endswith("?") or _sentence_asks(other.group().strip())):
-            return False
-        if _UNSAID.search(other.group()) or _PERSON.search(other.group()) or _NEGATIONS.search(other.group()) or _PARTICLE_START.fullmatch(said[0]):
-            return False
+    units = [unit for form in forms for unit in form]
+    vocab = _vocab(f"{rule_text} {label}", units)
+    if not _others_ok(sentences, sentence, vocab, units):
+        return False
     body = sentence.group().strip()
     words = _words(body)
     asks = body.endswith("?") or _sentence_asks(body)
     free = next((k for k, word in enumerate(words) if not (word in _LEAD or _TIME.fullmatch(word))), len(words))
-    for start in range(min(free, len(words) - 1) + 1):
+    starts = set(range(min(free, len(words) - 1) + 1))
+    other_forms = [form for name in others if name != label for form in _name_forms(name)]
+    causes = {end + 1 for start in list(starts) for form in other_forms if (end := _noun_at(words, start, form)) is not None}
+    if any(_frame_from(words, starts | causes, form, asks, vocab, units) for form in forms):
+        return True
+    # 이 조건 이름이 「~로」 꼴이고, 뒤가 같은 규칙의 다른 조건 틀에 맞으면 받는다(「같은 사고로 장해지급률 합계가 50% 이상이면」).
+    own = {end + 1 for start in starts for form in forms if (end := _noun_at(words, start, form)) is not None}
+    return bool(own) and any(_frame_from(words, own, form, asks, vocab, units) for form in other_forms)
+
+
+def _others_ok(sentences: Sequence[re.Match[str]], sentence: re.Match[str], vocab: Sequence[str], units: Sequence[str]) -> bool:
+    """다른 문장은 남의 일·취소를 가리키지 않는 묻는 말만 둘 수 있다. 그 밖의 서술문이 하나라도 있으면 받지 않는다."""
+    for other in sentences:
+        if other is sentence:
+            continue
+        said = _words(other.group())
+        if not said or not (other.group().strip().endswith("?") or _sentence_asks(other.group().strip())):
+            return False
+        if _UNSAID.search(other.group()) or _PERSON.search(other.group()) or _NEGATIONS.search(other.group()) or _PARTICLE_START.fullmatch(said[0]):
+            return False
+        if not _only_rule_words(said, vocab, units) or said[0] in _QUOTE_START:
+            return False
+    return True
+
+
+def _clean_tail(tail: Sequence[str], asks: bool, vocab: Sequence[str], units: Sequence[str]) -> bool:
+    joined = " ".join(tail)
+    return bool(tail) and asks and not _UNSAID.search(joined) and not _PERSON.search(joined) and not _NEGATIONS.search(joined) and _only_rule_words(tail, vocab, units)
+
+
+def _clean_lead(words: Sequence[str], vocab: Sequence[str]) -> bool:
+    """숫자·부정 꾸밈말 앞의 말은 앞말(저는·어제), 조건 이름, 규칙 글의 낱말뿐이어야 한다(「남편이」「휴대폰을」「만약」은 받지 않는다)."""
+    return all(word in _LEAD or _TIME.fullmatch(word) or (not _PERSON.fullmatch(word) and not _UNSAID.search(word) and _rule_word(word, vocab, (), "", ""))
+               for word in words)
+
+
+def _sentence_at(text: str, at: int) -> tuple[list[re.Match[str]], re.Match[str] | None]:
+    sentences = list(_SENTENCES.finditer(text))
+    return sentences, next((sentence for sentence in sentences if sentence.start() <= at < sentence.end()), None)
+
+
+def _number_clause(text: str, left: int, right: int, label: str, rule_text: str) -> bool:
+    """「간병인을 200일 썼으면 … 되나요?」: 숫자 앞은 깨끗한 앞말, 숫자 뒤는 같은 뜻 동사(「~으면·~는데」)와 깨끗한 묻는 꼬리여야 한다."""
+    sentences, sentence = _sentence_at(text, left)
+    if sentence is None:
+        return False
+    units = [unit for form in _name_forms(label) for unit in form]
+    vocab = _vocab(f"{rule_text} {label}", ())
+    if not _others_ok(sentences, sentence, vocab, ()):
+        return False
+    before = _words(text[sentence.start():left])
+    after = _words(text[right:sentence.end()])
+    if not after or not re.fullmatch(r"[가-힣%]{0,3}", after[0]) or len(after) < 2:
+        return False
+    verb, tail = after[1], after[2:]
+    body = sentence.group().strip()
+    asks = body.endswith("?") or _sentence_asks(body)
+    if not _number_act(verb, label) or not _clean_lead(before, vocab):
+        return False
+    if not any(verb.endswith(join) for join in _JOINS):
+        return not tail and not asks
+    return not (tail and _WISH.fullmatch(tail[0])) and _clean_tail(tail, asks, vocab, units)
+
+
+_NEG_ACT = {"사용": ("쓰지", "사용하지", "이용하지"), "착용": ("쓰지", "끼지", "입지", "신지", "착용하지"), "탑승": ("타지", "탑승하지"),
+            "변경": ("바꾸지", "변경하지"), "근무": ("일하지", "근무하지"), "수령": ("받지", "수령하지"), "보유": ("갖지", "보유하지")}
+
+
+def _not_clause(text: str, span: tuple[int, int], label: str, rule_text: str) -> bool:
+    """「(저는) 간병인을 쓰지 않은 날도 급여금이 나오나요?」: 이름 낱말 + 같은 뜻 동사의 「~지 않은」 + 날·때·경우 + 깨끗한 묻는 꼬리."""
+    sentences, sentence = _sentence_at(text, span[0])
+    if sentence is None:
+        return False
+    forms = _name_forms(label)
+    units = [unit for form in forms for unit in form]
+    vocab = _vocab(f"{rule_text} {label}", units)
+    if not _others_ok(sentences, sentence, vocab, units):
+        return False
+    body = sentence.group().strip()
+    words = _words(body)
+    asks = body.endswith("?") or _sentence_asks(body)
+    for n, word in enumerate(words):
+        if word not in {"않은", "안한", "못한"} or n < 2 or n + 1 >= len(words) or not _NOT_HEAD.fullmatch(words[n + 1]):
+            continue
+        verb, before, tail = words[n - 1], words[:n - 1], words[n + 2:]
+        acts = {act for unit in units for act in (*_NEG_ACT.get(unit, ()), unit + "하지", unit + "되지")}
+        lead = next((k for k, item in enumerate(before) if not (item in _LEAD or _TIME.fullmatch(item))), len(before))
+        nouns = before[lead:]
+        named = bool(nouns) and all(any(_alias_word(unit, item) for unit in units if unit not in _SOFT) for item in nouns)
+        if verb in acts and named and tail and not re.match(r"[있없]", tail[0]) and _clean_tail(tail, asks, vocab, units):
+            return True
+    return False
+
+
+def _frame_from(words: Sequence[str], starts: set[int], units: Sequence[str], asks: bool, vocab: Sequence[str], names: Sequence[str]) -> bool:
+    for start in sorted(starts):
         hit = _verb_at(words, start, units)
         if not hit:
             continue
@@ -318,7 +528,7 @@ def _frame_yes(text: str, span: tuple[int, int], label: str) -> bool:
             continue
         joined = " ".join(tail)
         wish = end.endswith("면") and _WISH.fullmatch(tail[0]) if tail else False
-        if tail and asks and not wish and not _UNSAID.search(joined) and not _PERSON.search(joined) and not _NEGATIONS.search(joined):
+        if tail and asks and not wish and not _UNSAID.search(joined) and not _PERSON.search(joined) and not _NEGATIONS.search(joined) and _only_rule_words(tail, vocab, names):
             return True
     return False
 
@@ -328,7 +538,7 @@ _PERSON = re.compile(r"(친구|가족|동생|형|언니|누나|오빠|부모님?
                      r"(?:이|가|은|는|도|의|을|를|에게|한테|께서)?")
 
 
-def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) -> bool:
+def _named(left: int, right: int, part: tuple[int, int], text: str, label: str, rule_text: str = "") -> bool:
     """조건 이름의 낱말이 숫자 바로 앞 낱말에 있거나 「12개의 화분」처럼 바로 뒤에 붙어 있는지."""
     before = text[part[0]:left].split()
     words = _label_words(label)
@@ -340,10 +550,18 @@ def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) 
     end = spoken.end() if spoken else right
     modified = re.match(r"(?:의)?\s+([가-힣A-Za-z]+)", text[end:part[1]])
     near = [_plain(word) for word in [*before, *([modified.group(1)] if modified else [])]]
+    if modified and _number_act(modified.group(1), label):
+        return _number_clause(text, left, right, label, rule_text)
     return any(_is_word(word, said) for word in words for said in near)
 
 
-def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool) -> bool:
+def _number_act(word: str, label: str) -> bool:
+    """숫자 바로 뒤 낱말이 조건 이름 낱말의 같은 뜻 동사인지(「사용일수」의 「200일 썼으면」)."""
+    names = {re.sub(r"(?:일수|횟수|개월수|시간|수)$", "", item) for item in re.findall(r"[가-힣]{2,}", _text(label))}
+    return any(name in _SAME_ACT and re.fullmatch(_SAME_ACT[name], _plain(word)) for name in names)
+
+
+def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool, rule_text: str = "") -> bool:
     """단위가 어긋나지 않고, 조건 이름이 바로 옆에 있거나 그 조건 하나만 되물은 데 대한 답일 때만 그 조건의 숫자다."""
     left, right, _, unit = row
     units, spoken = _label_units(label), _SPOKEN.match(text, right)
@@ -354,7 +572,7 @@ def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: 
         return False  # 모르는 단위
     if unit and _RELATIVE.match(text[end:]) and not any(word in label for word in ("전", "뒤", "후", "경과", "지난")):
         return False  # 「3일 전」「3일 안에」「3일마다」는 그 조건의 값이 아니다.
-    return asked or _named(left, right, part, text, label)
+    return asked or _named(left, right, part, text, label, rule_text)
 
 
 def _numbers(text: str) -> list[tuple[int, int, float, str]]:
@@ -399,12 +617,12 @@ def _reply_spans(replies: Replies, text: str, label: str) -> list[tuple[int, int
     return found
 
 
-def _places(value: float, span: tuple[int, int], parts: Sequence[tuple[int, int]], text: str, label: str, replies: Replies) -> set[int]:
+def _places(value: float, span: tuple[int, int], parts: Sequence[tuple[int, int]], text: str, label: str, replies: Replies, rule_text: str = "") -> set[int]:
     """인용 속에서 값과 단위가 맞는 숫자의 자리. 숫자의 일부만 인용해도 숫자 전체로 본다."""
     answers = _reply_spans(replies, text, label)
     return {row[0] for row in _numbers(text) for part in parts
             if row[0] < span[1] and span[0] < row[1] and part[0] <= row[0] < part[1] and row[2] == value
-            and _number_fits(row, part, text, label, any(a <= row[0] < b for a, b in answers))}
+            and _number_fits(row, part, text, label, any(a <= row[0] < b for a, b in answers), rule_text)}
 
 
 def _number(value: Any) -> float | None:
@@ -611,7 +829,7 @@ def _given(value: Any, items: Sequence[Mapping[str, Any]]) -> Any:
     return value
 
 
-def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str, replies: Replies) -> tuple[Any, str, set[int]]:
+def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str, replies: Replies, rule_text: str = "", others: Sequence[str] = ()) -> tuple[Any, str, set[int]]:
     """(쓸 값, "used", 숫자의 자리) 또는 (None, 버린 이유, 빈 묶음). 인용이 여러 곳에 있으면 모든 곳에서 맞아야 한다."""
     label, quote, text = condition.label or "", loaded.get("quote"), _text(message)
     value = _given(loaded.get("value"), condition.items)
@@ -631,19 +849,21 @@ def _checked_value(loaded: Mapping[str, Any], condition: Condition, message: str
         return None, "value_not_in_quote", set()
     for span in spans:
         parts = _stated_parts(span, text, value)
+        if not parts and value is False and _not_clause(text, span, label, rule_text):
+            parts = [span]
         if not parts:
             return None, "asked_or_outcome", set()
         said = [text[left:right] for left, right in parts]
         if value is True and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
             return None, "denied", set()
-        if value is True and not (any(_shares_name(part, label) for part in said) and _frame_yes(text, span, label)):
+        if value is True and not (any(_shares_name(part, label) for part in said) and _frame_yes(text, span, label, rule_text, others)):
             return None, "name_not_said", set()
         if value is False and not any(_denied(part, label) for part in said):
             return None, "not_denied", set()
         if number is not None and any(_NEGATIONS.search(part) for part in said) and not _NEGATIONS.search(label):
             return None, "denied", set()
         if number is not None:
-            here = _places(number, span, parts, text, label, replies)
+            here = _places(number, span, parts, text, label, replies, rule_text)
             if not here and not isinstance(value, str):
                 return None, "value_not_in_quote", set()
             places |= here
@@ -673,8 +893,9 @@ def _one_owner(conditions: Mapping[str, Condition], found: dict[str, tuple[Any, 
                 results[key] = "number_of_other_condition"
 
 
-def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, replies: Replies = ()) -> Reading:
+def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, replies: Replies = (), rule_text: str = "") -> Reading:
     """조건마다 한 번씩 묻고, 인용과 값이 맞는 사실만 남긴다. 한 번이라도 답을 읽지 못하면 실패다."""
+    rule_text = " ".join([rule_text, *(item.label or "" for item in conditions)])
     found: dict[str, tuple[Any, set[int]]] = {}
     results: dict[str, str] = {}
     for condition in conditions:
@@ -689,7 +910,7 @@ def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, repli
         if status != "said":
             results[condition.key] = status
             continue
-        value, results[condition.key], places = _checked_value(loaded, condition, message, replies)
+        value, results[condition.key], places = _checked_value(loaded, condition, message, replies, rule_text, [item.label or "" for item in conditions])
         if value is not None:
             found[condition.key] = (value, places)
     _one_owner({item.key: item for item in conditions}, found, results, message, ask)
