@@ -525,3 +525,16 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 서버: 감사 기록 `answerable`, 1회 입원당 사용일수 used, 동일 질병·재해 입원 횟수 used, 동일 질병 또는 재해 해당 여부 name_not_said, LLM 호출 4회. 배포 뒤 로그에 `text_grounding_failure`·`question_error` 0건.
 - 따로 볼 점(이번 고침과 무관해 보임, 미조사): 화면 답 본문에 「[근거: chunk_id , chunk_id ]」라는 글자가 그대로 보였다.
 - 한 번 실행이라 실행마다 달라지는 흔들림까지 확인한 것은 아니다.
+
+## 답 본문 「[근거: chunk_id , chunk_id ]」 원인 조사(2026-12-05, 무료 수단만)
+
+- 증상: A03 화면 재확인 답 끝에 「[근거: chunk_id , chunk_id ]」 글자가 그대로 보였다.
+- 정리 코드: `question_answering.py`의 `strip_citation_labels`(승인 지식 `ext-` 번호가 든 「근거: …」 줄을 지움)와 `reconcile_citations`(본문의 근거 번호를 지우고 「근거: , ,」처럼 표지만 남은 줄을 지움).
+- 원인: 두 정규식 모두 「근거:」 뒤에 번호만 쉼표로 이어진 꼴만 줄째 지운다. 모델이 지시(번호는 cited_chunk_ids에만)를 어기고 「[근거: chunk_id ext-…, chunk_id ext-…]」처럼 번호 앞에 `chunk_id` 낱말을 붙여 쓰면, 줄 지우기는 맞지 않고 번호만 따로 지워져 「chunk_id」 낱말과 괄호가 남는다.
+- 로컬 재현(유료 호출 없음, 두 함수 직접 실행):
+  - 「[근거: chunk_id ext-…, chunk_id ext-…]」 → 「[근거: chunk_id , chunk_id ]」(화면과 같음)
+  - 「근거: chunk_id ext-…, …」 → 「근거: chunk_id , chunk_id」
+  - 「[근거: chunk_id=ext-…, …]」 → 「[근거: chunk_id=, chunk_id=]」
+  - 「[근거: ext-…, ext-…]」 → 줄째 지워짐(정상)
+- 영향: 표시만의 문제다. 인용 목록과 숫자 검사는 그대로이고 잘못된 사실을 만들지 않는다. 규칙 판정 답에만 생기는 문제가 아니라 승인 지식 답 전체에 생길 수 있다. 이번 A03 고침과는 상관없다.
+- 고칠 방향(승인 전, 미실행): 두 정규식이 번호 앞의 `chunk_id`/`chunk id`(뒤에 `:`·`=` 가능) 낱말도 번호의 일부로 보게 한다. 내용이 있는 줄은 지금처럼 남긴다.
