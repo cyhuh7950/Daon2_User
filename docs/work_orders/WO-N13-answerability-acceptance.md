@@ -550,3 +550,10 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 시험: 새 시험 7건(화면 꼴 3종, 본문 남기기, 긴 앞말, 시간 상한, reconcile 2건). 관련 177건 통과. 전체 13 실패(기준선과 같은 목록, 새 실패 0), 5314 통과. 재검토에서 새 Critical·Important 없음.
 - 남은 Minor(기록만): 괄호 없이 본문 뒤에 붙은 「… 근거: ext-…」는 줄째 지워질 수 있음(이전에도 본문 대부분이 지워지던 꼴). 「요약: 근거: ext-…」는 「요약: 근거:」가 남음. 번호 뒤에 글이 이어지는 「근거: chunk_id ext-…, 그리고 제3조」는 「근거: , 그리고 제3조」가 남음.
 - 미실행: 병합, ysna 배포, 화면 확인.
+
+## 답 본문 chunk_id 고침 ysna 배포(2026-12-05)
+
+- 신산님 「배포 승인」. ysna-server `~/deploy/daon2-user`, 1ed3336e(#233) → c193cd9d(#236). api·studio-v2-worker만 다시 만듦.
+- 확인: 재시작 0, api healthy(`/health/live` 연속 성공), `question_answering.py` 등 세 파일 지문이 소스·api·worker에서 같음, 새 코드 확인, 배포 뒤 로그 오류 0.
+- 되돌리기 이미지: `daon2_user-{api,studio-v2-worker}:rollback-1ed3336-before-c193cd9`.
+- 미실행: 화면 확인(유료, 별도 승인).
