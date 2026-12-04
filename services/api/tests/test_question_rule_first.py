@@ -187,11 +187,11 @@ class FactTests(unittest.TestCase):
         self.assertEqual(one("예약했지만 회비를 안 냈으면 되나요?", cond("예약 여부"), said(True, "예약했지만")).facts, {"k1": True})
 
     def test_money_in_ten_thousands(self):
-        self.assertEqual(one("5만원 냈으면 되나요?", cond("납부 금액", "integer", 1), said(50000, "5만원 냈으면")).facts, {"k1": 50000})
+        self.assertEqual(one("5만원 납부했으면 되나요?", cond("납부 금액", "integer", 1), said(50000, "5만원 납부했으면")).facts, {"k1": 50000})
 
     def test_stated_part_of_the_asking_clause(self):
         self.assertEqual(one("늦게 반납한 사람도 또 빌릴 수 있나요?", cond("지연 반납 여부"), said(True, "늦게 반납한")).facts, {"k1": True})
-        self.assertEqual(one("3명까지 같이 쓸 수 있나요?", cond("인원", "integer", 2), said(3, "3명까지")).facts, {"k1": 3})
+        self.assertEqual(one("인원 3명까지 같이 쓸 수 있나요?", cond("인원", "integer", 2), said(3, "인원 3명까지")).facts, {"k1": 3})
 
     def test_true_forms_are_the_same(self):
         for value in (True, "true", "예", "네"):
@@ -211,22 +211,22 @@ class FactTests(unittest.TestCase):
         self.assertEqual(one("요금을 안 냈으면 막히나요?", cond("요금 미납 여부"), said(True, "요금을 안 냈으면")).facts, {"k1": True})
 
     def test_same_number_goes_to_one_condition(self):
-        two = [cond("배차당 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
-        ask = Ask(said(100, "100일을 쓰면"), said(100, "100일"), {"owner": "F1"})
-        got = read_facts(two, "한 번 배차에 100일을 쓰면 되나요?", ask)
+        two = [cond("배차당 경과 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
+        ask = Ask(said(100, "배차당 경과 100일을 쓰면"), said(100, "100일"), {"owner": "F1"})
+        got = read_facts(two, "한 번 배차당 경과 100일을 쓰면 되나요?", ask)
         self.assertEqual(got.facts, {"a": 100})
         self.assertEqual(got.results["b"], "number_of_other_condition")
         self.assertEqual(len(ask.prompts), 3)
 
     def test_unknown_number_owner_drops_both(self):
-        two = [cond("배차당 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
+        two = [cond("배차당 경과 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
         for owner in ("unknown", "F9"):
-            self.assertEqual(read_facts(two, "100일을 쓰면 되나요?", Ask(said(100, "100일"), said(100, "100일"), {"owner": owner})).facts, {})
+            self.assertEqual(read_facts(two, "경과 100일을 쓰면 되나요?", Ask(said(100, "100일"), said(100, "100일"), {"owner": owner})).facts, {})
 
     def test_two_numbers_do_not_collide(self):
-        two = [cond("인원", "integer", 2, "a"), cond("시간", "integer", 2, "b")]
+        two = [cond("인원", "integer", 2, "a"), cond("이용 시간", "integer", 2, "b")]
         ask = Ask(said(2, "2명이"), said(2, "2시간 쓰면"))
-        self.assertEqual(read_facts(two, "2명이 2시간 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
+        self.assertEqual(read_facts(two, "인원 2명이 이용 2시간 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
 
     def test_repeated_quote_collides(self):
         two = [cond("빌린 일수", "integer", 2, "a"), cond("늦은 일수", "integer", 2, "b")]
@@ -234,9 +234,9 @@ class FactTests(unittest.TestCase):
         self.assertEqual(read_facts(two, "2일 빌려 늦게 2일 뒤 내면 되나요?", ask).facts, {})
 
     def test_korean_count_position(self):
-        two = [cond("인원", "integer", 2, "a"), cond("횟수", "integer", 2, "b")]
-        ask = Ask(said(2, "두 명이"), said(2, "두 번 쓰면"))
-        self.assertEqual(read_facts(two, "두 명이 두 번 쓰면 되나요?", ask).facts, {"a": 2, "b": 2})
+        two = [cond("인원", "integer", 2, "a"), cond("대여 횟수", "integer", 2, "b")]
+        ask = Ask(said(2, "두 명이"), said(2, "두 번 대여하면"))
+        self.assertEqual(read_facts(two, "인원 두 명이 두 번 대여하면 되나요?", ask).facts, {"a": 2, "b": 2})
 
     def test_unnamed_condition_is_not_asked(self):
         ask = Ask()
@@ -245,7 +245,7 @@ class FactTests(unittest.TestCase):
 
     def test_same_name_keeps_keys_apart(self):
         two = [cond("인원", "integer", 2, "a"), cond("인원", "integer", 3, "b")]
-        got = read_facts(two, "2명이 쓰나요, 3명이 쓰면 되나요?", Ask(said(2, "2명이"), {"status": "not_said"}))
+        got = read_facts(two, "인원 2명이 쓰나요, 3명이 쓰면 되나요?", Ask(said(2, "2명이"), {"status": "not_said"}))
         self.assertEqual(got.facts, {"a": 2})
 
     def test_ask_failure_fails(self):
@@ -259,11 +259,11 @@ class FactTests(unittest.TestCase):
         self.assertEqual(one("경차면 되나요?", cond("등록 여부"), said("경차", "경차면")).facts, {})
 
     def test_number_given_as_text(self):
-        self.assertEqual(one("2명이면 되나요?", cond("인원", "integer", 2), said("2명", "2명이면")).facts, {"k1": 2})
+        self.assertEqual(one("인원 2명이면 되나요?", cond("인원", "integer", 2), said("2명", "인원 2명이면")).facts, {"k1": 2})
 
     def test_text_numbers_also_collide(self):
-        two = [cond("사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
-        self.assertEqual(read_facts(two, "100일을 쓰면 되나요?", Ask(said("100일", "100일"), said(100, "100일"), {"owner": "F1"})).facts, {"a": 100})
+        two = [cond("경과 사용일수", "integer", 90, "a"), cond("경과일수", "integer", 30, "b")]
+        self.assertEqual(read_facts(two, "경과 100일을 쓰면 되나요?", Ask(said("100일", "100일"), said(100, "100일"), {"owner": "F1"})).facts, {"a": 100})
 
     def test_one_condition_per_call(self):
         ask = Ask({"status": "not_said"}, {"status": "not_said"})
@@ -292,6 +292,11 @@ class StrictNumberTests(unittest.TestCase):
             ("5를 빌리면 되나요?", "대여 일수", 5, "5를 빌리면"),
             ("3일 전에 예약했으면 되나요?", "대여 일수", 3, "3일 전에 예약했으면"),
             ("30이면 문을 닫나요?", "실내 온도", 30, "30이면"),
+            ("강좌가 5회인데 지각하면 빠지나요?", "지각 횟수", 5, "강좌가 5회인데 지각하면"),
+            ("친구 12명이 가면 할인되나요?", "이용 인원", 12, "친구 12명이 가면"),
+            ("5일 빌리면 되나요?", "대여 일수", 5, "5일 빌리면"),
+            ("텐트를 5일 안에 돌려주면 되나요?", "텐트 사용 일수", 5, "텐트를 5일 안에 돌려주면"),
+            ("텐트를 5일마다 닦으면 되나요?", "텐트 사용 일수", 5, "텐트를 5일마다 닦으면"),
         ):
             self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {}, message)
 
@@ -301,10 +306,11 @@ class StrictNumberTests(unittest.TestCase):
             ("화분을 12개 들이면 되나요?", "반입 화분 수", 12, "화분을 12개 들이면"),
             ("12개의 화분을 들이면 되나요?", "반입 화분 수", 12, "12개의 화분을 들이면"),
             ("참석자 15명이 오면 되나요?", "참석자 수", 15, "참석자 15명이 오면"),
-            ("5일 빌리면 되나요?", "대여 일수", 5, "5일 빌리면"),
+            ("대여 5일이면 되나요?", "대여 일수", 5, "대여 5일이면"),
+            ("네 번 지각했으면 빠지나요?", "지각 횟수", 4, "네 번 지각했으면"),
             ("대여 일수가 5이면 되나요?", "대여 일수", 5, "대여 일수가 5이면"),
             ("실내 온도가 30도면 문을 닫나요?", "실내 온도", 30, "실내 온도가 30도면"),
-            ("고장 난 지 3일 후면 되나요?", "고장 후 경과일수", 3, "3일 후면"),
+            ("고장 후 경과 3일이면 되나요?", "고장 후 경과일수", 3, "경과 3일이면"),
         ):
             self.assertEqual(one(message, cond(label, "integer", 1), said(value, quote)).facts, {"k1": value}, message)
 
@@ -316,6 +322,19 @@ class StrictNumberTests(unittest.TestCase):
         self.assertEqual(self.reply([(("반입 화분 수",), "12개예요.")]), {"k1": 12})
         self.assertEqual(self.reply([(("반입 화분 수",), "12개예요."), (("허가 여부",), "네")]), {"k1": 12})
         self.assertEqual(self.reply([(("반입 화분 수",), "12예요")], quote="12예요"), {"k1": 12})
+
+    def test_reply_must_be_only_the_number(self):
+        for reply, quote in (("수업은 12개이고 화분은 아직 안 정했어요.", "수업은 12개"), ("상자가 12개예요.", "상자가 12개"), ("12개는 아니에요.", "12개"), ("12개 말고요.", "12개"),
+                             ("12개 맞나요?", "12개"), ("모르겠어요. 12개예요? 상자는요.", "12개"), ("12개쯤 될까요?", "12개")):
+            self.assertEqual(self.reply([(("반입 화분 수",), reply)], quote=quote), {}, reply)
+        for reply, quote in (("12개", "12개"), ("12개요.", "12개요"), ("12개입니다", "12개입니다"), ("네, 12개예요.", "12개예요"), ("반입 화분 수는 12개예요.", "반입 화분 수는 12개"), ("총 12개예요", "12개예요")):
+            self.assertEqual(self.reply([(("반입 화분 수",), reply)], quote=quote), {"k1": 12}, reply)
+
+    def test_people_unit_is_only_for_people(self):
+        for label in ("대여 의자 수", "보관 상자 수", "관리 공원 수", "사고 발생 수", "서류 확인 수"):
+            self.assertEqual(self.reply([((label,), "12명이에요")], label=label, quote="12명이에요"), {}, label)
+        for label in ("참석자 수", "직원 수", "수강생 수", "방문객 수"):
+            self.assertEqual(self.reply([((label,), "12명이에요")], label=label, quote="12명이에요"), {"k1": 12}, label)
 
     def test_reply_that_is_not_clear_is_dropped(self):
         self.assertEqual(self.reply([(("반입 화분 수", "대여 일수"), "12개예요.")]), {})

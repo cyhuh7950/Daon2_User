@@ -179,13 +179,12 @@ def _label_units(label: str) -> set[str]:
         return {"원"}
     if not label.rstrip().endswith("수"):
         return set()
-    people = {"명"} if re.search(r"(?:자|원|인|생|객|명|사람|가족)\s*수$", label.rstrip()) else set()
+    people = {"명"} if re.search(r"(?:[가-힣]{2}자|(?:인|직|회|정|사|대|요|구성)원|학생|강생|[고관승문]객|사람|가족|명)\s*수$", label.rstrip()) else set()
     return {"회", "개", "대", "권", "장", "건"} | people
 
 
-_CLEAR = {"개월", "년", "주", "일", "시간", "세", "%", "원", "명", "회"}
 _PARTICLE = re.compile(r"(?:이|가|은|는|을|를|의|로|으로|와|과|도|만|면|에|예|입|까지|부터|정도|쯤)")
-_RELATIVE = re.compile(r"\s*(?:전|뒤|후|이후|이전)(?:[가-힣]{0,2}(?:\s|$)|[^가-힣])")
+_RELATIVE = re.compile(r"\s*(?:전|뒤|후|이후|이전|안|내|이내|만|마다|당)(?:[가-힣]{0,2}(?:\s|$)|[^가-힣])")
 _PLAIN_WORDS = {"여부", "존재", "해당", "총", "기준", "최대", "최소", "수", "일수", "횟수", "개월수", "시간"}
 
 
@@ -206,7 +205,7 @@ def _named(left: int, right: int, part: tuple[int, int], text: str, label: str) 
 
 
 def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool) -> bool:
-    """단위가 조건과 정확히 맞거나, 조건 이름이 바로 옆에 있거나, 그 조건 하나만 되물은 데 대한 답일 때만 그 조건의 숫자다."""
+    """단위가 어긋나지 않고, 조건 이름이 바로 옆에 있거나 그 조건 하나만 되물은 데 대한 답일 때만 그 조건의 숫자다."""
     left, right, _, unit = row
     units, spoken = _label_units(label), _SPOKEN.match(text, right)
     end = spoken.end() if spoken else right
@@ -214,10 +213,9 @@ def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: 
         return False
     if not spoken and units and re.match(r"[가-힣A-Za-z]", text[end:]) and not _PARTICLE.match(text, end):
         return False  # 모르는 단위
-    if unit in _CLEAR and _RELATIVE.match(text[end:]) and not any(word in label for word in ("전", "뒤", "후", "경과", "지난")):
-        return False  # 「3일 전」은 기간이 아니다.
-    clear = unit in _CLEAR and unit in units and len(units) <= 2  # 여러 단위를 받는 「~ 수」는 단위만으로 알 수 없다.
-    return clear or asked or _named(left, right, part, text, label)
+    if unit and _RELATIVE.match(text[end:]) and not any(word in label for word in ("전", "뒤", "후", "경과", "지난")):
+        return False  # 「3일 전」「3일 안에」「3일마다」는 그 조건의 값이 아니다.
+    return asked or _named(left, right, part, text, label)
 
 
 def _numbers(text: str) -> list[tuple[int, int, float, str]]:
@@ -237,14 +235,24 @@ def _numbers(text: str) -> list[tuple[int, int, float, str]]:
     return rows
 
 
+_REPLY_ONLY = re.compile(r"(?:(?:네|예)[,.]?\s*)?(?:총|모두)?\s*(?:\d[\d,]*(?:\.\d+)?\s*(?:천만|백만|억|만|천|백)?|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*"
+                         r"(?:개월|달|년|주|일|시간|분|초|회|번|차례|명|인|사람|개|대|권|장|건|원|%|퍼센트|살|세)?\s*(?:이?요|예요|이에요|이예요|입니다|이었어요|였어요)?\s*[.!]?")
+
+
+def _only_number(reply: str, label: str) -> bool:
+    """답이 (조건 이름과) 숫자뿐인지. 다른 말이 섞이면 무엇의 숫자인지 알 수 없다."""
+    named = r"\s*".join(re.escape(letter) for letter in _plain(label))
+    return bool(_REPLY_ONLY.fullmatch(re.sub(rf"^\s*{named}\s*(?:은|는|이|가)?\s+", "", reply, flags=re.IGNORECASE).strip()))
+
+
 def _reply_spans(replies: Replies, text: str, label: str) -> list[tuple[int, int]]:
-    """이 조건 하나만 되물었고 숫자를 하나만 말한 답의 자리. 답은 합친 글의 끝에 차례로 놓여 있다."""
+    """이 조건 하나만 되물었고 숫자만 말한 답의 자리. 답은 합친 글의 끝에 차례로 놓여 있다."""
     found, end = [], len(text)
     for names, reply in reversed(replies):
         start = end - len(_text(reply))
         if start < 0 or text[start:end] != _text(reply):
             return []
-        if len(names) == 1 and _plain(names[0]) == _plain(label) and len(_numbers(text[start:end])) == 1:
+        if len(names) == 1 and _plain(names[0]) == _plain(label) and _only_number(text[start:end], label):
             found.append((start, end))
         end = start - 1
     return found
