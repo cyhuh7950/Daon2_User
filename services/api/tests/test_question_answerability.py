@@ -626,10 +626,10 @@ class SetAsideTests(unittest.TestCase):
         return {"state": "missing_facts" if missing else "answerable", "basis": "ruleset", "resolved_terms": [{"term": "계약자", "node_id": "c1", "label": "계약자"}],
                 "unresolved_terms": [], "missing_facts": missing, "rulesets": rows, "criteria": [], "provenance": APPROVED}
 
-    def run_case(self, response=None, other_then=None, main_then=None, other=NOT_SAID):
+    def run_case(self, response=None, other_then=None, main_then=None, other=NOT_SAID, recheck=None):
         bodies = {R1: body(R1, "p-count", "integer", 2, [act("t-main")] if main_then is None else main_then),
                   R2: body(R2, "p-other", "boolean", True, [act("t-other", value="재처리 안 함")] if other_then is None else other_then)}
-        c = Keyed([response or self.response()], bodies)
+        c = Keyed([response or self.response(), *([recheck] if recheck else [])], bodies)
         return run(c, self.facts(other)), c
 
     def test_other_rules_missing_condition_fact_is_set_aside(self):
@@ -641,6 +641,27 @@ class SetAsideTests(unittest.TestCase):
         self.assertIn(NAMES[R1], text)
         self.assertNotIn(NAMES[R2], text)
         self.assertIn("다른 규칙 1개", verdict.disclosure())
+
+    def test_set_aside_after_recheck_like_a05_on_screen(self):
+        """화면의 A05: 첫 판정에 고르지 않은 규칙이 섞여 고른 2개로 다시 판정하고, 그 결과에서 좁힌다(판정 확인 2회 그대로)."""
+        first = self.response()
+        extra = {**first["rulesets"][0], "ruleset_id": "33333333-3333-3333-3333-333333333333", "name": "고르지 않은 규칙", "result": "not_satisfied"}
+        first = {**first, "rulesets": [*first["rulesets"], extra]}
+        verdict, c = self.run_case(response=first, recheck=self.response())
+        checks = c.checks()
+        self.assertEqual((verdict.state, len(checks), verdict.unjudged), ("answerable", 2, 2))
+        self.assertEqual(sorted(checks[1]["ruleset_ids"]), sorted([R1, R2]))
+        self.assertEqual(verdict.trace["set_aside"], [f"{NAMES[R2]}: other_rule_missing_only"])
+        text = "\n".join(item.chunk.text for item in verdict.evidence)
+        self.assertNotIn("고르지 않은 규칙", text)
+        self.assertNotIn(NAMES[R2], text)
+
+    def test_why_not_set_aside_is_traced(self):
+        for kwargs, reason in (({"response": self.response(part="exception")}, "fact_source"), ({"other": {"status": "asked_only"}}, "fact_not_unsaid"),
+                               ({"other_then": [act("t-main", value="재처리 안 함")]}, "targets_overlap"), ({"other_then": [act("t-other", kind="EXCLUDE")]}, "action_kind"),
+                               ({"other_then": []}, "targets_unread"), ({"response": self.response(main="needs_review")}, "rows")):
+            verdict, _ = self.run_case(**kwargs)
+            self.assertEqual(verdict.trace.get("set_aside_skip"), reason, reason)
 
     def test_unsafe_shapes_stay_missing_facts(self):
         for label, kwargs in (
