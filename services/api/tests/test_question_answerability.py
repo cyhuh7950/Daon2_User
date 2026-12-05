@@ -577,6 +577,90 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(combine(()).state, "failed")
 
 
+PICK_BOTH = {"sure": True, "rules": ["R1", "R2"]}
+LABELS = {"p-count": "계약자 수", "p-other": "변경 신청 여부", "t-main": "의무 부담 방식", "t-other": "변경 처리 방식"}
+
+
+def body(rule_id, subject, datatype, value, then):
+    return {"ruleset_id": rule_id, "revision": 1, "name": NAMES[rule_id], "purpose": "", "package_id": "pk", "package_version": 6, "published": True, "provenance": APPROVED,
+            "formal": {"if": [{"subject": subject, "datatype": datatype, "operator": "EQUALS", "value": value}], "then": then, "unless": []}}
+
+
+def act(target, kind="SET_VALUE", value="연대"):
+    return {"action_type": kind, "target": target, "parameters": {"value": value} if kind == "SET_VALUE" else {}}
+
+
+class Keyed(Connectors):
+    """규칙·개념마다 다른 본문을 돌려준다."""
+
+    def __init__(self, checks, bodies):
+        super().__init__(checks)
+        self.bodies = bodies
+
+    def call(self, context, connector_id, tool, arguments):
+        if tool == "ruleset_get":
+            self.calls.append((tool, dict(arguments)))
+            return SimpleNamespace(structured=self.bodies[arguments["ruleset_id"]], is_error=False)
+        if tool == "ontology_get_concept":
+            self.calls.append((tool, dict(arguments)))
+            key = arguments["concept_id"]
+            return SimpleNamespace(structured={"concept_id": key, "label": LABELS[key], "node_type": "PROPERTY", "provenance": APPROVED}, is_error=False)
+        return super().call(context, connector_id, tool, arguments)
+
+
+class SetAsideTests(unittest.TestCase):
+    """A05: 고른 규칙 2개 중 하나가 충족이고 다른 규칙의 조건 사실만 빠졌을 때 좁히기(설계안 WO-N13-A05-narrowing-design.md)."""
+
+    def facts(self, other=NOT_SAID):
+        def answer(system, user):
+            if "rule selector" in system:
+                return json.dumps(PICK_BOTH)
+            return json.dumps(FACT if "계약자 수" in user else other, ensure_ascii=False)
+        return answer
+
+    def response(self, *, main="satisfied", other="needs_review", part="condition", by=(R2,), exceptions=()):
+        rows = rules(R1, R2)
+        rows[0].update(result=main, applied_exception_ids=list(exceptions))
+        rows[1].update(result=other)
+        missing = [{"key": "p-other", "name": "변경 신청 여부", "required_by": [{"ruleset_id": rule, "revision": 1, "part": part} for rule in by]}] if "needs_review" in (main, other) else []
+        return {"state": "missing_facts" if missing else "answerable", "basis": "ruleset", "resolved_terms": [{"term": "계약자", "node_id": "c1", "label": "계약자"}],
+                "unresolved_terms": [], "missing_facts": missing, "rulesets": rows, "criteria": [], "provenance": APPROVED}
+
+    def run_case(self, response=None, other_then=None, main_then=None, other=NOT_SAID):
+        bodies = {R1: body(R1, "p-count", "integer", 2, [act("t-main")] if main_then is None else main_then),
+                  R2: body(R2, "p-other", "boolean", True, [act("t-other", value="재처리 안 함")] if other_then is None else other_then)}
+        c = Keyed([response or self.response()], bodies)
+        return run(c, self.facts(other)), c
+
+    def test_other_rules_missing_condition_fact_is_set_aside(self):
+        verdict, c = self.run_case()
+        self.assertEqual((verdict.state, verdict.unjudged, len(c.checks())), ("answerable", 1, 1))  # Daon2를 다시 부르지 않는다
+        self.assertEqual(verdict.trace["set_aside"], [f"{NAMES[R2]}: other_rule_missing_only"])
+        self.assertTrue(verdict.trace["narrowed"])
+        text = "\n".join(item.chunk.text for item in verdict.evidence)
+        self.assertIn(NAMES[R1], text)
+        self.assertNotIn(NAMES[R2], text)
+        self.assertIn("다른 규칙 1개", verdict.disclosure())
+
+    def test_unsafe_shapes_stay_missing_facts(self):
+        for label, kwargs in (
+                ("빠진 사실이 예외 쪽", {"response": self.response(part="exception")}),
+                ("빠진 사실이 주 규칙에도 걸림", {"response": self.response(by=(R1, R2))}),
+                ("질문이 그 사실을 물음", {"other": {"status": "asked_only"}}),
+                ("결과 대상이 겹침", {"other_then": [act("t-main", value="재처리 안 함")]}),
+                ("다른 규칙이 제외 동작", {"other_then": [act("t-other", kind="EXCLUDE")]}),
+                ("다른 규칙이 모르는 동작", {"other_then": [act("t-other", kind="OVERRIDE")]}),
+                ("빠진 사실의 출처가 비어 있음", {"response": self.response(by=())}),
+                ("다른 규칙 결과를 읽지 못함", {"other_then": []}),
+                ("주 규칙 결과를 읽지 못함", {"main_then": [{"action_type": "SET_VALUE"}]}),
+                ("둘 다 확인 필요", {"response": self.response(main="needs_review")}),
+                ("주 규칙에 예외 적용", {"response": self.response(exceptions=("x1",))})):
+            verdict, c = self.run_case(**kwargs)
+            self.assertEqual((verdict.state, len(c.checks())), ("missing_facts", 1), label)
+            self.assertNotIn("set_aside", verdict.trace, label)
+            self.assertIn("변경 신청 여부: " + ("asked_only" if "other" in kwargs else "not_said"), verdict.trace["condition_results"], label)
+
+
 class Transport(FakeTransport):
     """시스템 지시문으로 호출을 구분해 답한다."""
 
