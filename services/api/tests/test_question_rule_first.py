@@ -157,7 +157,9 @@ class InventedFactTests(unittest.TestCase):
         self.none("늦으면 불이익이 있나요?", cond("불이익"), said(True, "늦으면"))
 
     def test_asked_only_is_not_a_fact(self):
-        self.none("무효 사유가 되나요?", cond("무효 사유 여부"), {"status": "asked_only"})
+        asked = {"status": "asked_only"}  # 예/아니오의 「묻기만 함」은 한 번 더 묻는다(SecondReadingTests).
+        got = read_facts([cond("무효 사유 여부")], "무효 사유가 되나요?", Ask(asked, asked), rule_text=RULES)
+        self.assertEqual((got.facts, got.results["k1"]), ({}, "asked_only"))
 
     def test_not_said_is_not_a_fact(self):
         self.none("회의실을 쓰나요?", cond("예약 여부"), {"status": "not_said", "value": True, "quote": "회의실을"})
@@ -804,6 +806,12 @@ class FactPromptTests(unittest.TestCase):
         self.assertIn("even when the sentence ends as a question", FACT_SYSTEM)
         self.assertIn("the user's own case", FACT_SYSTEM)
 
+    def test_general_supposition_is_taught_as_said(self):
+        from daon2_user_api.question_rule_first import FACT_EXAMPLES, FACT_SYSTEM
+        got = {(condition, message): result for condition, message, result in FACT_EXAMPLES}
+        self.assertEqual(got[("주차 등록 여부 (예/아니오)", "주차 등록을 하면 요금은 어떻게 정하나요?")], said(True, "주차 등록을 하면"))
+        self.assertIn("a general case", FACT_SYSTEM)
+
     def test_examples_do_not_use_acceptance_question_words(self):
         from daon2_user_api.question_rule_first import FACT_SYSTEM
         for word in ("간병", "주소", "연락처", "보험", "계약", "장해", "해지", "해약", "입원", "사고", "급여", "분류", "수익자", "사망"):
@@ -818,6 +826,83 @@ class FactPromptTests(unittest.TestCase):
             got = one(message, cond(label), result, self.PARKING)
             self.assertEqual(got.facts, {"k1": result["value"]}, message)
 
+
+
+class SecondReadingTests(unittest.TestCase):
+    """사실 읽기 흔들림(8차·A07 재확인): 같은 입력에 「묻기만 함」과 「말함」이 갈린다. 예/아니오의 「묻기만 함」만 다시 묻고 세 번 중 두 번이어야 쓴다."""
+
+    MESSAGE = "주차 등록을 했으면 무료인가요?"
+    QUOTE = "주차 등록을 했으면"
+    ASKED, NOT_SAID = {"status": "asked_only"}, {"status": "not_said"}
+
+    def read(self, *answers, condition=None):
+        ask = Ask(*answers)
+        return read_facts([condition or cond("주차 등록 여부")], self.MESSAGE, ask, rule_text=FactPromptTests.PARKING), ask
+
+    def test_asked_only_then_two_said_counts(self):
+        got, ask = self.read(self.ASKED, said(True, self.QUOTE), said(True, self.QUOTE))
+        self.assertEqual(got.facts, {"k1": True})
+        self.assertEqual(got.results["k1"], "used")
+        self.assertEqual(len(ask.prompts), 3)
+        self.assertEqual(len(set(ask.prompts)), 1)
+
+    def test_one_said_out_of_three_is_not_used(self):
+        for third in (self.ASKED, self.NOT_SAID):
+            got, ask = self.read(self.ASKED, said(True, self.QUOTE), third)
+            self.assertEqual((got.facts, got.results["k1"], len(ask.prompts)), ({}, "asked_only", 3), third)
+
+    def test_two_unsaid_readings_stop_at_two_calls(self):
+        for second in (self.ASKED, self.NOT_SAID):
+            got, ask = self.read(self.ASKED, second)
+            self.assertEqual((got.facts, got.results["k1"], len(ask.prompts)), ({}, "asked_only", 2), second)
+
+    def test_said_readings_with_different_values_are_not_used(self):
+        got, _ = self.read(self.ASKED, said(True, self.QUOTE), said(False, self.QUOTE))
+        self.assertEqual((got.facts, got.results["k1"]), ({}, "asked_only"))
+
+    def test_first_said_or_not_said_is_read_once(self):
+        for first in (said(True, self.QUOTE), self.NOT_SAID):
+            _, ask = self.read(first)
+            self.assertEqual(len(ask.prompts), 1, first)
+
+    def test_numbers_are_read_once(self):
+        got, ask = self.read(self.ASKED, condition=cond("주차 시간", "integer", 2))
+        self.assertEqual((got.facts, got.results["k1"], len(ask.prompts)), ({}, "asked_only", 1))
+
+    def test_later_said_still_needs_its_quote_in_the_message(self):
+        got, _ = self.read(self.ASKED, said(True, "등록을 마쳤다면"), said(True, "등록을 마쳤다면"))
+        self.assertEqual(got.facts, {})
+        self.assertNotEqual(got.results["k1"], "used")
+
+    def test_unreadable_later_reading_keeps_the_first(self):
+        for answers in ((self.ASKED, None, None), (self.ASKED, {"status": "maybe"}),
+                        (self.ASKED, said(True, self.QUOTE), None, None), (self.ASKED, said(True, self.QUOTE), {"status": "maybe"})):
+            got, _ = self.read(*answers)
+            self.assertEqual((got.facts, got.results["k1"]), ({}, "asked_only"), answers)
+
+    def test_unreadable_first_reading_still_fails(self):
+        with self.assertRaises(ValueError):
+            self.read(None, None)
+
+    def test_readings_are_kept_for_the_record(self):
+        got, _ = self.read(self.ASKED, said(True, self.QUOTE), said(True, self.QUOTE))
+        self.assertEqual(got.rereads, {"k1": "asked_only>said>said"})
+        got, _ = self.read(self.ASKED, self.NOT_SAID)
+        self.assertEqual(got.rereads, {"k1": "asked_only>not_said"})
+        got, _ = self.read(said(True, self.QUOTE))
+        self.assertEqual(got.rereads, {})
+
+    def test_at_most_two_conditions_are_asked_again(self):
+        three = [cond("주차 등록 여부", key=key) for key in ("a", "b", "c")]
+        ask = Ask(self.ASKED, self.NOT_SAID, self.ASKED, self.NOT_SAID, self.ASKED)
+        got = read_facts(three, self.MESSAGE, ask, rule_text=FactPromptTests.PARKING)
+        self.assertEqual(len(ask.prompts), 5)
+        self.assertEqual(set(got.rereads), {"a", "b"})
+        self.assertEqual(got.results["c"], "asked_only")
+
+    def test_new_example_passes_the_code_checks(self):
+        got = one("주차 등록을 하면 요금은 어떻게 정하나요?", cond("주차 등록 여부"), said(True, "주차 등록을 하면"), FactPromptTests.PARKING)
+        self.assertEqual(got.facts, {"k1": True})
 
 
 class FalseOwnCaseTests(unittest.TestCase):
