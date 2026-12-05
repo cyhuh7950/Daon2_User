@@ -33,6 +33,15 @@ MISSING_PREFIX = "승인된 규칙으로 답하려면 사실을 더 알아야 �
 NO_BASIS_NOTICE = "승인 근거 없음: 이 질문에 답할 승인된 규칙이나 판단 기준이 없습니다."
 NOT_JUDGED_NOTICE = "※ 승인된 규칙이 없어 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
 FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
+# N06: 승인 근거 없음 뒤 문서로 답할 때만 답 쓰기 지시에 더한다. 비슷한 말이 든 다른 보장으로 「네」를 말하지 않게 한다.
+NO_BASIS_ANSWER_RULE = (
+    "No approved rule decides this question, so the answer can come only from document evidence. "
+    "Start the answer with yes or no (네/아니요, 됩니다/안 됩니다) only when the cited evidence directly states the outcome "
+    "of the exact situation asked about. Evidence about a different coverage, party or situation that only shares words "
+    "with the question, such as liability for damage caused to others when the question asks about one's own loss, "
+    "does not answer it and is not a part of it: then return insufficient=true and cited_chunk_ids=[]. If the evidence "
+    "directly answers only part of the question, answer that part with citations without starting with yes or no."
+)
 FAILED_HINTS = {
     "no_terms": "질문에 무엇에 대한 것인지 나타내는 말을 넣어 다시 질문해 주세요.",
     "too_many_packages": f"업무 패키지를 {MAX_PACKAGES}개 이하로 선택하고 다시 질문해 주세요.",

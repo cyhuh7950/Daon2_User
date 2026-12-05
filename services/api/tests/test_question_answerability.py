@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
+    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
@@ -597,7 +597,7 @@ class Transport(FakeTransport):
         self.seen.append("answer")
         self.answer_payload = text
         cited = getattr(self, "cited", None) or ([text[text.index("ext-"):][:36]] if "ext-" in text else [])
-        return {"choices": [{"message": {"content": json.dumps({"answer": "함께 집니다.", "cited_chunk_ids": cited, "insufficient": False}, ensure_ascii=False)}}]}
+        return {"choices": [{"message": {"content": json.dumps({"answer": "함께 집니다.", "cited_chunk_ids": cited, "insufficient": getattr(self, "insufficient", False)}, ensure_ascii=False)}}]}
 
 
 class ServiceTests(unittest.TestCase):
@@ -661,6 +661,29 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(any("judgment" in item for item in calls[0][0]))
         self.assertNotIn("extract_facts", calls[0][1])
         self.assertEqual((self.audits[0]["state"], self.audits[0]["searched"]), ("no_approved_basis", 1))
+        self.assertIn(json.dumps(NO_BASIS_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+
+    def test_no_rule_answer_rule_is_in_the_approved_payload_too(self):
+        # 승인용 payload와 실제 전송 payload가 같아야 외부 모델 승인이 맞는다.
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_documents(service)
+        prepared = service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION, context_mode="general_ungrounded")
+        rule = json.dumps(NO_BASIS_ANSWER_RULE, ensure_ascii=False)[1:-1].encode()
+        self.assertTrue(any(rule in value for value in (getattr(prepared, name) for name in prepared.__slots__) if isinstance(value, bytes)))
+
+    def test_no_rule_answer_the_model_called_insufficient_is_no_basis_even_with_citations(self):
+        # N06: 근거 부족이라며 인용을 붙인 답을 보정(N1-B08)이 답으로 바꿔도 승인 근거 없음으로 둔다.
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_documents(service)
+        self.transport.cited, self.transport.insufficient = [external().chunk.chunk_id], True
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+
+    def test_judged_answer_keeps_its_instructions(self):
+        # N06: 예/아니오 조건은 승인 근거 없음 뒤 문서로 답할 때만 붙는다.
+        self.ask(self.service())
+        self.assertIn("answer", self.transport.seen)
+        self.assertNotIn(json.dumps(NO_BASIS_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
 
     def test_no_rule_and_nothing_found_ends_without_the_answer_model(self):
         self.ask(self.service([checked("no_approved_basis")], chunks=(local(1),), choice=PICK_NONE), source="source-cp3", version="source-version-cp3")

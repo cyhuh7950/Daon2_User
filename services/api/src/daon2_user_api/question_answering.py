@@ -171,6 +171,8 @@ class GroundedTextResult:
     usage: Mapping[str, int]
     reported_cost: ReportedCost | None = None
     price_card_receipt: CostReceipt | None = None
+    # N1-B08 보정으로 모델의 insufficient=true를 false로 바꿨는지. 승인 근거 없음 뒤 문서 대답은 보정을 따르지 않는다(N06).
+    repaired: bool = False
 
 
 class TextGenerationTransport(Protocol):
@@ -344,6 +346,7 @@ class OpenAICompatibleTextGenerationAdapter:
     ) -> GroundedTextResult:
         """근거 검증·보정(N1-B01·B08·B14)과 실패 이유 로그. 기본 경로와 OmniRoute 경로가 함께 쓴다."""
         allowed = {item.chunk_id for item in request.evidence}
+        repaired = False
         answer = strip_citation_labels(answer, allowed)
         if self._reconcile_citations:
             answer, cited = reconcile_citations(answer, cited, allowed)
@@ -363,7 +366,7 @@ class OpenAICompatibleTextGenerationAdapter:
             # N1-B08: 일부만 답하며 insufficient=true와 인용을 함께 보낸 응답. 인용한 근거가 답의 값을 모두
             # 뒷받침하면 인용 답변으로 돌려주고, 아니면 인용을 버린 표준 안내로 바꾼다(질문 전체 실패 대신).
             if material_anchors_supported:
-                insufficient = False
+                insufficient, repaired = False, True
             else:
                 answer, cited, material_anchors_supported = INSUFFICIENT_ANSWER_NOTICE, (), True
         reason = (
@@ -387,7 +390,7 @@ class OpenAICompatibleTextGenerationAdapter:
             logging.getLogger(__name__).warning(
                 "text_grounding_failure reason=%s cited_count=%d evidence_count=%d%s", reason, len(cited), len(request.evidence), detail)
             raise ValueError("TEXT_GENERATION_GROUNDING_INVALID")
-        return GroundedTextResult(answer, cited, insufficient, usage, reported_cost_from_usage(raw_usage))
+        return GroundedTextResult(answer, cited, insufficient, usage, reported_cost_from_usage(raw_usage), repaired=repaired)
 
     def _post(self, selection: TextModelSelection, payload: dict[str, object]) -> dict[str, object]:
         if self._api_key is None:
