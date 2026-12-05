@@ -108,6 +108,19 @@ class PickTests(unittest.TestCase):
         self.assertNotIn("secret-id", text)
         self.assertNotIn("pack-id", text)
 
+    def test_prompt_prefers_the_one_rule_the_question_asks_about(self):
+        # A05: 같은 주제의 옆 규칙(나중 변경·재확인 배제 등)까지 고르면 그 규칙의 사실이 빠져 「사실 빠짐」이 된다.
+        ask = Ask({"sure": True, "rules": ["R1"]})
+        pick_rules(self.RULES, "질문", ask)
+        system = ask.prompts[0][0]
+        self.assertIn("Prefer one rule", system)
+        self.assertIn("is not asked about", system)
+        # 결론을 바꾸거나 빼는 규칙(예외)은 남긴다. 예시도 예외가 아닌 규칙을 빼는 모양이다.
+        self.assertIn("would change or exclude that answer", system)
+        self.assertIn("주차 요금표 개정 시 고지 방법", system)
+        for word in ("피부", "악성신생물", "분류번호", "C44", "보험", "해약", "장해"):  # 검수 질문의 말은 쓰지 않는다
+            self.assertNotIn(word, system)
+
 
 def cond(label, datatype="boolean", value=True, key="k1", operator="EQUALS"):
     return Condition(key, label, ({"subject": key, "datatype": datatype, "operator": operator, "value": value},))
