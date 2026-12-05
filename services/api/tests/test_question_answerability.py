@@ -171,7 +171,7 @@ class FlowTests(unittest.TestCase):
                 ([alone], "missing_facts", 1, 0),
                 ([other, done], "answerable", 2, 1),
                 ([wide, alone], "missing_facts", 2, 1),
-                ([checked("no_approved_basis")], "no_approved_basis", 1, 0)):
+                ([checked("no_approved_basis")], "failed", 2, 0)):  # M09: 고른 규칙이 있으면 그 규칙으로 한 번 더 묻는다
             c = Connectors(checks)
             verdict = run(c, Llm())
             self.assertEqual((verdict.state, len(c.checks()), verdict.unjudged), (state, calls, unjudged), checks)
@@ -226,17 +226,64 @@ class FlowTests(unittest.TestCase):
         self.assertIn("- 가", verdict.notice())
         self.assertIn("다른 규칙 1개", verdict.notice())
 
-    def test_changed_version_restarts_once_from_the_choice(self):
+    def test_changed_version_restarts_from_the_choice_within_the_same_limit(self):
+        # 판본이 바뀌어 처음부터 다시 해도 판정 도구 한도(질문 전체 2회)는 새로 시작하지 않는다.
         wide = checked("missing_facts", R1, R2, missing=["가"])
         c, llm = Connectors([wide, McpError("NOT_FOUND"), wide, checked("answerable", R1)]), Llm()
-        self.assertEqual(run(c, llm).state, "answerable")
-        self.assertEqual(([("ruleset_ids" in a) for a in c.checks()], len(llm.asked("rule selector"))), ([False, True, False, True], 2))
+        verdict = run(c, llm)
+        self.assertEqual((verdict.state, verdict.reason), ("failed", "check_limit"))
+        self.assertEqual(([("ruleset_ids" in a) for a in c.checks()], len(llm.asked("rule selector"))), ([False, True], 2))
         c = Connectors([wide, checked("answerable", R1, version=7), wide, checked("answerable", R1, version=7)])
-        self.assertEqual((run(c, Llm()).state, len(c.checks())), ("failed", 4))
+        self.assertEqual((run(c, Llm()).state, len(c.checks())), ("failed", 2))
 
     def test_first_result_of_another_version_is_not_used(self):
         c = Connectors([checked("answerable", R1, version=7)])
         self.assertEqual((run(c, Llm()).state, len(c.checks())), ("failed", 2))
+
+    def test_a_stale_first_result_may_restart_once_when_one_call_is_left(self):
+        c = Connectors([checked("answerable", R1, version=7), checked("answerable", R1)])
+        verdict = run(c, Llm())
+        self.assertEqual((verdict.state, len(c.checks()), [("ruleset_ids" in a) for a in c.checks()]), ("answerable", 2, [False, False]))
+
+    def test_answer_check_is_called_at_most_twice_for_the_whole_question(self):
+        wide, alone = checked("missing_facts", R1, R2, missing=["가"]), checked("answerable", R1)
+        # 업무 패키지가 바뀌어도 한도를 새로 시작하지 않는다. 앞 패키지가 2회를 쓰면 뒤 패키지는 부르지 않고 실패로 본다.
+        c = Connectors([wide, alone, alone])
+        verdict = run(c, Llm(), target=daon2_target("A", "B"))
+        self.assertEqual((verdict.state, verdict.reason, len(c.checks())), ("failed", "check_limit", 2))
+        c = Connectors([alone])
+        verdict = run(c, Llm(), target=daon2_target("A", "B", "C"))
+        self.assertEqual((verdict.state, verdict.reason, len(c.checks())), ("failed", "check_limit", 2))
+        # 질문을 바꿔도 풀리지 않는 원인(패키지 수·판본 변경)이므로 원인에 맞게 안내한다.
+        self.assertIn("업무 패키지를 줄이거나 잠시 뒤 다시 질문해 주세요", verdict.notice())
+        # 한 패키지가 답할 수 있어도, 고른 규칙이 있는 다른 패키지가 다시 물어야 하면 한도를 넘어 실패로 본다(답을 더 조심스럽게).
+        c = Connectors([alone, checked("no_approved_basis"), alone])
+        verdict = run(c, Llm(), target=daon2_target("A", "B"))
+        self.assertEqual((verdict.state, verdict.reason, len(c.checks())), ("failed", "check_limit", 2))
+        # 첫 호출에는 ruleset_ids를 넣지 않는다.
+        self.assertNotIn("ruleset_ids", c.checks()[0])
+
+    def test_model_calls_and_check_calls_are_recorded_apart(self):
+        c = Connectors([checked("missing_facts", R1, R2, missing=["가"]), checked("answerable", R1)])
+        trace = run(c, Llm()).trace
+        self.assertEqual((trace["llm_calls"], trace["checks"]), (2, 2))
+
+    def test_chosen_rule_without_basis_is_asked_once_by_that_rule(self):
+        # M09: 고른 규칙이 있는데 첫 확인이 「승인 근거 없음」이면 문서 검색으로 넘기지 않고, 고른 규칙으로 한 번만 다시 묻는다.
+        none = checked("no_approved_basis")
+        for second, state, missing in ((checked("missing_facts", R1, missing=["가"]), "missing_facts", ("가",)),
+                                       (checked("answerable", R1), "answerable", ())):
+            c = Connectors([none, second])
+            verdict = run(c, Llm())
+            self.assertEqual((verdict.state, verdict.missing, len(c.checks())), (state, missing, 2))
+            first, again = c.checks()
+            self.assertEqual(again, {**first, "ruleset_ids": [R1]})
+        for second in (none, McpError("NOT_FOUND"), checked("answerable", R2), checked("answerable", R1, version=7)):
+            c = Connectors([none, second])
+            verdict = run(c, Llm())
+            self.assertEqual((verdict.state, verdict.reason, len(c.checks()), verdict.evidence), ("failed", "not_judged", 2, ()), second)
+            self.assertTrue(verdict.blocking)
+            self.assertIn("판정을 확인할 수 없습니다. 담당자에게 확인해 주세요.", verdict.notice())
 
     def test_rule_changed_after_the_list_restarts(self):
         c = Connectors([checked("answerable", R1)], ruleset_get=[rule_body(revision=2)[0], *rule_body()])
@@ -384,12 +431,22 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((verdict.state, [e.document_name for e in verdict.evidence]), ("answerable", [f"규칙 판정 · {NAMES[R1]}"]))
         self.assertNotIn("피보험자를 보험수익자로 간주", " ".join(e.text for e in verdict.evidence))
 
+    def test_narrowed_judgment_leaves_unjudged_criteria_out_of_the_evidence(self):
+        # A04 회귀: 고른 규칙으로 다시 판정해도 판정되지 않은 판단 기준은 근거 카드에 「규칙 판정」으로 나오지 않는다.
+        criterion = [{"criterion_id": "c0", "revision": 1, "title": "피보험자를 보험수익자로 간주"}]
+        c = Connectors([{**checked("missing_facts", R1, R2, missing=["가"]), "criteria": criterion}, {**checked("answerable", R1, result="not_satisfied"), "criteria": criterion}])
+        verdict = run(c, Llm())
+        self.assertEqual((verdict.state, [e.document_name for e in verdict.evidence]), ("answerable", [f"규칙 판정 · {NAMES[R1]}"]))
+        self.assertIn("미충족", verdict.evidence[0].text)
+        self.assertNotIn("피보험자를 보험수익자로 간주", " ".join(e.text for e in verdict.evidence))
+
     def test_rule_judgment_evidence_says_to_lead_with_the_result(self):
         # W03: 미충족 판정인데 일반 지시문을 따라 「추가 자료가 필요」로 끝났다. 결과를 결론으로 쓰고 규칙에 없는 것을 더하지 않게 적는다.
         for result in ("satisfied", "not_satisfied"):
             text = run(Connectors([checked("answerable", R1, result=result)]), Llm()).evidence[0].text
-            self.assertIn("판정 읽는 법: 위 결과가 이 질문에 대한 이 규칙의 결론이다.", text, result)
-            self.assertIn("미충족은 이 규칙이 질문 상황에 적용되지 않는다는 뜻이며, 규칙에 없는 의무·권리·예외는 이 판정에서 나오지 않는다.", text, result)
+            # W03 화면: 「이 규칙에 따른」 없이 「통지 의무가 발생하지 않습니다」로 넓혔다. 결론에 추가 자료가 필요 없다는 것과, 다른 의무가 없다는 뜻이 아님을 함께 적는다.
+            self.assertIn("판정 읽는 법: 위 결과가 이 질문에 대한 이 규칙의 결론이며, 이 결론에는 추가 자료가 필요하지 않다.", text, result)
+            self.assertIn("미충족은 이번에 판정한 이 규칙이 질문 상황에 적용되지 않는다는 뜻일 뿐, 다른 의무·권리·예외가 없다는 뜻은 아니다.", text, result)
             # 인용 본문으로 사용자에게 보이므로 모델에게 내리는 명령 꼴을 쓰지 않는다.
             self.assertNotIn("답 쓰는 법", text, result)
 
@@ -418,7 +475,8 @@ class FlowTests(unittest.TestCase):
     def test_several_packages_use_the_most_cautious_result(self):
         c = Connectors([checked("answerable", R1), checked("missing_facts", R1, missing=["가"])])
         self.assertEqual(run(c, Llm(), target=daon2_target("A", "B")).state, "missing_facts")
-        c = Connectors([checked("answerable", R1), checked("no_approved_basis")])
+        # B 패키지에는 고를 규칙이 없다(고른 규칙이 있으면 M09에 따라 다시 물어야 해서 한도를 넘는다).
+        c = Connectors([checked("answerable", R1), checked("no_approved_basis")], ruleset_list=[rule_list(R1, R2), rule_list()])
         self.assertEqual(run(c, Llm(), target=daon2_target("A", "B")).state, "answerable")
         c = Connectors([checked("answerable", R1)])
         self.assertEqual((run(c, Llm(), target=daon2_target("A", "B", "C", "D")).state, c.calls), ("failed", []))
@@ -506,21 +564,33 @@ class ServiceTests(unittest.TestCase):
         return calls
 
     def test_no_rule_answers_from_approved_knowledge_and_says_it_is_not_a_judgment(self):
-        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT)
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
         calls = self.found_documents(service)
         self.transport.cited = [external().chunk.chunk_id]
         self.ask(service)
-        self.assertEqual(self.transport.seen, ["extract", "choose", "facts", "plan", "answer"])
+        self.assertEqual(self.transport.seen, ["extract", "choose", "plan", "answer"])  # 고른 규칙이 없으면 읽을 조건도 없다
         self.assertTrue(self.repository.persisted["result"].answer.endswith(NOT_JUDGED_NOTICE))
         self.assertFalse(any("judgment" in item for item in calls[0][0]))
         self.assertNotIn("extract_facts", calls[0][1])
         self.assertEqual((self.audits[0]["state"], self.audits[0]["searched"]), ("no_approved_basis", 1))
 
     def test_no_rule_and_nothing_found_ends_without_the_answer_model(self):
-        self.ask(self.service([checked("no_approved_basis")], chunks=(local(1),)), source="source-cp3", version="source-version-cp3")
+        self.ask(self.service([checked("no_approved_basis")], chunks=(local(1),), choice=PICK_NONE), source="source-cp3", version="source-version-cp3")
         self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
         self.assertNotIn("answer", self.transport.seen)
         self.assertNotIn("ruleset_evaluate", self.connectors.tools())
+
+    def test_chosen_rule_that_cannot_be_judged_never_answers_from_documents(self):
+        # M09: 승인 판정 없이 검색 문서로 「예」를 말하지 않는다.
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT)
+        calls = self.found_documents(service)
+        self.ask(service)
+        answer = self.repository.persisted["result"].answer
+        self.assertEqual((calls, self.transport.seen), ([], ["extract", "choose", "facts"]))
+        self.assertTrue(answer.startswith(FAILED_NOTICE))
+        self.assertIn("판정을 확인할 수 없습니다", answer)
+        self.assertNotIn(NOT_JUDGED_NOTICE, answer)
+        self.assertEqual((self.audits[0]["state"], self.audits[0]["reason"], self.audits[0]["checks"]), ("failed", "not_judged", 2))
 
     def test_missing_facts_never_search_documents(self):
         service = self.service([checked("missing_facts", R1, missing=["가"])])
@@ -557,7 +627,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("search_document_evidence", self.connectors.tools())
 
     def test_planner_judgment_is_checked_too(self):
-        self.ask(self.service([checked("no_approved_basis")], extraction={**NO, "terms": ["계약자"]}, plan=PLAN_JUDGMENT))
+        self.ask(self.service([checked("no_approved_basis")], extraction={**NO, "terms": ["계약자"]}, plan=PLAN_JUDGMENT, choice=PICK_NONE))
         self.assertEqual(len(self.connectors.checks()), 1)
         self.assertNotIn("ruleset_evaluate", self.connectors.tools())
         self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
