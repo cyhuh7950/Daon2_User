@@ -17,7 +17,7 @@ from .answer_process import blocked_answer_process, build_answer_process, policy
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
+    EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
@@ -1711,6 +1711,23 @@ class QuestionAnsweringService:
                 status=503 if retryable else 502, retryable=retryable,
             ) from None
         recheck()
+        verdict = getattr(external, "verdict", None)
+        no_basis = verdict is not None and verdict.searched and (generated.insufficient or generated.repaired)
+        guard = answer_guard(generated.answer, searched=verdict.searched) if verdict is not None and not no_basis else None
+        if guard:
+            # 걸린 종류와 실행 번호만 남긴다. 답 글·값은 남기지 않는다(판정 감사 기록은 답을 만들기 전에 써서 로그로 남긴다).
+            logging.getLogger(__name__).warning("answer_guard kind=%s run_id=%s", guard, run_id)
+        if no_basis or (guard and verdict.searched):
+            # N06: 모델이 근거 부족이라 했는데 인용 보정(N1-B08)으로 답이 된 경우도 승인 근거 없음으로 둔다.
+            # 안전장치: 문서 대답이 예/아니오로 시작하거나 내부 값이 섞여도 승인 근거 없음으로 둔다.
+            # 바꾼 답은 근거 부족으로 저장해 답변 과정·메모 저장 표시가 바뀐 답과 맞게 한다.
+            generated = replace(generated, answer=NO_BASIS_NOTICE, cited_chunk_ids=(), insufficient=True)
+        elif guard:
+            # 규칙 판정 답에 내부 값이 섞이면 답을 보여 주지 않는다. 판정 결과를 지어내지 않는다.
+            notice = verdict.unjudged_notice()
+            generated = replace(generated, answer=GUARD_FAILED_NOTICE + (f"\n\n{notice}" if notice else ""), cited_chunk_ids=(), insufficient=True)
+        elif verdict is not None and verdict.disclosure():
+            generated = replace(generated, answer=f"{generated.answer}\n\n{verdict.disclosure()}")
         evidence_ids = {item.chunk_id for item in evidence}
         process = self._answer_process(process_draft, self._process_egress(selection, egress_authorization), {
             "citations": len(generated.cited_chunk_ids),
@@ -1718,12 +1735,6 @@ class QuestionAnsweringService:
             "insufficient": bool(generated.insufficient), "retried": bool(generate_trace.get("retried")),
         })
         external_storage: dict[str, object] = {}
-        verdict = getattr(external, "verdict", None)
-        if verdict is not None and verdict.searched and (generated.insufficient or generated.repaired):
-            # N06: 모델이 근거 부족이라 했는데 인용 보정(N1-B08)으로 답이 된 경우도 승인 근거 없음으로 둔다.
-            generated = replace(generated, answer=NO_BASIS_NOTICE, cited_chunk_ids=())
-        elif verdict is not None and verdict.disclosure():
-            generated = replace(generated, answer=f"{generated.answer}\n\n{verdict.disclosure()}")
         if external:
             local_ids = {item.chunk_id for item in local_evidence}
             external_by_id = {item.chunk.chunk_id: item for item in external}

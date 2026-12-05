@@ -36,12 +36,38 @@ FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
 # N06: 승인 근거 없음 뒤 문서로 답할 때만 답 쓰기 지시에 더한다. 비슷한 말이 든 다른 보장으로 「네」를 말하지 않게 한다.
 NO_BASIS_ANSWER_RULE = (
     "No approved rule decides this question, so the answer can come only from document evidence. "
-    "Start the answer with yes or no (네/아니요, 됩니다/안 됩니다) only when the cited evidence directly states the outcome "
-    "of the exact situation asked about. Evidence about a different coverage, party or situation that only shares words "
-    "with the question, such as liability for damage caused to others when the question asks about one's own loss, "
-    "does not answer it and is not a part of it: then return insufficient=true and cited_chunk_ids=[]. If the evidence "
-    "directly answers only part of the question, answer that part with citations without starting with yes or no."
+    "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다), because no approved rule decided it; "
+    "describe what the cited evidence says about the exact situation asked about. Evidence about a different coverage, "
+    "party or situation that only shares words with the question, such as liability for damage caused to others when the "
+    "question asks about one's own loss, does not answer it and is not a part of it: then return insufficient=true and "
+    "cited_chunk_ids=[]. If the evidence directly answers only part of the question, answer that part with citations."
 )
+# 답 글 안전장치(WO-N13-answer-guard-design.md, A안). 지시문을 어긴 답이 화면에 닿지 않게 코드로 한 번 더 본다.
+GUARD_FAILED_NOTICE = "답 글을 만들지 못했습니다. 잠시 뒤 다시 질문해 주세요."
+# 「네 가지」·「예:」처럼 숫자·예시로 쓴 첫머리는 거르지 않도록, 「네」·「예」 뒤에는 문장부호나 끝만 받는다.
+_OPEN_MARKS = r"\s*(?:[-•]\s+|\d+[.)]\s+|>\s*)?[*_\"'“‘「『(\[]*"
+_CLOSE = r"[*_\"'”’」』)\]]*"
+_YES_NO_OPENER = re.compile(
+    rf"{_OPEN_MARKS}(?:(?:네|예){_CLOSE}(?=[,.!?，、。…~]|$)|(?:아니요|아니오|아뇨|안\s*됩니다|됩니다){_CLOSE}(?=[\s,.!?，、。…~]|$))"
+)
+_ASCII_WORD = r"(?<![A-Za-z0-9_])"
+_INTERNAL_VALUE = re.compile(
+    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+    rf"|{_ASCII_WORD}(?:condition|rule|ruleset|criterion|chunk|document_version|concept)_ids?(?![A-Za-z0-9_])"
+    r"|[\"'`“‘][a-z]+(?:_[a-z]+)*_ids?[\"'`”’]\s*[:=]"
+    r"|[\"'`“‘](?:TRUE|FALSE)[\"'`”’]"
+)
+
+
+def answer_guard(answer: str, *, searched: bool) -> str | None:
+    """화면에 내보내면 안 되는 답이면 걸린 종류를, 아니면 None. 내부 값은 모든 판정 흐름 답에서, 예/아니오 첫마디는 문서 대답에서만 본다."""
+    if _INTERNAL_VALUE.search(answer):
+        return "internal_value"
+    if searched and _YES_NO_OPENER.match(answer):
+        return "yes_no_opener"
+    return None
+
+
 FAILED_HINTS = {
     "no_terms": "질문에 무엇에 대한 것인지 나타내는 말을 넣어 다시 질문해 주세요.",
     "too_many_packages": f"업무 패키지를 {MAX_PACKAGES}개 이하로 선택하고 다시 질문해 주세요.",
