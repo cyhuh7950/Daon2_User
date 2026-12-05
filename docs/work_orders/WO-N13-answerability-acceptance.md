@@ -669,3 +669,11 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 남긴 Minor(기록만): 규칙 없이 기준만 있을 때 근거 이름이 아직 「규칙 판정 · …」. 노트북 「참고 판정」 흐름에는 문장을 붙이지 않음. `_recheck`로 좁힌 경우의 기준 제외 시험 없음. 규칙이 있을 때 빠진 기준 수가 trace에 남지 않음.
 - 시험: 실패 시험 2개를 먼저 확인(기준 제외, 판정 읽는 법)한 뒤 고침. 관련 5개 파일 416건 통과. 전체 실패 13건, 통과 5321건(기준 13건과 목록 같음).
 - 미실행: 배포·화면 확인.
+
+## 얼버무림 고침 배포(2026-12-06)
+
+- 병합: main 6ede94d4(#244).
+- 배포: ysna-server, d2a7faff → 6ede94d4, `ysna-deploy.sh api studio-v2-worker`. 신산님 승인 후 실행.
+- 롤백 태그: `daon2_user-api:rollback-d2a7faf-before-6ede94d`, `daon2_user-studio-v2-worker:rollback-d2a7faf-before-6ede94d`.
+- 확인: `question_answerability.py`·`question_external_evidence.py` 지문이 서버 소스·api·worker에서 같음, `JUDGMENT_GUIDE` 들어감, 재시작 0, 건강 기록 0 0 0, 6분간 로그 오류 0.
+- 미실행: 화면 확인(유료 호출, 별도 승인 필요). A04·W03에서 결론을 내는지 본다.
