@@ -352,6 +352,94 @@ class FlowTests(unittest.TestCase):
         self.assertIn("결과: 미충족(질문 상황이 이 규칙의 예외에 해당해 규칙이 적용되지 않음)", verdict.evidence[0].text)
         self.assertNotIn("x1", verdict.evidence[0].text)
 
+    PERIOD = "보장받을 수 있는 기간(재해일·진단확정일부터 년)"
+
+    def with_then(self, *actions, concept=None):
+        """규칙 본문에 결과(then) 동작을 넣고, 대상 개념 이름 조회 응답을 준비한다."""
+        body = rule_body(formal={**formal(), "then": list(actions)})
+        found = concept if concept is not None else {"concept_id": "p-period", "label": self.PERIOD, "node_type": "PROPERTY", "provenance": APPROVED}
+        return {"ruleset_get": body, "ontology_get_concept": [named(), found]}
+
+    def test_satisfied_judgment_carries_what_the_rule_decides(self):
+        # A07: 근거에 규칙 목적(「종료일 기준을 다르게 결정」)만 있고 결과(2년 이내)가 없어 답이 「추가 자료 필요」로 끝났다.
+        action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
+        verdict = run(Connectors([checked("answerable", R1)], **self.with_then(action)), Llm())
+        text = verdict.evidence[0].text
+        self.assertIn(f"규칙이 정한 결과: 「{self.PERIOD}」은(는) 「2년」이다", text)
+        self.assertNotIn("p-period", text)
+        self.assertNotIn("SET_VALUE", text)
+        self.assertLess(text.index("규칙이 정한 결과"), text.index("판정 읽는 법"))
+
+    def test_common_result_kinds_are_written_in_words(self):
+        for kind, parameters, sentence in (("EXCLUDE", {}, "을(를) 지급·적용하지 않는다"), ("ASSERT", {}, "이(가) 성립한다"),
+                                           ("REQUIRE", {}, "이(가) 요구된다"), ("SET_VALUE", {"value": True}, "은(는) 「예」이다")):
+            action = {"action_id": "a1", "action_type": kind, "target": "p-period", "parameters": parameters}
+            text = run(Connectors([checked("answerable", R1)], **self.with_then(action)), Llm()).evidence[0].text
+            self.assertIn(f"규칙이 정한 결과: 「{self.PERIOD}」{sentence}", text, kind)
+
+    def test_rule_result_is_left_out_when_it_does_not_hold_or_cannot_be_named(self):
+        action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
+        excepted = checked("answerable", R1, result="not_satisfied")
+        excepted["rulesets"][0]["applied_exception_ids"] = ["x1"]
+        cases = (
+            ("미충족", checked("answerable", R1, result="not_satisfied"), self.with_then(action)),
+            ("예외 적용", excepted, self.with_then(action)),
+            ("드문 동작", checked("answerable", R1), self.with_then({**action, "action_type": "THEN_DEFERS"})),
+            ("이름 없음", checked("answerable", R1), self.with_then(action, concept={"concept_id": "p-period", "label": "", "provenance": APPROVED})),
+            ("승인 아님", checked("answerable", R1), self.with_then(action, concept={"concept_id": "p-period", "label": self.PERIOD, "provenance": "DRAFT"})),
+            ("다른 개념", checked("answerable", R1), self.with_then(action, concept={"concept_id": "other", "label": self.PERIOD, "provenance": APPROVED})),
+            ("조회 실패", checked("answerable", R1), self.with_then(action, concept=McpError("NOT_FOUND"))),
+        )
+        for name, response, over in cases:
+            verdict = run(Connectors([response], **over), Llm())
+            self.assertEqual(verdict.state, "answerable", name)
+            self.assertNotIn("규칙이 정한 결과", verdict.evidence[0].text, name)
+            self.assertNotIn("THEN_DEFERS", verdict.evidence[0].text, name)
+
+    def test_answer_with_the_unit_passes_the_number_check(self):
+        # 검토: 「2」만 적으면 답의 「2년」(quantity:2:year)이 근거의 number:2와 달라 답 글 검사에서 막힌다. 이름에 있는 단위를 값에 붙인다.
+        from daon2_user_api.document_understanding_adapter import _evidence_anchors
+        action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
+        text = run(Connectors([checked("answerable", R1)], **self.with_then(action)), Llm()).evidence[0].text
+        self.assertLessEqual(_evidence_anchors("재해일부터 2년 이내입니다."), _evidence_anchors(text))
+        for label, value, shown in (("1회 입원당 사용일수", 180, "「180일」"), ("지급률(%)", 50, "「50%」"), ("한도 금액", 7, "「7」"), ("보장 기간(년)", 2.0, "「2년」"),
+                                    ("보험수익자", "법정상속인", "「법정상속인」")):
+            concept = {"concept_id": "p-period", "label": label, "provenance": APPROVED}
+            text = run(Connectors([checked("answerable", R1)], **self.with_then({**action, "parameters": {"value": value}}, concept=concept)), Llm()).evidence[0].text
+            self.assertIn(f"「{label}」은(는) {shown}이다", text, label)
+
+    def test_partial_or_unreadable_results_are_left_out(self):
+        # 검토: 동작 일부만 적으면 규칙 결과 전부처럼 읽힌다. 값이 코드·목록이면 그대로 보인다. 그럴 때는 줄을 넣지 않는다.
+        good = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
+        for name, actions in (("드문 동작과 함께", [good, {**good, "action_id": "a2", "action_type": "THEN_DEFERS"}]),
+                              ("값 없는 동작과 함께", [good, {**good, "action_id": "a2", "parameters": {}}]),
+                              ("목록 값", [{**good, "parameters": {"value": [1, 2]}}]),
+                              ("코드 값", [{**good, "parameters": {"value": "COVERED_BENEFIT"}}]),
+                              ("개념 ID 값", [{**good, "parameters": {"value": R2}}])):
+            text = run(Connectors([checked("answerable", R1)], **self.with_then(*actions)), Llm()).evidence[0].text
+            self.assertNotIn("규칙이 정한 결과", text, name)
+            self.assertNotIn("COVERED_BENEFIT", text, name)
+
+    def test_same_target_is_named_once(self):
+        action = {"action_id": "a1", "action_type": "REQUIRE", "target": "p-period", "parameters": {}}
+        c = Connectors([checked("answerable", R1)], **self.with_then(action, {**action, "action_id": "a2", "action_type": "ASSERT"}))
+        text = run(c, Llm()).evidence[0].text
+        self.assertIn(f"「{self.PERIOD}」이(가) 요구된다 그리고 「{self.PERIOD}」이(가) 성립한다", text)
+        self.assertEqual([a["concept_id"] for t, a in c.calls if t == "ontology_get_concept"], ["p-count", "p-period"])
+
+    def test_rejected_token_while_naming_the_result_asks_to_check_the_connection(self):
+        action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
+        with self.assertRaises(ExternalEvidenceError) as caught:
+            run(Connectors([checked("answerable", R1)], **self.with_then(action, concept=McpError("MCP_UNAUTHENTICATED"))), Llm())
+        self.assertEqual(caught.exception.code, "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED")
+
+    def test_rule_result_value_is_an_anchor_for_the_answer_check(self):
+        from daon2_user_api.document_understanding_adapter import _evidence_anchors
+        action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 7}}  # 질문의 「2명」과 겹치지 않는 값
+        text = run(Connectors([checked("answerable", R1)], **self.with_then(action)), Llm()).evidence[0].text
+        without = run(Connectors([checked("answerable", R1)]), Llm()).evidence[0].text
+        self.assertGreater(_evidence_anchors(text), _evidence_anchors(without))
+
     def test_result_line_for_unknown_or_unreported_values(self):
         from daon2_user_api.question_external_evidence import judgment_line
         self.assertEqual(judgment_line("not_satisfied", None), "결과: 미충족(질문 상황이 이 규칙의 조건에 해당하지 않거나 예외에 해당해 규칙이 적용되지 않음)")

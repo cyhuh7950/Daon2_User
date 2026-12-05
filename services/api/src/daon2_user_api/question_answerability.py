@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .knowledge_connector_service import ConnectorError
 from .mcp_client import McpError
 from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, REJECTED_CONNECTION, judgment_line, ExternalEvidence, ExternalEvidenceError, _load_plan
-from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _plain, _sentence_asks, _usable, list_rules, pick_rules, read_conditions, read_facts
+from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _label_units, _plain, _sentence_asks, _usable, list_rules, pick_rules, read_conditions, read_facts
 
 TOOL = "answerability_check"
 MAX_TERMS = 3
@@ -256,6 +256,84 @@ def _related_criteria(criteria: Sequence[Any], message: str, ask: AskLlm) -> lis
     return [row for i, row in enumerate(rows, start=1) if f"C{i}" in picked]
 
 
+# 규칙이 정한 결과(then)를 글로 적는 동작 종류와 문장. 드문 종류가 하나라도 있으면 어색하거나 일부만 적히므로 줄을 넣지 않는다.
+RESULT_PHRASES = {"EXCLUDE": "을(를) 지급·적용하지 않는다", "ASSERT": "이(가) 성립한다", "REQUIRE": "이(가) 요구된다"}
+RESULT_UNITS = ("년", "개월", "월", "주", "일", "시간", "세", "회", "%", "원", "만원", "명", "개", "건")
+_UNIT_IN_NAME = re.compile(r"\((?:[^()]*\s)?(" + "|".join(re.escape(unit) for unit in sorted(RESULT_UNITS, key=len, reverse=True)) + r")\)\s*$")
+_CODE_LIKE = re.compile(r"^[A-Za-z0-9_\-:.]+$")
+
+
+class _Unnamed(Exception):
+    """결과를 읽을 수 있는 글로 적을 수 없다."""
+
+
+def _target_label(call: Call, key: str, names: dict[str, str]) -> str:
+    if key not in names:
+        try:
+            found = call("ontology_get_concept", {"concept_id": key})
+        except McpError as error:
+            if error.code == REJECTED_CONNECTION:
+                raise  # 토큰 거절은 다른 경로처럼 연결 확인 안내로 올린다
+            raise _Unnamed from None
+        except (ConnectorError, ExternalEvidenceError, Stale):
+            raise _Unnamed from None
+        label = found.get("label") if found.get("provenance") == DAON2_APPROVED and found.get("concept_id") == key else None
+        if not isinstance(label, str) or not label.strip():
+            raise _Unnamed
+        names[key] = label.strip()
+    return names[key]
+
+
+def _result_value(value: Any, label: str) -> str:
+    """숫자와 한글 낱말만 보인다. 이름 끝 괄호나 이름에서 읽은 단위를 붙여 답의 「2년」이 답 글 검사를 통과하게 한다."""
+    if isinstance(value, bool):
+        return _fact_text(value)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, (int, float)):
+        found = _UNIT_IN_NAME.search(label)
+        # 이름에서 짐작한 「원」은 붙이지 않는다(만원 단위일 수 있다). 이름 끝 괄호에 적힌 단위는 그대로 쓴다.
+        units = {found.group(1)} if found else _label_units(label) - {"원", "만원"}
+        return f"{value}{next(iter(units))}" if len(units) == 1 else str(value)
+    if isinstance(value, str) and 0 < len(value.strip()) <= 40 and re.search(r"[가-힣]", value) and not _CODE_LIKE.match(value.strip()):
+        return value.strip()
+    raise _Unnamed
+
+
+def _rule_result(call: Call, rule: Mapping[str, Any], row: Mapping[str, Any]) -> list[str]:
+    """A07: 충족이고 예외가 없을 때만 규칙이 정한 결과를 적는다. 목적만으로는 결론(예: 2년 이내)을 알 수 없는 규칙이 있다.
+
+    동작 하나라도 글로 적을 수 없으면(드문 종류, 이름 없음, 코드 같은 값) 일부만 적어 전부처럼 읽히지 않게 줄 전체를 뺀다.
+    """
+    if row.get("result") != "satisfied" or row.get("applied_exception_ids"):
+        return []
+    formal = rule.get("formal")
+    actions = formal.get("then") if isinstance(formal, Mapping) else None
+    if not isinstance(actions, list) or not actions:
+        return []
+    names: dict[str, str] = {}
+    parts = []
+    try:
+        for action in actions:
+            if not isinstance(action, Mapping) or not isinstance(action.get("target"), str):
+                raise _Unnamed
+            kind = action.get("action_type")
+            if kind not in {"SET_VALUE", *RESULT_PHRASES}:
+                raise _Unnamed
+            label = _target_label(call, action["target"], names)
+            if kind == "SET_VALUE":
+                parameters = action.get("parameters")
+                value = parameters.get("value") if isinstance(parameters, Mapping) else None
+                if value is None:
+                    raise _Unnamed  # 값 없이 「정해진다」만으로는 결론이 되지 않는다
+                parts.append(f"「{label}」은(는) 「{_result_value(value, label)}」이다")
+            else:
+                parts.append(f"「{label}」{RESULT_PHRASES[kind]}")
+    except _Unnamed:
+        return []
+    return [f"규칙이 정한 결과: {' 그리고 '.join(parts)}"]
+
+
 def _rule_text(call: Call, row: Mapping[str, Any]) -> list[str]:
     try:
         rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
@@ -263,7 +341,8 @@ def _rule_text(call: Call, row: Mapping[str, Any]) -> list[str]:
         return []
     if rule.get("provenance") != DAON2_APPROVED or rule.get("published") is not True or rule.get("revision") != row.get("revision"):
         return []
-    return [f"규칙 목적: {rule['purpose']}"] if isinstance(rule.get("purpose"), str) and rule["purpose"] else []
+    purpose = [f"규칙 목적: {rule['purpose']}"] if isinstance(rule.get("purpose"), str) and rule["purpose"] else []
+    return [*purpose, *_rule_result(call, rule, row)]
 
 
 def _fact_text(value: Any) -> str:
