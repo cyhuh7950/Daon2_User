@@ -257,13 +257,23 @@ def _fact_text(value: Any) -> str:
     return "예" if value is True else "아니오" if value is False else str(value)
 
 
+# W03: 일반 지시문은 「확인되지 않은 부분과 필요한 자료를 말하라」고 해서 미충족 판정이 「추가 자료가 필요」로 끝났다.
+# 판정이 곧 결론이라는 뜻을 근거 글에 적는다. 모든 답 쓰기 연결이 같은 근거 글을 받으므로 지시문마다 고치지 않는다.
+# 근거 글은 인용 본문으로 저장되어 사용자에게도 보이므로 모델에게 내리는 명령이 아니라 판정을 읽는 설명으로 쓴다.
+JUDGMENT_GUIDE = ("판정 읽는 법: 위 결과가 이 질문에 대한 이 규칙의 결론이다. "
+                  "미충족은 이 규칙이 질문 상황에 적용되지 않는다는 뜻이며, 규칙에 없는 의무·권리·예외는 이 판정에서 나오지 않는다.")
+
+
 def _evidence(call: Call, make: Callable[..., ExternalEvidence], result: Mapping[str, Any], used: str) -> tuple[ExternalEvidence, ...]:
     found = []
     for index, row in enumerate(result["rulesets"]):
         name = row.get("name") if isinstance(row.get("name"), str) and row["name"] else "승인 규칙"
         lines = [f"승인 규칙 판정: {name}", judgment_line(row.get("result"), row.get("applied_exception_ids")), f"사용한 사실: {used}"]
         lines += _rule_text(call, row) if index < RULE_TEXT_LIMIT else []
-        found.append(make(f"규칙 판정 · {name}", row["ruleset_id"], f"answerability-rev-{row.get('revision')}", "\n".join(lines), 0.9))
+        found.append(make(f"규칙 판정 · {name}", row["ruleset_id"], f"answerability-rev-{row.get('revision')}", "\n".join([*lines, JUDGMENT_GUIDE]), 0.9))
+    if found:
+        # A04: 판정된 규칙이 있으면 판단 기준은 넣지 않는다. 제목만 있는 기준이 판정처럼 보여 모델이 결론을 내지 못했다.
+        return tuple(found)
     for row in result["criteria"]:
         if isinstance(row, Mapping) and isinstance(row.get("criterion_id"), str) and isinstance(row.get("title"), str):
             found.append(make(f"규칙 판정 · {row['title']}", row["criterion_id"], f"criterion-rev-{row.get('revision')}", f"승인 판단 기준: {row['title']}\n사용한 사실: {used}", 0.8))
