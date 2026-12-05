@@ -444,6 +444,8 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         reading: Reading = read_facts(conditions, message, counted_ask, extraction.replies, rule_text)
         facts, labels = reading.facts, {item.key: item.label or "" for item in conditions}
         trace.update(fact_names=[labels[key] for key in facts], condition_results=[f"{labels[key] or '이름 없음'}: {result}" for key, result in reading.results.items()])
+        if reading.rereads:  # 사실 읽기를 다시 물은 조건(흔들림 기록). 값과 인용은 넣지 않는다.
+            trace["fact_rereads"] = [f"{labels[key] or '이름 없음'}: {seen}" for key, seen in reading.rereads.items()]
         # 말한 사실의 승인 이름을 용어에 더한다. 용어를 못 뽑았으면 고른 규칙의 조건 이름을 쓴다.
         named = [labels[key] for key in facts] if extraction.terms else [label for label in labels.values() if label]
         terms = list(dict.fromkeys([*extraction.terms, *named]))[:CHECK_TERMS]

@@ -37,6 +37,8 @@ FACT_EXAMPLES: tuple[tuple[str, str, Mapping[str, Any]], ...] = (
     ("주차 등록 여부 (예/아니오)", "경차를 4시간 세우면 요금이 얼마인가요?", {"status": "not_said"}),
     ("주차 등록 여부 (예/아니오)", "주차 등록을 했으면 무료인가요?", {"status": "said", "value": True, "quote": "주차 등록을 했으면"}),
     ("주차 등록 여부 (예/아니오)", "주차 등록을 하지 않았으면 요금을 내나요?", {"status": "said", "value": False, "quote": "주차 등록을 하지 않았으면"}),
+    # 사용자 자신이라고 밝히지 않은 일반 가정(「~이면 …어떻게 정하나요?」)도 그 조건의 값을 정한다(8차·A07 재확인 흔들림 조사).
+    ("주차 등록 여부 (예/아니오)", "주차 등록을 하면 요금은 어떻게 정하나요?", {"status": "said", "value": True, "quote": "주차 등록을 하면"}),
     ("주차 등록 여부 (예/아니오)", "주차 등록을 해야 하나요?", {"status": "asked_only"}),
     ("주차 등록 여부 (예/아니오)", "친구가 주차 등록을 안 했으면 요금을 내나요?", {"status": "not_said"}),
 )
@@ -50,7 +52,7 @@ def _fact_example(condition: str, message: str, result: Mapping[str, Any]) -> st
 FACT_SYSTEM = (
     "You read one fact. Never answer the user and never ask the user anything. Decide whether the message itself gives the value of the one listed condition. "
     "status is \"said\" when the user states or supposes it, also in other words with the same meaning; \"asked_only\" when the message only asks about it; otherwise \"not_said\". "
-    "A supposition about the user's own case and about this condition, such as \"...했으면\" or \"...하지 않았으면\" before the asked part, gives the value of a yes/no condition, so it is \"said\" even when the sentence ends as a question. Another person's case or a wish is \"not_said\"; "
+    "A supposition about this condition, in the user's own case or in a general case, such as \"...했으면\", \"...하지 않았으면\" or \"...이면\" before the asked part, gives the value of a yes/no condition, so it is \"said\" even when the sentence ends as a question. Another person's case or a wish is \"not_said\"; "
     "\"asked_only\" is only for a message that asks whether the condition itself holds. "
     "Never guess and never infer it from common knowledge. A number belongs to the condition only when the message says that number about exactly this condition. "
     "value is true or false for yes/no, a number for numbers, otherwise the listed value or short text copied from the message. "
@@ -102,6 +104,7 @@ class Reading:
     facts: dict[str, Any] = field(default_factory=dict)
     results: dict[str, str] = field(default_factory=dict)  # 조건별 결과. 값과 인용은 넣지 않는다.
     quotes: dict[str, str] = field(default_factory=dict)  # 쓴 숫자 사실마다 질문에서 확인한 「숫자+단위」. 답 근거 글에만 쓰고 감사 기록에는 넣지 않는다.
+    rereads: dict[str, str] = field(default_factory=dict)  # 다시 물은 조건마다 읽은 결과 차례(예: asked_only>said>said). 값과 인용은 넣지 않는다.
 
 
 def _plain(text: str) -> str:
@@ -935,21 +938,58 @@ def _number_words(text: str, places: set[int]) -> str:
     return ", ".join(dict.fromkeys(said))
 
 
+def _status(loaded: Mapping[str, Any]) -> str:
+    status = loaded.get("status")
+    if status not in ("said", "not_said", "asked_only"):
+        raise ValueError("status")
+    return str(status)
+
+
+REREAD_LIMIT = 2  # 질문 하나에서 다시 묻는 조건 수. 다시 묻는 조건마다 AI 호출이 최대 2번 늘어난다.
+
+
+def _read_one(ask: AskLlm, condition: Condition, message: str, reread: bool) -> tuple[Mapping[str, Any], list[str]]:
+    """조건 하나를 읽고, 다시 물었다면 읽은 결과 차례(감사 기록용)를 함께 돌려준다.
+
+    예/아니오 조건을 「묻기만 함」으로 읽으면 같은 글로 다시 묻는다. 두 번째가 「말함」이면 세 번째를 물어, 두 번째와 세 번째가 같은 값의 「말함」일 때만
+    두 번째 결과를 쓴다(그 뒤에도 인용·부정·남의 일 검사는 그대로 거친다). 기본 모델 게이트웨이(Media Bridge)는 temperature를 받지 않아 같은 입력에도 답이 갈린다
+    (8차·A07 재확인, A09). 처음부터 「말함」·「말하지 않음」이거나 숫자·날짜·글자 조건이면 한 번만 묻는다. 갈리거나 뒤쪽 답을 읽지 못하면 처음 읽은 결과를 둔다.
+    """
+    text = "\n".join(["[조건]", f"{condition.label} ({_kind(condition.items)})", "", "[메시지]", message])
+    first = _loaded(ask, FACT_SYSTEM, text)
+    if _status(first) != "asked_only" or _kind(condition.items) != _KINDS["boolean"] or not reread:
+        return first, []
+    seen = ["asked_only"]
+    try:
+        second = _loaded(ask, FACT_SYSTEM, text)
+        seen.append(_status(second))
+        if seen[-1] != "said":
+            return first, seen
+        third = _loaded(ask, FACT_SYSTEM, text)
+        seen.append(_status(third))
+    except ValueError:
+        return first, [*seen, "unreadable"]
+    values = [(type(item.get("value")), item.get("value")) for item in (second, third)]
+    if seen[-1] != "said" or values[0] != values[1]:
+        return first, seen
+    return second, seen
+
+
 def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, replies: Replies = (), rule_text: str = "") -> Reading:
-    """조건마다 한 번씩 묻고, 인용과 값이 맞는 사실만 남긴다. 한 번이라도 답을 읽지 못하면 실패다."""
+    """조건마다 묻고(_read_one: 예/아니오 「묻기만 함」은 다시 묻는다), 인용과 값이 맞는 사실만 남긴다. 조건의 첫 답을 읽지 못하면 실패다."""
     rule_text = " ".join([rule_text, *(item.label or "" for item in conditions)])
     found: dict[str, tuple[Any, set[int]]] = {}
     results: dict[str, str] = {}
     quotes: dict[str, str] = {}
+    rereads: dict[str, str] = {}
     for condition in conditions:
         if condition.label is None:
             results[condition.key] = "no_name"
             continue
-        text = "\n".join(["[조건]", f"{condition.label} ({_kind(condition.items)})", "", "[메시지]", message])
-        loaded = _loaded(ask, FACT_SYSTEM, text)
-        status = loaded.get("status")
-        if status not in ("said", "not_said", "asked_only"):
-            raise ValueError("status")
+        loaded, seen = _read_one(ask, condition, message, len(rereads) < REREAD_LIMIT)
+        if seen:
+            rereads[condition.key] = ">".join(seen)
+        status = loaded["status"]
         if status != "said":
             results[condition.key] = status
             continue
@@ -959,4 +999,4 @@ def read_facts(conditions: Sequence[Condition], message: str, ask: AskLlm, repli
             if words := _number_words(_text(message), places):
                 quotes[condition.key] = words
     _one_owner({item.key: item for item in conditions}, found, results, message, ask)
-    return Reading({key: value for key, (value, _) in found.items()}, results, {key: quotes[key] for key in found if quotes.get(key)})
+    return Reading({key: value for key, (value, _) in found.items()}, results, {key: quotes[key] for key in found if quotes.get(key)}, rereads)
