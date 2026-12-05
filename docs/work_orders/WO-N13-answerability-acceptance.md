@@ -1068,3 +1068,8 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 시험: 질문 시험 389 통과, 전체 13 실패(기준과 같음). 이전에 검토·배포됐던 문구로 되돌린 것이라 새 검토는 생략.
 - 횟수가 적어 흔들림이 섞였을 수 있다. 배포 뒤 화면(A05 3회, M01~M10)으로 다시 확인 필요.
 - 미실행: 병합·배포·화면 확인.
+## 지시문 되돌림 병합·배포(2026-12-05, 신산님 「병합·배포 진행」「배포 승인」)
+
+- 병합: PR Broker #256, main d20325cc. 배포: ysna-server `~/deploy/daon2-user` 412f487e → d20325cc, `api`·`studio-v2-worker` 다시 만듦. 롤백 태그 `rollback-412f487-before-d20325c`.
+- 서버 확인: question_answerability.py·question_rule_first.py 해시가 소스·api·worker 모두 같음, api에 옛 문구(`Prefer one rule`) 0건, 재시작 0, 로그 오류 0, 상태 검사 정상.
+- 미실행: 화면 확인(유료).
