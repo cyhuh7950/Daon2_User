@@ -23,6 +23,7 @@ RULE_TEXT_LIMIT = 2
 CHECK_TERMS = 20
 RULE_READ_LIMIT = 10
 ATTEMPTS = 2  # 판본이 바뀌면 1회차부터 한 번만 다시 한다
+MAX_CHECKS = 2  # answerability_check는 질문 전체(모든 업무 패키지·다시 하기 포함)에서 이만큼만 부른다
 
 ANSWERABLE, MISSING, NO_BASIS, FAILED = "answerable", "missing_facts", "no_approved_basis", "failed"
 # 여러 업무 패키지의 결과를 하나로 합칠 때 앞에 있는 것이 이긴다.
@@ -37,6 +38,9 @@ FAILED_HINTS = {
     "too_many_packages": f"업무 패키지를 {MAX_PACKAGES}개 이하로 선택하고 다시 질문해 주세요.",
     "ambiguous": "한 번에 하나씩 더 구체적으로 질문해 주세요.",
     "LIMIT_EXCEEDED": "관련 규칙이 너무 많거나 요청이 몰렸습니다. 질문을 더 구체적으로 쓰거나 잠시 뒤 다시 질문해 주세요.",
+    # 질문 하나의 판정 확인 횟수를 다 썼다. 업무 패키지가 많거나 확인 중 규칙 판본이 바뀐 경우다.
+    "check_limit": "질문 하나에 할 수 있는 판정 확인 횟수를 넘었습니다. 업무 패키지를 줄이거나 잠시 뒤 다시 질문해 주세요.",
+    "not_judged": "질문에 맞는 승인 규칙은 찾았지만 이 질문에 대한 판정을 확인할 수 없습니다. 담당자에게 확인해 주세요.",
 }
 FAILED_DEFAULT_HINT = "잠시 뒤 다시 질문해 주세요."
 
@@ -63,6 +67,15 @@ CRITERIA_SYSTEM = (
 
 class PreCallNotAllowed(RuntimeError):
     """외부 전송 정책이 확인용 LLM 호출 자체를 허용하지 않는다."""
+
+
+class CheckLimit(Exception):
+    """질문 전체의 answerability_check 한도를 다 썼다."""
+
+
+def check_budget() -> list[int]:
+    """질문 하나에 한 번 만들어 모든 업무 패키지에 같은 것을 넘긴다."""
+    return [MAX_CHECKS]
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,8 +273,9 @@ def _fact_text(value: Any) -> str:
 # W03: 일반 지시문은 「확인되지 않은 부분과 필요한 자료를 말하라」고 해서 미충족 판정이 「추가 자료가 필요」로 끝났다.
 # 판정이 곧 결론이라는 뜻을 근거 글에 적는다. 모든 답 쓰기 연결이 같은 근거 글을 받으므로 지시문마다 고치지 않는다.
 # 근거 글은 인용 본문으로 저장되어 사용자에게도 보이므로 모델에게 내리는 명령이 아니라 판정을 읽는 설명으로 쓴다.
-JUDGMENT_GUIDE = ("판정 읽는 법: 위 결과가 이 질문에 대한 이 규칙의 결론이다. "
-                  "미충족은 이 규칙이 질문 상황에 적용되지 않는다는 뜻이며, 규칙에 없는 의무·권리·예외는 이 판정에서 나오지 않는다.")
+# W03 화면(6ede94d4): 「이 규칙에 따른」 없이 「통지 의무가 발생하지 않습니다」로 넓혔다. 판정 범위를 이번에 판정한 규칙으로 적는다.
+JUDGMENT_GUIDE = ("판정 읽는 법: 위 결과가 이 질문에 대한 이 규칙의 결론이며, 이 결론에는 추가 자료가 필요하지 않다. "
+                  "미충족은 이번에 판정한 이 규칙이 질문 상황에 적용되지 않는다는 뜻일 뿐, 다른 의무·권리·예외가 없다는 뜻은 아니다.")
 
 
 def _evidence(call: Call, make: Callable[..., ExternalEvidence], result: Mapping[str, Any], used: str) -> tuple[ExternalEvidence, ...]:
@@ -297,14 +311,22 @@ def _fits_every_rule(call: Call, rows: Sequence[Mapping[str, Any]], facts: Mappi
     return True
 
 
-def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm) -> Verdict:
-    """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다)."""
+def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None) -> Verdict:
+    """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다).
+
+    budget은 질문 전체가 함께 쓰는 answerability_check 남은 횟수다(check_budget). 다 쓰면 부르지 않고 실패로 끝낸다.
+    """
     checks = [0]
+    left = budget if budget is not None else check_budget()
     trace: dict[str, Any] = {"narrowed": False, "candidates": 0, "pick": "", "chosen": [], "fact_names": [], "condition_results": [], "term_labels": [], "unresolved_terms": 0,
                              "terms": list(extraction.terms), "llm_calls": 0, "truncated": 0}
 
     def counted(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-        checks[0] += tool == TOOL
+        if tool == TOOL:
+            if left[0] < 1:
+                raise CheckLimit
+            left[0] -= 1
+            checks[0] += 1
         return call(tool, arguments)
 
     def counted_ask(system: str, text: str) -> str | None:
@@ -354,7 +376,18 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         trace.update(candidates=len(first["rulesets"]), term_labels=list(dict.fromkeys(str(row.get("label")) for row in resolved if isinstance(row, Mapping)))[:20] if isinstance(resolved, list) else [],
                      unresolved_terms=len(first["unresolved_terms"]) if isinstance(first.get("unresolved_terms"), list) else 0)
         if first["state"] == NO_BASIS:
-            return done(NO_BASIS)
+            if pick.kind != "chosen":
+                return done(NO_BASIS)
+            # M09: 질문 원문으로 고른 규칙이 있는데 용어로는 승인 근거를 못 찾았다. 문서 검색으로 넘기면 판정 없이 「예」를 말하므로,
+            # 고른 규칙으로 한 번만 다시 묻고 그래도 판정이 없으면 「판정을 확인할 수 없음」으로 끝낸다.
+            trace["narrowed"] = True
+            try:
+                first = _recheck(listed_call, request, [_expected(rule) for rule in pick.rules])
+            except Stale:
+                return done(FAILED, reason="not_judged")
+            if first["state"] == NO_BASIS:
+                return done(FAILED, reason="not_judged")
+        result = first
         unjudged = 0
         if first["rulesets"]:
             if pick.kind == "none":
@@ -395,6 +428,8 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
             except Stale:
                 continue
         return done(FAILED, reason="stale")
+    except CheckLimit:
+        return done(FAILED, reason="check_limit")
     except McpError as error:
         if error.code == REJECTED_CONNECTION:
             raise

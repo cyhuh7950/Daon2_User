@@ -452,20 +452,20 @@ class NotebookKnowledgeEvidence:
 
     def answerability(self, target: EvidenceTarget, extraction: Any, message: str, ask: Any) -> Any:
         """질문 화면 경로의 답변 가능 여부 확인(WO-N13). ask(지시문, 내용)는 LLM 답 문자열이나 None을 돌려준다."""
-        from .question_answerability import MAX_PACKAGES, check_package, combine, failed
+        from .question_answerability import MAX_PACKAGES, check_budget, check_package, combine, failed
 
         packages = [package for package in target.packages if package.get("tenant_id")]
         if target.daon2_connector_id is None or not packages or len(packages) != len(target.packages):
             return failed()
         if len(packages) > MAX_PACKAGES:
             return failed("too_many_packages")
-        verdicts = []
+        verdicts, budget = [], check_budget()  # 판정 도구 한도는 질문 전체에서 하나다. 패키지가 바뀌어도 새로 시작하지 않는다.
         for package in packages:
             def make(name: str, document_id: str, version_id: str, body: str, score: float, package: Mapping[str, str] = package) -> ExternalEvidence:
                 return self._named_evidence(target.daon2_connector_id or "", package, name, document_id, version_id, body, score)
 
             try:
-                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask))
+                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask, budget))
             except McpError:
                 raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
         return combine(verdicts)
