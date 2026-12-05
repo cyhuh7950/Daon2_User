@@ -377,6 +377,31 @@ class FlowTests(unittest.TestCase):
             verdict = run(c, Llm(pick=pick, related={"related": ["C2"]}))
             self.assertEqual((verdict.state, [e.document_name for e in verdict.evidence], len(c.checks())), ("answerable", ["규칙 판정 · 계약자 의무 기준"], 1))
 
+    def test_judged_rules_leave_unjudged_criteria_out_of_the_evidence(self):
+        # A04: 판정된 규칙 옆에 제목만 있는 판단 기준이 「규칙 판정 · …」으로 붙어, 모델이 서로 다른 판정 두 개로 읽고 결론을 내지 못했다.
+        response = {**checked("answerable", R1), "criteria": [{"criterion_id": "c0", "revision": 1, "title": "피보험자를 보험수익자로 간주"}]}
+        verdict = run(Connectors([response]), Llm())
+        self.assertEqual((verdict.state, [e.document_name for e in verdict.evidence]), ("answerable", [f"규칙 판정 · {NAMES[R1]}"]))
+        self.assertNotIn("피보험자를 보험수익자로 간주", " ".join(e.text for e in verdict.evidence))
+
+    def test_rule_judgment_evidence_says_to_lead_with_the_result(self):
+        # W03: 미충족 판정인데 일반 지시문을 따라 「추가 자료가 필요」로 끝났다. 결과를 결론으로 쓰고 규칙에 없는 것을 더하지 않게 적는다.
+        for result in ("satisfied", "not_satisfied"):
+            text = run(Connectors([checked("answerable", R1, result=result)]), Llm()).evidence[0].text
+            self.assertIn("판정 읽는 법: 위 결과가 이 질문에 대한 이 규칙의 결론이다.", text, result)
+            self.assertIn("미충족은 이 규칙이 질문 상황에 적용되지 않는다는 뜻이며, 규칙에 없는 의무·권리·예외는 이 판정에서 나오지 않는다.", text, result)
+            # 인용 본문으로 사용자에게 보이므로 모델에게 내리는 명령 꼴을 쓰지 않는다.
+            self.assertNotIn("답 쓰는 법", text, result)
+
+    def test_judgment_guide_adds_no_value_the_answer_check_would_need(self):
+        from daon2_user_api.document_understanding_adapter import _evidence_anchors
+        from daon2_user_api.question_answerability import JUDGMENT_GUIDE
+        self.assertEqual(_evidence_anchors(JUDGMENT_GUIDE), set())
+
+    def test_criteria_only_evidence_has_no_rule_judgment_guide(self):
+        verdict = run(Connectors([self.criteria_only("회사 설립", "계약자 의무 기준")]), Llm(pick=PICK_R1, related={"related": ["C2"]}))
+        self.assertNotIn("판정 읽는 법", verdict.evidence[0].text)
+
     def test_audit_keeps_results_without_values(self):
         verdict = run(Connectors([checked("answerable", R1)]), Llm(fact={**FACT, "quote": "셋"}))
         trace = verdict.trace
