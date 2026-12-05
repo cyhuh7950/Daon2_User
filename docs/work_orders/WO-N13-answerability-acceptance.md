@@ -1024,3 +1024,8 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 시험: 좁히기 1건과 좁히지 않는 경우 11건(예외 쪽 사실, A에도 걸린 사실, asked_only, 대상 겹침, EXCLUDE, 모르는 동작, B 결과 못 읽음, A 결과 못 읽음, 둘 다 확인 필요, A에 예외 적용, 출처 비어 있음)을 넣었다. 각 경우 판정 확인은 1회이고 호출 수는 늘지 않는다. 고치기 전 실패를 확인했다.
 - 결과: 질문 시험 387 통과. 전체 시험 1회차는 13 실패(기준과 같음). 검토 반영 뒤 2회차는 14 실패였는데, 더해진 하나는 `test_website_source_import.py::test_actual_storage_child_entry_rejects_invalid_input_without_network`(자식 프로세스 시간 초과)다. 이 파일들은 main과 같고 단독 3회 중 1회 통과, CPU 100%라 시간 흔들림으로 판단했다(이번 변경과 무관).
 - 미실행: 병합·배포·화면 확인(유료: A05 3회, M01~M10, 거짓 단정 0 재확인).
+## A05 (나) 좁히기 병합·배포(2026-12-05, 신산님 「병합·배포 진행」「배포 승인」)
+
+- 병합: PR Broker #253, main b1a3fb1f. 배포: ysna-server `~/deploy/daon2-user` e9facbca → b1a3fb1f, `api`·`studio-v2-worker` 다시 만듦. 롤백 태그 `rollback-e9facbc-before-b1a3fb1`.
+- 서버 확인: question_answerability.py·question_rule_first.py 해시가 소스·api·worker 모두 같음, 새 코드(`other_rule_missing_only`) 있음, 재시작 0, 로그 오류 0, 상태 검사 정상.
+- 미실행: 화면 확인(유료: A05 3회, M01~M10, 거짓 단정 0 재확인).
