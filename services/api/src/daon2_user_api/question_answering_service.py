@@ -17,7 +17,7 @@ from .answer_process import blocked_answer_process, build_answer_process, policy
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
+    EXTRACT_SYSTEM, FAILED, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
@@ -709,9 +709,15 @@ class QuestionAnsweringService:
             return self._generate_with_run_cost(retry, general=False, session=None)
 
     @staticmethod
-    def _knowledge_answer_payload(payload, mixed: bool):  # type: ignore[no-untyped-def]
+    def _knowledge_answer_payload(payload, mixed: bool, external=()):  # type: ignore[no-untyped-def]
         payload = append_system_rule(payload, ANSWER_FORMAT_RULE)
-        return append_system_rule(payload, PRIORITY_RULE) if mixed else payload
+        payload = append_system_rule(payload, PRIORITY_RULE) if mixed else payload
+        verdict = getattr(external, "verdict", None)
+        if verdict is not None and verdict.searched:
+            # N06: 승인 근거 없음 뒤 문서로 답할 때만 예/아니오 조건을 더한다. 승인(prepare_authorization)과
+            # 실제 전송(ask)이 같은 payload를 쓰도록 이 한 곳에서만 붙인다.
+            payload = append_system_rule(payload, NO_BASIS_ANSWER_RULE)
+        return payload
 
     def _planned_evidence(self, context: QuestionContext, question: str, options=None) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         target = self._external_planner.prepare(context, **(options or {}))
@@ -1258,7 +1264,7 @@ class QuestionAnsweringService:
                     )
                 )
                 if external:
-                    prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, mixed))
+                    prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, mixed, external))
                 prepared = self._prepare_qa_structured_payload(context, prepared)
                 wire = canonical_json_bytes(prepared.provider_payload)
                 transformer = getattr(self._egress, "prepare_payload", None)
@@ -1604,7 +1610,7 @@ class QuestionAnsweringService:
                 status=503 if raw_code.startswith("TEXT_PROVIDER_") else 502,
             ) from None
         if external:
-            prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, bool(local_evidence)))
+            prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, bool(local_evidence), external))
         original_format = prepared.provider_payload.get("format")
         prepared = self._prepare_qa_structured_payload(context, prepared)
         # Only the existing verified QA adapter changes section evidence to
@@ -1701,7 +1707,8 @@ class QuestionAnsweringService:
         })
         external_storage: dict[str, object] = {}
         verdict = getattr(external, "verdict", None)
-        if verdict is not None and verdict.searched and generated.insufficient:
+        if verdict is not None and verdict.searched and (generated.insufficient or generated.repaired):
+            # N06: 모델이 근거 부족이라 했는데 인용 보정(N1-B08)으로 답이 된 경우도 승인 근거 없음으로 둔다.
             generated = replace(generated, answer=NO_BASIS_NOTICE, cited_chunk_ids=())
         elif verdict is not None and verdict.disclosure():
             generated = replace(generated, answer=f"{generated.answer}\n\n{verdict.disclosure()}")
