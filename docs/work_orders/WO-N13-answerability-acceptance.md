@@ -859,3 +859,15 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
 - 고칠 방향(미실행, 승인 필요, 유료 확인 필요):
   1. 흔들림: (가) Media Bridge가 temperature 0을 받는지 확인해 받으면 사실 읽기에만 보낸다. (나) 받지 않으면 said가 아닌 답일 때 한 번 더 물어 두 번이 갈리면 said 쪽을 버리지 않고 사용자에게 확인을 묻는 식의 다수결(조건당 호출 최대 2배). (다) 일반 「~이면」 가정을 예/아니오 조건의 said로 보는 예시 한 줄 추가(다른 사람의 경우는 계속 not_said).
   2. 일관된 놓침은 Daon2 승인 조건 이름(작성 쪽)의 문제라 이 앱에서 고치지 않는다. 동의어(사고/재해)는 Daon2 쪽 별칭이 필요하다(Daon2 수정 금지라 기록만).
+
+## Media Bridge temperature 확인(2026-12-05, 신산님 「temperature 확인부터」, 무료·읽기만)
+
+- 유료 호출 없음. Media Bridge 로컬 소스(D:\Project\Media-Bridge, 커밋 9e09ae6)를 읽기만 했다. ysna가 부르는 운영 게이트웨이가 이 커밋과 같은지는 확인하지 못했다.
+- 결과: Media Bridge는 temperature를 받지 않는다.
+  - 게이트웨이(`media_bridge/openai_chat.py` `responses_generation_options`)는 요청 필드를 model·input·stream·reasoning_effort·instructions·text·max_output_tokens로만 허용하고, 그 밖의 필드가 있으면 `downstream_payload_invalid`(400)로 막는다. 게이트웨이 자체 시험에도 `{"temperature": 0.5}`가 거부 사례로 들어 있다(`tests/gateway/unit/test_provider_responses_downstream.py`).
+  - 공급자로 보내는 호출(`media_bridge/llm_backends.py`)에도 temperature를 넣지 않는다. 따라서 uss/solar-pro4는 Upstage 쪽 기본 표본추출로 답한다(기본값 수치는 확인하지 않음).
+- 그러므로 이 앱에서 temperature 0을 보내는 방법(방향 가)은 Media Bridge를 고치지 않고는 불가능하다. 사실 읽기 호출에 temperature를 넣으면 질문 전체가 400으로 실패한다.
+- 남은 선택(모두 미실행, 승인 필요):
+  1. Media Bridge에 temperature 통과 기능을 더한다(별도 저장소·별도 배포, 이 작업 범위 밖).
+  2. 이 앱 안에서 다수결: 사실로 읽지 않은 답이 나오면 한 번 더 묻고, 두 답이 갈리면 사용자에게 확인을 묻는다(조건당 호출 최대 2배).
+  3. 지시문 예시: 예/아니오 조건의 일반 「~이면」 가정을 said로 보는 예시를 더해 경계 자체를 줄인다(표본추출 흔들림은 남음).
