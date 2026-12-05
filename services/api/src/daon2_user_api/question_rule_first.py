@@ -948,18 +948,28 @@ def _status(loaded: Mapping[str, Any]) -> str:
 REREAD_LIMIT = 2  # 질문 하나에서 다시 묻는 조건 수. 다시 묻는 조건마다 AI 호출이 최대 2번 늘어난다.
 
 
+def _name_in_message(message: str, label: str) -> bool:
+    """조건 이름의 표기 하나(_name_forms)의 낱말이 모두(공통 동의어 포함) 메시지에 낱말로 있는지. 다시 묻기를 정할 때만 쓴다(사실로 받는 검사는 따로 거친다)."""
+    words = _words(_text(message))  # 끝말은 조사와 하다꼴(「동일한」, 「등록했으면」)까지 받는다
+    return any(form and all(any(_is_word(alt, word) for alt in _alts(unit) for word in words) for unit in form) for form in _name_forms(label))
+
+
 def _read_one(ask: AskLlm, condition: Condition, message: str, reread: bool) -> tuple[Mapping[str, Any], list[str]]:
     """조건 하나를 읽고, 다시 물었다면 읽은 결과 차례(감사 기록용)를 함께 돌려준다.
 
     예/아니오 조건을 「묻기만 함」으로 읽으면 같은 글로 다시 묻는다. 두 번째가 「말함」이면 세 번째를 물어, 두 번째와 세 번째가 같은 값의 「말함」일 때만
     두 번째 결과를 쓴다(그 뒤에도 인용·부정·남의 일 검사는 그대로 거친다). 기본 모델 게이트웨이(Media Bridge)는 temperature를 받지 않아 같은 입력에도 답이 갈린다
-    (8차·A07 재확인, A09). 처음부터 「말함」·「말하지 않음」이거나 숫자·날짜·글자 조건이면 한 번만 묻는다. 갈리거나 뒤쪽 답을 읽지 못하면 처음 읽은 결과를 둔다.
+    (8차·A07 재확인, A09). 처음부터 「말함」이거나 숫자·날짜·글자 조건이면 한 번만 묻는다. 갈리거나 뒤쪽 답을 읽지 못하면 처음 읽은 결과를 둔다.
+    A09(12-05 재조사): 「말하지 않음」도 조건 이름이 메시지에 그대로(공통 동의어 포함) 있으면 같은 방식으로 다시 묻는다. 이름이 없으면 한 번으로 끝낸다.
     """
     text = "\n".join(["[조건]", f"{condition.label} ({_kind(condition.items)})", "", "[메시지]", message])
     first = _loaded(ask, FACT_SYSTEM, text)
-    if _status(first) != "asked_only" or _kind(condition.items) != _KINDS["boolean"] or not reread:
+    status = _status(first)
+    if status == "said" or _kind(condition.items) != _KINDS["boolean"] or not reread:
         return first, []
-    seen = ["asked_only"]
+    if status == "not_said" and not _name_in_message(message, str(condition.label)):
+        return first, []
+    seen = [status]
     try:
         second = _loaded(ask, FACT_SYSTEM, text)
         seen.append(_status(second))
@@ -972,6 +982,8 @@ def _read_one(ask: AskLlm, condition: Condition, message: str, reread: bool) -> 
     values = [(type(item.get("value")), item.get("value")) for item in (second, third)]
     if seen[-1] != "said" or values[0] != values[1]:
         return first, seen
+    if status == "not_said" and second.get("value") is not True:
+        return first, seen  # 「말하지 않음」에서 시작한 다시 묻기는 「예」만 받는다(「아니요」는 틀 검사가 약해 가정을 사실로 쓸 수 있다)
     return second, seen
 
 

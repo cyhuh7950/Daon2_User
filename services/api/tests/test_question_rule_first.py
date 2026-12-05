@@ -271,7 +271,8 @@ class FactTests(unittest.TestCase):
     def test_ask_failure_fails(self):
         for bad in (None, "모름", {"status": "maybe"}, {"answer": ""}):
             with self.assertRaises(ValueError):
-                read_facts([cond("예약 여부", key="a"), cond("등록 여부", key="b")], "예약했으면 되나요?", Ask({"status": "not_said"}, bad, bad))
+                # 첫 조건 이름이 메시지에 없어야 「말하지 않음」을 다시 묻지 않는다(A09 다시 묻기).
+                read_facts([cond("결제 여부", key="a"), cond("등록 여부", key="b")], "예약했으면 되나요?", Ask({"status": "not_said"}, bad, bad))
 
     def test_wrong_kind_is_dropped(self):
         got = one("경차면 되나요?", cond("차종", "string", "승합차"), said("경차", "경차면"))
@@ -871,9 +872,51 @@ class SecondReadingTests(unittest.TestCase):
         self.assertEqual((got.facts, got.results["k1"]), ({}, "asked_only"))
 
     def test_first_said_or_not_said_is_read_once(self):
-        for first in (said(True, self.QUOTE), self.NOT_SAID):
-            _, ask = self.read(first)
-            self.assertEqual(len(ask.prompts), 1, first)
+        _, ask = self.read(said(True, self.QUOTE))
+        self.assertEqual(len(ask.prompts), 1)
+        # 「질문에 없음」은 조건 이름이 메시지에 보이지 않을 때만 한 번으로 끝낸다.
+        ask = Ask(self.NOT_SAID)
+        read_facts([cond("주차 등록 여부")], "주차장 조명은 누가 고치나요?", ask, rule_text=FactPromptTests.PARKING)
+        self.assertEqual(len(ask.prompts), 1)
+
+    def test_not_said_is_asked_again_when_the_name_is_in_the_message(self):
+        # A09: 「같은 사고로」는 공통 동의어로 「동일 재해」와 같은 표기인데 AI가 「질문에 없음」으로 읽었다(9회 중 5회).
+        got, ask = self.read(self.NOT_SAID, said(True, self.QUOTE), said(True, self.QUOTE))
+        self.assertEqual((got.facts, got.results["k1"], len(ask.prompts)), ({"k1": True}, "used", 3))
+        self.assertEqual(got.rereads, {"k1": "not_said>said>said"})
+        got, ask = self.read(self.NOT_SAID, said(True, self.QUOTE), self.ASKED)
+        self.assertEqual((got.facts, got.results["k1"]), ({}, "not_said"))  # 세 번 중 두 번이 아니면 처음 읽은 결과
+        got, ask = self.read(self.NOT_SAID, self.NOT_SAID)
+        self.assertEqual((got.results["k1"], len(ask.prompts)), ("not_said", 2))
+
+    def test_not_said_asked_again_takes_only_yes(self):
+        # 검토 Important: 「아니요」는 틀 검사가 약해 「서면 동의가 없으면 무효인가요?」의 가정이 「아니요」로 쓰일 수 있다.
+        quote = "주차 등록을 안 했으면"
+        ask = Ask(self.NOT_SAID, said(False, quote), said(False, quote))
+        got = read_facts([cond("주차 등록 여부")], "주차 등록을 안 했으면 무료인가요?", ask, rule_text=FactPromptTests.PARKING)
+        self.assertEqual((got.facts, got.results["k1"]), ({}, "not_said"))
+        self.assertEqual(got.rereads, {"k1": "not_said>said>said"})
+
+    def test_name_seen_in_verb_and_adjective_forms(self):
+        # 검토 Important: 「동일한」, 「등록했으면」도 이름이 보이는 것으로 본다(다시 물을지만 정한다).
+        for message, label in (("동일한 사고로 지급률 합계가 50% 이상이면 면제되나요?", "동일 재해 또는 재해 이외 동일 원인 여부"),
+                               ("주차 등록했으면 무료인가요?", "주차 등록 여부")):
+            ask = Ask(self.NOT_SAID, self.NOT_SAID)
+            read_facts([cond(label)], message, ask, rule_text=FactPromptTests.PARKING)
+            self.assertEqual(len(ask.prompts), 2, message)
+
+    def test_name_seen_through_common_alias(self):
+        ask = Ask(self.NOT_SAID, self.NOT_SAID)
+        read_facts([cond("동일 재해 또는 재해 이외 동일 원인 여부")], "같은 사고로 지급률 합계가 50% 이상이면 면제되나요?", ask, rule_text="보험료 납입면제")
+        self.assertEqual(len(ask.prompts), 2)
+        ask = Ask(self.NOT_SAID)
+        read_facts([cond("동일 재해 또는 재해 이외 동일 원인 여부")], "지급률 합계가 50% 이상이면 면제되나요?", ask, rule_text="보험료 납입면제")
+        self.assertEqual(len(ask.prompts), 1)
+
+    def test_not_said_of_numbers_is_read_once(self):
+        ask = Ask(self.NOT_SAID)
+        read_facts([cond("주차 시간", "integer", 2)], "주차 시간이 길면 요금이 오르나요?", ask, rule_text=FactPromptTests.PARKING)
+        self.assertEqual(len(ask.prompts), 1)
 
     def test_numbers_are_read_once(self):
         got, ask = self.read(self.ASKED, condition=cond("주차 시간", "integer", 2))
