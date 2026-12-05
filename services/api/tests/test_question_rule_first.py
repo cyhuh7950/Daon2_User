@@ -108,18 +108,15 @@ class PickTests(unittest.TestCase):
         self.assertNotIn("secret-id", text)
         self.assertNotIn("pack-id", text)
 
-    def test_prompt_prefers_the_one_rule_the_question_asks_about(self):
-        # A05: 같은 주제의 옆 규칙(나중 변경·재확인 배제 등)까지 고르면 그 규칙의 사실이 빠져 「사실 빠짐」이 된다.
+    def test_prompt_does_not_push_toward_one_rule(self):
+        # A05(2026-12-05 화면): 「하나 먼저」 문구를 넣은 뒤 정답 규칙을 빼고 옆 규칙 하나만 고르는 일이 6회 중 3회 생겼다(넣기 전 3회 중 0회).
+        # 옆 규칙까지 고른 경우는 판정 쪽 좁히기(question_answerability._set_aside)가 안전하게 처리하므로 문구를 되돌렸다.
         ask = Ask({"sure": True, "rules": ["R1"]})
         pick_rules(self.RULES, "질문", ask)
         system = ask.prompts[0][0]
-        self.assertIn("Prefer one rule", system)
-        self.assertIn("is not asked about", system)
-        # 결론을 바꾸거나 빼는 규칙(예외)은 남긴다. 예시도 예외가 아닌 규칙을 빼는 모양이다.
-        self.assertIn("would change or exclude that answer", system)
-        self.assertIn("주차 요금표 개정 시 고지 방법", system)
-        for word in ("피부", "악성신생물", "분류번호", "C44", "보험", "해약", "장해"):  # 검수 질문의 말은 쓰지 않는다
-            self.assertNotIn(word, system)
+        self.assertNotIn("Prefer one rule", system)
+        self.assertNotIn("주차 요금표 개정 시 고지 방법", system)
+        self.assertIn("choose at most two that the question directly asks about", system)
 
 
 def cond(label, datatype="boolean", value=True, key="k1", operator="EQUALS"):
