@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
     FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
+import daon2_user_api.question_answerability as answerability_module
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings, FakeTransport
@@ -702,7 +704,7 @@ class Transport(FakeTransport):
         self.seen.append("answer")
         self.answer_payload = text
         cited = getattr(self, "cited", None) or ([text[text.index("ext-"):][:36]] if "ext-" in text else [])
-        return {"choices": [{"message": {"content": json.dumps({"answer": "함께 집니다.", "cited_chunk_ids": cited, "insufficient": getattr(self, "insufficient", False)}, ensure_ascii=False)}}]}
+        return {"choices": [{"message": {"content": json.dumps({"answer": getattr(self, "answer_text", "함께 집니다."), "cited_chunk_ids": cited, "insufficient": getattr(self, "insufficient", False)}, ensure_ascii=False)}}]}
 
 
 class ServiceTests(unittest.TestCase):
@@ -838,6 +840,79 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("answer", self.transport.seen)
         self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
         self.assertEqual(self.audits[0]["searched"], 0)
+
+    # 답 글 안전장치(WO-N13-answer-guard-design.md, A안): 걸리면 답 전체를 표준 문장으로 바꾼다.
+    LEAK = "1ff2b729-6bdb-5471-b5dd-d4dfe3151d73"
+
+    def no_rule_answer(self, text, doc_text=None):
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        doc = external()
+        if doc_text is not None:
+            doc = replace(doc, text=doc_text, chunk=replace(doc.chunk, text=doc_text))
+        self.found_items(service, [doc])
+        self.transport.cited, self.transport.answer_text = [doc.chunk.chunk_id], text
+        with self.assertLogs("daon2_user_api.question_answering_service", level="WARNING") as logs:
+            self.ask(service)
+            logging.getLogger("daon2_user_api.question_answering_service").warning("marker")
+        return self.repository.persisted, logs.output
+
+    def test_no_rule_answer_opening_with_yes_or_no_is_no_basis(self):
+        for text in ("네, 됩니다. 약관에 있습니다.", "아니요. 보장하지 않습니다.", "예. 지급합니다.", "아니오, 안 됩니다.", "**네**, 됩니다.", "안 됩니다. 제외됩니다.",
+                     "- 네, 보장합니다.", "“네”, 됩니다.", "아니요 보장하지 않습니다.", "네"):
+            saved, logs = self.no_rule_answer(text)
+            self.assertEqual(saved["result"].answer, NO_BASIS_NOTICE, text)
+            self.assertEqual(saved.get("external_citations"), (), text)
+            self.assertTrue(saved["result"].insufficient, text)  # 저장 버튼·근거 부족 표시가 바뀐 답과 맞게
+            self.assertTrue(saved["process"]["verification"]["insufficient"], text)
+            self.assertTrue(any("answer_guard kind=yes_no_opener" in line for line in logs), text)
+            self.assertFalse(any(text in line for line in logs), text)  # 답 글은 남기지 않는다
+
+    def test_no_rule_answer_starting_with_a_word_that_begins_like_yes_is_kept(self):
+        for text in ("네트워크 손해는 약관에 없습니다.", "예를 들어 입원은 보장합니다.", "예외 조항이 있습니다.", "약관에 따르면 보장합니다.",
+                     "네 가지 조건이 있습니다.", "네 번째 조항에 따르면 보장합니다.", "예: 입원비는 보장합니다.", "예) 입원비", "(예: 입원) 보장 범위입니다.",
+                     "보장 범위는 다음과 같습니다.\n```\n입원비\n```", "약관의 ``입원`` 항목을 보세요.", "user_id 항목은 없습니다."):
+            saved, logs = self.no_rule_answer(text)
+            self.assertTrue(saved["result"].answer.startswith(text), text)
+            self.assertTrue(saved["result"].answer.endswith(NOT_JUDGED_NOTICE), text)
+            self.assertFalse(any("answer_guard" in line for line in logs), text)
+
+    def test_no_rule_answer_with_internal_values_is_no_basis(self):
+        doc_text = f'조건 {self.LEAK} 값 "TRUE"'
+        for text in (f"보장 조건은 {self.LEAK} 입니다.", '"condition_id": 값이 있습니다.', "조건 condition_id는 확인됩니다.",
+                     '조건이 "TRUE"로 되어 있습니다.', '값은 “TRUE”입니다.', '"rule_id": 값입니다.'):
+            saved, logs = self.no_rule_answer(text, doc_text)
+            self.assertEqual(saved["result"].answer, NO_BASIS_NOTICE, text)
+            self.assertEqual(saved.get("external_citations"), (), text)
+            self.assertTrue(any("run_id=run-a" in line for line in logs), text)  # 화면의 질문과 이어 볼 수 있게
+            self.assertTrue(any("answer_guard kind=internal_value" in line for line in logs), text)
+
+    def test_judged_answer_with_internal_values_is_not_shown(self):
+        service = self.service([checked("missing_facts", R1, R2, missing=["가"]), checked("answerable", R1)], choice=PICK_R1)
+        self.transport.answer_text = '함께 집니다. "condition_id": "TRUE"'
+        self.ask(service)
+        answer = self.repository.persisted["result"].answer
+        self.assertTrue(answer.startswith(answerability_module.GUARD_FAILED_NOTICE))
+        self.assertIn("다른 규칙 1개", answer)  # 판정하지 않은 규칙 안내는 남긴다
+        self.assertNotIn("condition_id", answer)
+        self.assertEqual(self.repository.persisted.get("external_citations"), ())
+        self.assertTrue(self.repository.persisted["result"].insufficient)
+
+    def test_judged_answer_may_start_with_yes(self):
+        service = self.service()
+        self.transport.answer_text = "네, 함께 집니다."
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, "네, 함께 집니다.")
+
+    def test_old_path_answer_is_not_guarded(self):
+        # 기존 ruleset_evaluate 경로(판정 흐름 꺼짐)는 바꾸지 않는다.
+        service = self.service(answerability=False)
+        self.found_documents(service)
+        self.transport.cited, self.transport.answer_text = [external().chunk.chunk_id], '네, 함께 집니다. "condition_id"'
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, '네, 함께 집니다. "condition_id"')
+
+    def test_no_rule_answer_rule_forbids_yes_or_no_openers(self):
+        self.assertIn("Do not start the answer with yes or no", NO_BASIS_ANSWER_RULE)
 
     def test_judged_answer_keeps_its_instructions(self):
         # N06: 예/아니오 조건은 승인 근거 없음 뒤 문서로 답할 때만 붙는다.
