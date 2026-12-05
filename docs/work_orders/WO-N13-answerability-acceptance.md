@@ -1167,3 +1167,8 @@ Daon2 판정기 결과는 Daon2 기록을 옮긴 것이며 이번에 다시 재�
   - Minor(남김): 기본 검색·대체 검색은 `rag`만 쓰므로 규칙 기록이 다시 들어오지 않음(확인). `approved`·`graphrag`·`ontology` 근거 본문에 내부 ID가 들어가는지는 확인하지 않음. 일반 경로에서 규칙 기록이 그대로 쓰이는지 보는 회귀 시험과, 계획이 `ruleset`뿐일 때 기본 검색으로 넘어가는 단언은 더하지 않음.
 - 남는 점: 문서 대답의 「네/아니요」 지시는 여전히 글로 된 지시뿐이다(약관 근거가 비슷한 다른 보장일 때). 답에 UUID가 드러나면 막는 코드 검사(선택안 2)는 하지 않았다.
 - 미실행: 병합·배포·화면 확인(N08 반복과 N01~N10, M01~M10 권함, 유료).
+### N08 고침 병합·배포(2026-12-06, 신산님 「병합·배포 진행」「배포 승인」)
+
+- 병합: PR Broker #262, main 8df5e351. 배포: ysna-server `~/deploy/daon2-user` 07de0d0d → 8df5e351, `api`·`studio-v2-worker` 다시 만듦. 롤백 태그 `rollback-07de0d0-before-8df5e35`.
+- 서버 확인: question_answerability.py·question_rule_first.py·question_answering_service.py 해시가 소스·api·worker 모두 같음(question_answering_service.py 9cdfc1054028), api에 새 코드(`RULE_RECORD_KINDS`) 2곳, 재시작 0, 헬스 0 0, 최근 로그 오류 0.
+- 미실행: 화면 확인(유료: N08 반복, N01~N10, M01~M10).
