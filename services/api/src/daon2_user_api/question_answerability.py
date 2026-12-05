@@ -399,6 +399,64 @@ def _fits_every_rule(call: Call, rows: Sequence[Mapping[str, Any]], facts: Mappi
     return True
 
 
+SET_ASIDE_KINDS = {"SET_VALUE", "ASSERT", "REQUIRE"}
+
+
+def _targets(call: Call, row: Mapping[str, Any]) -> tuple[set[str], set[str]] | None:
+    """규칙이 정한 결과의 대상과 동작 종류. 읽지 못하면 None(좁히지 않는다)."""
+    try:
+        rule = call("ruleset_get", {"ruleset_id": row["ruleset_id"]})
+    except McpError as error:
+        if error.code == REJECTED_CONNECTION:
+            raise
+        return None
+    except (ConnectorError, ExternalEvidenceError, Stale):
+        return None
+    if rule.get("provenance") != DAON2_APPROVED or rule.get("published") is not True or rule.get("revision") != row.get("revision"):
+        return None
+    formal = rule.get("formal")
+    actions = formal.get("then") if isinstance(formal, Mapping) else None
+    if not isinstance(actions, list) or not actions:
+        return None
+    targets, kinds = set(), set()
+    for action in actions:
+        if not isinstance(action, Mapping) or not isinstance(action.get("target"), str) or not action["target"] or not isinstance(action.get("action_type"), str):
+            return None
+        targets.add(action["target"])
+        kinds.add(action["action_type"])
+    return targets, kinds
+
+
+def _set_aside(call: Call, result: Mapping[str, Any], results: Mapping[str, str]) -> tuple[Mapping[str, Any], str] | None:
+    """A05: 고른 규칙 2개 중 하나(A)는 예외 없이 충족이고, 다른 하나(B)는 질문이 말하지 않은 B의 조건 사실 때문에만 확인 필요일 때
+    (A, B 이름)을 돌려준다. 결과 대상이 겹치거나 B가 제외 동작을 가지면 B가 A의 결론을 바꿀 수 있어 좁히지 않는다.
+    설계: docs/work_orders/WO-N13-A05-narrowing-design.md"""
+    rows = result["rulesets"]
+    if result["state"] != MISSING or len(rows) != 2 or not result["missing_facts"]:
+        return None
+    satisfied = [row for row in rows if row.get("result") == "satisfied" and not row.get("applied_exception_ids")]
+    pending = [row for row in rows if row.get("result") == "needs_review"]
+    if len(satisfied) != 1 or len(pending) != 1:
+        return None
+    main, other = satisfied[0], pending[0]
+    for fact in result["missing_facts"]:
+        sources = fact.get("required_by") if isinstance(fact, Mapping) else None
+        if not isinstance(sources, list) or not sources:
+            return None
+        if any(not isinstance(source, Mapping) or source.get("ruleset_id") != other["ruleset_id"] or source.get("part") != "condition" for source in sources):
+            return None
+        if results.get(str(fact.get("key"))) != "not_said":
+            return None  # 질문이 그 사실을 묻거나 코드 검사로 버린 경우: 질문이 B를 묻고 있을 수 있다
+    main_targets, other_targets = _targets(call, main), _targets(call, other)
+    if main_targets is None or other_targets is None:
+        return None
+    # 제외(EXCLUDE)와 모르는 동작은 A의 결론을 뒤집을 수 있어 허용 목록으로만 받는다.
+    if main_targets[0] & other_targets[0] or not other_targets[1] <= SET_ASIDE_KINDS:
+        return None
+    name = other.get("name") if isinstance(other.get("name"), str) and other["name"] else "승인 규칙"
+    return main, name
+
+
 def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None) -> Verdict:
     """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다).
 
@@ -429,6 +487,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
 
     def attempt() -> Verdict:
         trace.update(narrowed=False, chosen=[], fact_names=[], condition_results=[])
+        trace.pop("set_aside", None)
         bodies: dict[str, Mapping[str, Any]] = {}
 
         def listed_call(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -496,6 +555,11 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                     trace["narrowed"] = True
                     unjudged = len(judged - wanted)
                     result = _recheck(listed_call, request, expected)
+                elif len(wanted) == 2 and (aside := _set_aside(listed_call, result, reading.results)):
+                    # Daon2를 다시 부르지 않고, Daon2가 이미 낸 A의 판정 줄만 남긴다. B는 판정하지 않은 규칙으로 알린다.
+                    trace.update(narrowed=True, set_aside=[f"{aside[1]}: other_rule_missing_only"])
+                    unjudged += 1
+                    result = {**result, "state": ANSWERABLE, "rulesets": [aside[0]], "missing_facts": []}
         if result["state"] == MISSING:
             missing = tuple(dict.fromkeys(row["name"] for row in result["missing_facts"] if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
             trace["missing_names"] = list(missing)
