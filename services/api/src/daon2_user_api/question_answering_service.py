@@ -40,6 +40,16 @@ from .workspace_model_defaults import (
     ResolvedModel, WorkspaceModelContext, WorkspaceModelUnavailable,
 )
 
+# N08: 승인 근거 없음 뒤 문서로 답할 때 빼는 규칙 기록(계획 종류, 그리고 근거 제목 앞머리와 판본 칸 모양).
+RULE_RECORD_KINDS = frozenset({"judgment", "ruleset"})
+RULE_RECORD_TITLES = ("규칙 · ", "규칙 판정 · ")
+_RULE_RECORD_VERSION = re.compile(r"(?:judgment-|answerability-|criterion-)?rev-\S*")
+
+
+def _rule_record(item: ExternalEvidence) -> bool:
+    """기존 규칙 근거 경로가 만든 규칙 기록인가. 제목만 보면 「규칙 · 」로 시작하는 올린 문서까지 빠지므로 판본 칸도 본다."""
+    return (item.document_name or "").startswith(RULE_RECORD_TITLES) and bool(_RULE_RECORD_VERSION.fullmatch(item.document_version_id or ""))
+
 
 _GENERAL_CONVERSATION_INTENTS = frozenset({
     "안녕", "안녕하세요", "반가워", "반갑습니다", "고마워", "고마워요", "감사합니다",
@@ -805,8 +815,10 @@ class QuestionAnsweringService:
             # 승인 규칙이 없으면 승인 지식에서 찾아 답한다. 규칙 판정은 하지 않고, 찾은 것이 없으면 「승인 근거 없음」으로 끝낸다.
             planned = self._plan_requests(context, question, target) if requests is None else requests
             fallback = default_requests(target, question)
-            chosen = tuple(item for item in planned or () if len(item) < 3 or item[2] != "judgment") or fallback
-            evidence = run_planned(self._external_planner, target, chosen, fallback)
+            # N08: 규칙 쪽이 이미 「해당 규칙 없음」으로 판정했으므로 규칙 기록(내부 ID가 든 JSON)은 문서 근거가 아니다.
+            # 찾지도 넘기지도 않는다. 기존 규칙 근거 경로(_rulesets·_judgment)는 바꾸지 않는다.
+            chosen = tuple(item for item in planned or () if len(item) < 3 or item[2] not in RULE_RECORD_KINDS) or fallback
+            evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback) if not _rule_record(item))
             verdict = replace(verdict, searched=bool(evidence), trace={**verdict.trace, "searched": len(evidence)})
         if self._answerability_audit is not None:
             self._answerability_audit(context, dict(verdict.trace))

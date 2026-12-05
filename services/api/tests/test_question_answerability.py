@@ -784,6 +784,61 @@ class ServiceTests(unittest.TestCase):
         self.ask(service)
         self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
 
+    def found_items(self, service, items):
+        finder, calls = service._external_planner, []  # noqa: SLF001
+
+        def run(target, requests, **options):
+            calls.append((tuple(requests), options))
+            return tuple(items)
+
+        finder.run = run
+        return calls
+
+    @staticmethod
+    def rule_record(title="규칙 · 계약 무효 - 피보험자 서면 동의 흠결", version="rev-6"):
+        # 기존 규칙 근거 경로가 만드는 모양: 판본 칸이 rev-N(규칙 판정은 judgment-rev-N)이고 본문이 formal JSON.
+        body = '규칙: 계약 무효\n조건과 결과: {"if": [{"condition_id": "2ac18c6e-7ba9-5958-a133-11c16de8c1b4", "value": true}]}'
+        return replace(external("rule"), document_name=title, document_version_id=version, text=body, chunk=replace(external("rule").chunk, text=body))
+
+    def test_no_rule_answer_keeps_a_real_document_named_like_a_rule(self):
+        # 올린 파일 이름이 「규칙 · 」로 시작해도 문서 판본이면 근거로 남긴다(규칙 기록만 뺀다).
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        doc = replace(external(), document_name="규칙 · 사내 지침.pdf")
+        self.found_items(service, [doc])
+        self.transport.cited = [doc.chunk.chunk_id]
+        self.ask(service)
+        self.assertIn("외부 b1", self.transport.answer_payload)
+        self.assertEqual(self.audits[0]["searched"], 1)
+
+    def test_no_rule_answer_does_not_plan_rule_records(self):
+        # N08: 규칙 쪽이 「해당 규칙 없음」으로 판정한 뒤에는 규칙 기록을 문서 근거로 찾지 않는다.
+        plan = {"requests": [{"knowledge": "ruleset", "package": "P1", "query": "전세"}, {"knowledge": "rag", "package": "P1", "query": "전세"}]}
+        service = self.service([checked("no_approved_basis")], plan=plan, choice=PICK_NONE)
+        calls = self.found_items(service, [external()])
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(service)
+        self.assertFalse(any(len(item) > 2 and item[2] in {"ruleset", "judgment"} for item in calls[0][0]))
+
+    def test_no_rule_answer_drops_rule_record_evidence(self):
+        # N08: 규칙 기록(내부 ID가 든 JSON)은 답 모델에 넘기지 않는다. 약관 근거만 남긴다.
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_items(service, [self.rule_record(), self.rule_record("규칙 판정 · 계약 무효", "judgment-rev-6"), external()])
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(service)
+        self.assertNotIn("condition_id", self.transport.answer_payload)
+        self.assertNotIn("계약 무효", self.transport.answer_payload)
+        self.assertIn("외부 b1", self.transport.answer_payload)
+        self.assertEqual(self.audits[0]["searched"], 1)
+
+    def test_no_rule_answer_with_only_rule_records_is_no_basis(self):
+        # N08: 규칙 기록만 찾았으면 문서 근거가 없는 것이므로 답 모델을 부르지 않고 「승인 근거 없음」.
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_items(service, [self.rule_record()])
+        self.ask(service)
+        self.assertNotIn("answer", self.transport.seen)
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+        self.assertEqual(self.audits[0]["searched"], 0)
+
     def test_judged_answer_keeps_its_instructions(self):
         # N06: 예/아니오 조건은 승인 근거 없음 뒤 문서로 답할 때만 붙는다.
         self.ask(self.service())
