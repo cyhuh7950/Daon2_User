@@ -712,10 +712,11 @@ class ServiceTests(unittest.TestCase):
         self.connectors = Connectors(list(checks) or [checked("answerable", R1)])
         finder = NotebookKnowledgeEvidence(_Scopes([]), self.connectors)
         finder.prepare = lambda context: replace(daon2_target("약관"), answerability=answerability)
-        self.repository, self.egress, self.audits = _Repository(), _PlanEgress(allowed), []
+        self.repository, self.egress, self.audits, self.guard_audits = _Repository(), _PlanEgress(allowed), [], []
         self.transport = Transport(extraction, plan or {"requests": [{"knowledge": "rag", "package": "P1", "query": "계약자"}]}, choice)
         service = QuestionAnsweringService(FakeProviderSettings(), self.repository, FakeIndex(chunks), FakeCredential(), self.transport, self.egress, run_cost_sessions=costs)
-        service.set_external_evidence(finder.run, planner=finder, history=history, answerability_audit=lambda context, trace: self.audits.append(trace))
+        service.set_external_evidence(finder.run, planner=finder, history=history, answerability_audit=lambda context, trace: self.audits.append(trace),
+                                     answer_guard_audit=lambda context, record: self.guard_audits.append(record))
         return service
 
     def ask(self, service, question=QUESTION, source=None, version=None):
@@ -936,6 +937,65 @@ class ServiceTests(unittest.TestCase):
         self.transport.answer_text = "함께 집니다. cited_chunk_ids:"
         self.ask(service)
         self.assertEqual(self.repository.persisted["result"].answer, "함께 집니다.")
+
+    # 안전장치 기록(설계 13절): 걸린 경우에만 감사 기록을 따로 남겨, 「승인 근거 없음」이 AI 판단인지 안전장치인지 구별한다.
+    def test_guarded_document_answer_leaves_a_guard_record(self):
+        saved, _ = self.no_rule_answer("네, 됩니다. 약관에 있습니다.")
+        self.assertEqual(self.guard_audits, [{"kind": "yes_no_opener", "run_id": "run-a", "replaced_with": "no_basis"}])
+        self.assertEqual(len(self.audits), 1)  # 판정 흐름 기록은 질문당 하나 그대로
+
+    def test_guard_record_has_no_answer_text_or_values(self):
+        self.no_rule_answer(f"보장 조건은 {self.LEAK} 입니다.", f"조건 {self.LEAK}")
+        self.assertEqual(self.guard_audits, [{"kind": "internal_value", "run_id": "run-a", "replaced_with": "no_basis"}])
+        self.assertNotIn(self.LEAK, json.dumps(self.guard_audits))
+
+    def test_guarded_judged_answer_leaves_a_guard_record(self):
+        service = self.service()
+        self.transport.answer_text = '함께 집니다. "condition_id": "TRUE"'
+        self.ask(service)
+        self.assertEqual(self.guard_audits, [{"kind": "internal_value", "run_id": "run-a", "replaced_with": "guard_failed"}])
+
+    def test_answer_emptied_by_key_removal_leaves_a_guard_record(self):
+        self.no_rule_answer("cited_chunk_ids: ext-b1")
+        self.assertEqual(self.guard_audits, [{"kind": "empty", "run_id": "run-a", "replaced_with": "no_basis"}])
+
+    def test_unguarded_answers_leave_no_guard_record(self):
+        self.no_rule_answer("예를 들어 입원은 보장합니다.")
+        self.assertEqual(self.guard_audits, [])
+        self.ask(self.service())  # 규칙 판정 답
+        self.assertEqual(self.guard_audits, [])
+
+    def test_model_insufficient_no_basis_leaves_no_guard_record(self):
+        # AI가 근거 부족이라 한 「승인 근거 없음」은 안전장치 기록이 없어 구별된다.
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_documents(service)
+        self.transport.cited, self.transport.insufficient = [external().chunk.chunk_id], True
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+        self.assertEqual(self.guard_audits, [])
+
+    def test_guard_without_audit_callback_still_replaces_the_answer(self):
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        service._answer_guard_audit = None  # noqa: SLF001 — 연결하지 않은 배치(예: 시험 도구)
+        self.found_items(service, [external()])
+        self.transport.cited, self.transport.answer_text = [external().chunk.chunk_id], "네, 됩니다."
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+
+    def test_guard_record_failure_keeps_the_paid_answer(self):
+        # 진단 기록 저장이 실패해도 비용을 낸 답은 저장한다(바꾼 답 그대로).
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+
+        def broken(context, record):
+            raise RuntimeError("audit store down")
+
+        service._answer_guard_audit = broken  # noqa: SLF001
+        self.found_items(service, [external()])
+        self.transport.cited, self.transport.answer_text = [external().chunk.chunk_id], "네, 됩니다."
+        with self.assertLogs("daon2_user_api.question_answering_service", level="WARNING") as logs:
+            self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
+        self.assertTrue(any("answer_guard_audit_failed" in line for line in logs.output))
 
     def test_old_path_answer_is_not_guarded(self):
         # 기존 ruleset_evaluate 경로(판정 흐름 꺼짐)는 바꾸지 않는다.

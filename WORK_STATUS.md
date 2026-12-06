@@ -1148,4 +1148,7 @@
 - main 2ee57ea2(#266), ysna 63b40902 → 2ee57ea2. 해시 일치·로그 오류 0·재시작 0·건강 정상. 되돌리기 태그 rollback-63b4090-before-2ee57ea. 화면 확인 미실행.### 2026-12-06 WO-N13 후속 남은 인용 키 지우기 화면 확인
 
 - 32문항(N05 3회): A 8/10(A08·A09 틀림), N 12/12, M 10/10, 잘못 단정 0. N05 답 끝 cited_chunk_ids 0건, 내부 값 0건, 안전장치 잘못 걸림 0.
-- 새로 본 것: N05 문서 대답 글 중간에 인용한 말이 빠진 자리(원인 미조사). 로그 가시성·승인 근거 없음 원인 구별은 여전히 미확인. 상세: docs/work_orders/WO-N13-answer-guard-design.md 12절.
+- 새로 본 것: N05 문서 대답 글 중간에 인용한 말이 빠진 자리(원인 미조사). 로그 가시성·승인 근거 없음 원인 구별은 여전히 미확인. 상세: docs/work_orders/WO-N13-answer-guard-design.md 12절.### 2026-12-06 WO-N13 후속 안전장치 기록 남기기(브랜치)
+
+- 신산님 「진행하자」. 안전장치가 걸린 경우만 감사 기록 question.answer_guard(kind·run_id·replaced_with)를 남겨, 승인 근거 없음이 AI 판단인지 안전장치인지 DB로 구별. 판정 흐름 기록은 질문당 하나 그대로, 기록 실패해도 답은 저장.
+- 검토 Critical·Important 없음, Minor 1건 반영. 시험 418개 통과. 상세: docs/work_orders/WO-N13-answer-guard-design.md 13절. 병합·배포 미실행.- 전체 시험: 2차 실패 14개 중 새 1개(identity admin 감사 대기열 재시도, 시간 의존)는 따로 3번 통과해 흔들림으로 판단.
