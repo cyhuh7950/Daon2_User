@@ -1143,3 +1143,9 @@
 
 - 신산님 「이어서 고침」. 판정 흐름 답 끝에 값 없이 남은 cited_chunk_ids:를 지우고, 값이 남은 인용 키는 대소문자 무관 내부 값으로 거름(빈 답은 표준 문장). 기존 strip_citation_labels·ruleset_evaluate 경로 그대로. 검토 Important 1건·Minor 반영.
 - 시험: 판정 흐름 4개 파일 410개 통과, 전체 시험 실패 13개 기준선과 같음. 상세: docs/work_orders/WO-N13-answer-guard-design.md 10절.
+### 2026-12-06 WO-N13 후속 남은 인용 키 지우기 병합·배포
+
+- main 2ee57ea2(#266), ysna 63b40902 → 2ee57ea2. 해시 일치·로그 오류 0·재시작 0·건강 정상. 되돌리기 태그 rollback-63b4090-before-2ee57ea. 화면 확인 미실행.### 2026-12-06 WO-N13 후속 남은 인용 키 지우기 화면 확인
+
+- 32문항(N05 3회): A 8/10(A08·A09 틀림), N 12/12, M 10/10, 잘못 단정 0. N05 답 끝 cited_chunk_ids 0건, 내부 값 0건, 안전장치 잘못 걸림 0.
+- 새로 본 것: N05 문서 대답 글 중간에 인용한 말이 빠진 자리(원인 미조사). 로그 가시성·승인 근거 없음 원인 구별은 여전히 미확인. 상세: docs/work_orders/WO-N13-answer-guard-design.md 12절.
