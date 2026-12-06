@@ -112,7 +112,12 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
     if cleaned != answer:
         cleaned = _EMPTY_SOURCE.sub("", cleaned)
         cleaned = re.sub(r"[(\[（【][\s,，]*[)\]）】]", "", cleaned)
-        cleaned = _EMPTY_SOURCE_LINE.sub("", cleaned)
+        before, after = answer.split("\n"), cleaned.split("\n")
+        if len(before) == len(after):
+            # ID가 지워진 줄에서 표지만 남았을 때만 그 줄을 지운다. ID가 없던 「참조:」 같은 제목 줄은 그대로 둔다.
+            cleaned = "\n".join("" if old != new and _EMPTY_SOURCE_LINE.fullmatch(new) else new for old, new in zip(before, after))
+        else:
+            cleaned = _EMPTY_SOURCE_LINE.sub("", cleaned)
         cleaned = re.sub(r"[ \t]+(?=\n)", "", cleaned)
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
         cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
