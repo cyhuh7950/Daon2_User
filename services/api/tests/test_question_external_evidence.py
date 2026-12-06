@@ -440,6 +440,12 @@ class CitationLabelTests(unittest.TestCase):
         self.assertEqual(strip_citation_labels("근거: 제3조 chunk_id ext-0", ids), "근거: 제3조")
         self.assertEqual(strip_citation_labels("chunk_id 설명은 따로 합니다. ext-0", ids), "chunk_id 설명은 따로 합니다.")
 
+    def test_reference_label_is_removed_like_other_source_words(self):
+        ids = {"ext-0", "ext-1"}
+        for tail in ("[참조: ext-0]", "(참조: ext-0, ext-1)", "\n\n참조: ext-0, ext-1", "\n\n[참조: chunk_id ext-0]"):
+            self.assertEqual(strip_citation_labels(f"지급되지 않습니다. {tail}", ids), "지급되지 않습니다.", tail)
+        self.assertEqual(strip_citation_labels("참조: 제3조 ext-0", ids), "참조: 제3조")
+
     def test_answer_text_before_an_inline_source_stays(self):
         ids = {"ext-0", "ext-1"}
         for tail in ("(근거: ext-0)", "[근거: chunk_id ext-0, chunk_id ext-1]"):
