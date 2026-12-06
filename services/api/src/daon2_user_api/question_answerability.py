@@ -53,14 +53,26 @@ _YES_NO_OPENER = re.compile(
 _ASCII_WORD = r"(?<![A-Za-z0-9_])"
 _INTERNAL_VALUE = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
-    rf"|{_ASCII_WORD}(?:condition|rule|ruleset|criterion|chunk|document_version|concept)_ids?(?![A-Za-z0-9_])"
+    rf"|{_ASCII_WORD}(?i:(?:condition|rule|ruleset|criterion|chunk|cited_chunk|document_version|concept)_ids?)(?![A-Za-z0-9_])"
     r"|[\"'`“‘][a-z]+(?:_[a-z]+)*_ids?[\"'`”’]\s*[:=]"
     r"|[\"'`“‘](?:TRUE|FALSE)[\"'`”’]"
 )
 
 
+# 화면 N05: 인용 번호 지우기(strip_citation_labels)가 번호만 지우고 남긴 인용 키 이름. 줄 끝에 값 없이 남은 것만 지운다.
+_DANGLING_CITATION_KEY = re.compile(
+    r"[ \t]*[(\[（【]?[ \t]*[*_]*(?<![A-Za-z0-9_])(?:cited_)?chunk_ids?[*_]*[ \t]*[:=：][*_]*[\s\[\]()（）【】,.;。]*$", re.IGNORECASE)
+
+
+def strip_dangling_citation_key(answer: str) -> str:
+    """판정 흐름 답 끝에 값 없이 남은 「cited_chunk_ids:」를 지운다. 값이 남아 있으면 그대로 두어 answer_guard가 거른다."""
+    return _DANGLING_CITATION_KEY.sub("", answer).rstrip()
+
+
 def answer_guard(answer: str, *, searched: bool) -> str | None:
     """화면에 내보내면 안 되는 답이면 걸린 종류를, 아니면 None. 내부 값은 모든 판정 흐름 답에서, 예/아니오 첫마디는 문서 대답에서만 본다."""
+    if not answer.strip():
+        return "empty"  # 인용 키만 쓴 답을 지우고 나면 남는 것이 없다
     if _INTERNAL_VALUE.search(answer):
         return "internal_value"
     if searched and _YES_NO_OPENER.match(answer):
