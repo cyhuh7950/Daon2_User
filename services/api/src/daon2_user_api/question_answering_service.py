@@ -601,9 +601,11 @@ class QuestionAnsweringService:
     _external_plan_audit = None
     _external_plan_dropped_audit = None
     _answerability_audit = None
+    _answer_guard_audit = None
     _external_plan_calls: dict[tuple[str, ...], tuple[float, tuple[tuple[str, object, object], ...]]] | None = None
 
-    def set_external_evidence(self, search, *, planner=None, history=None, plan_audit=None, plan_dropped_audit=None, answerability_audit=None) -> None:
+    def set_external_evidence(self, search, *, planner=None, history=None, plan_audit=None, plan_dropped_audit=None, answerability_audit=None,
+                              answer_guard_audit=None) -> None:
         """search(context, question) -> 선택한 업무 패키지의 승인 근거. 설정하지 않으면 지금까지처럼 소스만 쓴다.
 
         planner를 주면 검색 전에 LLM에 필요한 자료를 묻고(WO-K4), history는 최근 대화, plan_audit은 그 전송 기록이다.
@@ -614,6 +616,7 @@ class QuestionAnsweringService:
         self._external_plan_audit = plan_audit
         self._external_plan_dropped_audit = plan_dropped_audit
         self._answerability_audit = answerability_audit
+        self._answer_guard_audit = answer_guard_audit  # 안전장치가 걸렸을 때만 부른다(종류·실행 번호·바꾼 답 종류)
         self._external_plan_calls = {}
         self._pre_calls = threading.local()  # 이 질문에서 답변 전 LLM을 실제로 불렀는지(답변 과정 표시용)
         self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...]]] = {}
@@ -1719,6 +1722,14 @@ class QuestionAnsweringService:
         if guard:
             # 걸린 종류와 실행 번호만 남긴다. 답 글·값은 남기지 않는다(판정 감사 기록은 답을 만들기 전에 써서 로그로 남긴다).
             logging.getLogger(__name__).warning("answer_guard kind=%s run_id=%s", guard, run_id)
+        if guard and self._answer_guard_audit is not None:
+            # 「승인 근거 없음」이 AI 판단인지 안전장치인지 DB로 구별하게 따로 남긴다. 답 글·값은 남기지 않는다.
+            # 진단 기록이라 저장이 실패해도 이미 비용을 낸 답(바꾼 답)은 저장한다.
+            try:
+                self._answer_guard_audit(context, {"kind": guard, "run_id": run_id,
+                                                   "replaced_with": "no_basis" if verdict.searched else "guard_failed"})
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).warning("answer_guard_audit_failed run_id=%s", run_id)
         if no_basis or (guard and verdict.searched):
             # N06: 모델이 근거 부족이라 했는데 인용 보정(N1-B08)으로 답이 된 경우도 승인 근거 없음으로 둔다.
             # 안전장치: 문서 대답이 예/아니오로 시작하거나 내부 값이 섞여도 승인 근거 없음으로 둔다.
