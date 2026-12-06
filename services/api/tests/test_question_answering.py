@@ -1522,6 +1522,24 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
             cleaned, _ = reconcile_citations(f"한도는 1억원입니다 {tail}", (a, c), {a, c})
             self.assertEqual(cleaned, "한도는 1억원입니다", tail)
 
+    def test_reference_label_is_removed_like_other_source_words(self) -> None:
+        # 4aee8e4e 화면 확인 A10: 「[참조: <ID>]」에서 ID만 지워져 「[참조: ]」가 남았다.
+        from daon2_user_api.question_answering import reconcile_citations
+        a, b = "ext-" + "a1b2c3d4" * 4, "chunk-a72cd9210f48b63e"
+        for tail in (f"[참조: {b}]", f"(참조: {b}, {a})", f"\n\n참조: {b}, {a}"):
+            cleaned, _ = reconcile_citations(f"급여금이 지급되지 않습니다. {tail}", (a, b), {a, b})
+            self.assertEqual(cleaned, "급여금이 지급되지 않습니다.", tail)
+        cleaned, _ = reconcile_citations(f"참조: 제3조 {b}", (b,), {b})
+        self.assertEqual(cleaned, "참조: 제3조")
+
+    def test_heading_line_without_an_id_stays(self) -> None:
+        # 검토 지적: 본문에서 ID가 지워지면 ID가 없던 「참조:」「참고:」 제목 줄까지 지워졌다.
+        from daon2_user_api.question_answering import reconcile_citations
+        b = "chunk-a72cd9210f48b63e"
+        for head in ("참조:", "참고:", "자세한 내용은 아래를 참조:"):
+            cleaned, _ = reconcile_citations(f"지급됩니다 ({b}).\n{head}\n- 제3조\n- 제5조", (b,), {b})
+            self.assertEqual(cleaned, f"지급됩니다 .\n{head}\n- 제3조\n- 제5조", head)
+
     def test_label_line_with_real_content_stays(self) -> None:
         from daon2_user_api.question_answering import reconcile_citations
         b = "chunk-a72cd9210f48b63e"

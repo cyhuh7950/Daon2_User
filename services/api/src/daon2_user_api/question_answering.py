@@ -55,9 +55,9 @@ INSUFFICIENT_ANSWER_NOTICE = "선택한 원문 근거에 질문에 답할 정보
 # 공백은 한 갈래에서만 먹는다(두 곳에서 나눠 먹으면 근거가 많을 때 되돌아가기가 폭발한다).
 _ID_WORD = r"(?:(?i:chunk[_ ]?ids?)(?:[ \t]*[:=：][ \t]*|[ \t]+))?"
 # 번호를 지운 뒤 「(근거: )」「[근거: , ]」처럼 괄호 안에 표지만 남은 것. 괄호 밖 본문은 건드리지 않는다.
-_EMPTY_SOURCE = re.compile(r"[ \t]*[(\[（【][ \t]*(?:출처|근거|증거|참고|문헌|자료|citations?|sources?)[ \t]*[:：][\s,，]*[)\]）】]", re.I)
+_EMPTY_SOURCE = re.compile(r"[ \t]*[(\[（【][ \t]*(?:출처|근거|증거|참고|참조|문헌|자료|citations?|sources?)[ \t]*[:：][\s,，]*[)\]）】]", re.I)
 # ID를 지운 뒤 '인용된 근거: , , ,'처럼 표지만 남은 줄은 통째로 지운다(내용이 있는 줄은 그대로). 두 정리 함수가 함께 쓴다.
-_EMPTY_SOURCE_LINE = re.compile(r"(?m)^[^\n:：]{0,20}(?:출처|근거|증거|참고|문헌|자료|citations?|sources?)[ \t]*[:：][ \t,，]*$")
+_EMPTY_SOURCE_LINE = re.compile(r"(?m)^[^\n:：]{0,20}(?:출처|근거|증거|참고|참조|문헌|자료|citations?|sources?)[ \t]*[:：][ \t,，]*$")
 # 근거 줄 지우기는 줄머리나 문장 끝 뒤에서만, 앞말은 「인용된 」처럼 낱말 하나까지만 함께 지운다(본문을 지우지 않게).
 _SOURCE_HEAD = r"(?:^|(?<=[.。!?]))[ \t]*[(\[（【]?(?:[^\s:：.。!?()\[\]（）【】]{1,6}[ \t]+)?"
 
@@ -69,7 +69,7 @@ def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
         return answer
     label = rf"[(\[（【]?{_ID_WORD}(?:{'|'.join(map(re.escape, labels))})[)\]）】]?"
     cleaned = re.sub(
-        rf"(?m){_SOURCE_HEAD}(?i:출처|근거|증거|참고|문헌|자료|chunk[_ ]?ids?|citations?|sources?)[ \t]*[:：][ \t]*{label}(?:[ \t]*[,，][ \t]*{label})*[ \t]*$",
+        rf"(?m){_SOURCE_HEAD}(?i:출처|근거|증거|참고|참조|문헌|자료|chunk[_ ]?ids?|citations?|sources?)[ \t]*[:：][ \t]*{label}(?:[ \t]*[,，][ \t]*{label})*[ \t]*$",
         "", answer,
     )
     for item in labels:
@@ -112,7 +112,12 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
     if cleaned != answer:
         cleaned = _EMPTY_SOURCE.sub("", cleaned)
         cleaned = re.sub(r"[(\[（【][\s,，]*[)\]）】]", "", cleaned)
-        cleaned = _EMPTY_SOURCE_LINE.sub("", cleaned)
+        before, after = answer.split("\n"), cleaned.split("\n")
+        if len(before) == len(after):
+            # ID가 지워진 줄에서 표지만 남았을 때만 그 줄을 지운다. ID가 없던 「참조:」 같은 제목 줄은 그대로 둔다.
+            cleaned = "\n".join("" if old != new and _EMPTY_SOURCE_LINE.fullmatch(new) else new for old, new in zip(before, after))
+        else:
+            cleaned = _EMPTY_SOURCE_LINE.sub("", cleaned)
         cleaned = re.sub(r"[ \t]+(?=\n)", "", cleaned)
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
         cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
