@@ -17,7 +17,7 @@ from .answer_process import blocked_answer_process, build_answer_process, policy
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
+    EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
@@ -1712,6 +1712,8 @@ class QuestionAnsweringService:
             ) from None
         recheck()
         verdict = getattr(external, "verdict", None)
+        if verdict is not None:
+            generated = replace(generated, answer=strip_dangling_citation_key(generated.answer))
         no_basis = verdict is not None and verdict.searched and (generated.insufficient or generated.repaired)
         guard = answer_guard(generated.answer, searched=verdict.searched) if verdict is not None and not no_basis else None
         if guard:

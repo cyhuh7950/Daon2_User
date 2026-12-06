@@ -903,6 +903,40 @@ class ServiceTests(unittest.TestCase):
         self.ask(service)
         self.assertEqual(self.repository.persisted["result"].answer, "네, 함께 집니다.")
 
+    def test_dangling_cited_chunk_ids_key_is_removed_from_document_answer(self):
+        # 화면 N05: 인용 번호는 지워지고 「cited_chunk_ids:」 키 이름만 답 끝에 남았다.
+        for text in ("약관에 따르면 담보에 따라 다릅니다. cited_chunk_ids: ext-b1", "약관에 따르면 담보에 따라 다릅니다.\ncited_chunk_ids: [ext-b1]",
+                     "약관에 따르면 담보에 따라 다릅니다. (cited_chunk_ids: ext-b1)", "약관에 따르면 담보에 따라 다릅니다. cited_chunk_ids: ext-b1.",
+                     "약관에 따르면 담보에 따라 다릅니다. ( cited_chunk_ids: ext-b1 )", "약관에 따르면 담보에 따라 다릅니다. **cited_chunk_ids:** ext-b1",
+                     "약관에 따르면 담보에 따라 다릅니다. CITED_CHUNK_IDS: ext-b1"):
+            saved, logs = self.no_rule_answer(text)
+            self.assertEqual(saved["result"].answer, f"약관에 따르면 담보에 따라 다릅니다.\n\n{NOT_JUDGED_NOTICE}", text)
+            self.assertFalse(any("answer_guard" in line for line in logs), text)
+
+    def test_cited_chunk_ids_with_other_values_is_an_internal_value(self):
+        for text in ("약관에 따르면 보장합니다. cited_chunk_ids: 근거 둘", "약관에 따르면 Cited_Chunk_IDs: ext-b1 그리고 보장합니다."):
+            saved, logs = self.no_rule_answer(text, "약관 근거 둘")
+            self.assertEqual(saved["result"].answer, NO_BASIS_NOTICE, text)
+            self.assertTrue(any("answer_guard kind=internal_value" in line for line in logs), text)
+
+    def test_answer_that_was_only_a_citation_key_is_no_basis(self):
+        saved, logs = self.no_rule_answer("cited_chunk_ids: ext-b1")
+        self.assertEqual(saved["result"].answer, NO_BASIS_NOTICE)
+        self.assertTrue(any("answer_guard kind=empty" in line for line in logs))
+
+    def test_old_path_keeps_a_dangling_citation_key(self):
+        service = self.service(answerability=False)
+        self.found_documents(service)
+        self.transport.cited, self.transport.answer_text = [external().chunk.chunk_id], "함께 집니다. cited_chunk_ids: ext-b1"
+        self.ask(service)
+        self.assertIn("cited_chunk_ids:", self.repository.persisted["result"].answer)
+
+    def test_dangling_cited_chunk_ids_key_is_removed_from_judged_answer(self):
+        service = self.service()
+        self.transport.answer_text = "함께 집니다. cited_chunk_ids:"
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, "함께 집니다.")
+
     def test_old_path_answer_is_not_guarded(self):
         # 기존 ruleset_evaluate 경로(판정 흐름 꺼짐)는 바꾸지 않는다.
         service = self.service(answerability=False)
