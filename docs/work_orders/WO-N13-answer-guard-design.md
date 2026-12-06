@@ -77,3 +77,9 @@
 시험: `test_question_answerability.py`에 7개를 더했다(예/아니오 첫마디 10꼴, 걸리면 안 되는 첫머리·코드 블록 12꼴, 내부 값 6꼴, 규칙 판정 답의 내부 값, 규칙 판정 답의 「네」 허용, 기존 경로 그대로, 지시문). 판정 흐름 시험 4개 파일 405개 통과.
 
 확인하지 않은 것: 「답할 수 있음」 답에 UUID가 든 경우는 근거 검사(근거에 없는 숫자)에 먼저 막혀 서비스 시험으로는 재지 못했다. 정규식 단위로는 걸린다. 화면 표시는 보지 않았다.
+## 8. 병합·배포(2026-12-06)
+
+- 신산님 「병합·배포 진행」 → PR Broker로 main `63b40902`(#265). 신산님 「배포 승인」 → ysna-server `~/deploy/daon2-user`에 `8df5e351` → `63b40902`, `api`·`studio-v2-worker`.
+- 확인(유료 호출 없음): 서버 소스와 두 컨테이너의 `question_answerability.py`·`question_rule_first.py`·`question_answering_service.py` 해시 일치, 새 코드(`answer_guard`) 들어감, 배포 뒤 6분 로그 오류 0, 재시작 0, 건강 검사 정상.
+- 되돌리기: 이미지 태그 `rollback-8df5e35-before-63b4090`, 서버 checkout `8df5e351`.
+- 미실행: 화면 확인(유료 호출, 별도 승인).
