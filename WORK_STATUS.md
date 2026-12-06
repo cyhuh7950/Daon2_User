@@ -1152,3 +1152,6 @@
 
 - 신산님 「진행하자」. 안전장치가 걸린 경우만 감사 기록 question.answer_guard(kind·run_id·replaced_with)를 남겨, 승인 근거 없음이 AI 판단인지 안전장치인지 DB로 구별. 판정 흐름 기록은 질문당 하나 그대로, 기록 실패해도 답은 저장.
 - 검토 Critical·Important 없음, Minor 1건 반영. 시험 418개 통과. 상세: docs/work_orders/WO-N13-answer-guard-design.md 13절. 병합·배포 미실행.- 전체 시험: 2차 실패 14개 중 새 1개(identity admin 감사 대기열 재시도, 시간 의존)는 따로 3번 통과해 흔들림으로 판단.
+### 2026-12-06 WO-N13 후속 안전장치 기록 병합·배포
+
+- main 1752181b(#268), ysna 2ee57ea2 → 1752181b. 해시 일치·로그 오류 0·재시작 0·건강 정상. 되돌리기 태그 rollback-2ee57ea-before-1752181. 화면 확인 미실행.
