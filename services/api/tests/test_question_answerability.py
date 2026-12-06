@@ -367,7 +367,9 @@ class FlowTests(unittest.TestCase):
         action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
         verdict = run(Connectors([checked("answerable", R1)], **self.with_then(action)), Llm())
         text = verdict.evidence[0].text
-        self.assertIn(f"규칙이 정한 결과: 「{self.PERIOD}」은(는) 「2년」이다", text)
+        # A07 표현: 이름 괄호 안 빈칸 단위(「…부터 년」)에 값을 채워 적는다. 이름을 그대로 옮기면 답이 「(…부터 년)」은 「2년」처럼 어색했다.
+        self.assertIn("규칙이 정한 결과: 「보장받을 수 있는 기간」은(는) 「재해일·진단확정일부터 2년」이다", text)
+        self.assertNotIn("부터 년", text)
         self.assertNotIn("p-period", text)
         self.assertNotIn("SET_VALUE", text)
         self.assertLess(text.index("규칙이 정한 결과"), text.index("판정 읽는 법"))
@@ -404,11 +406,14 @@ class FlowTests(unittest.TestCase):
         action = {"action_id": "a1", "action_type": "SET_VALUE", "target": "p-period", "parameters": {"value": 2}}
         text = run(Connectors([checked("answerable", R1)], **self.with_then(action)), Llm()).evidence[0].text
         self.assertLessEqual(_evidence_anchors("재해일부터 2년 이내입니다."), _evidence_anchors(text))
-        for label, value, shown in (("1회 입원당 사용일수", 180, "「180일」"), ("지급률(%)", 50, "「50%」"), ("한도 금액", 7, "「7」"), ("보장 기간(년)", 2.0, "「2년」"),
+        for label, value, shown in (("1회 입원당 사용일수", 180, "「180일」"), ("지급률(%)", 50, "「50%」"), ("한도 금액", 7, "「7」"), ("보장 기간(년)", 2.0, "「2년」"), ("유예 기간(납입기일 다음 날부터 일)", 30, None), ("금액(단위: 만원)", 500, "「500만원」"),
                                     ("보험수익자", "법정상속인", "「법정상속인」")):
             concept = {"concept_id": "p-period", "label": label, "provenance": APPROVED}
             text = run(Connectors([checked("answerable", R1)], **self.with_then({**action, "parameters": {"value": value}}, concept=concept)), Llm()).evidence[0].text
-            self.assertIn(f"「{label}」은(는) {shown}이다", text, label)
+            if shown is None:  # 괄호 안 설명과 단위: 값을 채운다
+                self.assertIn("「유예 기간」은(는) 「납입기일 다음 날부터 30일」이다", text, label)
+            else:
+                self.assertIn(f"「{label}」은(는) {shown}이다", text, label)
 
     def test_partial_or_unreadable_results_are_left_out(self):
         # 검토: 동작 일부만 적으면 규칙 결과 전부처럼 읽힌다. 값이 코드·목록이면 그대로 보인다. 그럴 때는 줄을 넣지 않는다.
@@ -719,8 +724,10 @@ class ServiceTests(unittest.TestCase):
                                      answer_guard_audit=lambda context, record: self.guard_audits.append(record))
         return service
 
-    def ask(self, service, question=QUESTION, source=None, version=None):
-        return service.ask(CTX, source_id=source, source_version_id=version, question=question, run_id="run-a",
+    def ask(self, service, question=QUESTION, source=None, version=None, run_id="run-a"):
+        if run_id != "run-a":
+            self.repository.completed = None  # 시험 저장소는 실행 번호와 무관하게 마지막 답을 돌려준다. 새 질문으로 묻는다.
+        return service.ask(CTX, source_id=source, source_version_id=version, question=question, run_id=run_id,
                            context_mode="raw_only" if source else "general_ungrounded")
 
     def test_answerable_question_is_answered_from_the_judgment(self):
@@ -996,6 +1003,40 @@ class ServiceTests(unittest.TestCase):
             self.ask(service)
         self.assertEqual(self.repository.persisted["result"].answer, NO_BASIS_NOTICE)
         self.assertTrue(any("answer_guard_audit_failed" in line for line in logs.output))
+
+    # 다시 쓴 판정 기록(설계 16절): 같은 질문·같은 최근 대화면 180초 동안 판정을 다시 쓴다. 다른 질문이 다시 쓰면 기록을 남긴다.
+    def test_same_question_again_records_the_reused_judgment(self):
+        service = self.service()
+        self.ask(service)
+        self.ask(service, run_id="run-b")
+        self.assertEqual(len(self.audits), 2)
+        self.assertNotIn("reused", self.audits[0])
+        self.assertIs(self.audits[1]["reused"], True)
+        self.assertEqual(self.audits[1]["state"], self.audits[0]["state"])
+        self.assertEqual(self.transport.seen.count("choose"), 1)  # 판정은 다시 하지 않는다
+
+    def test_authorization_then_answer_keeps_one_flow_record(self):
+        service = self.service()
+        service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION, context_mode="general_ungrounded")
+        self.ask(service)
+        self.assertEqual(len(self.audits), 1)
+        self.assertNotIn("reused", self.audits[0])
+
+    def test_reused_judgment_after_authorization_is_recorded_once_per_extra_answer(self):
+        service = self.service()
+        service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION, context_mode="general_ungrounded")
+        self.ask(service)
+        self.ask(service, run_id="run-b")
+        self.ask(service, run_id="run-c")
+        self.assertEqual([item.get("reused") for item in self.audits], [None, True, True])
+
+    def test_retry_of_the_same_run_is_not_recorded_as_reused(self):
+        # 검토 Minor A: 저장 전에 실패한 실행을 같은 실행 번호로 다시 보내면 다른 질문이 아니다.
+        service = self.service()
+        self.ask(service)
+        self.repository.completed = None  # 첫 실행이 저장되지 않은 것처럼
+        self.ask(service)
+        self.assertEqual(len(self.audits), 1)
 
     def test_old_path_answer_is_not_guarded(self):
         # 기존 ruleset_evaluate 경로(판정 흐름 꺼짐)는 바꾸지 않는다.

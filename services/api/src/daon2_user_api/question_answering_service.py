@@ -619,7 +619,7 @@ class QuestionAnsweringService:
         self._answer_guard_audit = answer_guard_audit  # 안전장치가 걸렸을 때만 부른다(종류·실행 번호·바꾼 답 종류)
         self._external_plan_calls = {}
         self._pre_calls = threading.local()  # 이 질문에서 답변 전 LLM을 실제로 불렀는지(답변 과정 표시용)
-        self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...]]] = {}
+        self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], set[str]]] = {}
         self._external_lock = threading.Lock()
 
     def set_question_tools_reader(self, reader) -> None:
@@ -643,7 +643,7 @@ class QuestionAnsweringService:
             return sources
         return tuple(item for item in sources if item.origin != "daon_knowledge")
 
-    def _external_evidence(self, context: QuestionContext, question: str, tools=None) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
+    def _external_evidence(self, context: QuestionContext, question: str, tools=None, *, answer_run_id: str | None = None) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         if self._external_search is None or context.notebook_id is None or is_chat_question(question):
             return ()
         if tools is not None and not tools.approved_knowledge:
@@ -657,6 +657,15 @@ class QuestionAnsweringService:
             self._external_cache = {k: v for k, v in self._external_cache.items() if v[0] > now}
             cached = self._external_cache.get(key)
         if cached is not None:
+            if answer_run_id is not None:
+                with self._external_lock:
+                    other_runs = bool(cached[2] - {answer_run_id})
+                    cached[2].add(answer_run_id)
+                verdict = getattr(cached[1], "verdict", None)
+                if other_runs and verdict is not None and self._answerability_audit is not None:
+                    # 한 실행은 답을 한 번만 만든다. 다른 실행이 이미 답에 쓴 판정을 또 쓰면 다른 질문이 다시 쓴 것이다(설계 16절).
+                    # 같은 실행 번호의 재시도는 다시 씀이 아니다.
+                    self._answerability_audit(context, {**verdict.trace, "reused": True})
             return cached[1]
         try:
             options = {"disabled_connectors": disabled} if disabled else {}
@@ -667,7 +676,7 @@ class QuestionAnsweringService:
         if getattr(getattr(found, "verdict", None), "state", None) == FAILED:
             return found  # 확인 실패는 재사용하지 않는다. 다시 물으면 다시 확인한다.
         with self._external_lock:
-            self._external_cache[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found)
+            self._external_cache[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found, set() if answer_run_id is None else {answer_run_id})
         return found
 
     def _turns_fingerprint(self, context: QuestionContext) -> str:
@@ -1344,7 +1353,7 @@ class QuestionAnsweringService:
             else:
                 source_id = sources[0].source_id
                 source_version_id = sources[0].source_version_id
-        external = self._external_evidence(context, question, tools)
+        external = self._external_evidence(context, question, tools, answer_run_id=run_id)
         model_context = WorkspaceModelContext(
             context.tenant_id, context.workspace_id, context.actor_id,
         )

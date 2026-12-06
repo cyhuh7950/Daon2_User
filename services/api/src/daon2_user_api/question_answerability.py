@@ -308,6 +308,8 @@ RESULT_PHRASES = {"EXCLUDE": "을(를) 지급·적용하지 않는다", "ASSERT"
 RESULT_UNITS = ("년", "개월", "월", "주", "일", "시간", "세", "회", "%", "원", "만원", "명", "개", "건")
 _UNIT_IN_NAME = re.compile(r"\((?:[^()]*\s)?(" + "|".join(re.escape(unit) for unit in sorted(RESULT_UNITS, key=len, reverse=True)) + r")\)\s*$")
 _CODE_LIKE = re.compile(r"^[A-Za-z0-9_\-:.]+$")
+# 이름 끝 괄호가 「설명 + 빈칸 단위」(예: 「(재해일·진단확정일부터 년)」)이면 값을 빈칸에 채워 적는다(A07 표현).
+_BLANK_UNIT_IN_NAME = re.compile(r"^(?P<base>[^()]+?)\s*\((?P<phrase>[^()]*\S)\s+(?P<unit>" + "|".join(re.escape(unit) for unit in sorted(RESULT_UNITS, key=len, reverse=True)) + r")\)\s*$")
 
 
 class _Unnamed(Exception):
@@ -373,7 +375,13 @@ def _rule_result(call: Call, rule: Mapping[str, Any], row: Mapping[str, Any]) ->
                 value = parameters.get("value") if isinstance(parameters, Mapping) else None
                 if value is None:
                     raise _Unnamed  # 값 없이 「정해진다」만으로는 결론이 되지 않는다
-                parts.append(f"「{label}」은(는) 「{_result_value(value, label)}」이다")
+                blank = _BLANK_UNIT_IN_NAME.match(label)
+                shown = _result_value(value, label)
+                # 「(단위: 만원)」처럼 단위만 알리는 괄호는 빈칸이 아니다(검토 Minor D).
+                if blank and not blank["phrase"].startswith("단위") and not isinstance(value, bool) and shown.endswith(blank["unit"]) and shown[: -len(blank["unit"])].replace(".", "", 1).isdigit():
+                    parts.append(f"「{blank['base'].strip()}」은(는) 「{blank['phrase']} {shown}」이다")
+                else:
+                    parts.append(f"「{label}」은(는) 「{shown}」이다")
             else:
                 parts.append(f"「{label}」{RESULT_PHRASES[kind]}")
     except _Unnamed:
