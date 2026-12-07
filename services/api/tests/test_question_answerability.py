@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING_PREFIX, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
+    DOCUMENT_SOURCE_RULE, FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING_PREFIX, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 import daon2_user_api.question_answerability as answerability_module
 from daon2_user_api.question_answering_service import QuestionAnsweringService
@@ -1090,6 +1090,36 @@ class ServiceTests(unittest.TestCase):
 
     def test_no_rule_answer_rule_forbids_yes_or_no_openers(self):
         self.assertIn("Do not start the answer with yes or no", NO_BASIS_ANSWER_RULE)
+
+    def test_document_answer_is_told_not_to_pair_document_names_and_pages_itself(self):
+        # 45절: 문서로 답할 때 본문에 「한화생명 … 82쪽」처럼 문서 이름과 쪽수를 잘못 짝지었다(실제 82쪽은 다른 회사 약관).
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_documents(service)
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(service)
+        self.assertIn(json.dumps(DOCUMENT_SOURCE_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+
+    def test_document_source_rule_is_in_the_approved_payload_too(self):
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_documents(service)
+        prepared = service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION, context_mode="general_ungrounded")
+        rule = json.dumps(DOCUMENT_SOURCE_RULE, ensure_ascii=False)[1:-1].encode()
+        self.assertTrue(any(rule in value for value in (getattr(prepared, name) for name in prepared.__slots__) if isinstance(value, bytes)))
+
+    def test_document_source_rule_is_not_added_to_judged_answers_or_the_old_path(self):
+        self.ask(self.service())
+        self.assertNotIn(json.dumps(DOCUMENT_SOURCE_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+        old = self.service(answerability=False)
+        self.found_documents(old)
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(old)
+        self.assertIn("plain hyphen bullets", self.transport.answer_payload)  # 검토: 예전 경로가 모델을 부르지 않으면 빈 payload로 통과하지 않게
+        self.assertNotIn(json.dumps(DOCUMENT_SOURCE_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+
+    def test_document_source_rule_names_pages_and_the_same_evidence(self):
+        self.assertIn("page numbers", DOCUMENT_SOURCE_RULE)
+        self.assertIn("shown to the reader separately", DOCUMENT_SOURCE_RULE)
+        self.assertIn("together in the same piece of evidence", DOCUMENT_SOURCE_RULE)
 
     def test_judged_answer_keeps_its_instructions(self):
         # N06: 예/아니오 조건은 승인 근거 없음 뒤 문서로 답할 때만 붙는다.

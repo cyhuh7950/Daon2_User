@@ -17,7 +17,7 @@ from .answer_process import blocked_answer_process, build_answer_process, policy
 from .data_canon import canonical_json_bytes
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
+    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
@@ -752,6 +752,8 @@ class QuestionAnsweringService:
             # N06: 승인 근거 없음 뒤 문서로 답할 때만 예/아니오 조건을 더한다. 승인(prepare_authorization)과
             # 실제 전송(ask)이 같은 payload를 쓰도록 이 한 곳에서만 붙인다.
             payload = append_system_rule(payload, NO_BASIS_ANSWER_RULE)
+            # 45절: 문서 이름·쪽수를 본문에서 잘못 짝짓지 않게 한다. 근거 칩이 따로 보인다.
+            payload = append_system_rule(payload, DOCUMENT_SOURCE_RULE)
         elif verdict is not None and verdict.state == ANSWERABLE:
             # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄(41절부터 「질문에서 확인한 내용: 이름은 값」)을 그대로 옮기지 않게 한다. 위와 같은 까닭으로 여기서만 붙인다.
             payload = append_system_rule(payload, JUDGED_ANSWER_RULE)
