@@ -659,12 +659,13 @@ class QuestionAnsweringService:
         if cached is not None:
             if answer_run_id is not None:
                 with self._external_lock:
-                    other_runs = bool(cached[2] - {answer_run_id})
+                    # 처음 보는 실행일 때만 센다. 같은 실행의 승인 확인과 답 만들기는 기록을 한 번만 남긴다.
+                    other_runs = answer_run_id not in cached[2] and bool(cached[2])
                     cached[2].add(answer_run_id)
                 verdict = getattr(cached[1], "verdict", None)
                 if other_runs and verdict is not None and self._answerability_audit is not None:
-                    # 한 실행은 답을 한 번만 만든다. 다른 실행이 이미 답에 쓴 판정을 또 쓰면 다른 질문이 다시 쓴 것이다(설계 16절).
-                    # 같은 실행 번호의 재시도는 다시 씀이 아니다.
+                    # 다른 실행(승인 확인만 하고 끝난 실행 포함)이 이미 쓴 판정을 처음 보는 실행이 또 쓰면 다른 질문이 다시 쓴 것이다(설계 16.2·24절).
+                    # 같은 실행 번호의 승인 확인·답 만들기·재시도는 다시 씀이 아니다.
                     self._answerability_audit(context, {**verdict.trace, "reused": True})
             return cached[1]
         try:
@@ -1245,6 +1246,7 @@ class QuestionAnsweringService:
         source_version_id: str | None, question: str,
         context_mode: str = "raw_only",
         context_sources: tuple[QuestionInputSource, ...] | None = None,
+        run_id: str | None = None,
     ) -> PreparedQuestionAuthorization:
         general = is_general_conversation_intent(question) or (source_id is None and source_version_id is None)
         if (source_id is None) != (source_version_id is None):
@@ -1266,7 +1268,8 @@ class QuestionAnsweringService:
             evidence = self._search_context(context, sources, question, search_trace)
             if not evidence:
                 general = True
-        external = self._external_evidence(context, question, tools)
+        # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
+        external = self._external_evidence(context, question, tools, answer_run_id=run_id)
         mixed = bool(evidence) and bool(external)
         evidence = merge_evidence(evidence, external)
         use_general = general and not external
