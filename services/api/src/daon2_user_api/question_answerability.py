@@ -428,6 +428,15 @@ def _with_topic(name: str) -> str:
     return name + ("은" if (ord(last) - ord("가")) % 28 else "는")
 
 
+def _fact_phrase(name: str, value: Any) -> str:
+    """50절: 예/아니오 값은 「보험수익자 지정은 아니오」가 어색해 이름 끝에 「여부」를 붙인다(이름에 이미 「여부」·「유무」가 있으면 그대로)."""
+    name = name.strip()
+    # 검토: 「… 여부(장해 미평가 대상)」처럼 「여부」가 이름 가운데 있거나 「유무」면 또 붙이지 않는다.
+    if isinstance(value, bool) and name and "여부" not in name and "유무" not in name:
+        name += " 여부"
+    return f"{_with_topic(name)} {_fact_text(value)}"
+
+
 # W03: 일반 지시문은 「확인되지 않은 부분과 필요한 자료를 말하라」고 해서 미충족 판정이 「추가 자료가 필요」로 끝났다.
 # 판정이 곧 결론이라는 뜻을 근거 글에 적는다. 모든 답 쓰기 연결이 같은 근거 글을 받으므로 지시문마다 고치지 않는다.
 # 근거 글은 인용 본문으로 저장되어 사용자에게도 보이므로 모델에게 내리는 명령이 아니라 판정을 읽는 설명으로 쓴다.
@@ -649,7 +658,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 return done(NO_BASIS)
             result = {**result, "criteria": related}
         # 질문에서 확인한 말을 함께 적는다. 「= 200」만 있으면 답의 「200일」이 답 글 검사에서 근거 없는 수량으로 막힌다(A03).
-        used = ", ".join(f"{_with_topic(labels[key])} {_fact_text(value)}" + (f" (질문의 말: 「{reading.quotes[key]}」)" if reading.quotes.get(key) else "")
+        used = ", ".join(_fact_phrase(labels[key], value) + (f" (질문의 말: 「{reading.quotes[key]}」)" if reading.quotes.get(key) else "")
                          for key, value in facts.items()) or "없음"
         return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(listed_call, make, result, used))
 

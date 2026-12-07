@@ -486,6 +486,28 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(_with_topic("계약자 수 "), "계약자 수는")  # 검토: 끝 공백 때문에 「수 은(는)」이 되지 않게
         self.assertEqual(_with_topic(""), "이름 없는 조건은")  # 검토: 이름 없는 조건이 「은(는) 1」로 보이지 않게
 
+    def test_yes_no_fact_reads_as_whether_the_named_thing_holds(self):
+        # 50절: 「보험수익자 지정은 아니오」처럼 「여부」로 끝나지 않는 이름의 예/아니오가 어색했다. 「… 여부는 아니오」로 적는다.
+        from daon2_user_api.question_answerability import _fact_phrase
+        self.assertEqual(_fact_phrase("보험수익자 지정", False), "보험수익자 지정 여부는 아니오")
+        self.assertEqual(_fact_phrase("제안서 제출", True), "제안서 제출 여부는 예")
+        self.assertEqual(_fact_phrase("보험수익자 지정 여부", False), "보험수익자 지정 여부는 아니오")  # 이미 「여부」면 덧붙이지 않는다
+        self.assertEqual(_fact_phrase("계약자 수", 1), "계약자 수는 1")  # 예/아니오가 아니면 그대로
+        self.assertEqual(_fact_phrase("", True), "이름 없는 조건은 예")
+        # 검토: 실제 조건 이름처럼 「여부」 뒤에 괄호가 붙거나 「유무」면 「여부」를 또 붙이지 않는다.
+        self.assertEqual(_fact_phrase("관절 미사용으로 발생한 일시적 기능장해 여부(장해 미평가 대상)", True),
+                         "관절 미사용으로 발생한 일시적 기능장해 여부(장해 미평가 대상)은(는) 예")
+        self.assertEqual(_fact_phrase("간병인 사용 유무", True), "간병인 사용 유무는 예")
+        self.assertEqual(_fact_phrase("보험수익자 지정 여부 ", False), "보험수익자 지정 여부는 아니오")
+
+    def test_evidence_writes_a_yes_no_fact_with_whether(self):
+        verdict = run(Connectors([checked("answerable", R1)], ontology_get_concept=[named("보험수익자 지정")],
+                                 ruleset_get=rule_body(formal=formal("boolean", False))),
+                      Llm(fact={"status": "said", "value": False, "quote": "보험수익자 지정을 하지 않았"}),
+                      question="보험수익자 지정을 하지 않았으면 누가 받나요?", terms=("보험수익자",))
+        self.assertEqual(verdict.state, "answerable")
+        self.assertIn("질문에서 확인한 내용: 보험수익자 지정 여부는 아니오", verdict.evidence[0].text)
+
     def test_criteria_only_evidence_uses_the_same_plain_line(self):
         from daon2_user_api.question_answerability import _evidence
         made = []
