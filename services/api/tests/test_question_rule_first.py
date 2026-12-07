@@ -118,6 +118,21 @@ class PickTests(unittest.TestCase):
         self.assertNotIn("주차 요금표 개정 시 고지 방법", system)
         self.assertIn("choose at most two that the question directly asks about", system)
 
+    def test_prompt_rejects_rule_that_shares_only_the_event_word(self):
+        # 2026-12-07 화면(30절): 「청약을 철회할 수 있는 기간」 질문에 「주계약 … 철회 시 특약 소멸」을 골라 관련 없는 조건을 되물었다.
+        # 같은 사건 말(해지·철회)을 써도 규칙이 정하는 것(그 뒤 결과)과 질문이 묻는 것(기한)이 다르면 고르지 않게 한다. 예시는 주차 말만 쓴다.
+        ask = Ask({"sure": True, "rules": []})
+        pick_rules(self.RULES, "질문", ask)
+        system = ask.prompts[0][0]
+        self.assertIn("what it decides is what the question asks for", system)
+        self.assertIn('"정기권 해지 시 주차 등록 말소"', system)
+        self.assertIn('"정기권은 언제까지 해지할 수 있나요?"', system)
+        # 검토 지적: 「~시 …」 규칙을 통째로 빼지 않도록 같은 규칙을 고르는 짝 예시도 둔다.
+        self.assertIn("a question about what the rule decides still matches", system)
+        self.assertIn('"정기권을 해지하면 주차 등록은 어떻게 되나요?" gives that rule', system)
+        for word in ("청약", "철회", "특약", "주계약"):
+            self.assertNotIn(word, system)
+
 
 def cond(label, datatype="boolean", value=True, key="k1", operator="EQUALS"):
     return Condition(key, label, ({"subject": key, "datatype": datatype, "operator": operator, "value": value},))

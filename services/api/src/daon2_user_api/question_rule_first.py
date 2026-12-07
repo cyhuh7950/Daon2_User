@@ -25,10 +25,14 @@ LIST_CALLS = 11
 PICK_SYSTEM = (
     "You are a rule selector. Never answer the user and never ask the user anything. From the listed rules choose at most two that the question directly asks about. "
     "Use only the question, the rule names and their purposes. A rule is directly asked about even when the user's situation may turn out not to meet it. "
-    "Sharing only a general word is not enough. If no rule deals with what is asked, set sure to true and return an empty list. If more than two match or you cannot tell, set sure to false. "
+    "Sharing only a general word is not enough. A rule is asked about only when what it decides is what the question asks for; "
+    "naming the same event is not enough when the question asks about something the rule does not decide, such as until when the event may happen; "
+    "a question about what the rule decides still matches, even when phrased as a situation. If no rule deals with what is asked, set sure to true and return an empty list. If more than two match or you cannot tell, set sure to false. "
     'Return one JSON object with exactly one key, "answer". Its value must be a string containing the choice as JSON, with no other words. Example: '
     '{"answer":"{\\"sure\\":true,\\"rules\\":[\\"R1\\"]}"}. '
-    'With only the rule "주차장 2시간 초과 시 요금", the question "주차장에 3시간 세우면 돈을 내나요?" gives that rule, and the question "주차장 조명은 누가 고치나요?" gives {"answer":"{\\"sure\\":true,\\"rules\\":[]}"}.'
+    'With only the rule "주차장 2시간 초과 시 요금", the question "주차장에 3시간 세우면 돈을 내나요?" gives that rule, and the question "주차장 조명은 누가 고치나요?" gives {"answer":"{\\"sure\\":true,\\"rules\\":[]}"}. '
+    'With only the rule "정기권 해지 시 주차 등록 말소", the question "정기권은 언제까지 해지할 수 있나요?" also gives {"answer":"{\\"sure\\":true,\\"rules\\":[]}"}, '
+    'because that rule decides what happens after cancelling, not until when one can cancel. The question "정기권을 해지하면 주차 등록은 어떻게 되나요?" gives that rule.'
 )
 # 사실 뽑기 예시. 5차 재검수 뒤 원인 조사에서 가정형 예/아니오(「~했으면 …나요?」)를 AI가 「묻기만 함」으로 보는 일이 많아
 # 예/아니오 가정(예·아니오)과 순수한 물음을 더했다. 검수 질문의 말은 쓰지 않는다(주차 예시만 쓴다).
