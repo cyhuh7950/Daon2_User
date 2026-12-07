@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from daon2_user_api.knowledge_connector_service import KIND_TOOLS, OPT_IN_TOOLS, SLOW_TOOL_TIMEOUTS, ConnectorError, default_tools, narrowed_default_tools
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import (
-    FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
+    FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING_PREFIX, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, NOT_JUDGED_NOTICE, Extraction, combine, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 import daon2_user_api.question_answerability as answerability_module
 from daon2_user_api.question_answering_service import QuestionAnsweringService
@@ -1074,6 +1074,36 @@ class ServiceTests(unittest.TestCase):
         self.ask(self.service())
         self.assertIn("answer", self.transport.seen)
         self.assertNotIn(json.dumps(NO_BASIS_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+
+    def test_judged_answer_is_told_not_to_copy_the_used_facts_line(self):
+        # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄을 답에 그대로 옮겨 적지 않게 한다.
+        self.ask(self.service())
+        self.assertIn(json.dumps(JUDGED_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+
+    def test_judged_answer_rule_is_in_the_approved_payload_too(self):
+        service = self.service()
+        prepared = service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION, context_mode="general_ungrounded")
+        rule = json.dumps(JUDGED_ANSWER_RULE, ensure_ascii=False)[1:-1].encode()
+        self.assertTrue(any(rule in value for value in (getattr(prepared, name) for name in prepared.__slots__) if isinstance(value, bytes)))
+
+    def test_judged_answer_rule_is_not_added_to_document_answers_or_the_old_path(self):
+        service = self.service([checked("no_approved_basis")], plan=PLAN_JUDGMENT, choice=PICK_NONE)
+        self.found_documents(service)
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(service)
+        self.assertNotIn(json.dumps(JUDGED_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+        old = self.service(answerability=False)
+        self.found_documents(old)
+        self.transport.cited = [external().chunk.chunk_id]
+        self.ask(old)
+        self.assertNotIn(json.dumps(JUDGED_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
+
+    def test_judged_answer_rule_names_the_line_and_the_notation(self):
+        self.assertIn("사용한 사실", JUDGED_ANSWER_RULE)
+        self.assertIn("name = value", JUDGED_ANSWER_RULE)
+        # 검토: 질문 상황을 다시 쓰게 하면 판정에 쓰지 않은 질문의 숫자가 답에 들어가 근거 없는 숫자 검사에 막힌다.
+        self.assertIn("only numbers and units that appear in the evidence", JUDGED_ANSWER_RULE)
+        self.assertNotIn("rule's conclusion", JUDGED_ANSWER_RULE)  # 판단 기준만 있는 근거에는 판정 결론이 없다
 
     def test_no_rule_and_nothing_found_ends_without_the_answer_model(self):
         self.ask(self.service([checked("no_approved_basis")], chunks=(local(1),), choice=PICK_NONE), source="source-cp3", version="source-version-cp3")

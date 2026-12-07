@@ -42,6 +42,13 @@ NO_BASIS_ANSWER_RULE = (
     "question asks about one's own loss, does not answer it and is not a part of it: then return insufficient=true and "
     "cited_chunk_ids=[]. If the evidence directly answers only part of the question, answer that part with citations."
 )
+# 38절: 규칙 판정으로 답할 때만 답 쓰기 지시에 더한다. 판정 근거의 「사용한 사실: 이름 = 값」 줄이 답에 그대로 옮겨졌다.
+JUDGED_ANSWER_RULE = (
+    "The approved evidence has a line starting with 사용한 사실 that lists facts as name = value. "
+    "Do not copy that line, the name = value notation or the words 사용한 사실 into the answer, and do not describe the evidence "
+    "itself; write in plain words what the evidence decides for the question, using only numbers and units that appear in the "
+    "evidence, exactly as written."
+)
 # 답 글 안전장치(WO-N13-answer-guard-design.md, A안). 지시문을 어긴 답이 화면에 닿지 않게 코드로 한 번 더 본다.
 GUARD_FAILED_NOTICE = "답 글을 만들지 못했습니다. 잠시 뒤 다시 질문해 주세요."
 # 「네 가지」·「예:」처럼 숫자·예시로 쓴 첫머리는 거르지 않도록, 「네」·「예」 뒤에는 문장부호나 끝만 받는다.
