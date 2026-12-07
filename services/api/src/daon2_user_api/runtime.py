@@ -5022,10 +5022,12 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 for item in context_sources
             ),
         )
+        run_id = _question_run_id(principal, id, body.notebook_id, idempotency_key)
         prepared = await asyncio.to_thread(
             question_answering_service.prepare_authorization, context,
             source_id=source_id, source_version_id=source_version_id,
             question=body.question, context_mode=context_mode, context_sources=context_sources,
+            run_id=run_id,
         )
         effective = egress_policy_service.get_effective(
             _egress_policy_context(principal, id, request, dependencies)
@@ -5044,7 +5046,6 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         }
         if grant.role not in approver_roles[effective.required_approver]:
             raise AuthorizationError("ACTION_DENIED", 403)
-        run_id = _question_run_id(principal, id, body.notebook_id, idempotency_key)
         request_fingerprint = _question_authorization_fingerprint(
             principal=principal, workspace_id=id, run_id=run_id, body=body,
             context_mode=context_mode, context_sources=context_sources,
@@ -5160,6 +5161,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 question_answering_service.prepare_authorization, context,
                 source_id=source_id, source_version_id=source_version_id,
                 question=body.question, context_mode=context_mode, context_sources=context_sources,
+                run_id=run_id,
             )
             # 소스 지식이 없어 모델을 호출하지 않는 질문(전송할 payload가 없음)은 외부 전송 정책·추가 인증 대상이 아니다.
             if cast(Any, prepared).selection.provider_kind == "external_api" and len(cast(Any, prepared).provider_payload) > 0:

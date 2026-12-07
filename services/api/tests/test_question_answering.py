@@ -1545,3 +1545,34 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
         b = "chunk-a72cd9210f48b63e"
         cleaned, _ = reconcile_citations(f"근거: 제3조 {b}", (b,), {b})
         self.assertEqual(cleaned, "근거: 제3조")
+
+    def test_list_of_only_ids_leaves_no_empty_bullets(self) -> None:
+        # 남은 작은 문제: ID만 있던 목록에서 ID를 지우면 빈 「-」 줄과 그 제목 줄이 남았다.
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a, b = "ext-" + "a1b2c3d4" * 4, "ext-" + "e5f6a7b8" * 4
+        for tail in (f"근거:\n- {a}\n- {b}", f"참조\n* {a}\n* {b}", f"1. {a}\n2. {b}", f"- {a}"):
+            answer = f"급여금이 지급되지 않습니다.\n\n{tail}"
+            self.assertEqual(reconcile_citations(answer, (a, b), {a, b})[0], "급여금이 지급되지 않습니다.", tail)
+            self.assertEqual(strip_citation_labels(answer, (a, b)), "급여금이 지급되지 않습니다.", tail)
+
+    def test_heading_line_with_content_is_kept(self) -> None:
+        # 검토 지적: 본문 문장·조항 정보가 붙은 제목 줄까지 지워졌다.
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a = "ext-" + "a1b2c3d4" * 4
+        for head in ("급여금이 지급되지 않습니다. 근거:", "제3조 제2항 근거:", "보험금 청구는 약관 제3조를 참고", "약관 제3조 참고", "Resources"):
+            answer = f"처리 결과\n{head}\n- {a}"
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], f"처리 결과\n{head}", head)
+            self.assertEqual(strip_citation_labels(answer, (a,)), f"처리 결과\n{head}", head)
+
+    def test_bold_or_qualified_heading_is_removed(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations
+        a = "ext-" + "a1b2c3d4" * 4
+        for head in ("**근거:**", "**근거**", "주요 인용 근거:", "## 참고 자료", "Sources:"):
+            answer = f"급여금이 지급되지 않습니다.\n\n{head}\n- {a}"
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], "급여금이 지급되지 않습니다.", head)
+
+    def test_list_with_real_items_keeps_them(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations
+        a = "ext-" + "a1b2c3d4" * 4
+        answer = f"필요 서류:\n- 진단서 {a}\n- 영수증\n-\n근거:\n- 제3조"
+        self.assertEqual(reconcile_citations(answer, (a,), {a})[0], "필요 서류:\n- 진단서\n- 영수증\n-\n근거:\n- 제3조")

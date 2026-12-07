@@ -1030,6 +1030,26 @@ class ServiceTests(unittest.TestCase):
         self.ask(service, run_id="run-c")
         self.assertEqual([item.get("reused") for item in self.audits], [None, True, True])
 
+    def authorize(self, service, run_id):
+        return service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=QUESTION,
+                                             context_mode="general_ungrounded", run_id=run_id)
+
+    def test_judgment_of_a_question_that_ended_at_authorization_is_recorded_when_reused(self):
+        # 검토 Minor B(설계 16.2): 승인 확인만 하고 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 없었다.
+        service = self.service()
+        self.authorize(service, "run-a")  # 이 질문은 여기서 끝난다(승인하지 않음)
+        self.authorize(service, "run-b")
+        self.ask(service, run_id="run-b")
+        self.assertEqual([item.get("reused") for item in self.audits], [None, True])
+        self.assertEqual(self.transport.seen.count("choose"), 1)
+
+    def test_authorization_and_answer_of_the_same_run_keep_one_flow_record(self):
+        service = self.service()
+        self.authorize(service, "run-a")
+        self.ask(service, run_id="run-a")
+        self.assertEqual(len(self.audits), 1)
+        self.assertNotIn("reused", self.audits[0])
+
     def test_retry_of_the_same_run_is_not_recorded_as_reused(self):
         # 검토 Minor A: 저장 전에 실패한 실행을 같은 실행 번호로 다시 보내면 다른 질문이 아니다.
         service = self.service()

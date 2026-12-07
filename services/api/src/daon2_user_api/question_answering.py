@@ -62,6 +62,32 @@ _EMPTY_SOURCE_LINE = re.compile(r"(?m)^[^\n:：]{0,20}(?:출처|근거|증거|�
 _SOURCE_HEAD = r"(?:^|(?<=[.。!?]))[ \t]*[(\[（【]?(?:[^\s:：.。!?()\[\]（）【】]{1,6}[ \t]+)?"
 
 
+_EMPTY_BULLET = re.compile(r"[ \t]*(?:[-*•·]|\d{1,2}[.)])[ \t]*")
+# 근거 제목 줄: 꾸밈(#·*·>), 정해진 앞말 몇 개, 표지 낱말, 쌍점만 있는 줄. 본문 문장·조항 번호가 붙은 줄은 맞지 않는다(검토 지적, 2026-12-07).
+_HEAD_WORD = r"(?:출처|근거|증거|참고|참조|문헌|자료|인용|목록|문서|citations?|sources?|references?)"
+_LIST_HEAD = re.compile(
+    rf"[ \t#>*_]*(?:(?:주요|핵심|관련|사용된|인용된|참고한|인용)[ \t]+)*{_HEAD_WORD}(?:[ \t]*{_HEAD_WORD})?[ \t*_]*[:：]?[ \t*_]*",
+    re.I,
+)
+
+
+def _drop_emptied_lines(before: list[str], after: list[str]) -> str:
+    """번호가 지워져 표지(「근거: ,」)나 목록 머리(「-」「1.」)만 남은 줄을 지운다. 번호가 없던 줄은 그대로 둔다.
+    목록이 모두 지워졌으면 바로 위의 근거 제목 줄(「근거:」「참조」)도 지운다(남은 작은 문제, 2026-12-07)."""
+    lines = ["" if old != new and (_EMPTY_SOURCE_LINE.fullmatch(new) or _EMPTY_BULLET.fullmatch(new)) else new for old, new in zip(before, after)]
+    for k, line in enumerate(lines):
+        if not line or before[k] != line or not _LIST_HEAD.fullmatch(line):
+            continue
+        rest = []
+        for j in range(k + 1, len(lines)):
+            if not before[j].strip():
+                break
+            rest.append(j)
+        if rest and all(not lines[j] and before[j] != after[j] for j in rest):
+            lines[k] = ""
+    return "\n".join(lines)
+
+
 def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     """LLM이 본문에 그대로 쓴 승인 지식 인용 번호를 지운다. 표시 정리일 뿐 숫자·날짜 검사는 그대로이고, 소스 답변 검증도 바꾸지 않는다."""
     labels = sorted((item for item in chunk_ids if item.startswith("ext-")), key=len, reverse=True)
@@ -81,8 +107,9 @@ def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     before, after = answer.split("\n"), cleaned.split("\n")
     if len(before) == len(after):
         # 번호가 있던 줄에서 표지만 남았으면 그 줄을 지운다(「주요 인용 근거: ,」). 번호가 없던 제목 줄은 그대로 둔다.
-        cleaned = "\n".join("" if old != new and _EMPTY_SOURCE_LINE.fullmatch(new) else new for old, new in zip(before, after))
+        cleaned = _drop_emptied_lines(before, after)
     cleaned = re.sub(r"[ \t]+(?=\n)", "", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
@@ -115,7 +142,7 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
         before, after = answer.split("\n"), cleaned.split("\n")
         if len(before) == len(after):
             # ID가 지워진 줄에서 표지만 남았을 때만 그 줄을 지운다. ID가 없던 「참조:」 같은 제목 줄은 그대로 둔다.
-            cleaned = "\n".join("" if old != new and _EMPTY_SOURCE_LINE.fullmatch(new) else new for old, new in zip(before, after))
+            cleaned = _drop_emptied_lines(before, after)
         else:
             cleaned = _EMPTY_SOURCE_LINE.sub("", cleaned)
         cleaned = re.sub(r"[ \t]+(?=\n)", "", cleaned)
