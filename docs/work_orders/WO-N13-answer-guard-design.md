@@ -489,3 +489,14 @@
 - **시험:** 새 시험 4개(RED→GREEN, 문구 보강도 RED 확인). 판정 답과 승인용 payload에는 붙고, 문서 대답과 기존 경로에는 붙지 않는다. 검토가 고침을 되돌리거나 늘 붙게 바꾸면 시험이 실패함을 확인했다. 관련 시험 4묶음 437개 통과(문구 보강 뒤 다시 실행).
 - **전체 시험(문구 보강 전에 실행):** 실패 14개. 기준선 13개 외 `test_document_template_store`의 한 시험은 따로 돌리면 20개 모두 통과하고 바뀐 코드와 import 관계가 없다(흔들림). 문구 보강은 상수 글자만 바꿨다.
 - **남은 한계:** 막는 수단이 지시문뿐이다. AI가 따르지 않으면 「이름 = 값」은 그대로 화면에 나온다(안전장치 대상 아님). 효과는 화면 확인(유료)으로만 알 수 있다.
+
+### 40. 판정 답 쓰기 지시 보강 병합·ysna 배포(2026-12-07, 신산님 「병합」·「배포 승인」)
+
+- 병합: main e1e77c47(#285), PR Broker 방식. 작업 브랜치 트리와 같음.
+- 배포: ysna-server `~/deploy/daon2-user` 344ce9b6 → e1e77c47, `api`·`studio-v2-worker`만. DB 0091 그대로.
+  - 롤백 이미지: `rollback-344ce9b-before-e1e77c4`(api e0e27b18e6be, worker a4ee6fa9d299). 새 이미지 api f5431e0fea5a, worker 7c0905820601.
+- 확인(무료):
+  - 해시 소스=api=worker: `question_answering_service.py` 0f9fcf3d56deeffa, `question_answerability.py` 673247f1f30099d9.
+  - 컨테이너 안 `_knowledge_answer_payload`: 판정 답에는 `JUDGED_ANSWER_RULE`만, 승인 근거 없음 문서 대답에는 `NO_BASIS_ANSWER_RULE`만, 기존 경로에는 둘 다 붙지 않음.
+  - 재시작 0, 로그 5분 오류 0(api·worker), 컨테이너 안 `/health/ready` 200.
+- 실제 화면 확인은 하지 않았다(유료, 별도 승인). 지시의 효과는 화면 확인 전 미확인.
