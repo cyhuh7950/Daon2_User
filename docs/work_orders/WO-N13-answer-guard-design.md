@@ -574,3 +574,14 @@
 - **검토:** Critical·Important 없음. `searched`이면 외부 근거가 늘 있어 문서 답 경로를 놓치지 않는다. 재시도 payload도 규칙을 유지한다. `merge_evidence`가 근거 앞에 「[문서명 N쪽]」을 붙여 숫자 검사는 잘못 짝짓기를 막지 못하므로 이 지시가 유일한 방어다(주석에 적음). Minor 반영: 줄바꿈·빈 줄, 기존 경로 시험이 빈 payload로 통과하지 않게 `assertIn` 추가. 남긴 Minor: 조항 번호까지 막아 「제20조에 따라」 같은 표현이 줄 수 있음, 「꼭 써야 하면」 예외를 넓게 읽을 수 있음.
 - **시험:** 새 시험 4개. 상수만 넣은 상태에서 연결 시험 2개 실패(RED) 확인 뒤 GREEN. 관련 5묶음 521개 통과, 판정 시험 파일 134개 통과(검토 반영 뒤). 전체 시험 실패 13개로 기준선과 같다.
 - **남은 한계:** 지시만으로 막으므로 지켜지지 않을 수 있다. 효과는 배포 뒤 화면 확인(유료)으로만 알 수 있다(미실행).
+
+### 47. 문서 답 쓰기 지시 병합·ysna 배포(2026-12-08, 신산님 「병합」·「배포 승인」)
+
+- 병합: main bb9dd6de(#288), PR Broker 방식. 작업 브랜치 트리와 같음.
+- 배포: ysna-server `~/deploy/daon2-user` 6ada0837 → bb9dd6de, `api`·`studio-v2-worker`만. DB 0091 그대로.
+  - 롤백 이미지: `rollback-6ada083-before-bb9dd6d`(api 34e45d310b72, worker 7814050e9552). 새 이미지 api fbe4e5d3307c, worker 9dad01772227.
+- 확인(무료):
+  - 해시 소스=api=worker: `question_answerability.py` 8770ca73e2341009, `question_answering_service.py` 937b3f33a1a8cf35.
+  - 컨테이너 안 `_knowledge_answer_payload`: 문서 답(searched)에는 `DOCUMENT_SOURCE_RULE`·`NO_BASIS_ANSWER_RULE`만, 판정 답에는 `JUDGED_ANSWER_RULE`만, 기존 경로에는 셋 다 없음.
+  - 재시작 0, 기동 뒤 5분 넘는 로그 오류 0(api·worker), 컨테이너 안 `/health/ready` 200.
+- 실제 화면 확인은 하지 않았다(유료, 별도 승인). 효과는 화면 확인 전 미확인.
