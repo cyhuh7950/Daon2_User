@@ -42,6 +42,13 @@ NO_BASIS_ANSWER_RULE = (
     "question asks about one's own loss, does not answer it and is not a part of it: then return insufficient=true and "
     "cited_chunk_ids=[]. If the evidence directly answers only part of the question, answer that part with citations."
 )
+# 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
+# merge_evidence가 근거 앞에 「[문서명 N쪽]」을 붙이므로 숫자 검사는 이 잘못 짝짓기를 막지 못한다. 이 지시가 유일한 방어다.
+DOCUMENT_SOURCE_RULE = (
+    "The cited documents and their pages are shown to the reader separately, so do not write document names, page numbers or "
+    "article numbers in the answer text. If the answer must refer to one, copy the document name, page and article exactly as "
+    "they appear together in the same piece of evidence, and never attach a page or article from one document to another."
+)
 # 38절: 규칙 판정으로 답할 때만 답 쓰기 지시에 더한다. 판정 근거의 「사용한 사실: 이름 = 값」 줄이 답에 그대로 옮겨졌다.
 # 41절: 지시만으로는 3개 중 1개가 여전히 옮겨 적어 근거 줄도 「질문에서 확인한 내용: 이름은 값」으로 바꿨다.
 JUDGED_ANSWER_RULE = (
