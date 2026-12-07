@@ -443,3 +443,14 @@
   - 「지급됩니다 ID.」 → 「지급됩니다 .」처럼 마침표 앞 빈칸이 남는다.
   - `_LIST_HEAD`는 아직 따로 앞말 목록을 쓴다.
 - **전체 시험:** 실패 15개. 기준선 13개 외 2개는 무관: `test_pptx_fill`은 따로 돌리면 통과(흔들림), `test_website_source_import`의 한 시험은 이 PC 네트워크 시간 초과(`WEBSITE_FETCH_TIMEOUT`)로 따로 돌려도 실패하나 앞선 두 전체 시험에서는 통과했고 바뀐 파일과 관계없다.
+
+### 36. 인용 정리 고침 2건 병합·ysna 배포(2026-12-07, 신산님 「병합」·「배포 승인」)
+
+- 병합: main 344ce9b6(#282), PR Broker 방식. 작업 브랜치 트리와 같음.
+- 배포: ysna-server `~/deploy/daon2-user` 0efb575a → 344ce9b6, `api`·`studio-v2-worker`만. DB 0091 그대로.
+  - 롤백 이미지: `rollback-0efb575-before-344ce9b`(api 94cdbdd7532c, worker ac0b9d20c1fa). 새 이미지 api e0e27b18e6be, worker a4ee6fa9d299.
+- 확인(무료):
+  - `question_answering.py` 해시 소스=api=worker(bdb41fbeb6969609).
+  - 컨테이너 안 정리 동작: 「…처리됩니다. 사용 증거 출처: chunk」 → 본문만, 「지급됩니다. 제3조 근거: <ID>」 → 「지급됩니다. 제3조 근거:」(본문 보존).
+  - 재시작 0, 로그 10분 오류 0(api·worker), 컨테이너 안 `/health/ready` 200.
+- 실제 화면 확인은 하지 않았다(유료, 별도 승인).
