@@ -525,3 +525,14 @@
 - **그대로 둔 것:** 기존 `ruleset_evaluate` 경로(`question_external_evidence.py`의 「사용한 사실」), 2단계, Daon2.
 - **시험:** 새 시험 2개(은/는 고르기, 판단 기준 근거 줄)와 바뀐 기대 4곳, RED 확인 뒤 GREEN. 관련 2묶음 251개 통과. 전체 시험 실패 13개로 기준선과 같다(0072/0073, recovery ×2, runtime_http ×2, launcher, tts ×6).
 - **남은 한계:** 예/아니오 값은 「보험수익자 지정은 아니오」처럼 「여부」로 끝나지 않는 이름에서 어색하다. 숫자·영문으로 끝나는 이름은 「은(는)」으로 투박하다. 효과는 배포 뒤 화면 확인(유료)으로만 알 수 있다(미실행).
+
+### 43. 판정 근거 줄 꼴 바꾸기 병합·ysna 배포(2026-12-08, 신산님 「병합」·「배포 승인」)
+
+- 병합: main 6ada0837(#286), PR Broker 방식. 작업 브랜치 트리와 같음.
+- 배포: ysna-server `~/deploy/daon2-user` e1e77c47 → 6ada0837, `api`·`studio-v2-worker`만. DB 0091 그대로.
+  - 롤백 이미지: `rollback-e1e77c4-before-6ada083`(api f5431e0fea5a, worker 7c0905820601). 새 이미지 api 34e45d310b72, worker 7814050e9552.
+- 확인(무료):
+  - 해시 소스=api=worker: `question_answerability.py` e34d13ec19245b12, `question_answering_service.py` 05dbeb4cc0bd7f7c.
+  - 컨테이너 안: 근거 줄 2곳이 「질문에서 확인한 내용: {used}」, 옛 「사용한 사실: {used}」 0곳. `_with_topic` → 「계약자 수는」·「보험금은」·「이름 없는 조건은」. `JUDGED_ANSWER_RULE`이 새 줄 이름을 가리킴.
+  - 재시작 0, 기동 뒤 5분 넘는 로그 오류 0(api·worker), 컨테이너 안 `/health/ready` 200.
+- 실제 화면 확인은 하지 않았다(유료, 별도 승인). 효과는 화면 확인 전 미확인.
