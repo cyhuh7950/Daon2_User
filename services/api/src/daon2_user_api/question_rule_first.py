@@ -306,6 +306,18 @@ def _name_forms(label: str) -> list[list[str]]:
     return [form for form in forms if form]
 
 
+def _forms_with_letters(label: str, forms: Sequence[Sequence[str]]) -> list[list[str]]:
+    """A08: 이름 가운데에 있는 한 글자 낱말(「납입기간 중 해지」의 「중」)을 그대로 둔 표기. 틀 검사(_frame_from)에서만 쓴다.
+    이름에 있는 그 글자만 사이에 올 수 있고, 이름에 없는 말(「후」「전」)은 여전히 받지 않는다. 처음·끝 낱말은 한 글자가 될 수 없다."""
+    plain = re.sub(r"\([^)]*\)", " ", _text(label))
+    extra = []
+    for part in re.split(r"\s+또는\s+|/", plain):
+        units = [_plain(word) for word in part.split() if word not in {"여부", "존재", "해당"}]
+        if len(units) >= 3 and len(units[0]) >= 2 and len(units[-1]) >= 2 and any(len(unit) == 1 for unit in units) and units not in forms:
+            extra.append(units)
+    return extra
+
+
 def _noun_at(words: Sequence[str], i: int, units: Sequence[str]) -> int | None:
     """「같은 사고로」처럼 이름 낱말이 차례로 놓이고 마지막이 「~로·~으로」이면 그 낱말 자리."""
     if not units or i + len(units) > len(words):
@@ -443,7 +455,7 @@ def _frame_yes(text: str, span: tuple[int, int], label: str, rule_text: str = ""
     starts = set(range(min(free, len(words) - 1) + 1))
     other_forms = [form for name in others if name != label for form in _name_forms(name)]
     causes = {end + 1 for start in list(starts) for form in other_forms if (end := _noun_at(words, start, form)) is not None}
-    if any(_frame_from(words, starts | causes, form, asks, vocab, units) for form in forms):
+    if any(_frame_from(words, starts | causes, form, asks, vocab, units) for form in [*forms, *_forms_with_letters(label, forms)]):
         return True
     # 이 조건 이름이 「~로」 꼴이고, 뒤가 같은 규칙의 다른 조건 틀에 맞으면 받는다(「같은 사고로 장해지급률 합계가 50% 이상이면」).
     own = {end + 1 for start in starts for form in forms if (end := _noun_at(words, start, form)) is not None}

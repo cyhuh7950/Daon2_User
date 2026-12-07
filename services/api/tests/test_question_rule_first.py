@@ -618,6 +618,20 @@ class FrameTests(unittest.TestCase):
         ):
             self.assertEqual(one(message, cond(label), said(True, quote)).facts, {"k1": True}, message)
 
+    def test_one_letter_word_of_the_name_may_stand_between(self):
+        # A08: 이름의 한 글자 낱말(「중」)이 메시지에서 이름 낱말 사이에 그대로 있어도 받는다.
+        for message, label, quote, rule_text in (
+            ("납입기간 중 해지하면 해약환급금이 있나요?", "납입기간 중 해지 여부", "납입기간 중 해지하면", "납입기간 내 중도해지 시 해약환급금 없음 규칙"),
+            ("저는 근무 시간 중 외출했어요. 수당이 빠지나요?", "근무 시간 중 외출 여부", "근무 시간 중 외출했어요", "근무 시간 중 외출 시 수당 공제 규칙"),
+        ):
+            self.assertEqual(one(message, cond(label), said(True, quote), rule_text).facts, {"k1": True}, message)
+
+    def test_one_letter_word_not_in_the_name_is_still_refused(self):
+        rule_text = "납입기간 내 중도해지 시 해약환급금 없음 규칙"
+        for message, quote in (("납입기간 후 해지하면 해약환급금이 있나요?", "납입기간 후 해지하면"),
+                               ("납입기간 전 해지하면 해약환급금이 있나요?", "납입기간 전 해지하면")):
+            self.assertEqual(one(message, cond("납입기간 중 해지 여부"), said(True, quote), rule_text).facts, {}, message)
+
 
 class ConditionTests(unittest.TestCase):
     @staticmethod
