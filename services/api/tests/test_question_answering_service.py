@@ -1348,6 +1348,24 @@ class QuestionAnsweringServiceTests(unittest.TestCase):
         for text in ("대한민국의 수도는 어디인가요?", "지금 연결된 지식은 뭐야?", "보험금 지급 한도는?", "2026년 매출은?", "안녕, 삼성 매출 알려줘", "고마워. 이 문서를 요약해줘"):
             self.assertFalse(is_chat_question(text), text)
 
+    def test_knowledge_questions_with_can_or_who_are_not_chat(self):
+        # 화면 측정(설계 26절): 「철회할 수 있는 기간」이 「할 수 있는」에 걸려 근거 없이 일반 대화로 답했다.
+        from daon2_user_api.question_answering_service import is_chat_question
+        for text in ("청약을 철회할 수 있는 기간은 언제까지인가요?", "보험금을 청구할 수 있어?", "계약을 부활할 수 있나요?",
+                     "보험수익자는 누구인가요?", "해지환급금을 받을 수 있는 사람은 누구야?", "중도에 해지하면 무엇을 할 수 있나요?",
+                     "어떤 보험금을 청구할 수 있어?",
+                     # 검토 지적: 비서에게 하는 말로 시작해도 뒤에 지식 내용이 이어지면 지식 질문이다.
+                     "뭐 할 때 보험금이 나와?", "뭘 도와줘야 보상받아?", "무슨 일이 있어야 보험금이 지급되나요?",
+                     "어떤 일을 하면 보험료가 할증돼?", "보험금 청구 좀 도와줘", "보험 이름이 뭐야",
+                     "해약환급금은 어떻게 사용하나요", "포인트는 어떻게 쓰나요?", "누구세요라고 묻는 고객 응대 규정은?", "특약 도움말"):
+            self.assertFalse(is_chat_question(text), text)
+        for text in ("너 뭘 할 수 있어?", "넌 무엇을 할 수 있니?", "할 수 있는 일이 뭐야?", "Daon은 누구야?", "누구세요?",
+                     "어떤 도움을 줄 수 있어?", "무슨 일을 해?", "뭘 도와줄 수 있어?", "너는 어떤 걸 할 수 있어?",
+                     # 검토 지적: 인사·부름말이 앞에 붙거나 구어체 「게·거」를 쓴 일반 대화.
+                     "안녕! 너 누구야?", "안녕하세요 무엇을 할 수 있나요?", "저기요, 뭐 할 수 있어요?",
+                     "할 수 있는 게 뭐야?", "할 수 있는 거 뭐야", "Daon 너는 뭘 할 수 있어", "도와줘", "너 이름이 뭐야?"):
+            self.assertTrue(is_chat_question(text), text)
+
     def test_router_auto_ids_reach_existing_question_adapters_unchanged(self) -> None:
         cases = (
             ("OMNIROUTE", "auto", "https://omniroute.example/v1", "openai_compatible", "/responses"),
