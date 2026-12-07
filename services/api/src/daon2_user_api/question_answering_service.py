@@ -753,7 +753,7 @@ class QuestionAnsweringService:
             # 실제 전송(ask)이 같은 payload를 쓰도록 이 한 곳에서만 붙인다.
             payload = append_system_rule(payload, NO_BASIS_ANSWER_RULE)
         elif verdict is not None and verdict.state == ANSWERABLE:
-            # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄을 그대로 옮기지 않게 한다. 위와 같은 까닭으로 여기서만 붙인다.
+            # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄(41절부터 「질문에서 확인한 내용: 이름은 값」)을 그대로 옮기지 않게 한다. 위와 같은 까닭으로 여기서만 붙인다.
             payload = append_system_rule(payload, JUDGED_ANSWER_RULE)
         return payload
 
