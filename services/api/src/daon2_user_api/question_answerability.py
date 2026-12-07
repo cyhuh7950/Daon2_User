@@ -429,10 +429,12 @@ def _with_topic(name: str) -> str:
 
 
 def _fact_phrase(name: str, value: Any) -> str:
-    """50절: 예/아니오 값은 「보험수익자 지정은 아니오」가 어색해 이름 끝에 「여부」를 붙인다(이름에 이미 「여부」·「유무」가 있으면 그대로)."""
+    """50절: 예/아니오 값은 「보험수익자 지정은 아니오」가 어색해 이름 끝에 「여부」를 붙인다(이름에 이미 「여부」·「유무」가 있거나 「있음」·「없음」으로 끝나면 그대로)."""
     name = name.strip()
     # 검토: 「… 여부(장해 미평가 대상)」처럼 「여부」가 이름 가운데 있거나 「유무」면 또 붙이지 않는다.
-    if isinstance(value, bool) and name and "여부" not in name and "유무" not in name:
+    # 52절: 「간병인 있음」·「부작용 없음」은 이미 예/아니오로 읽혀 「있음 여부」로 만들지 않는다.
+    if (isinstance(value, bool) and name and "여부" not in name and "유무" not in name
+            and not name.endswith(("있음", "없음"))):
         name += " 여부"
     return f"{_with_topic(name)} {_fact_text(value)}"
 

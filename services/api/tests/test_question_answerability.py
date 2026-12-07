@@ -499,6 +499,10 @@ class FlowTests(unittest.TestCase):
                          "관절 미사용으로 발생한 일시적 기능장해 여부(장해 미평가 대상)은(는) 예")
         self.assertEqual(_fact_phrase("간병인 사용 유무", True), "간병인 사용 유무는 예")
         self.assertEqual(_fact_phrase("보험수익자 지정 여부 ", False), "보험수익자 지정 여부는 아니오")
+        # 52절: 「있음」·「없음」으로 끝나는 이름은 이미 예/아니오로 읽혀 「있음 여부」처럼 덧붙이지 않는다.
+        self.assertEqual(_fact_phrase("간병인 있음", True), "간병인 있음은 예")
+        self.assertEqual(_fact_phrase("부작용 없음 ", False), "부작용 없음은 아니오")
+        self.assertEqual(_fact_phrase("수술있음", True), "수술있음은 예")
 
     def test_evidence_writes_a_yes_no_fact_with_whether(self):
         verdict = run(Connectors([checked("answerable", R1)], ontology_get_concept=[named("보험수익자 지정")],
