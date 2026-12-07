@@ -299,3 +299,13 @@
 - 7540cbde 배포(api 재시작 12-06 17:01 UTC) 뒤 저장된 답 28건에는 「참조」「참고」「출처」「근거」 표지 낱말이 0건이다. 모델이 표지를 쓰지 않아 실서버에서 지우는 동작은 여전히 못 봤다.
 - 12-07(KST) 하루치 답 44건 중 「[참조: ]」가 남은 답 1건(`run-273e812f…`, 15:46 UTC)은 배포 전 A10 답이고, 고치기 전 문제를 보여 준 원래 사례다.
 - 판단: 지우기는 자동 시험으로만 확인된 상태로 둔다. 일부러 유료 질문을 더 하지 않고, 다음 화면 확인 때 같은 조회로 다시 본다.
+
+### 25. 고침 1·빈 줄 정리·Minor B 병합·배포(2026-12-07)
+
+- 신산님 「병합」 → PR Broker로 main `adc067c9`(#279). 「ysna 배포 승인해」 → ysna `7540cbd` → `adc067c9`, `api`·`studio-v2-worker`만 다시 띄움. 배포 방식은 서버의 정본 스크립트 `wsl-deploy.sh`(ysna 설정, uv 대체 스크립트 지정)이고, DB 판 0091은 그대로다.
+- 롤백 이미지: `daon2_user-api:rollback-7540cbd-before-adc067c`(23d60593), `daon2_user-studio-v2-worker:rollback-7540cbd-before-adc067c`(e566deed).
+- 확인(유료 호출 없음):
+  - 바뀐 파일 4개(question_rule_first·question_answering·question_answering_service·runtime)의 해시가 서버 소스·api·worker에서 같다.
+  - 새 코드 표식(`_drop_emptied_lines`·`_forms_with_letters`·`run_id=run_id`)이 들어갔다.
+  - 재시작 0, 로그 10분 오류 0, `/health/ready` 200, api healthy.
+- 화면 확인은 이 시점에 하지 않았다(유료, 별도 진행).
