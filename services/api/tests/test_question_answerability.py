@@ -335,7 +335,7 @@ class FlowTests(unittest.TestCase):
         verdict = run(Connectors([checked("answerable", R1)]), Llm())
         self.assertEqual([e.document_name for e in verdict.evidence], [f"규칙 판정 · {NAMES[R1]}"])
         text = verdict.evidence[0].text
-        self.assertIn("계약자 수 = 2", text)
+        self.assertIn("계약자 수는 2", text)
         self.assertIn("함께 진다", text)
         self.assertNotIn("p-count", text)
 
@@ -468,10 +468,32 @@ class FlowTests(unittest.TestCase):
         verdict = run(c, llm, question=question, terms=("간병인",))
         self.assertEqual(verdict.state, "answerable")
         text = verdict.evidence[0].text
-        self.assertIn("1회 입원당 사용일수 = 200", text)
+        self.assertIn("질문에서 확인한 내용: 1회 입원당 사용일수는 200 (질문의 말: 「200일」)", text)
+        # 41절: 「이름 = 값」 꼴과 「사용한 사실」 말을 근거에 두지 않는다. 답 글이 그대로 옮겨 적었다.
+        self.assertNotIn(" = ", text)
+        self.assertNotIn("사용한 사실", text)
         self.assertLessEqual(_evidence_anchors("간병인을 200일 쓰셨다면 한도가 적용됩니다."), _evidence_anchors(text))
         self.assertNotIn("p-count", text)
         self.assertNotIn("200일", json.dumps(verdict.trace, ensure_ascii=False))  # 감사 기록에는 말 그대로를 넣지 않는다.
+
+    def test_fact_name_takes_the_topic_particle_that_fits_its_last_sound(self):
+        # 41절: 「계약자 수 = 1」 대신 「계약자 수는 1」로 적는다. 받침이 있으면 「은」, 없으면 「는」.
+        from daon2_user_api.question_answerability import _with_topic
+        self.assertEqual(_with_topic("계약자 수"), "계약자 수는")
+        self.assertEqual(_with_topic("보험금"), "보험금은")
+        self.assertEqual(_with_topic("지정 여부"), "지정 여부는")
+        self.assertEqual(_with_topic("Plan B"), "Plan B은(는)")  # 한글로 끝나지 않으면 둘 다 적는다
+        self.assertEqual(_with_topic("계약자 수 "), "계약자 수는")  # 검토: 끝 공백 때문에 「수 은(는)」이 되지 않게
+        self.assertEqual(_with_topic(""), "이름 없는 조건은")  # 검토: 이름 없는 조건이 「은(는) 1」로 보이지 않게
+
+    def test_criteria_only_evidence_uses_the_same_plain_line(self):
+        from daon2_user_api.question_answerability import _evidence
+        made = []
+        def make(*args):
+            made.append(args)
+            return args
+        _evidence(lambda *_: {}, make, {"rulesets": [], "criteria": [{"criterion_id": "c1", "title": "통지 기준", "revision": 1}]}, "계약자 수는 1")
+        self.assertEqual(made[0][3], "승인 판단 기준: 통지 기준\n질문에서 확인한 내용: 계약자 수는 1")
 
     def test_evidence_does_not_carry_a_number_the_user_only_asked_about(self):
         from daon2_user_api.document_understanding_adapter import _evidence_anchors
@@ -489,7 +511,7 @@ class FlowTests(unittest.TestCase):
     def test_evidence_has_no_quote_for_a_fact_the_message_did_not_carry(self):
         verdict = run(Connectors([checked("answerable", R1)]), Llm(fact=NOT_SAID))
         self.assertEqual(verdict.state, "answerable")
-        self.assertIn("사용한 사실: 없음", verdict.evidence[0].text)
+        self.assertIn("질문에서 확인한 내용: 없음", verdict.evidence[0].text)
         self.assertNotIn("「", verdict.evidence[0].text)
 
     def test_value_another_judged_rule_cannot_use_leads_to_a_check_of_the_chosen_rule_only(self):
@@ -1076,7 +1098,7 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(json.dumps(NO_BASIS_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
 
     def test_judged_answer_is_told_not_to_copy_the_used_facts_line(self):
-        # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄을 답에 그대로 옮겨 적지 않게 한다.
+        # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄(41절부터 「질문에서 확인한 내용: 이름은 값」)을 답에 그대로 옮겨 적지 않게 한다.
         self.ask(self.service())
         self.assertIn(json.dumps(JUDGED_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
 
@@ -1099,7 +1121,8 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(json.dumps(JUDGED_ANSWER_RULE, ensure_ascii=False)[1:-1], self.transport.answer_payload)
 
     def test_judged_answer_rule_names_the_line_and_the_notation(self):
-        self.assertIn("사용한 사실", JUDGED_ANSWER_RULE)
+        self.assertIn("질문에서 확인한 내용", JUDGED_ANSWER_RULE)
+        self.assertNotIn("사용한 사실", JUDGED_ANSWER_RULE)  # 41절: 근거 줄 이름이 바뀌었다
         self.assertIn("name = value", JUDGED_ANSWER_RULE)
         # 검토: 질문 상황을 다시 쓰게 하면 판정에 쓰지 않은 질문의 숫자가 답에 들어가 근거 없는 숫자 검사에 막힌다.
         self.assertIn("only numbers and units that appear in the evidence", JUDGED_ANSWER_RULE)

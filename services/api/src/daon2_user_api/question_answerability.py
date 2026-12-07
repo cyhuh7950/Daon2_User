@@ -43,9 +43,10 @@ NO_BASIS_ANSWER_RULE = (
     "cited_chunk_ids=[]. If the evidence directly answers only part of the question, answer that part with citations."
 )
 # 38절: 규칙 판정으로 답할 때만 답 쓰기 지시에 더한다. 판정 근거의 「사용한 사실: 이름 = 값」 줄이 답에 그대로 옮겨졌다.
+# 41절: 지시만으로는 3개 중 1개가 여전히 옮겨 적어 근거 줄도 「질문에서 확인한 내용: 이름은 값」으로 바꿨다.
 JUDGED_ANSWER_RULE = (
-    "The approved evidence has a line starting with 사용한 사실 that lists facts as name = value. "
-    "Do not copy that line, the name = value notation or the words 사용한 사실 into the answer, and do not describe the evidence "
+    "The approved evidence has a line starting with 질문에서 확인한 내용 that restates facts read from the question. "
+    "Do not copy that line or the words 질문에서 확인한 내용 into the answer, do not write facts as name = value, and do not describe the evidence "
     "itself; write in plain words what the evidence decides for the question, using only numbers and units that appear in the "
     "evidence, exactly as written."
 )
@@ -411,6 +412,15 @@ def _fact_text(value: Any) -> str:
     return "예" if value is True else "아니오" if value is False else str(value)
 
 
+def _with_topic(name: str) -> str:
+    """41절: 「이름 = 값」 대신 「이름은 값」으로 적는다. 마지막 글자의 받침으로 은/는을 고르고, 한글이 아니면 둘 다 적는다."""
+    name = name.strip() or "이름 없는 조건"  # 검토: 빈 이름·끝 공백이 「은(는) 1」·「수 은(는)」으로 보였다
+    last = name[-1:]
+    if not "가" <= last <= "힣":
+        return f"{name}은(는)"
+    return name + ("은" if (ord(last) - ord("가")) % 28 else "는")
+
+
 # W03: 일반 지시문은 「확인되지 않은 부분과 필요한 자료를 말하라」고 해서 미충족 판정이 「추가 자료가 필요」로 끝났다.
 # 판정이 곧 결론이라는 뜻을 근거 글에 적는다. 모든 답 쓰기 연결이 같은 근거 글을 받으므로 지시문마다 고치지 않는다.
 # 근거 글은 인용 본문으로 저장되어 사용자에게도 보이므로 모델에게 내리는 명령이 아니라 판정을 읽는 설명으로 쓴다.
@@ -423,7 +433,7 @@ def _evidence(call: Call, make: Callable[..., ExternalEvidence], result: Mapping
     found = []
     for index, row in enumerate(result["rulesets"]):
         name = row.get("name") if isinstance(row.get("name"), str) and row["name"] else "승인 규칙"
-        lines = [f"승인 규칙 판정: {name}", judgment_line(row.get("result"), row.get("applied_exception_ids")), f"사용한 사실: {used}"]
+        lines = [f"승인 규칙 판정: {name}", judgment_line(row.get("result"), row.get("applied_exception_ids")), f"질문에서 확인한 내용: {used}"]
         lines += _rule_text(call, row) if index < RULE_TEXT_LIMIT else []
         found.append(make(f"규칙 판정 · {name}", row["ruleset_id"], f"answerability-rev-{row.get('revision')}", "\n".join([*lines, JUDGMENT_GUIDE]), 0.9))
     if found:
@@ -431,7 +441,7 @@ def _evidence(call: Call, make: Callable[..., ExternalEvidence], result: Mapping
         return tuple(found)
     for row in result["criteria"]:
         if isinstance(row, Mapping) and isinstance(row.get("criterion_id"), str) and isinstance(row.get("title"), str):
-            found.append(make(f"규칙 판정 · {row['title']}", row["criterion_id"], f"criterion-rev-{row.get('revision')}", f"승인 판단 기준: {row['title']}\n사용한 사실: {used}", 0.8))
+            found.append(make(f"규칙 판정 · {row['title']}", row["criterion_id"], f"criterion-rev-{row.get('revision')}", f"승인 판단 기준: {row['title']}\n질문에서 확인한 내용: {used}", 0.8))
     return tuple(found)
 
 
@@ -632,7 +642,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 return done(NO_BASIS)
             result = {**result, "criteria": related}
         # 질문에서 확인한 말을 함께 적는다. 「= 200」만 있으면 답의 「200일」이 답 글 검사에서 근거 없는 수량으로 막힌다(A03).
-        used = ", ".join(f"{labels[key]} = {_fact_text(value)}" + (f" (질문의 말: 「{reading.quotes[key]}」)" if reading.quotes.get(key) else "")
+        used = ", ".join(f"{_with_topic(labels[key])} {_fact_text(value)}" + (f" (질문의 말: 「{reading.quotes[key]}」)" if reading.quotes.get(key) else "")
                          for key, value in facts.items()) or "없음"
         return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(listed_call, make, result, used))
 
