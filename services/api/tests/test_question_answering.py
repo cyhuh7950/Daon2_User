@@ -1574,6 +1574,33 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
             self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
             self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
 
+    def test_short_body_line_ending_with_a_source_word_is_not_deleted(self) -> None:
+        # 검토 지적(34절): 표지 앞 20자 이하면 아무 글이나 표지 줄로 보아 본문 줄을 통째로 지웠다(빈 답까지).
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a = "ext-" + "a1b2c3d4" * 4
+        for answer, want in (
+            (f"지급됩니다 {a}. 참고:\n- 제3조", "지급됩니다 . 참고:\n- 제3조"),
+            (f"보험금은 지급됩니다 {a}. 지급 사유 근거:", "보험금은 지급됩니다 . 지급 사유 근거:"),
+            (f"지급됩니다. 제3조 근거: {a}", "지급됩니다. 제3조 근거:"),
+            (f"제3조 참고 근거: {a}", "제3조 참고 근거:"),
+            (f"1. 보험금 근거: {a}", "1. 보험금 근거:"),
+            (f"보험금은 지급됩니다. 인용한 근거: {a}", "보험금은 지급됩니다."),
+        ):
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
+            self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
+
+    def test_label_only_lines_with_fixed_head_words_are_still_removed(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a, b = "ext-" + "a1b2c3d4" * 4, "ext-" + "e5f6a7b8" * 4
+        for tail in (f"인용된 근거: {a}, {b}", f"주요 인용 근거: {a}, {b}", f"**출처:** {a}", f"- 근거: {a}", f"> 참고: {a}, {b}",
+                     f"참고 문헌: {a}", f"Cited sources: {a}, {b}",
+                     # 검토 지적: 앞말을 좁힌 뒤 다시 남던 꼴과, 새로 지워지게 된 꼴을 함께 고정한다.
+                     f"※ 근거: {a}", f"▶ 출처: {a}", f"사용한 근거: {a}", f"인용한 출처: {a}", f"근거로 사용한 자료: {a}",
+                     f"Supporting sources: {a}", f"**Sources:** {a}", f"> **근거:** {a}"):
+            answer = f"급여금이 지급되지 않습니다.\n\n{tail}"
+            self.assertEqual(reconcile_citations(answer, (a, b), {a, b})[0], "급여금이 지급되지 않습니다.", tail)
+            self.assertEqual(strip_citation_labels(answer, (a, b)), "급여금이 지급되지 않습니다.", tail)
+
     def test_list_of_only_ids_leaves_no_empty_bullets(self) -> None:
         # 남은 작은 문제: ID만 있던 목록에서 ID를 지우면 빈 「-」 줄과 그 제목 줄이 남았다.
         from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
