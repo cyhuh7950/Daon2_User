@@ -53,7 +53,16 @@ INSUFFICIENT_ANSWER_NOTICE = "선택한 원문 근거에 질문에 답할 정보
 
 # 모델이 번호 앞에 붙여 쓰는 「chunk_id 」「chunk_id=」「chunk id: 」. 번호와 함께 지운다(「[근거: chunk_id , chunk_id ]」가 남던 문제).
 # 공백은 한 갈래에서만 먹는다(두 곳에서 나눠 먹으면 근거가 많을 때 되돌아가기가 폭발한다).
-_ID_WORD = r"(?:(?i:chunk[_ ]?ids?)(?:[ \t]*[:=：][ \t]*|[ \t]+))?"
+_ID_WORD = r"(?:(?i:chunk(?:[_ ]?ids?|s)?)(?:[ \t]*[:=：][ \t]*|[ \t]+))?"
+# 문장 끝 뒤 같은 줄에 붙은 근거 표지(「사용 증거 출처: 」). 앞말은 낱말 둘까지. 번호가 지워진 줄에서 표지만 남았을 때 지운다.
+_SOURCE_WORD = r"(?:출처|근거|증거|참고|참조|문헌|자료|citations?|sources?)"
+# 앞말은 정해진 낱말만 받는다(아무 낱말이면 「다만 3개월 근거:」의 본문을 먹는다, 검토 지적).
+_TRAILING_SOURCE = (
+    rf"(?<=[.。!?])[ \t]+(?:(?:주요|핵심|관련|사용|사용된|인용|인용된|참고한|답변|증거|근거)[ \t]+){{0,2}}{_SOURCE_WORD}[ \t]*[:：]"
+)
+_TRAILING_EMPTY_SOURCE = re.compile(rf"{_TRAILING_SOURCE}[ \t,，]*$", re.I)
+# 번호 없이 내부 낱말만 남은 표지(「출처: chunk」). 번호를 지웠는지와 상관없이 지운다(0efb575a 화면 확인 A04).
+_LEAKED_CHUNK_SOURCE = re.compile(rf"(?m){_TRAILING_SOURCE}[ \t]*(?i:chunk(?:[_ ]?ids?|s)?)[ \t,，]*$", re.I)
 # 번호를 지운 뒤 「(근거: )」「[근거: , ]」처럼 괄호 안에 표지만 남은 것. 괄호 밖 본문은 건드리지 않는다.
 _EMPTY_SOURCE = re.compile(r"[ \t]*[(\[（【][ \t]*(?:출처|근거|증거|참고|참조|문헌|자료|citations?|sources?)[ \t]*[:：][\s,，]*[)\]）】]", re.I)
 # ID를 지운 뒤 '인용된 근거: , , ,'처럼 표지만 남은 줄은 통째로 지운다(내용이 있는 줄은 그대로). 두 정리 함수가 함께 쓴다.
@@ -75,6 +84,12 @@ def _drop_emptied_lines(before: list[str], after: list[str]) -> str:
     """번호가 지워져 표지(「근거: ,」)나 목록 머리(「-」「1.」)만 남은 줄을 지운다. 번호가 없던 줄은 그대로 둔다.
     목록이 모두 지워졌으면 바로 위의 근거 제목 줄(「근거:」「참조」)도 지운다(남은 작은 문제, 2026-12-07)."""
     lines = ["" if old != new and (_EMPTY_SOURCE_LINE.fullmatch(new) or _EMPTY_BULLET.fullmatch(new)) else new for old, new in zip(before, after)]
+    # 번호가 지워진 줄 끝의 빈 표지(「…됩니다. 사용 증거 출처:」)를 지운다. 다음 줄이 이어지면(목록 제목) 그대로 둔다.
+    lines = [
+        _TRAILING_EMPTY_SOURCE.sub("", line)
+        if line and before[k] != line and (k + 1 == len(before) or not before[k + 1].strip()) else line
+        for k, line in enumerate(lines)
+    ]
     for k, line in enumerate(lines):
         if not line or before[k] != line or not _LIST_HEAD.fullmatch(line):
             continue
@@ -90,6 +105,7 @@ def _drop_emptied_lines(before: list[str], after: list[str]) -> str:
 
 def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     """LLM이 본문에 그대로 쓴 승인 지식 인용 번호를 지운다. 표시 정리일 뿐 숫자·날짜 검사는 그대로이고, 소스 답변 검증도 바꾸지 않는다."""
+    answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
     labels = sorted((item for item in chunk_ids if item.startswith("ext-")), key=len, reverse=True)
     if not labels:
         return answer
@@ -133,6 +149,7 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
             match = candidates.pop() if len(candidates) == 1 else None
         if match is not None and match not in fixed:
             fixed.append(match)
+    answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
     cleaned = _INTERNAL_ID_WITH_WORD.sub("", answer)
     for item in sorted(allowed, key=len, reverse=True):
         cleaned = re.sub(rf"(?<![\w-]){_ID_WORD}{re.escape(item)}(?![\w-])", "", cleaned)
