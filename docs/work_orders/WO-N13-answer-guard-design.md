@@ -387,3 +387,13 @@
 - **검토 반영:** 첫 문구(「규칙이 사건 뒤 결과를 정하고 질문이 다른 것을 물으면」, 「such as a deadline」)는 「~시 …」 꼴 규칙을 통째로 빼거나 기준 시점 질문을 기한으로 오해할 소지가 있다는 지적을 받았다. 그래서 문구를 「규칙이 정하지 않는 것」으로 고정하고, 고르는 쪽 짝 예시를 더했다.
 - **시험:** `test_prompt_rejects_rule_that_shares_only_the_event_word`(RED→GREEN). 관련 시험 3묶음 323개 통과.
 - **남은 위험:** AI 동작은 모의 시험으로 확인할 수 없다. 정답 규칙이 있는 질문(A05 등)이 「없음」으로 바뀌는지, 청약 철회 질문이 문서로 답하는지는 배포 뒤 실제 화면에서 재야 한다(유료, 별도 승인).
+
+### 32. 규칙 고르기 보강 병합·ysna 배포(2026-12-07, 신산님 「병합」·「배포 승인」)
+
+- 병합: main 0efb575a(#281), PR Broker 방식. 작업 브랜치 트리와 같음.
+- 배포: ysna-server `~/deploy/daon2-user` eb67e941 → 0efb575a, `api`·`studio-v2-worker`만. DB 0091 그대로.
+  - 롤백 이미지: `rollback-eb67e94-before-0efb575`(api 8cc4061bac3d, worker f26e0f125f18). 새 이미지 api 94cdbdd7532c, worker ac0b9d20c1fa.
+- 확인(무료):
+  - `question_rule_first.py` 해시 소스=api=worker(f1f12745ce39a3ee), 새 짝 예시 표식 있음.
+  - 재시작 0, 로그 10분 오류 0(api·worker), 컨테이너 안 `/health/ready` 200.
+- 실제 화면 확인은 하지 않았다(유료, 별도 승인). 볼 것: 청약 철회 질문이 문서로 답하는지, 정답 규칙이 있는 질문(A05 등)이 「없음」으로 빠지지 않는지.
