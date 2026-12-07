@@ -1546,6 +1546,61 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
         cleaned, _ = reconcile_citations(f"근거: 제3조 {b}", (b,), {b})
         self.assertEqual(cleaned, "근거: 제3조")
 
+    def test_inline_source_after_sentence_with_bare_chunk_word_is_removed(self) -> None:
+        # 0efb575a 화면 확인 A04: 답 끝에 「사용 증거 출처: chunk」가 남았다(앞말 두 낱말, 맨 낱말 chunk).
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a = "ext-" + "a1b2c3d4" * 4
+        body = "보험수익자는 피보험자의 법정상속인으로 처리됩니다."
+        for tail in (f" 사용 증거 출처: chunk {a}", f" 사용 증거 출처: {a}", " 사용 증거 출처: chunk", f" 근거: chunks {a}"):
+            answer = body + tail + "\n\n※ 안내 문구입니다."
+            want = body + "\n\n※ 안내 문구입니다."
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, tail)
+            self.assertEqual(strip_citation_labels(answer, (a,)), want, tail)
+
+    def test_inline_source_with_content_or_heading_without_id_stays(self) -> None:
+        # 지우는 것은 ID가 지워진 줄 끝의 빈 표지와 내부 낱말 chunk뿐이다. 내용이 있는 근거와 ID가 없던 제목은 남긴다.
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a = "ext-" + "a1b2c3d4" * 4
+        for answer, want in (
+            (f"지급됩니다. 근거: 제3조 {a}", "지급됩니다. 근거: 제3조"),
+            (f"지급됩니다 {a}.\n다음과 같습니다. 참고:\n- 제3조", "지급됩니다 .\n다음과 같습니다. 참고:\n- 제3조"),
+            ("청크 단위로 나눕니다. 이 chunk 크기는 1KB입니다.", "청크 단위로 나눕니다. 이 chunk 크기는 1KB입니다."),
+            # 검토 지적: ID와 같은 줄의 「참고:」 다음 줄에 목록이 오면 제목이다. 본문 낱말(「다만 3개월」)도 앞말로 먹지 않는다.
+            # (본문이 20자 이하인 줄은 기존 _EMPTY_SOURCE_LINE이 통째로 지우는 다른 문제가 있어 따로 다룬다.)
+            (f"보험금은 계약 내용에 따라 지급됩니다 {a}. 참고:\n- 제3조", "보험금은 계약 내용에 따라 지급됩니다 . 참고:\n- 제3조"),
+            (f"보험금은 계약 내용에 따라 지급됩니다 {a}. 다만 3개월 근거:", "보험금은 계약 내용에 따라 지급됩니다 . 다만 3개월 근거:"),
+            ("1. 지급됩니다. 근거: chunk\n2. 면제됩니다.", "1. 지급됩니다.\n2. 면제됩니다."),
+        ):
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
+            self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
+
+    def test_short_body_line_ending_with_a_source_word_is_not_deleted(self) -> None:
+        # 검토 지적(34절): 표지 앞 20자 이하면 아무 글이나 표지 줄로 보아 본문 줄을 통째로 지웠다(빈 답까지).
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a = "ext-" + "a1b2c3d4" * 4
+        for answer, want in (
+            (f"지급됩니다 {a}. 참고:\n- 제3조", "지급됩니다 . 참고:\n- 제3조"),
+            (f"보험금은 지급됩니다 {a}. 지급 사유 근거:", "보험금은 지급됩니다 . 지급 사유 근거:"),
+            (f"지급됩니다. 제3조 근거: {a}", "지급됩니다. 제3조 근거:"),
+            (f"제3조 참고 근거: {a}", "제3조 참고 근거:"),
+            (f"1. 보험금 근거: {a}", "1. 보험금 근거:"),
+            (f"보험금은 지급됩니다. 인용한 근거: {a}", "보험금은 지급됩니다."),
+        ):
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
+            self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
+
+    def test_label_only_lines_with_fixed_head_words_are_still_removed(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a, b = "ext-" + "a1b2c3d4" * 4, "ext-" + "e5f6a7b8" * 4
+        for tail in (f"인용된 근거: {a}, {b}", f"주요 인용 근거: {a}, {b}", f"**출처:** {a}", f"- 근거: {a}", f"> 참고: {a}, {b}",
+                     f"참고 문헌: {a}", f"Cited sources: {a}, {b}",
+                     # 검토 지적: 앞말을 좁힌 뒤 다시 남던 꼴과, 새로 지워지게 된 꼴을 함께 고정한다.
+                     f"※ 근거: {a}", f"▶ 출처: {a}", f"사용한 근거: {a}", f"인용한 출처: {a}", f"근거로 사용한 자료: {a}",
+                     f"Supporting sources: {a}", f"**Sources:** {a}", f"> **근거:** {a}"):
+            answer = f"급여금이 지급되지 않습니다.\n\n{tail}"
+            self.assertEqual(reconcile_citations(answer, (a, b), {a, b})[0], "급여금이 지급되지 않습니다.", tail)
+            self.assertEqual(strip_citation_labels(answer, (a, b)), "급여금이 지급되지 않습니다.", tail)
+
     def test_list_of_only_ids_leaves_no_empty_bullets(self) -> None:
         # 남은 작은 문제: ID만 있던 목록에서 ID를 지우면 빈 「-」 줄과 그 제목 줄이 남았다.
         from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
