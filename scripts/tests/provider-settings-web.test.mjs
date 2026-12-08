@@ -1097,9 +1097,9 @@ test("system admin can re-enter their own legacy personal Key without replacing 
       ["/bff/api/workspaces/workspace-001/model-defaults", "GET"],
     ]);
     assert.match(container.textContent, /Key 재입력 필요/u);
-    assert.ok(buttonByText(container, "시스템 키 시험 및 저장"));
-    await fill(act, controlFor(container, "내 계정 개인 Key 재입력"), "owner-personal-key");
-    await click(act, buttonByText(container, "내 개인 Key 재입력 및 검증"));
+    assert.equal(buttonByText(container, "시스템 키 시험 및 저장"), undefined);
+    await fill(act, controlFor(container, "API Key 또는 Client Key"), "owner-personal-key");
+    await click(act, buttonByText(container, "내 계정 키 시험 및 저장"));
 
     assert.deepEqual(fixture.requests.filter((item) => item.method === "PUT"), [{
       path: "/bff/api/provider-credentials/upstage-admin-personal",
@@ -1114,6 +1114,122 @@ test("system admin can re-enter their own legacy personal Key without replacing 
     globalThis.fetch = originalFetch; dom.restore();
     await rm(output, { recursive: true, force: true });
   }
+});
+
+test("공용이 아닌 연결에 관리자가 넣은 Key는 처음이어도 관리자 본인 계정 Key로 저장한다(시스템 Key 아님)", async () => {
+  const connection = {
+    connection_id: "anthropic-admin-personal", provider_code: "UPSTAGE", provider_name: "Upstage",
+    display_name: "Admin personal first key", base_url: "https://api.upstage.ai/v1", short_code: "AQ",
+    access_mode: "personal", credential_requirement: "required", adapter_type: "UPSTAGE",
+    enabled: true, configured: false, verification_status: "unverified", version: 2,
+    catalog_status: "ready", catalog_version: 1, allowed_model_ids: ["solar-pro4"], auto_model_id: "",
+    models: [{ model_id: "solar-pro4", catalog_status: "ready", catalog_version: 1, effective_capabilities: ["text_generation"] }],
+  };
+  const fixture = adminFixture({ existingConnections: [connection] });
+  const baseFetch = fixture.fetch;
+  fixture.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path === "/bff/api/provider-credentials/anthropic-admin-personal" && options.method === "PUT") {
+      const body = JSON.parse(options.body); fixture.requests.push({ path, method: "PUT", body });
+      return Response.json({ data: { connection_id: connection.connection_id, provider_code: "UPSTAGE", configured: true, credential_version: 1, verification_status: "verified" } });
+    }
+    return baseFetch(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "admin-personal-first-key");
+  try {
+    assert.match(view.container.textContent, /내 계정에만 저장/u);
+    assert.equal(buttonByText(view.container, "시스템 키 시험 및 저장"), undefined);
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "admin-own-key");
+    await click(view.act, buttonByText(view.container, "내 계정 키 시험 및 저장"));
+    assert.deepEqual(fixture.requests.filter((item) => item.method !== "GET"), [{
+      path: "/bff/api/provider-credentials/anthropic-admin-personal", method: "PUT",
+      body: { credential: "admin-own-key", expected_version: 0 },
+    }]);
+    assert.match(view.container.textContent, /개인 Key 연결 시험에 성공했습니다/u);
+    assert.match(view.container.textContent, /사용 가능/u);
+    assert.ok(buttonByText(view.container, "내 계정 키 삭제"));
+  } finally { await view.cleanup(); }
+});
+
+test("공용이 아닌 연결에서 관리자가 Key만 입력하면 설정 저장 대상이 아니어서 설정 저장으로 Key가 사라지지 않는다", async () => {
+  const fixture = adminFixture({ existingConnections: [{ ...upstage(), access_mode: "personal", configured: false, verification_status: "unverified" }] });
+  const view = await mountAdminFixture(fixture, "admin-own-key-not-a-setting");
+  try {
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "admin-own-key");
+    assert.doesNotMatch(view.container.textContent, /미저장 변경:[^\n]*Key/u);
+    const plainSave = buttonByText(view.container, "저장");
+    if (plainSave) assert.equal(plainSave.disabled, true);
+    assert.ok(buttonByText(view.container, "내 계정 키 시험 및 저장"));
+  } finally { await view.cleanup(); }
+});
+
+test("OmniRoute 개인 연결에서도 관리자는 내 계정 Key를 입력·저장할 수 있다", async () => {
+  const existing = {
+    connection_id: "route-personal", provider_code: "OMNIROUTE", adapter_type: "OMNIROUTE", provider_name: "OmniRoute", display_name: "Personal Route",
+    base_url: "https://omniroute.example/v1", short_code: "PR", access_mode: "personal", credential_requirement: "required",
+    allowed_model_ids: ["auto", "m1"], enabled: true, configured: false, verification_status: "unverified", version: 3,
+    models: ["auto", "m1"].map((model_id) => ({ model_id, catalog_status: "ready", effective_capabilities: ["text_generation"] })),
+  };
+  const fixture = adminFixture({ existingConnections: [existing] });
+  const baseFetch = fixture.fetch;
+  fixture.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path === "/bff/api/provider-credentials/route-personal" && options.method === "PUT") {
+      const body = JSON.parse(options.body); fixture.requests.push({ path, method: "PUT", body });
+      return Response.json({ data: { connection_id: "route-personal", provider_code: "OMNIROUTE", configured: true, credential_version: 1, verification_status: "verified" } });
+    }
+    return baseFetch(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "admin-omniroute-personal-own-key");
+  try {
+    assert.equal(buttonByText(view.container, "시스템 키 시험 및 저장"), undefined);
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "route-own-key");
+    await click(view.act, buttonByText(view.container, "내 계정 키 시험 및 저장"));
+    assert.deepEqual(fixture.requests.filter((item) => item.method !== "GET"), [{
+      path: "/bff/api/provider-credentials/route-personal", method: "PUT",
+      body: { credential: "route-own-key", expected_version: 0 },
+    }]);
+  } finally { await view.cleanup(); }
+});
+
+test("관리자가 공용 사용으로 바꾸면 Key 칸은 다시 시스템 Key 저장으로 돌아간다", async () => {
+  const fixture = adminFixture({ existingConnections: [{ ...upstage(), access_mode: "personal", configured: false, verification_status: "unverified" }] });
+  const view = await mountAdminFixture(fixture, "admin-personal-to-public-label");
+  try {
+    assert.match(view.container.textContent, /내 계정에만 저장/u);
+    const shared = findElements(view.container, (node) => node.tagName === "INPUT" && node.parentNode?.textContent.startsWith("공용 사용"))[0];
+    await setChecked(view.act, shared, true);
+    assert.doesNotMatch(view.container.textContent, /내 계정에만 저장/u);
+    assert.equal(buttonByText(view.container, "내 계정 키 시험 및 저장"), undefined);
+  } finally { await view.cleanup(); }
+});
+
+test("관리자 본인 Key가 있는 비공용 연결은 공용 사용에 체크하고 Key 없이 저장해도 막지 않는다(서버가 본인 Key를 공용 Key로 올림)", async () => {
+  const fixture = adminFixture({
+    existingConnections: [{ ...upstage(), access_mode: "personal", configured: false, verification_status: "unverified" }],
+    userCredentials: [{ connection_id: "upstage-1", provider_code: "UPSTAGE", configured: true, credential_version: 2, verification_status: "verified" }],
+  });
+  const baseFetch = fixture.fetch;
+  fixture.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path === "/bff/api/admin/provider-connections/upstage-1" && options.method === "PUT") {
+      const body = JSON.parse(options.body); fixture.requests.push({ path, method: "PUT", body });
+      return Response.json({ data: { ...upstage(), access_mode: "public", configured: true, version: 4 } });
+    }
+    return baseFetch(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "admin-own-key-promote");
+  try {
+    const shared = findElements(view.container, (node) => node.tagName === "INPUT" && node.parentNode?.textContent.startsWith("공용 사용"))[0];
+    await setChecked(view.act, shared, true);
+    assert.doesNotMatch(view.container.textContent, /저장된 시스템 Key가 없어/u);
+    assert.match(view.container.textContent, /내 계정 Key가 공용 Key가 됩니다/u);
+    await click(view.act, buttonByText(view.container, "저장"));
+    await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const update = fixture.requests.find((item) => item.method === "PUT");
+    assert.equal(update.body.access_mode, "public");
+    assert.equal(Object.hasOwn(update.body, "credential"), false);
+  } finally { await view.cleanup(); }
 });
 
 test("provider view helpers expose safe status and connection-name model choices only", async () => {

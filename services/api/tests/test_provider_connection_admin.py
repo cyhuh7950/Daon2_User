@@ -19,7 +19,7 @@ from daon2_user_api.provider_connection_admin import (
     normalized_connection_fingerprint_payload,
     validate_connection_policy,
 )
-from daon2_user_api.provider_credentials import ProviderCredentialCipher
+from daon2_user_api.provider_credentials import EncryptedCredential, ProviderCredentialCipher
 from daon2_user_api.provider_catalog import DiscoveredModel
 from daon2_user_api.provider_connection_adapters import AdapterRegistry, TransportResponse
 
@@ -406,6 +406,16 @@ class CompatibleConnection(Connection):
             return Cursor()
         if normalized.startswith("SELECT model_id FROM system_provider_allowed_models"):
             return Cursor(rows=[(item,) for item in self.database.allowed_model_ids])
+        if normalized.startswith("SELECT encrypted_credential,credential_nonce,encryption_key_version,"
+                                 "credential_schema_version,credential_version FROM user_provider_credentials"):
+            assert "verification_status='verified'" in normalized
+            tenant_id, user_id, connection_id = params
+            item = next((item for item in self.database.user_credentials
+                         if (item.get("tenant_id"), item.get("user_id"), item["connection_id"]) == (tenant_id, user_id, connection_id)
+                         and item["verification_status"] == "verified"), None)
+            return Cursor(None if item is None else tuple(item[key] for key in (
+                "encrypted_credential", "credential_nonce", "encryption_key_version",
+                "credential_schema_version", "credential_version")))
         if normalized.startswith("UPDATE user_provider_credentials SET verification_status='unverified'"):
             for item in self.database.user_credentials:
                 if item["connection_id"] == params[0] and item["verification_status"] == "verified":
@@ -1589,6 +1599,66 @@ def test_omniroute_model_change_probes_selected_id_and_keeps_saved_key(monkeypat
     assert [(item[0], item[1], item[3]["model"]) for item in transport.requests] == [
         ("POST", "https://omniroute.example/v1/responses", "cc/claude-sonnet")
     ]
+
+
+def _personal_key_row(service, *, user_id: str, plaintext: bytes, version: int = 1) -> dict[str, object]:
+    sealed = service._cipher.encrypt("route-1", "OMNIROUTE", version, plaintext, tenant_id="tenant-001", user_id=user_id)
+    return {
+        "connection_id": "route-1", "tenant_id": "tenant-001", "user_id": user_id, "verification_status": "verified",
+        "encrypted_credential": sealed.ciphertext, "credential_nonce": sealed.nonce,
+        "encryption_key_version": sealed.encryption_key_version,
+        "credential_schema_version": sealed.schema_version, "credential_version": sealed.credential_version,
+    }
+
+
+def _route_public_update(expected_version: int = 1) -> ProviderConnectionUpdateCommand:
+    return ProviderConnectionUpdateCommand(
+        display_name="OmniRoute", base_url="https://omniroute.example/v1", credential=None,
+        logical_model_ids=("auto",), enabled=True, expected_version=expected_version,
+        access_mode="public", credential_requirement="required", short_code="OM",
+        adapter_type="OMNIROUTE", allowed_model_ids=("auto",), provider_name="OmniRoute",
+    )
+
+
+def test_switching_to_public_promotes_the_admins_own_verified_key_to_the_system_key(monkeypatch) -> None:
+    """공용 사용에 체크하고 Key를 다시 넣지 않아도, 관리자가 이 연결에 저장해 둔 본인 Key가 공용(시스템) Key가 된다."""
+    transport = FixtureTransport()
+    transport.responses["https://omniroute.example/v1/responses"] = TransportResponse(200, {"output_text": "ready"})
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), replace(route_command(), credential=None, access_mode="personal"), "promote-create")
+    database.user_credentials = [
+        _personal_key_row(service, user_id="other-user", plaintext=b"other-user-key"),
+        _personal_key_row(service, user_id="system-admin", plaintext=b"admin-own-key", version=3),
+    ]
+
+    saved, _ = service.update_connection(context(), "route-1", _route_public_update(), "promote-update")
+
+    record = database.system_connection
+    assert saved["access_mode"] == "public" and saved["configured"] is True
+    assert record["verification_status"] == "verified"
+    system_value = service._cipher.decrypt(
+        "route-1", "OMNIROUTE", int(record["credential_version"]), EncryptedCredential(
+            ciphertext=record["encrypted_credential"], nonce=record["credential_nonce"],
+            encryption_key_version=record["encryption_key_version"],
+            credential_version=record["credential_version"], schema_version=record["credential_schema_version"],
+        ))
+    assert system_value == b"admin-own-key"
+    assert [request[2].get("authorization") for request in transport.requests] == ["Bearer admin-own-key"]
+
+
+def test_switching_to_public_without_admin_own_key_still_requires_a_key_and_ignores_other_users(monkeypatch) -> None:
+    transport = FixtureTransport()
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), replace(route_command(), credential=None, access_mode="personal"), "promote-none-create")
+    database.user_credentials = [_personal_key_row(service, user_id="other-user", plaintext=b"other-user-key")]
+    before = durable_state(database)
+
+    with pytest.raises(ProviderConnectionAdminError) as caught:
+        service.update_connection(context(), "route-1", _route_public_update(), "promote-none-update")
+
+    assert caught.value.code == "PROVIDER_CREDENTIAL_REQUIRED"
+    assert durable_state(database) == before
+    assert transport.requests == []
 
 
 def test_personal_omniroute_saves_pending_auto_without_admin_key_or_network(monkeypatch) -> None:
