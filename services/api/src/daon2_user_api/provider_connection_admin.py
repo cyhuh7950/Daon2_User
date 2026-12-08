@@ -607,6 +607,33 @@ class PostgresProviderConnectionService:
             credential_version=int(row[8]), schema_version=int(row[7]),
         )
 
+    def _actor_personal_credential(
+        self, connection: Connection[tuple[Any, ...]], context: ProviderConnectionAdminContext,
+        connection_id: str, provider_code: str,
+    ) -> str | None:
+        """작업하는 관리자 본인의 확인된 개인 Key만 읽는다. 다른 사용자의 Key는 읽지 않는다."""
+        row = connection.execute(
+            "SELECT encrypted_credential,credential_nonce,encryption_key_version,"
+            "credential_schema_version,credential_version FROM user_provider_credentials "
+            "WHERE tenant_id=%s AND user_id=%s AND connection_id=%s AND verification_status='verified'",
+            (context.tenant_id, context.actor_id, connection_id),
+        ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        try:
+            value = self._cipher.decrypt(
+                connection_id, provider_code, int(row[4]), EncryptedCredential(
+                    ciphertext=bytes(row[0]), nonce=bytes(row[1]), encryption_key_version=int(row[2]),
+                    credential_version=int(row[4]), schema_version=int(row[3]),
+                ), tenant_id=context.tenant_id, user_id=context.actor_id,
+            )
+        except ProviderCredentialError:
+            return None
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
     @staticmethod
     def _assert_short_code_available(
         connection: Connection[tuple[Any, ...]], short_code: str, connection_id: str,
@@ -968,8 +995,13 @@ class PostgresProviderConnectionService:
             self._assert_short_code_available(connection, command.short_code, connection_id)
             if command.access_mode == "personal" and command.credential is not None:
                 raise ProviderConnectionAdminError("PROVIDER_PERSONAL_SYSTEM_KEY_FORBIDDEN", 409)
+            credential = command.credential
+            if (credential is None and command.access_mode == "public" and str(current[13]) == "personal"
+                    and command.credential_requirement == "required" and current[4] is None):
+                # 공용 사용으로 바꾸며 Key를 다시 넣지 않았으면, 관리자 본인이 이 연결에 저장해 둔 확인된 Key를 공용 Key로 쓴다.
+                credential = self._actor_personal_credential(connection, context, connection_id, str(current[1]))
             if (command.access_mode == "public" and command.credential_requirement == "required"
-                    and command.credential is None and current[4] is None):
+                    and credential is None and current[4] is None):
                 raise ProviderConnectionAdminError("PROVIDER_CREDENTIAL_REQUIRED", 409)
             custom = str(current[1]) == "CUSTOM"
             route = str(current[1]) in {"OMNIROUTE", "OPENROUTER"}
@@ -993,7 +1025,7 @@ class PostgresProviderConnectionService:
             )
             route_models_changed = route and set(route_models) != set(current_allowed)
             custom_probe = custom and (
-                command.base_url != str(current[3]) or command.credential is not None
+                command.base_url != str(current[3]) or credential is not None
                 or command.test_credential is not None or command.access_mode != str(current[13])
                 or set(command.allowed_model_ids) != set(current_allowed)
                 or (command.enabled and not bool(current[9]))
@@ -1005,18 +1037,18 @@ class PostgresProviderConnectionService:
             if custom_probe and command.access_mode == "personal" and command.test_credential is None:
                 raise ProviderConnectionAdminError("PROVIDER_CREDENTIAL_REQUIRED", 409)
             relevant_change = (
-                command.base_url != str(current[3]) or command.credential is not None
+                command.base_url != str(current[3]) or credential is not None
                 or str(current[13]) != command.access_mode or str(current[14]) != command.credential_requirement
             )
             verify_required = not command.skip_verification and not custom and command.access_mode == "public" and (
-                command.base_url != str(current[3]) or command.credential is not None
+                command.base_url != str(current[3]) or credential is not None
                 or str(current[13]) != "public" or str(current[14]) != command.credential_requirement
                 or route_models_changed
             )
             profile, sealed, models = self._prepare(
                 connection_id=connection_id, provider_code=str(current[1]),
                 display_name=command.display_name, base_url=command.base_url,
-                credential=command.credential,
+                credential=credential,
                 logical_model_ids=(route_models if verify_required or route_models_changed else ()) if route else command.logical_model_ids,
                 enabled=command.enabled, version=command.expected_version + 1,
                 previous_sealed=None if command.access_mode == "personal" else self._sealed(current), discover_models=False,
