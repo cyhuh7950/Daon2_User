@@ -35,6 +35,7 @@ from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SY
 from .docx_checks import check_docx, docx_check
 from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_values, docx_plan_prompt, fallback_docx_plan, plan_author, \
     render_options, validate_docx_plan
+from . import docx_plan as docx_plan_module
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
 from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
@@ -145,6 +146,7 @@ SLIDE_FALLBACK_WARNING = "SLIDE_PLAN_FALLBACK"  # 모델 구성을 쓸 수 없�
 SLIDE_PLAN_CALLS = 3  # 슬라이드 구성 모델 호출 상한(위반 다시 묻기 1회 + 호출 실패 다시 부르기 1회)
 DOCX_COMPOSE_WARNING = "DOCX_COMPOSE_UNAVAILABLE"  # 문서를 그리지 못해 docx_render 없이 저장(예전 내보내기 경로)
 DOCX_FALLBACK_WARNING = "DOCX_PLAN_FALLBACK"  # 모델 문서 구성을 쓸 수 없어 서버 요약(fallback_docx_plan)으로 만들었다
+DOCX_PARTIAL_WARNING = "DOCX_PLAN_PARTIAL"  # 일부 장 묶음의 문서 구성이 실패해 그 장만 서버 요약으로 만들었다
 DOCX_PLAN_CALLS = SLIDE_PLAN_CALLS  # 문서 구성 모델 호출 상한(③과 같음)
 NAME_SOURCE_CHARS = 4_000  # 사업명 대조에 더 읽는 RFP 원문 첫 부분(글자)
 _KST = timezone(timedelta(hours=9))
@@ -1804,6 +1806,9 @@ class AuthoringPipeline:
                 warnings.append(DOCX_FALLBACK_WARNING)
                 plan = fallback_docx_plan(document, chapters)
             else:
+                if reason == "partial":  # 일부 장 묶음만 실패: 그 장은 서버 요약(블록 없음)
+                    _LOG.warning("AUTHORING_DOCX_PLAN_PARTIAL")
+                    warnings.append(DOCX_PARTIAL_WARNING)
                 plan = complete_plan(plan, chapters)
                 author = plan_author(data, proposer)
         today = _today()
@@ -1877,9 +1882,51 @@ class AuthoringPipeline:
     def _plan_docx(self, ctx: GenerationContext, document: Mapping[str, Any], chapters: list[dict[str, Any]],
                    profile: Mapping[str, Any] | None, evidence: Mapping[str, str],
                    proposer: str) -> tuple[dict[str, Any] | None, Mapping[str, Any] | None, str | None]:
-        """모델 문서 구성을 검사해 고친다(③ `_plan_slides`와 같은 재시도 규칙). (구성, 쓴 모델 응답, None) 또는 서버 요약을
-        써야 하면 (None, None, 원인 코드 call_failed|unusable). 위반이 있으면 위반 목록과 함께 한 번 다시 묻고, 호출 실패는 한 번만
-        다시 부른다(모두 `DOCX_PLAN_CALLS`회까지). 다시 물은 결과 → 처음 결과 중 쓸 수 있는 장이 있는 것을 쓴다."""
+        """장 묶음(`plan_batches`)마다 문서 구성을 따로 묻고 합친다(WO-N12 후속4). (구성, 작성 주체를 고를 모델 응답, None|"partial")
+        또는 모든 묶음이 실패하면 (None, None, 마지막 원인 코드 call_failed|unusable). 실패한 묶음의 장은 구성에서 빠지고 뒤에서
+        `complete_plan`이 서버 요약으로 채운다("partial" → 세션 경고). 한 묶음이 호출 실패(call_failed)로 끝나면 남은 묶음은 묻지
+        않는다(제공사 장애 때 묶음마다 기다리지 않게, 유료 호출 상한). 묶음 사이 되풀이·연속 규칙은 문서 순서로 다시 본다
+        (`drop_cross_repeats`). 작성 주체는 제안사 소개 글에 글자 그대로 있는 이름을 준 첫 응답에서 고른다. 묶음마다 진단
+        로그(장 수·돌려준 장 수·블록 수·본문 생략 여부·결과, 본문 글자 없음)를 남긴다."""
+        batches = docx_plan_module.plan_batches(chapters)
+        merged: list[dict[str, Any]] = []
+        answers: list[Mapping[str, Any]] = []
+        reason: str | None = None
+        failed = stopped = False
+        for index, batch in enumerate(batches, 1):
+            if stopped:
+                plan, data, why = None, None, "skipped"
+            else:
+                plan, data, why = self._plan_docx_batch(ctx, document, batch, profile, evidence, proposer)
+            items = (plan or {}).get("chapters") or []
+            _LOG.warning("AUTHORING_DOCX_PLAN_BATCH index=%d/%d chapters=%d returned=%d blocks=%d truncated=%d result=%s",
+                         index, len(batches), len(batch), len(items), sum(len(item["blocks"]) for item in items),
+                         int(docx_plan_module.batch_truncated(batch)), why or "ok")
+            if plan is None:
+                failed = True
+                if why != "skipped":
+                    reason = why
+                stopped = stopped or why == "call_failed"
+                continue
+            merged += items
+            if data is not None:
+                answers.append(data)
+        if not merged:
+            return None, None, reason or "unusable"
+        plan = {"chapters": merged}
+        dropped = docx_plan_module.drop_cross_repeats(plan, chapters)
+        if dropped:
+            reasons = ",".join(f"{code}:{dropped.count(code)}" for code in sorted(set(dropped)))
+            _LOG.warning("AUTHORING_DOCX_PLAN_BLOCKS_DROPPED count=%d reasons=%s scope=document", len(dropped), reasons)
+        named = next((data for data in answers if plan_author(data, proposer)), None)
+        return plan, named or (answers[0] if answers else None), "partial" if failed else None
+
+    def _plan_docx_batch(self, ctx: GenerationContext, document: Mapping[str, Any], chapters: list[dict[str, Any]],
+                         profile: Mapping[str, Any] | None, evidence: Mapping[str, str],
+                         proposer: str) -> tuple[dict[str, Any] | None, Mapping[str, Any] | None, str | None]:
+        """한 장 묶음의 모델 문서 구성을 검사해 고친다(③ `_plan_slides`와 같은 재시도 규칙). (구성, 쓴 모델 응답, None) 또는
+        서버 요약을 써야 하면 (None, None, 원인 코드 call_failed|unusable). 위반이 있으면 위반 목록과 함께 한 번 다시 묻고, 호출
+        실패는 한 번만 다시 부른다(모두 `DOCX_PLAN_CALLS`회까지). 다시 물은 결과 → 처음 결과 중 쓸 수 있는 장이 있는 것을 쓴다."""
         calls: list[str] = []
 
         def ask(violations: Sequence[str] = ()) -> Mapping[str, Any] | None:

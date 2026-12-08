@@ -12,6 +12,10 @@
   표 열 5·행 8·칸 30자, 상자 200자.
 - 근거 번호: 그 장 문단에 붙은 번호만 남긴다(모르는 번호만 버리고, 남은 번호가 없을 때만 위반).
 - 모델이 실패하거나 쓸 수 없으면 `fallback_docx_plan`: 장마다 첫 소목차의 첫 문장들로 요약만(블록 없음).
+- 장 묶음(WO-N12 후속4): 장을 차례로 `PLAN_BATCH_CHAPTERS`개·본문 `DOCUMENT_CHARS`자 이하씩 묶어(`plan_batches`) 묶음마다
+  따로 묻는다. 한 번에 본문 3만 자까지만 보여 뒤 장이 블록 없는 서버 요약이 되거나, 장 수와 상관없는 응답 상한(4000)으로
+  블록이 줄던 것을 막는다. 응답 상한은 묶음 장 수에 따라(`plan_output_tokens`). 묶음 사이 되풀이·연속 규칙은 문서 전체
+  순서로 다시 본다(`drop_cross_repeats`).
 """
 from __future__ import annotations
 
@@ -36,6 +40,11 @@ KPI_RANGE = (2, 4)
 KPI_VALUE = SLIDE_TYPES["kpi"]["value"]
 KPI_LABEL = SLIDE_TYPES["kpi"]["title"]
 TABLE = SLIDE_TYPES["table"]  # 열 5·행 8·칸 30자
+PLAN_BATCH_CHAPTERS = 4  # 문서 구성 한 번에 묻는 장 수 상한
+PLAN_TOKENS_BASE = 1000  # 응답 상한 = 기본 + 장마다(요약 3문장·블록 2개, 표는 최대 8행×5열) — 4000(예전 고정값)~8000
+PLAN_TOKENS_MIN = 4000
+PLAN_TOKENS_PER_CHAPTER = 1500
+PLAN_TOKENS_MAX = 8000
 AUTHOR_CHARS = 40
 
 DOCX_PLAN_SYSTEM = (
@@ -354,6 +363,57 @@ def plan_author(data: Mapping[str, Any] | None, proposer: str) -> str:
 
 # ---------------------------------------------------------------- 프롬프트
 
+def _paragraph_line(paragraph: Mapping[str, Any]) -> str:
+    refs = [_clean(r) for r in paragraph.get("refs") or [] if isinstance(r, str)]
+    return (f"- [{', '.join(refs)}] " if refs else "- ") + _clean(paragraph.get("text") or "")
+
+
+def chapter_chars(chapter: Mapping[str, Any]) -> int:
+    """프롬프트 본문 상한(`DOCUMENT_CHARS`)에 세는 그 장 문단 줄 글자 수(`_document_block`과 같은 줄)."""
+    return sum(len(_paragraph_line(p)) for section in chapter["sections"] for p in section.get("paragraphs") or [])
+
+
+def plan_batches(chapters: Sequence[Mapping[str, Any]], *, chapters_max: int | None = None,
+                 chars_max: int | None = None) -> list[list[dict]]:
+    """장을 문서 순서대로 묶는다: 묶음마다 장 `PLAN_BATCH_CHAPTERS`개 이하·문단 줄 글자 `DOCUMENT_CHARS` 이하. 한 장이 상한보다
+    길면 그 장 혼자 한 묶음(장은 쪼개지 않는다 — 그 장 뒷부분은 프롬프트에서 생략된다)."""
+    count = PLAN_BATCH_CHAPTERS if chapters_max is None else chapters_max
+    limit = DOCUMENT_CHARS if chars_max is None else chars_max
+    batches: list[list[dict]] = []
+    current: list[dict] = []
+    used = 0
+    for chapter in chapters:
+        size = chapter_chars(chapter)
+        if current and (len(current) >= count or used + size > limit):
+            batches.append(current)
+            current, used = [], 0
+        current.append(dict(chapter))
+        used += size
+    if current:
+        batches.append(current)
+    return batches
+
+
+def batch_truncated(batch: Sequence[Mapping[str, Any]]) -> bool:
+    """이 묶음 본문이 프롬프트 상한을 넘어 뒷부분이 생략되는가(한 장이 상한보다 긴 경우)."""
+    return sum(chapter_chars(chapter) for chapter in batch) > DOCUMENT_CHARS
+
+
+def plan_output_tokens(chapter_count: int) -> int:
+    """묶음 장 수에 맞춘 문서 구성 응답 상한."""
+    return max(PLAN_TOKENS_MIN, min(PLAN_TOKENS_MAX, PLAN_TOKENS_BASE + PLAN_TOKENS_PER_CHAPTER * max(1, chapter_count)))
+
+
+def drop_cross_repeats(plan: dict, chapters: Sequence[Mapping[str, Any]]) -> list[str]:
+    """묶음마다 검사한 구성을 문서 전체 순서로 다시 본다(앞 묶음 숫자 행·상자 되풀이, 같은 유형 연속). plan을 고치고
+    뺀 블록의 이유 코드를 돌려준다. 구성에 없는 장은 연속을 끊는다(`_drop_repeats`와 같음)."""
+    given = {str(item["chapter_key"]): item for item in plan.get("chapters") or []}
+    planned = [given.get(str(chapter["key"])) for chapter in chapters]
+    dropped: list[str] = []
+    _drop_repeats(planned, [], dropped)
+    return dropped
+
+
 def _document_block(document: Mapping[str, Any], chapters: list[dict]) -> str:
     out: list[str] = []
     used = 0
@@ -362,8 +422,7 @@ def _document_block(document: Mapping[str, Any], chapters: list[dict]) -> str:
         for section in chapter["sections"]:
             out.append(f"### [{_clean(section.get('key') or '')}] {_clean(section.get('title') or '')}")
             for paragraph in section.get("paragraphs") or []:
-                refs = [_clean(r) for r in paragraph.get("refs") or [] if isinstance(r, str)]
-                line = (f"- [{', '.join(refs)}] " if refs else "- ") + _clean(paragraph.get("text") or "")
+                line = _paragraph_line(paragraph)
                 if used + len(line) > DOCUMENT_CHARS:
                     out.append("- (이하 생략)")
                     return "\n".join(out)
@@ -382,5 +441,5 @@ def docx_plan_prompt(document: Mapping, *, chapters: list[dict], style_profile: 
             f"{_document_block(document, chapters)}\n</document>")
     if violations:
         user += "\n[지난 응답에서 고칠 점]\n<violations>\n" + "\n".join(f"- {_clean(v)}" for v in violations[:30]) + "\n</violations>"
-    return StudioPrompt(system=DOCX_PLAN_SYSTEM, user=user, json_schema=DOCX_PLAN_SCHEMA, max_output_tokens=4000,
-                        prompt_version="authoring-docx-plan-v2", schema_name="authoring_docx_plan")
+    return StudioPrompt(system=DOCX_PLAN_SYSTEM, user=user, json_schema=DOCX_PLAN_SCHEMA,
+                        max_output_tokens=plan_output_tokens(len(chapters)), prompt_version="authoring-docx-plan-v3", schema_name="authoring_docx_plan")
