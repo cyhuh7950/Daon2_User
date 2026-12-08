@@ -47,7 +47,10 @@ NO_BASIS_ANSWER_RULE = (
 DOCUMENT_SOURCE_RULE = (
     "The cited documents and their pages are shown to the reader separately, so do not write document names, page numbers or "
     "article numbers in the answer text. If the answer must refer to one, copy the document name, page and article exactly as "
-    "they appear together in the same piece of evidence, and never attach a page or article from one document to another."
+    "they appear together in the same piece of evidence, and never attach a page or article from one document to another. "
+    # 53절: 「(인용: ext-…, 첨부)」를 본문에 적어 찌꺼기가 남거나 답 글 안전장치에 막혔다.
+    "Do not write citation notes such as (인용: …) or (출처: …), or evidence IDs in the answer text, and do not call the evidence an attachment (첨부); "
+    "list the evidence you used only in the citation field (cited_chunk_ids)."
 )
 # 38절: 규칙 판정으로 답할 때만 답 쓰기 지시에 더한다. 판정 근거의 「사용한 사실: 이름 = 값」 줄이 답에 그대로 옮겨졌다.
 # 41절: 지시만으로는 3개 중 1개가 여전히 옮겨 적어 근거 줄도 「질문에서 확인한 내용: 이름은 값」으로 바꿨다.

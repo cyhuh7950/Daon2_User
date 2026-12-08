@@ -1589,6 +1589,29 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
             self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
             self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
 
+    def test_quote_brackets_left_with_only_a_label_or_attachment_word_are_removed(self) -> None:
+        # 53절 화면 확인: 문서 답 본문의 「(인용: ext-…, 첨부)」에서 번호만 지워져 「(인용: , 첨부)」「(인용: 첨부)」가 남았다.
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a, b = "ext-" + "a1b2c3d4" * 4, "ext-" + "e5f6a7b8" * 4
+        answer = (f"- 보장성 상품은 15일 내에 철회할 수 있습니다. (인용: {a}, 첨부)\n"
+                  f"- 투자성 상품은 7일 내에 철회할 수 있습니다. (인용: {b} 첨부)\n"
+                  f"- 대출성 상품은 14일 내에 철회할 수 있습니다. (인용: {a})\n"
+                  "- 일부 약관은 15일로 정합니다. (인용: 첨부)\n"
+                  f"- 근거가 있는 것은 남깁니다. (인용: 제3조 {b})")
+        want = ("- 보장성 상품은 15일 내에 철회할 수 있습니다.\n"
+                "- 투자성 상품은 7일 내에 철회할 수 있습니다.\n"
+                "- 대출성 상품은 14일 내에 철회할 수 있습니다.\n"
+                "- 일부 약관은 15일로 정합니다.\n"
+                "- 근거가 있는 것은 남깁니다. (인용: 제3조 )")  # 내용이 있으면 괄호는 남긴다(괄호 앞 공백은 기존 동작)
+        self.assertEqual(reconcile_citations(answer, (a, b), {a, b})[0], want)
+        self.assertEqual(strip_citation_labels(answer, (a, b)), want)
+        # 검토 지적: 「첨부」만 남은 괄호를 지우는 것은 「인용」 표지뿐이다. 「(참조: 첨부)」는 첨부 서류를 보라는 본문일 수 있다.
+        kept = f"보험금은 지급됩니다. (근거: {a})\n청구 서류 (참조: 첨부)\n진단서 (근거: 첨부 서류 참조)"
+        self.assertEqual(strip_citation_labels(kept, (a,)), "보험금은 지급됩니다.\n청구 서류 (참조: 첨부)\n진단서 (근거: 첨부 서류 참조)")
+        # 번호를 지우지 않은 답은 손대지 않는다(본문에 원래 쓴 「(인용: 첨부)」는 정리 대상이 아니다).
+        untouched = "보험금은 지급됩니다. (인용: 첨부)"
+        self.assertEqual(strip_citation_labels(untouched, (a,)), untouched)
+
     def test_label_only_lines_with_fixed_head_words_are_still_removed(self) -> None:
         from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
         a, b = "ext-" + "a1b2c3d4" * 4, "ext-" + "e5f6a7b8" * 4

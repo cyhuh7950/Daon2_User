@@ -1147,6 +1147,12 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("shown to the reader separately", DOCUMENT_SOURCE_RULE)
         self.assertIn("together in the same piece of evidence", DOCUMENT_SOURCE_RULE)
 
+    def test_document_source_rule_forbids_citation_notes_in_the_text(self):
+        # 53절: 문서 답이 본문에 「(인용: ext-…, 첨부)」를 적어 찌꺼기가 남거나 답 글 안전장치에 막혔다.
+        self.assertIn("(인용: …)", DOCUMENT_SOURCE_RULE)
+        self.assertIn("evidence IDs", DOCUMENT_SOURCE_RULE)
+        self.assertIn("only in the citation field", DOCUMENT_SOURCE_RULE)
+
     def test_judged_answer_keeps_its_instructions(self):
         # N06: 예/아니오 조건은 승인 근거 없음 뒤 문서로 답할 때만 붙는다.
         self.ask(self.service())
