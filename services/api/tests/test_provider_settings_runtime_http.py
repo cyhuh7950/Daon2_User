@@ -43,6 +43,19 @@ def test_provider_update_body_distinguishes_omitted_auto_from_explicit_null() ->
     assert "auto_model_id" in cleared.model_fields_set
 
 
+def test_user_credential_errors_keep_provider_cause_codes_but_hide_unknown_codes() -> None:
+    from daon2_user_api.runtime import user_provider_credential_error_code
+
+    # Key 확인 단계에서 Provider가 실패한 원인은 그대로 보여야 「입력·형식 확인」으로 잘못 안내하지 않는다.
+    for code in ("PROVIDER_CONNECTION_FAILED", "PROVIDER_AUTHENTICATION_FAILED", "PROVIDER_CATALOG_UNAVAILABLE",
+                 "PROVIDER_RATE_LIMITED", "PROVIDER_PERSONAL_KEY_NOT_ALLOWED", "PROVIDER_MODEL_IDS_INVALID",
+                 "PROVIDER_LOGICAL_MODEL_INVALID"):
+        assert user_provider_credential_error_code(code) == code
+    for code in ("VERSION_CONFLICT", "PERSISTENCE_UNAVAILABLE"):
+        assert user_provider_credential_error_code(code) == code
+    assert user_provider_credential_error_code("SOME_INTERNAL_DETAIL") == "INVALID_REQUEST"
+
+
 class ProviderSettingsRuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -688,6 +701,33 @@ class ProviderSettingsRuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["error"]["code"], "PROVIDER_CONNECTION_FAILED")
         self.assertEqual(response.json()["error"]["details"],
                          {"provider": {"model_id": "gpt-x", "upstream_status": 404, "upstream_code": "model_not_found"}})
+
+    async def test_unreadable_admin_own_key_reaches_screen_as_its_own_code(self) -> None:
+        class RejectingService:
+            def update_connection(self, context, connection_id, command, idempotency_key):
+                from daon2_user_api.runtime import ProviderConnectionAdminError
+                raise ProviderConnectionAdminError("PROVIDER_OWN_CREDENTIAL_UNAVAILABLE", 409)
+
+        self.dependencies.provider_connection_service = RejectingService()
+        self.dependencies.settings = RuntimeSettings.for_test(
+            database_path=self.db_path, policy_version=POLICY_VERSION,
+            system_admin_user_ids=frozenset({self.credentials.user_id}),
+        )
+        await self.client.aclose()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(self.dependencies)),
+            base_url="https://app.example.com",
+            cookies={WEB_SESSION_COOKIE: self.credentials.access_token},
+        )
+        response = await self.client.put(
+            "/api/v1/admin/provider-connections/route-1",
+            headers={"Idempotency-Key": "provider-own-key-unreadable-0001"},
+            json={"display_name": "OmniRoute", "base_url": "https://omniroute.example/v1",
+                  "enabled": True, "expected_version": 1, "access_mode": "public",
+                  "credential_requirement": "required"},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["error"]["code"], "PROVIDER_OWN_CREDENTIAL_UNAVAILABLE")
 
     async def test_system_admin_replaces_only_provider_credential_without_endpoint_reentry(self) -> None:
         class ProviderAdminService:

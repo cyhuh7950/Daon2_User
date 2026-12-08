@@ -1661,6 +1661,25 @@ def test_switching_to_public_without_admin_own_key_still_requires_a_key_and_igno
     assert transport.requests == []
 
 
+def test_switching_to_public_with_unreadable_admin_own_key_reports_a_specific_cause(monkeypatch) -> None:
+    """본인 Key가 있는데 복호화하지 못하면(암호화 키 교체 등) 「Key 필요」가 아니라 원인을 따로 알린다."""
+    transport = FixtureTransport()
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), replace(route_command(), credential=None, access_mode="personal"), "promote-bad-create")
+    broken = _personal_key_row(service, user_id="system-admin", plaintext=b"admin-own-key")
+    broken["encrypted_credential"] = bytes(len(broken["encrypted_credential"]))
+    database.user_credentials = [broken]
+    before = durable_state(database)
+
+    with pytest.raises(ProviderConnectionAdminError) as caught:
+        service.update_connection(context(), "route-1", _route_public_update(), "promote-bad-update")
+
+    assert caught.value.code == "PROVIDER_OWN_CREDENTIAL_UNAVAILABLE"
+    assert caught.value.status == 409
+    assert durable_state(database) == before
+    assert transport.requests == []
+
+
 def test_personal_omniroute_saves_pending_auto_without_admin_key_or_network(monkeypatch) -> None:
     transport = FixtureTransport()
     service, database = compatible_service(monkeypatch, transport)
