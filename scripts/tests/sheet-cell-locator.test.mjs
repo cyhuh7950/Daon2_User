@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseSheetCell } from '../../apps/web/lib/sheet-cell-locator.js';
+import { parseSheetCell } from '../../packages/ui/src/sheet-cell-locator.js';
 
 test('sheet_cell accepts only compact canonical original sheet and bounded selected rectangle', () => {
   assert.deepEqual(parseSheetCell('{"sheet":"납품 "계획"","range":"B2:C3"}'), null);

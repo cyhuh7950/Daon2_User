@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { MinimalEvent, findElements, installMinimalDom } from "./product-studio-dom.mjs";
 import { createNotebookContextWorkspaceAdapter, projectNotebookSelectedContext } from "../../packages/ui/src/notebook-context-adapter.js";
 import { createProductWorkspaceState } from "../../packages/ui/src/product-workspace-model.js";
-import { citationContentUrl } from "../../apps/web/lib/question-answering-api.js";
+import { citationContentUrl } from "../../packages/ui/src/question-answering-api.js";
 
 const EXISTING_CONTEXT = Object.freeze({
   notebook_id: "notebook-existing",
@@ -59,7 +59,7 @@ test("S18 질문 저장 PDF Citation은 현재 Notebook URL과 정확한 page fr
 test('PPTX saved answer reentry restores same Notebook URL and rejects wrong Version',async()=>{
  const citation={citation_id:'citation-pptx',source_id:'source-bound',source_version_id:'source-version-bound',evidence_span_id:'span-pptx',page:1,origin:'raw_source',context_item_id:'source-bound',locator:{kind:'pptx_block',value:'{"block":"s:1:sp:2:p:1","start":0,"end":5}'}};
  const context={...EXISTING_CONTEXT,conversation:{...EXISTING_CONTEXT.conversation,answer:{...EXISTING_CONTEXT.conversation.answer,citations:[citation]}}};
- const {citationContentUrl}=await import('../../apps/web/lib/question-answering-api.js');
+ const {citationContentUrl}=await import('../../packages/ui/src/question-answering-api.js');
  const answer=await createNotebookContextWorkspaceAdapter({citationUrl:(value,options)=>citationContentUrl('workspace-1',value,options)},context).loadNotebookConversation();
  assert.deepEqual(answer.citations[0].locator,citation.locator);
  assert.equal(answer.citations[0].content_url,'/bff/api/workspaces/workspace-1/citations/citation-pptx/content?notebook_id=notebook-existing');
@@ -67,7 +67,7 @@ test('PPTX saved answer reentry restores same Notebook URL and rejects wrong Ver
 });
 
 test('오피스 글자층 근거(pptx_slide·docx_part)도 Notebook context에서 같은 원문 URL을 복원한다',async()=>{
- const {citationContentUrl}=await import('../../apps/web/lib/question-answering-api.js');
+ const {citationContentUrl}=await import('../../packages/ui/src/question-answering-api.js');
  for(const locator of [{kind:'pptx_slide',value:'{"slide":3}'},{kind:'docx_part',value:'{"part":2}'}]){
   const page=locator.kind==='pptx_slide'?3:2;
   const citation={citation_id:'citation-office',source_id:'source-bound',source_version_id:'source-version-bound',evidence_span_id:'span-office',page,origin:'raw_source',context_item_id:'source-bound',locator};
@@ -86,7 +86,7 @@ test('오피스 글자층 근거(pptx_slide·docx_part)도 Notebook context에�
 test("저장된 Image Region은 Notebook context에서 같은 출처 원문 URL을 복원한다", async () => {
   const citation = { citation_id: "citation-image", source_id: "source-bound", source_version_id: "source-version-bound", evidence_span_id: "span-image", page: 1, origin: "raw_source", context_item_id: "source-bound", locator: { kind: "image_region", value: "5,7,80,20,120,60" } };
   const context = { ...EXISTING_CONTEXT, conversation: { ...EXISTING_CONTEXT.conversation, answer: { ...EXISTING_CONTEXT.conversation.answer, citations: [citation] } } };
-  const { citationContentUrl } = await import("../../apps/web/lib/question-answering-api.js");
+  const { citationContentUrl } = await import("../../packages/ui/src/question-answering-api.js");
   const base = { citationUrl: (value, options) => citationContentUrl("workspace-1", value, options) };
   const answer = await createNotebookContextWorkspaceAdapter(base, context).loadNotebookConversation();
   assert.equal(answer.citations[0].content_url, "/bff/api/workspaces/workspace-1/citations/citation-image/content?notebook_id=notebook-existing");
@@ -97,7 +97,7 @@ test("저장된 Image Region은 Notebook context에서 같은 출처 원문 URL�
 test("저장된 sheet_cell은 같은 Notebook 원문 URL과 locator를 복원하고 변조를 거부한다", async () => {
   const citation = { citation_id: 'citation-cell', source_id: 'source-bound', source_version_id: 'source-version-bound', evidence_span_id: 'span-cell', page: 1, origin: 'raw_source', context_item_id: 'source-bound', locator: { kind: 'sheet_cell', value: '{"sheet":"예산","range":"A1"}' } };
   const context = { ...EXISTING_CONTEXT, conversation: { ...EXISTING_CONTEXT.conversation, answer: { ...EXISTING_CONTEXT.conversation.answer, citations: [citation] } } };
-  const { citationContentUrl } = await import('../../apps/web/lib/question-answering-api.js');
+  const { citationContentUrl } = await import('../../packages/ui/src/question-answering-api.js');
   const restored = await createNotebookContextWorkspaceAdapter({ citationUrl: (value, options) => citationContentUrl('workspace-1', value, options) }, context).loadNotebookConversation();
   assert.equal(restored.citations[0].content_url, '/bff/api/workspaces/workspace-1/citations/citation-cell/content?notebook_id=notebook-existing');
   assert.deepEqual(restored.citations[0].locator, citation.locator);

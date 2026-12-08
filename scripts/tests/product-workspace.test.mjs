@@ -16,8 +16,8 @@ import {
 import { classifyConversationIntent, buildSourceScopeMismatch } from "../../packages/ui/src/conversation-intent.js";
 import { uploadSource } from "../../apps/web/lib/source-upload-api.js";
 import * as sourceRetryApi from "../../apps/web/lib/source-upload-api.js";
-import { citationContentUrl } from "../../apps/web/lib/question-answering-api.js";
-import { unbindWorkspaceSource } from "../../apps/web/lib/product-workspace-api.js";
+import { citationContentUrl } from "../../packages/ui/src/question-answering-api.js";
+import { unbindWorkspaceSource } from "../../packages/ui/src/product-workspace-api.js";
 
 test("actual Web adapter는 UI Source를 exact 두 ID로 투영해 Notebook 제거를 요청한다", async () => {
   const root = path.resolve(import.meta.dirname, "../..");

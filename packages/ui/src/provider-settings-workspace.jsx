@@ -1,13 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { requestCredential } from "../lib/provider-credential.js";
-import { providerDiagnosticText } from "../lib/provider-diagnostic.js";
+import { requestCredential } from "./provider-credential.js";
+import { providerDiagnosticText } from "./provider-diagnostic.js";
 
-import { providerSettingsApi } from "../lib/provider-settings-api.js";
+import { providerSettingsApi } from "./provider-settings-api.js";
 import { summarizeConnectionUsage } from "./provider-settings-usage.js";
 import { projectPersonalCredentialView } from "./provider-personal-credential-view.js";
-import "../app/settings/model-connections/provider-settings.css";
+import "./provider-settings.css";
 
 const MANAGED_MODEL_PROVIDERS = new Set();
 const CREDENTIAL_REQUIRED_PROVIDERS = new Set([

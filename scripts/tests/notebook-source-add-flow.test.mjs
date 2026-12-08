@@ -35,7 +35,7 @@ test("Notebook 컨텍스트 어댑터는 notebook 범위로 generic Source를 �
 
 test("연결형 Source는 실제 same-origin Adapter 계약으로 연결된다", async () => {
   const workspace = await read("apps/web/components/actual-workspace.jsx");
-  const api = await read("apps/web/lib/product-workspace-api.js");
+  const api = await read("packages/ui/src/product-workspace-api.js");
   const shell = await read("packages/ui/src/product-workspace-shell.jsx");
   assert.match(workspace, /listWorkspaceConnectors/);
   assert.match(workspace, /reconnectWorkspaceConnector/);
@@ -49,7 +49,7 @@ test("연결형 Source는 실제 same-origin Adapter 계약으로 연결된다",
 });
 
 test("Connector 오류코드는 민감정보 문자열 검증에 걸리지 않는다", async () => {
-  const { listWorkspaceConnectors } = await import("../../apps/web/lib/product-workspace-api.js");
+  const { listWorkspaceConnectors } = await import("../../packages/ui/src/product-workspace-api.js");
   const connector = {
     connector_id: "mcp-open-law-go-kr", kind: "mcp", name: "국가법령정보센터",
     status: "unavailable", source_count: 0, endpoint_label: "open.law.go.kr",

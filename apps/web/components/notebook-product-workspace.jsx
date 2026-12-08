@@ -5,7 +5,7 @@ import { createNotebookContextWorkspaceAdapter } from "@daon2-user/ui/notebook-c
 import { ActualWorkspace, createWebProductWorkspaceAdapter } from "./actual-workspace.jsx";
 import { getCurrentNotebookSession, getNotebook, getNotebookContext } from "../lib/notebook-api.js";
 import { logoutCurrentSession } from "../lib/auth-api.js";
-import { getStudioGenerationJob, listWorkspaceSources, listProductStudioOutputs, listStudioVersions } from "../lib/product-workspace-api.js";
+import { getStudioGenerationJob, listWorkspaceSources, listProductStudioOutputs, listStudioVersions } from "@daon2-user/ui/product-workspace-api";
 import { concealProtectedRoute, revealProtectedRoute } from "../lib/protected-route-guard.js";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;

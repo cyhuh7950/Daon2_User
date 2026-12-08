@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MAX_RESEARCH_QUERY, StudioV2Error, createStudioResearch, listStudioOutputs, studioResearchOf } from "../../apps/web/lib/studio-v2-api.js";
-import { createStudioV2Adapter } from "../../apps/web/lib/studio-v2-adapter.js";
+import { MAX_RESEARCH_QUERY, StudioV2Error, createStudioResearch, listStudioOutputs, studioResearchOf } from "../../packages/ui/src/studio-v2-api.js";
+import { createStudioV2Adapter } from "../../packages/ui/src/studio-v2-adapter.js";
 
 // 심층 조사 웹 API 클라이언트(WO-N1 NB4-F2): 보고서 산출물 생성 요청, 목록의 진행 문구, 결과의 research 블록 검증.
 const OID = `sv2-${"b".repeat(32)}`;

@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { providerDiagnosticText } from "../../apps/web/lib/provider-diagnostic.js";
+import { providerDiagnosticText } from "../../packages/ui/src/provider-diagnostic.js";
 
-const workspace = await readFile(new URL("../../apps/web/components/provider-settings-workspace.jsx", import.meta.url), "utf8");
-const client = await readFile(new URL("../../apps/web/lib/provider-settings-api.js", import.meta.url), "utf8");
+const workspace = await readFile(new URL("../../packages/ui/src/provider-settings-workspace.jsx", import.meta.url), "utf8");
+const client = await readFile(new URL("../../packages/ui/src/provider-settings-api.js", import.meta.url), "utf8");
 
 test("실패한 모델과 상위 응답 상태·code를 한 줄로 보여 준다", () => {
   const error = { code: "PROVIDER_CONNECTION_FAILED", details: { provider: {
@@ -32,7 +32,7 @@ test("모델만 있으면 모델만, 아무것도 없거나 안전하지 않으�
 
 test("API 클라이언트는 오류 details를 넘기고, 시험·저장 실패 문구 모두 진단을 덧붙인다", () => {
   assert.match(client, /error\.details = /u);
-  assert.match(workspace, /from "\.\.\/lib\/provider-diagnostic\.js"/u);
+  assert.match(workspace, /from "\.\/provider-diagnostic\.js"/u);
   const uses = workspace.match(/providerDiagnosticText\(error\)/gu) ?? [];
   assert.ok(uses.length >= 2, `진단 사용 ${uses.length}곳`);
 });

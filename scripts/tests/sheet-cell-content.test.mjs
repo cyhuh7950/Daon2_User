@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isSheetCellContent } from '../../apps/web/lib/sheet-cell-locator.js';
+import { isSheetCellContent } from '../../packages/ui/src/sheet-cell-locator.js';
 
 export function cellContent() {
   return { source_version_id: 'version-1', source_sha256: 'a'.repeat(64), sheet_name: '시트', sheet_visibility: 'visible', selected_range: 'A1', view_range: 'A1:B2', cells: ['A1','B1','A2','B2'].map(address => ({ address, value_type: 'blank', raw_value: null, display_value: null, formula: null, cached_value: null, number_format: null, hidden_row: false, hidden_column: false })), merged_ranges: [] };

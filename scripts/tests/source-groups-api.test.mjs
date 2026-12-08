@@ -4,8 +4,8 @@ import test from "node:test";
 import { createBffProxy } from "../../apps/web/lib/bff-api-proxy.js";
 import {
   createSourceGroup, deleteSourceGroup, listSourceGroups, setSourceGroupMembers, StudioV2Error, updateSourceGroup,
-} from "../../apps/web/lib/studio-v2-api.js";
-import { createStudioV2Adapter } from "../../apps/web/lib/studio-v2-adapter.js";
+} from "../../packages/ui/src/studio-v2-api.js";
+import { createStudioV2Adapter } from "../../packages/ui/src/studio-v2-adapter.js";
 
 // 소스 묶음(WO-N1 NB3-F2, 결정 D-11): BFF 경로 허용, 웹 API 클라이언트 요청 헤더·응답 검사, 노트북 범위 어댑터.
 const COOKIE = "__Host-daon_session=opaque-session";

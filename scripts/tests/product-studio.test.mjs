@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import * as studioApi from '../../apps/web/lib/product-workspace-api.js';
+import * as studioApi from '../../packages/ui/src/product-workspace-api.js';
 
 test('S24 lifecycle helpers bind exact policy withdraw and notice contracts with abort signals',async()=>{
   assert.equal(typeof studioApi.getStudioApprovalPolicy,'function');
@@ -48,7 +48,7 @@ import {
 import {
   createStudioGeneration, createStudioVersion, listProductStudioOutputs, createStudioAction, downloadStudioExport,
   listStudioVersions,
-} from "../../apps/web/lib/product-workspace-api.js";
+} from "../../packages/ui/src/product-workspace-api.js";
 
 const grounded = {
   sourceId: "source-1", sourceVersionId: "source-version-1",
@@ -421,7 +421,7 @@ test("Step-up Adapter는 현재 비밀번호를 요청 body에만 넣고 응답�
     calls.push({ url, body: JSON.parse(init.body) });
     return Response.json({ data: { step_up_authorization: "opaque-grant" }, meta: { trace_id: "trace-1" } }, { status: 201 });
   };
-  const { issueStudioStepUp } = await import("../../apps/web/lib/product-workspace-api.js");
+  const { issueStudioStepUp } = await import("../../packages/ui/src/product-workspace-api.js");
   const grant = await issueStudioStepUp("external_transfer", "version-1", "current password value", { fetchImpl, idempotencyKey: "step-key-000001" });
   assert.equal(grant, "opaque-grant");
   assert.deepEqual(calls[0].body, { action_group: "external_transfer", target_id: "version-1", ttl_seconds: 300, password: "current password value" });

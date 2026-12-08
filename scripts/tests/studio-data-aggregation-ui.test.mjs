@@ -13,8 +13,8 @@ import { TILE_ORDER, needsSettingsDialog, progressNoteKey, tableSources } from "
 import { STUDIO_ERRORS, STUDIO_MESSAGES, studioErrorMessage } from "../../packages/ui/src/studio-messages.ko.js";
 import { STUDIO_ICONS, STUDIO_TILE_ORDER, STUDIO_TYPE_STYLE } from "../../packages/ui/src/studio-icon-data.js";
 import { createBffProxy } from "../../apps/web/lib/bff-api-proxy.js";
-import { getStudioOutput, getStudioTableProfile } from "../../apps/web/lib/studio-v2-api.js";
-import { createStudioV2Adapter } from "../../apps/web/lib/studio-v2-adapter.js";
+import { getStudioOutput, getStudioTableProfile } from "../../packages/ui/src/studio-v2-api.js";
+import { createStudioV2Adapter } from "../../packages/ui/src/studio-v2-adapter.js";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file) => readFile(path.join(root, file), "utf8");

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { projectPersonalCredentialView } from "./provider-personal-credential-view.js";
+import { projectPersonalCredentialView } from "../../packages/ui/src/provider-personal-credential-view.js";
 
 const personalConnection = { access_mode: "personal", enabled: true, routeReady: true };
 

@@ -6,7 +6,7 @@ import {
   applyStudioEditTurn, createStudioEditTurn, discardStudioEditTurn, listStudioEditTurns,
   getStudioEvidenceContent, getStudioOutput, listStudioOutputs, listStudioTypes, regenerateStudioOutput, renameStudioOutput, saveStudioCustomization,
   createMemoSource, reflectMemoSource, reviewAuthoringSession, updateAuthoringOutline,
-} from "../../apps/web/lib/studio-v2-api.js";
+} from "../../packages/ui/src/studio-v2-api.js";
 
 const OID = `sv2-${"a".repeat(32)}`;
 const BASE = "/bff/api/workspaces/ws-1/notebooks/nb-1/studio";
@@ -186,7 +186,7 @@ test("메모 조회 응답의 source_link는 없거나 null이거나 정확한 �
 });
 
 test("노트북 어댑터는 메모를 소스로 함수를 노트북 범위로 묶는다", async () => {
-  const { createStudioV2Adapter } = await import("../../apps/web/lib/studio-v2-adapter.js");
+  const { createStudioV2Adapter } = await import("../../packages/ui/src/studio-v2-adapter.js");
   const { calls, fetchImpl } = recorder((url) => url.endsWith("/reflect")
     ? reply({ source_id: "src-memo", source_version_id: "sv-memo-2" })
     : reply({ source_id: "src-memo", source_version_id: "sv-memo-1", state: "processing" }));
@@ -197,7 +197,7 @@ test("노트북 어댑터는 메모를 소스로 함수를 노트북 범위로 �
 });
 
 test("노트북 어댑터는 질문 도구 조회·저장을 노트북 범위로 묶는다(NB2-U1)", async () => {
-  const { createStudioV2Adapter } = await import("../../apps/web/lib/studio-v2-adapter.js");
+  const { createStudioV2Adapter } = await import("../../packages/ui/src/studio-v2-adapter.js");
   const tools = { tools: [{ id: "approved_knowledge", kind: "approved_knowledge", label: "승인 지식", available: true, enabled: true }] };
   const { calls, fetchImpl } = recorder(() => reply(tools));
   const adapter = createStudioV2Adapter("ws-1", "nb-1", { fetchImpl });

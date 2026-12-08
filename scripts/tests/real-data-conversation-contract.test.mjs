@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { isGeneralConversationIntent } from "../../packages/ui/src/conversation-intent.js";
-import { askGroundedQuestion } from "../../apps/web/lib/question-answering-api.js";
+import { askGroundedQuestion } from "../../packages/ui/src/question-answering-api.js";
 import { createWindowsWorkspaceAdapter } from "../../apps/desktop/src/windows-workspace-adapter.js";
 import contract from "../../packages/contracts/openapi/v1/openapi.json" with { type: "json" };
 import { verifyProductionFixtureBoundary } from "../verify-production-fixture-boundary.mjs";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { askGroundedQuestion, authorizeGroundedQuestion, citationContentUrl } from "../../apps/web/lib/question-answering-api.js";
+import { askGroundedQuestion, authorizeGroundedQuestion, citationContentUrl } from "../../packages/ui/src/question-answering-api.js";
 
 const citation = Object.freeze({
   citation_id: "citation-1",
@@ -340,7 +340,7 @@ test("NB1-F1 외부 전송 차단 오류는 기존 코드로 실패하고 오류
 });
 
 test("NB1-F1 validateAnswerProcess는 서버와 같은 허용 목록·금지 문자열·최대 개수를 검사한다", async () => {
-  const { validateAnswerProcess } = await import("../../apps/web/lib/answer-process.js");
+  const { validateAnswerProcess } = await import("../../packages/ui/src/answer-process-model.js");
   assert.deepEqual(validateAnswerProcess(clone(answerProcess)), answerProcess);
   const general = { ...clone(answerProcess), scope: { source_count: 0, knowledge_packages: [], tools: null }, evidence: null, model: null };
   assert.deepEqual(validateAnswerProcess(clone(general)), general);
@@ -353,7 +353,7 @@ test("NB1-F1 validateAnswerProcess는 서버와 같은 허용 목록·금지 문
 });
 
 test("NB1-F1 listChatTurns도 답변의 process를 같은 규칙으로 검사해 붙인다", async () => {
-  const { listChatTurns } = await import("../../apps/web/lib/studio-v2-api.js");
+  const { listChatTurns } = await import("../../packages/ui/src/studio-v2-api.js");
   const turn = (process) => ({ run_id: "run-1", created_at: "2026-11-23T00:00:00+00:00", state: "completed", question: "근거는?",
     context_mode: "raw_only", unavailable: false, answer: { ...enrichedAnswerData, ...(process === undefined ? {} : { process }) } });
   const fetchImpl = async () => Response.json({ data: { turns: [turn(clone(answerProcess)), turn(undefined), turn({ ...clone(answerProcess), extra: 1 }),

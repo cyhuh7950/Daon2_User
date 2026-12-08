@@ -1,12 +1,12 @@
-import { secureUuid } from "@daon2-user/ui/secure-uuid";
+import { secureUuid } from "./secure-uuid.js";
 import { citationKeys, validCitationDocumentName } from "./citation-document-name.js";
-import { parseImageRegion } from "@daon2-user/ui/product-workspace-model";
+import { parseImageRegion } from "./product-workspace-model.js";
 import { parseSheetCell } from "./sheet-cell-locator.js";
 import { parseDocxBlock } from "./docx-block-locator.js";
 import { parsePptxBlock } from "./pptx-block-locator.js";
 import { parseOfficePage } from "./office-page-locator.js";
 import { parseAudioSegment } from "./audio-segment-locator.js";
-import { safeAnswerProcess, withAnswerProcess } from "./answer-process.js";
+import { safeAnswerProcess, withAnswerProcess } from "./answer-process-model.js";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 
@@ -259,4 +259,4 @@ export function citationContentUrl(workspaceId, citation, { notebookId } = {}) {
   const base = `/bff/api/workspaces/${encodeURIComponent(workspace)}/citations/${encodeURIComponent(citationId)}/content?notebook_id=${encodeURIComponent(notebook)}`;
   return citation?.locator?.kind === "page" ? `${base}#page=${page}` : base;
 }
-import { isGeneralConversationIntent } from "@daon2-user/ui/conversation-intent";
+import { isGeneralConversationIntent } from "./conversation-intent.js";

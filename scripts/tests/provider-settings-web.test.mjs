@@ -4,13 +4,13 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { providerSettingsApi } from "../../apps/web/lib/provider-settings-api.js";
+import { providerSettingsApi } from "../../packages/ui/src/provider-settings-api.js";
 import { MinimalEvent, buttonByText, findElements, installMinimalDom } from "./product-studio-dom.mjs";
 
 const read = (file) => readFile(new URL(`../../${file}`, import.meta.url), "utf8");
 
 test("pending compatible registration is a distinct no-cost UI action", async () => {
-  const source = await read("apps/web/components/provider-settings-workspace.jsx");
+  const source = await read("packages/ui/src/provider-settings-workspace.jsx");
   assert.match(source, /사용 대기 연결 등록/u);
   assert.match(source, /시험 없이 사용 대기/u);
 });
@@ -19,7 +19,7 @@ async function bundleProvider(root, output, fileName) {
   const { build } = await import("vite");
   await build({ configFile: false, logLevel: "silent", root, build: {
     outDir: output, emptyOutDir: false,
-    lib: { entry: path.join(root, "apps/web/components/provider-settings-workspace.jsx"), formats: ["es"], fileName },
+    lib: { entry: path.join(root, "packages/ui/src/provider-settings-workspace.jsx"), formats: ["es"], fileName },
     rollupOptions: { external: ["react", "react-dom", "react-dom/client"] },
   } });
   const entry = (await readdir(output)).find((name) => name.startsWith(fileName) && /\.m?js$/u.test(name));
@@ -395,7 +395,7 @@ test("provider settings helper uses only the approved same-origin admin routes",
     base_url: "https://models.example/v1", credential: "fixture-preview-key",
   });
   for (const request of requests) assert.equal(request.options.credentials, "same-origin");
-  const source = await read("apps/web/lib/provider-settings-api.js");
+  const source = await read("packages/ui/src/provider-settings-api.js");
   assert.doesNotMatch(source, /["'`]\/api\/v1\//u);
   assert.doesNotMatch(source, /https?:\/\/|localhost|127\.0\.0\.1|NEXT_PUBLIC_API_BASE_URL/iu);
 });

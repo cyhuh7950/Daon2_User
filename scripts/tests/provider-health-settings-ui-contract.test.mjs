@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-const workspace = fs.readFileSync("apps/web/components/provider-settings-workspace.jsx", "utf8");
-const api = fs.readFileSync("apps/web/lib/provider-settings-api.js", "utf8");
+const workspace = fs.readFileSync("packages/ui/src/provider-settings-workspace.jsx", "utf8");
+const api = fs.readFileSync("packages/ui/src/provider-settings-api.js", "utf8");
 const proxy = fs.readFileSync("apps/web/lib/bff-api-proxy.js", "utf8");
 
 test("provider health settings expose a sixty minute default and admin save control", () => {

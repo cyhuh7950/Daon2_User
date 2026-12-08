@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   listWorkspaceKnowledgePackages,
   listWorkspaceSources,
-} from "../../apps/web/lib/product-workspace-api.js";
+} from "../../packages/ui/src/product-workspace-api.js";
 import { uploadPdfSource } from "../../apps/web/lib/source-upload-api.js";
 import { secureUuid } from "@daon2-user/ui/secure-uuid";
 import * as sourceApi from "../../apps/web/lib/source-upload-api.js";

@@ -1,7 +1,7 @@
 "use client";
 
-import { secureUuid } from "@daon2-user/ui/secure-uuid";
-import { parseImageRegion } from "@daon2-user/ui/product-workspace-model";
+import { secureUuid } from "./secure-uuid.js";
+import { parseImageRegion } from "./product-workspace-model.js";
 import { parseSheetCell } from "./sheet-cell-locator.js";
 import { parseDocxBlock } from "./docx-block-locator.js";
 import { parsePptxBlock } from "./pptx-block-locator.js";

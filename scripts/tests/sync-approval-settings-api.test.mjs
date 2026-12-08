@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { approveWorkspaceSyncOperation, listWorkspaceSyncOperations } from "../../apps/web/lib/sync-approval-settings-api.js";
-import * as sync from "../../apps/web/lib/sync-approval-settings-api.js";
+import { approveWorkspaceSyncOperation, listWorkspaceSyncOperations } from "../../packages/ui/src/sync-approval-settings-api.js";
+import * as sync from "../../packages/ui/src/sync-approval-settings-api.js";
 
 const workspace = "workspace-sync-settings";
 const operation = Object.freeze({

@@ -141,7 +141,7 @@ test("세 해상도에서 Provider 목록과 상세는 내부 스크롤을 사�
     ).join("");
     const html = `<!doctype html><html><head><meta charset="utf-8">
       <link rel="stylesheet" href="${stylesheetUrl}">
-      <link rel="stylesheet" href="${pathToFileURL(path.join(repoRoot, "apps/web/app/settings/model-connections/provider-settings.css")).href}">
+      <link rel="stylesheet" href="${pathToFileURL(path.join(repoRoot, "packages/ui/src/provider-settings.css")).href}">
       </head><body><main class="provider-settings-shell">
       <header class="provider-settings-header"><div><h1>모델·Provider 설정</h1><p>현재 Workspace 설정</p></div></header>
       <div class="provider-status ready" role="status">연결 시험에 성공했습니다.</div>
@@ -222,7 +222,7 @@ test("Provider 상세 스크롤바 전환에도 공통 필드 위치가 고정�
   try {
     const html = `<!doctype html><html><head><meta charset="utf-8">
       <link rel="stylesheet" href="${stylesheetUrl}">
-      <link rel="stylesheet" href="${pathToFileURL(path.join(repoRoot, "apps/web/app/settings/model-connections/provider-settings.css")).href}">
+      <link rel="stylesheet" href="${pathToFileURL(path.join(repoRoot, "packages/ui/src/provider-settings.css")).href}">
       </head><body><main class="provider-settings-shell"><header class="provider-settings-header"><h1>Provider 설정</h1></header>
       <div class="provider-status ready">연결됨</div><section class="provider-admin-panel">
       <div class="studio-section-heading"><div><h2>시스템 Provider 연결</h2></div></div>

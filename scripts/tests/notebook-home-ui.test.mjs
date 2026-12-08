@@ -24,7 +24,7 @@ test("Notebook Home 공통 설정 메뉴는 화면·라이선스·사용자 설�
   const [workspace, licensePane, manualPane, licensePage, manualPage] = await Promise.all([
     read("apps/web/components/notebook-home-workspace.jsx"),
     read("apps/web/components/license-settings-pane.jsx"),
-    read("apps/web/components/manual-settings-pane.jsx"),
+    read("packages/ui/src/manual-settings-pane.jsx"),
     read("apps/web/app/settings/license/page.jsx"),
     read("apps/web/app/settings/manual/page.jsx"),
   ]);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createGroundedReport, listStudioOutputs } from "../../apps/web/lib/product-workspace-api.js";
+import { createGroundedReport, listStudioOutputs } from "../../packages/ui/src/product-workspace-api.js";
 
 const output = Object.freeze({
   studio_output_id: "output-1", output_version_id: "version-1", output_type: "evidence_report",

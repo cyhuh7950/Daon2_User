@@ -4,9 +4,9 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { MinimalEvent, buttonByText, findElements, installMinimalDom } from "./product-studio-dom.mjs";
-import { createStudioAction, createStudioGeneration, createStudioVersion, issueStudioStepUp, issueStudioExportStepUp, downloadStudioExport, listStudioVersions } from "../../apps/web/lib/product-workspace-api.js";
+import { createStudioAction, createStudioGeneration, createStudioVersion, issueStudioStepUp, issueStudioExportStepUp, downloadStudioExport, listStudioVersions } from "../../packages/ui/src/product-workspace-api.js";
 import { createProductStudioState } from '../../packages/ui/src/product-studio-model.js';
-import { getStudioApprovalPolicy, saveStudioApprovalPolicy, issueStudioApprovalPolicyStepUp, withdrawStudioApprovalRequest, listStudioApprovalNotices, markStudioApprovalNoticeRead } from '../../apps/web/lib/product-workspace-api.js';
+import { getStudioApprovalPolicy, saveStudioApprovalPolicy, issueStudioApprovalPolicyStepUp, withdrawStudioApprovalRequest, listStudioApprovalNotices, markStudioApprovalNoticeRead } from '../../packages/ui/src/product-workspace-api.js';
 
 function s24Action(action = 'review', version = 'version-target-3') {
   return Response.json({ data: { record_id: `record-${action}`, action, status: 'accepted', output_version_id: version },

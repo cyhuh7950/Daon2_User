@@ -9,7 +9,7 @@ import { createRoot } from "react-dom/client";
 
 import { MinimalEvent, findElements, installMinimalDom } from "./product-studio-dom.mjs";
 import { acceptRefMessage } from "../../packages/ui/src/studio-web-page-bridge.js";
-import { downloadStudioExport } from "../../apps/web/lib/studio-v2-api.js";
+import { downloadStudioExport } from "../../packages/ui/src/studio-v2-api.js";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (file) => readFile(path.join(root, file), "utf8");

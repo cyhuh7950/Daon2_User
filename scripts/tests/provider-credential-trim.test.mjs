@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { requestCredential } from "../../apps/web/lib/provider-credential.js";
+import { requestCredential } from "../../packages/ui/src/provider-credential.js";
 
-const source = await readFile(new URL("../../apps/web/components/provider-settings-workspace.jsx", import.meta.url), "utf8");
+const source = await readFile(new URL("../../packages/ui/src/provider-settings-workspace.jsx", import.meta.url), "utf8");
 
 test("Key 앞뒤 공백·줄바꿈·탭을 지운다", () => {
   assert.equal(requestCredential("  sk-test-123 "), "sk-test-123");
@@ -27,7 +27,7 @@ test("비었거나 공백뿐이면 빈 문자열, 문자열이 아니면 빈 문
 });
 
 test("설정 화면은 Key를 공백을 지운 값으로만 보낸다", () => {
-  assert.match(source, /from "\.\.\/lib\/provider-credential\.js"/u);
+  assert.match(source, /from "\.\/provider-credential\.js"/u);
   // 공백을 지우지 않은 원래 입력값을 요청 본문에 그대로 싣지 않는다.
   assert.doesNotMatch(source, /\{ credential \}/u, "원래 입력값 credential을 그대로 보냄");
   assert.doesNotMatch(source, /\{ test_credential: credential \}/u, "원래 입력값을 test_credential로 그대로 보냄");

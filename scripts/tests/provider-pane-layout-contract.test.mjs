@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const providerCss = await readFile(new URL("../../apps/web/app/settings/model-connections/provider-settings.css", import.meta.url), "utf8");
+const providerCss = await readFile(new URL("../../packages/ui/src/provider-settings.css", import.meta.url), "utf8");
 const workspaceCss = await readFile(new URL("../../packages/ui/src/workspace.css", import.meta.url), "utf8");
 
 function rulesFor(css, selector) {

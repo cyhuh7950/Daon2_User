@@ -2,21 +2,21 @@
 
 import { createProductWorkspaceState } from "@daon2-user/ui/product-workspace-model";
 import { ProductWorkspaceShell } from "@daon2-user/ui/product-workspace-shell";
-import { ProviderSettingsWorkspace } from "./provider-settings-workspace.jsx";
+import { ProviderSettingsWorkspace } from "@daon2-user/ui/provider-settings-workspace";
 import { getDocumentProcessingStatus, reprocessSource, uploadSource } from "../lib/source-upload-api.js";
-import { createStudioV2Adapter } from "../lib/studio-v2-adapter.js";
-import { askGroundedQuestion, authorizeGroundedQuestion, citationContentUrl } from "../lib/question-answering-api.js";
-import { createGroundedReport, createStudioGeneration, getStudioGenerationJob, createStudioVersion, createStudioAction, downloadStudioExport, getWorkspaceOperationsStatus, getWorkspaceOutputVersionSettings, issueStudioStepUp, listProductStudioOutputs, listStudioOutputs, listStudioVersions, listWorkspaceConnectors, listWorkspaceKnowledgePackages, listWorkspaceSources, reconnectWorkspaceConnector, registerWorkspaceConnector, unregisterWorkspaceConnector, saveWorkspaceOutputVersionSettings, unbindWorkspaceSource } from "../lib/product-workspace-api.js";
-import { issueStudioExportStepUp } from "../lib/product-workspace-api.js";
-import { getStudioApprovalPolicy, saveStudioApprovalPolicy, issueStudioApprovalPolicyStepUp, withdrawStudioApprovalRequest, listStudioApprovalNotices, markStudioApprovalNoticeRead } from "../lib/product-workspace-api.js";
-import { approveWorkspaceSyncOperation, listWorkspaceSyncOperations } from "../lib/sync-approval-settings-api.js";
-import { getEffectiveEgressPolicy } from "../lib/egress-policy-api.js";
+import { createStudioV2Adapter } from "@daon2-user/ui/studio-v2-adapter";
+import { askGroundedQuestion, authorizeGroundedQuestion, citationContentUrl } from "@daon2-user/ui/question-answering-api";
+import { createGroundedReport, createStudioGeneration, getStudioGenerationJob, createStudioVersion, createStudioAction, downloadStudioExport, getWorkspaceOperationsStatus, getWorkspaceOutputVersionSettings, issueStudioStepUp, listProductStudioOutputs, listStudioOutputs, listStudioVersions, listWorkspaceConnectors, listWorkspaceKnowledgePackages, listWorkspaceSources, reconnectWorkspaceConnector, registerWorkspaceConnector, unregisterWorkspaceConnector, saveWorkspaceOutputVersionSettings, unbindWorkspaceSource } from "@daon2-user/ui/product-workspace-api";
+import { issueStudioExportStepUp } from "@daon2-user/ui/product-workspace-api";
+import { getStudioApprovalPolicy, saveStudioApprovalPolicy, issueStudioApprovalPolicyStepUp, withdrawStudioApprovalRequest, listStudioApprovalNotices, markStudioApprovalNoticeRead } from "@daon2-user/ui/product-workspace-api";
+import { approveWorkspaceSyncOperation, listWorkspaceSyncOperations } from "@daon2-user/ui/sync-approval-settings-api";
+import { getEffectiveEgressPolicy } from "@daon2-user/ui/egress-policy-api";
 import { applyCurrentOrganizationLicenseWithStepUp, getWorkspaceLicense } from "../lib/license-api.js";
-import { downloadManualAsset, getManualManifest, readManualDocument } from "../lib/manual-api.js";
+import { downloadManualAsset, getManualManifest, readManualDocument } from "@daon2-user/ui/manual-api";
 import { cancelSourceDeletionRequest, getSourceDeletionRequest, issueSourceDeletionStepUp, requestSourceDeletion } from "../lib/source-retention-api.js";
-import { importWebsiteSource, getWebsiteSnapshot, validWebsiteUrl } from '../lib/website-source-api.js';
-import { searchOpenLaw,previewOpenLaw,importOpenLaw,getOpenLawSnapshot,getOpenLawCitation,listWorkspaceConnectorSources } from '../lib/product-workspace-api.js';
-import { getNotebookKnowledgeScopes, getNotebookKnowledgeStatus, listDaonKnowledgeScopes, saveNotebookKnowledgeScopes } from "../lib/daon-knowledge-scopes-api.js";
+import { importWebsiteSource, getWebsiteSnapshot, validWebsiteUrl } from '@daon2-user/ui/website-source-api';
+import { searchOpenLaw,previewOpenLaw,importOpenLaw,getOpenLawSnapshot,getOpenLawCitation,listWorkspaceConnectorSources } from '@daon2-user/ui/product-workspace-api';
+import { getNotebookKnowledgeScopes, getNotebookKnowledgeStatus, listDaonKnowledgeScopes, saveNotebookKnowledgeScopes } from "@daon2-user/ui/daon-knowledge-scopes-api";
 
 export function createWebProductWorkspaceAdapter(workspaceId, notebookId) {
   const notebookOptions = (options = {}) => (notebookId

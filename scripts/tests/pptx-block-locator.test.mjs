@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parsePptxBlock } from '../../apps/web/lib/pptx-block-locator.js';
+import { parsePptxBlock } from '../../packages/ui/src/pptx-block-locator.js';
 test('PPTX canonical bounded slide/object/table/codepoint locator',()=>{
   const value='{"block":"s:2:tb:4294967295:r:1:c:2:p:1","start":1,"end":2}';
   assert.deepEqual(parsePptxBlock(value),JSON.parse(value));

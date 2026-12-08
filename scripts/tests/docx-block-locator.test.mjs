@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseDocxBlock } from '../../apps/web/lib/docx-block-locator.js';
+import { parseDocxBlock } from '../../packages/ui/src/docx-block-locator.js';
 
 test('DOCX compact block locator preserves code point offsets and bounded original positions', () => {
   // 새 해석기(docx-structure-v2): 번호 값 20,000, 문단 글자 20,000, 머리말·꼬리말·각주·글상자 블록

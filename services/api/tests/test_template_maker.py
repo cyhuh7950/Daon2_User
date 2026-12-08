@@ -280,7 +280,7 @@ def docx_body_parts_fixture() -> bytes:
     chart.set(qn("r:id"), "rId99")
     settings = doc.part._settings_part
     template_id = settings.relate_to(
-        "file:///C:/Users/홍길동/Documents/한빛공사_제안양식.dotx", f"{RT}/attachedTemplate", is_external=True)
+        "file:///D:/양식/홍길동/한빛공사_제안양식.dotx", f"{RT}/attachedTemplate", is_external=True)
     attached = OxmlElement("w:attachedTemplate")
     attached.set(qn("r:id"), template_id)
     doc.settings.element.append(attached)

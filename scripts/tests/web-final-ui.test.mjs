@@ -7,8 +7,8 @@ import { pathToFileURL } from "node:url";
 import { createProductStudioState, selectOutputType } from "../../packages/ui/src/product-studio-model.js";
 import { createProductWorkspaceState } from "../../packages/ui/src/product-workspace-model.js";
 import { MinimalEvent, buttonByText, findElements, installMinimalDom } from "./product-studio-dom.mjs";
-import { getWorkspaceOutputVersionSettings, saveWorkspaceOutputVersionSettings } from '../../apps/web/lib/product-workspace-api.js';
-import { listWorkspaceSyncOperations, approveWorkspaceSyncOperation } from '../../apps/web/lib/sync-approval-settings-api.js';
+import { getWorkspaceOutputVersionSettings, saveWorkspaceOutputVersionSettings } from '../../packages/ui/src/product-workspace-api.js';
+import { listWorkspaceSyncOperations, approveWorkspaceSyncOperation } from '../../packages/ui/src/sync-approval-settings-api.js';
 
 const PROVIDERS = ["CEREBRAS", "GROQ", "MISTRAL", "OPENAI", "UPSTAGE", "GEMINI", "OPENROUTER", "ANTHROPIC", "OLLAMA", "OMNIROUTE", "EOUL_GATEWAY"];
 
@@ -604,14 +604,14 @@ test("실제 Provider 설정 View는 credential-safe 초기 화면과 capability
   try {
     const { createElement } = await import("react");
     const { renderToStaticMarkup } = await import("react-dom/server");
-    const { ProviderSettingsWorkspace, formatModelChoice, projectProviderConnection, safeProviderErrorMessage } = await bundle("apps/web/components/provider-settings-workspace.jsx", "web-final-provider", output);
+    const { ProviderSettingsWorkspace, formatModelChoice, projectProviderConnection, safeProviderErrorMessage } = await bundle("packages/ui/src/provider-settings-workspace.jsx", "web-final-provider", output);
     const html = renderToStaticMarkup(createElement(ProviderSettingsWorkspace, { workspaceId: "workspace-1", embedded: true }));
     assert.match(html, /Workspace 기본 모델/u);
     assert.doesNotMatch(html, /역할 매핑 저장|api[_-]?key|secret_value|type="password"/iu);
     assert.deepEqual(projectProviderConnection({ enabled: true, configured: true, verification_status: "verified" }), { label: "활성 · Credential 설정됨 · 확인됨", verified: true });
     assert.equal(formatModelChoice({ display_name: "LAN Ollama" }, { model_id: "qwen3" }), "LAN Ollama · qwen3");
     assert.equal(safeProviderErrorMessage("provider", { code: "INTERNAL_DOCKER_HOST_api:8000" }), "Provider 연결을 저장하지 못했습니다. 다시 시도해 주세요.");
-    const source = await readFile(path.join(root, "apps/web/components/provider-settings-workspace.jsx"), "utf8");
+    const source = await readFile(path.join(root, "packages/ui/src/provider-settings-workspace.jsx"), "utf8");
     assert.doesNotMatch(source, /\$\{error\.code/u);
   } finally {
     await rm(output, { recursive: true, force: true });

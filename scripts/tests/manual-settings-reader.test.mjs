@@ -8,7 +8,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const read = (file) => readFile(path.join(root, file), "utf8");
 
 test("설정 설명서 화면은 ManualMarkdown으로 본문을 그린다", async () => {
-  const [pane, manifest] = await Promise.all([read("apps/web/components/manual-settings-pane.jsx"), read("packages/ui/package.json")]);
+  const [pane, manifest] = await Promise.all([read("packages/ui/src/manual-settings-pane.jsx"), read("packages/ui/package.json")]);
   assert.equal(JSON.parse(manifest).exports["./manual-markdown"], "./src/manual-markdown.jsx");
   // N1-B15: 설정 페이지도 공용 ManualHubView를 쓰고, 부품이 ManualMarkdown으로 본문을 그린다.
   const view = await read("packages/ui/src/manual-hub-view.jsx");

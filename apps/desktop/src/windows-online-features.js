@@ -1,14 +1,14 @@
-import { createProviderSettingsApi } from "../../web/lib/provider-settings-api.js";
-import { getWorkspaceOperationsStatus, getWorkspaceOutputVersionSettings, issueStudioStepUp, saveWorkspaceOutputVersionSettings } from "../../web/lib/product-workspace-api.js";
-import { getEffectiveEgressPolicy } from "../../web/lib/egress-policy-api.js";
+import { createProviderSettingsApi } from "@daon2-user/ui/provider-settings-api";
+import { getWorkspaceOperationsStatus, getWorkspaceOutputVersionSettings, issueStudioStepUp, saveWorkspaceOutputVersionSettings } from "@daon2-user/ui/product-workspace-api";
+import { getEffectiveEgressPolicy } from "@daon2-user/ui/egress-policy-api";
 import {
   approveWorkspaceSyncOperation, createWorkspaceSyncPreview, listWorkspaceSyncOperations,
   transferWorkspaceSyncSource, workspaceSyncSourceManifest,
-} from "../../web/lib/sync-approval-settings-api.js";
-import { createStudioV2Adapter } from "../../web/lib/studio-v2-adapter.js";
-import { askGroundedQuestion, authorizeGroundedQuestion, citationContentUrl } from "../../web/lib/question-answering-api.js";
-import { downloadManualAsset, getManualManifest, readManualDocument } from "../../web/lib/manual-api.js";
-import { getNotebookKnowledgeScopes, getNotebookKnowledgeStatus, listDaonKnowledgeScopes, saveNotebookKnowledgeScopes } from "../../web/lib/daon-knowledge-scopes-api.js";
+} from "@daon2-user/ui/sync-approval-settings-api";
+import { createStudioV2Adapter } from "@daon2-user/ui/studio-v2-adapter";
+import { askGroundedQuestion, authorizeGroundedQuestion, citationContentUrl } from "@daon2-user/ui/question-answering-api";
+import { downloadManualAsset, getManualManifest, readManualDocument } from "@daon2-user/ui/manual-api";
+import { getNotebookKnowledgeScopes, getNotebookKnowledgeStatus, listDaonKnowledgeScopes, saveNotebookKnowledgeScopes } from "@daon2-user/ui/daon-knowledge-scopes-api";
 
 const MAX_IPC_BYTES = 32 * 1024 * 1024 + 16_388;
 

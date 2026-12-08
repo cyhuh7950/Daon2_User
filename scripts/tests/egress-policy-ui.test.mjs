@@ -11,7 +11,7 @@ import {
   getOrganizationSettingsContext,
   saveOrganizationEgressPolicy,
   saveWorkspaceEgressPolicy,
-} from "../../apps/web/lib/egress-policy-api.js";
+} from "../../packages/ui/src/egress-policy-api.js";
 
 test("조직 정책 화면은 Notebook으로 이동 링크를 제공한다", async () => {
   const source = await readFile(new URL("../../apps/web/app/settings/organization/page.jsx", import.meta.url), "utf8");

@@ -52,7 +52,7 @@ test("web_page 문구 키가 모두 있다", () => {
 
 test("대화로 고치기 유형에 web_page가 있고, 예전 제품 스튜디오 화면에는 없다(최종 검토 I5)", () => {
   assert.match(read("packages/ui/src/studio-chat-edit.jsx"), /CHAT_EDIT_TYPES = \[[^\]]*"web_page"/u);
-  assert.doesNotMatch(read("apps/web/lib/product-workspace-api.js"), /STUDIO_OUTPUT_TYPES = new Set\(\[[^\]]*"web_page"/u);
+  assert.doesNotMatch(read("packages/ui/src/product-workspace-api.js"), /STUDIO_OUTPUT_TYPES = new Set\(\[[^\]]*"web_page"/u);
   assert.doesNotMatch(read("packages/ui/src/product-studio-model.js"), /web_page/u);
 });
 

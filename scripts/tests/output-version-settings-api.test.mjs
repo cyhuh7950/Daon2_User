@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   getWorkspaceOutputVersionSettings,
   saveWorkspaceOutputVersionSettings,
-} from "../../apps/web/lib/product-workspace-api.js";
+} from "../../packages/ui/src/product-workspace-api.js";
 
 const workspace = "workspace-output-settings";
 const defaults = Object.freeze({
