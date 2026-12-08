@@ -1,6 +1,7 @@
 """WO-N11 ③ 작업 7: 작성 작업자의 슬라이드 구성 단계(가짜 LLM·가짜 템플릿 저장소, 라우트 → 작업자)."""
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -776,3 +777,17 @@ def test_docx_cover_uses_rfp_title_name_without_request_name(docx_env, monkeypat
     env = docx_env()
     env.repo.content["request_text"] = "제안서를 워드(DOCX)로 만들어 주세요."
     assert generate(env)["document"]["docx_cover"]["title"] == "다온시 민원 통합 시스템 고도화 사업 제안서"
+
+
+def test_pipeline_docx_partial_plan_warning(docx_env, monkeypatch, caplog):
+    """WO-N12 후속4: 일부 장 묶음만 실패하면(구성은 있음) 빠진 장은 서버 요약 + 세션 경고 DOCX_PLAN_PARTIAL(전체 대체 경고는 아님)."""
+    from daon2_user_api.authoring.pipeline import AuthoringPipeline
+
+    monkeypatch.setattr(AuthoringPipeline, "_plan_docx",
+                        lambda self, *args: ({"chapters": [copy.deepcopy(DOCX_PLAN["chapters"][0])]}, DOCX_PLAN, "partial"))
+    with caplog.at_level("WARNING"):
+        content = generate(docx_env())
+    warnings = content.get("analysis_warnings") or []
+    assert "DOCX_PLAN_PARTIAL" in warnings and "DOCX_PLAN_FALLBACK" not in warnings
+    assert content["document"]["docx_plan"]["chapters"][0]["blocks"] == [DOCX_TABLE]
+    assert "AUTHORING_DOCX_PLAN_PARTIAL" in caplog.text
