@@ -1382,6 +1382,10 @@ test("원인별 오류 안내: 서버 오류·권한·충돌·알 수 없는 코
     const { safeProviderErrorMessage, providerChangeNeedsProbe } = await bundleProvider(root, output, "errors");
     assert.match(safeProviderErrorMessage("provider", { code: "PROVIDER_AUTHENTICATION_FAILED", status: 502 }), /Key를 거부.*PROVIDER_AUTHENTICATION_FAILED/u);
     assert.match(safeProviderErrorMessage("provider", { code: "DATABASE_UNAVAILABLE", status: 503 }), /서버 또는 DB.*DATABASE_UNAVAILABLE/u);
+    // 개인 Key 저장의 Provider 확인 실패는 원인 그대로 안내한다(예전에는 서버가 INVALID_REQUEST로 뭉개 「입력·형식 확인」으로 보였다).
+    assert.match(safeProviderErrorMessage("credential", { code: "PROVIDER_CONNECTION_FAILED", status: 503 }), /Provider에 연결하지 못했습니다.*PROVIDER_CONNECTION_FAILED/u);
+    assert.match(safeProviderErrorMessage("credential", { code: "PROVIDER_PERSONAL_KEY_NOT_ALLOWED", status: 409 }), /개인 Key를 받지 않는 연결.*PROVIDER_PERSONAL_KEY_NOT_ALLOWED/u);
+    assert.match(safeProviderErrorMessage("provider", { code: "PROVIDER_OWN_CREDENTIAL_UNAVAILABLE", status: 409 }), /내 계정 Key를 읽지 못했습니다.*PROVIDER_OWN_CREDENTIAL_UNAVAILABLE/u);
     assert.match(safeProviderErrorMessage("provider", { code: "INVALID_REQUEST", status: 400 }), /입력값을 받아들이지 않았습니다.*INVALID_REQUEST/u);
     assert.match(safeProviderErrorMessage("provider", { code: "VERSION_CONFLICT" }), /충돌/u);
     assert.match(safeProviderErrorMessage("provider", { code: "ACTION_DENIED" }), /권한이 없습니다/u);

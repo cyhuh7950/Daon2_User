@@ -2425,6 +2425,23 @@ def _organization_management_ready(dependencies: RuntimeDependencies) -> bool:
         return False
 
 
+# 개인 Key 저장 오류 중 화면에 원인 그대로 보여도 되는 코드. Key 확인 단계의 Provider 오류(연결 실패·인증 실패 등)를
+# INVALID_REQUEST로 뭉개면 「입력·형식을 확인하세요」로 잘못 안내되므로 함께 내보낸다. 값·주소는 담지 않는다.
+USER_PROVIDER_CREDENTIAL_SAFE_CODES = frozenset({
+    "PROVIDER_CONNECTION_NOT_FOUND", "PROVIDER_CREDENTIAL_INVALID",
+    "PROVIDER_CREDENTIAL_VERSION_INVALID", "VERSION_CONFLICT", "PERSISTENCE_UNAVAILABLE",
+    "PROVIDER_PERSONAL_KEY_NOT_ALLOWED", "PROVIDER_MODEL_IDS_INVALID",
+    "PROVIDER_AUTHENTICATION_FAILED", "PROVIDER_CONNECTION_FAILED",
+    "PROVIDER_CATALOG_UNAVAILABLE", "PROVIDER_CATALOG_RESPONSE_INVALID",
+    "PROVIDER_PROBE_RESPONSE_INVALID", "PROVIDER_REDIRECT_BLOCKED", "PROVIDER_RATE_LIMITED",
+    "PROVIDER_BASE_URL_INVALID", "PROVIDER_LOGICAL_MODEL_INVALID",
+})
+
+
+def user_provider_credential_error_code(code: str) -> str:
+    return code if code in USER_PROVIDER_CREDENTIAL_SAFE_CODES else "INVALID_REQUEST"
+
+
 def create_app(dependencies: RuntimeDependencies) -> FastAPI:
     from .account_settings import AccountSettingsService
     account_settings_service = AccountSettingsService(dependencies.identity_service,
@@ -3411,7 +3428,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             "PROVIDER_NAME_INVALID", "PROVIDER_MODEL_IDS_INVALID", "PROVIDER_PROBE_RESPONSE_INVALID",
             "PROVIDER_ADAPTER_IMMUTABLE", "PROVIDER_TEST_CREDENTIAL_FORBIDDEN",
             "PROVIDER_MODEL_DEFAULT_REFERENCED", "PROVIDER_CONNECTION_REFERENCED",
-            "PROVIDER_VERIFICATION_REQUIRED",
+            "PROVIDER_VERIFICATION_REQUIRED", "PROVIDER_OWN_CREDENTIAL_UNAVAILABLE",
         }
         return _error_response(
             error.status, error.code if error.code in safe_codes else "INVALID_REQUEST",
@@ -3434,13 +3451,8 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
     async def user_provider_credential_error(
         request: Request, error: UserProviderCredentialError,
     ) -> JSONResponse:
-        safe_codes = {
-            "PROVIDER_CONNECTION_NOT_FOUND", "PROVIDER_CREDENTIAL_INVALID",
-            "PROVIDER_CREDENTIAL_VERSION_INVALID", "VERSION_CONFLICT",
-            "PERSISTENCE_UNAVAILABLE",
-        }
         return _error_response(
-            error.status, error.code if error.code in safe_codes else "INVALID_REQUEST",
+            error.status, user_provider_credential_error_code(error.code),
             request.state.trace_id,
         )
 

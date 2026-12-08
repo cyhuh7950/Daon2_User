@@ -628,11 +628,12 @@ class PostgresProviderConnectionService:
                 ), tenant_id=context.tenant_id, user_id=context.actor_id,
             )
         except ProviderCredentialError:
-            return None
+            # 본인 Key는 있는데 읽지 못함(암호화 키 교체·손상). 「Key 필요」와 구분해 알린다.
+            raise ProviderConnectionAdminError("PROVIDER_OWN_CREDENTIAL_UNAVAILABLE", 409) from None
         try:
             return value.decode("utf-8")
         except UnicodeDecodeError:
-            return None
+            raise ProviderConnectionAdminError("PROVIDER_OWN_CREDENTIAL_UNAVAILABLE", 409) from None
 
     @staticmethod
     def _assert_short_code_available(

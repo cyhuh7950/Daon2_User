@@ -142,6 +142,8 @@ const PROVIDER_CAUSE_MESSAGES = Object.freeze({
   PROVIDER_NAME_INVALID: "Provider 표시 이름이 비었거나 너무 깁니다(256자 이내).",
   PROVIDER_ACCESS_MODE_INVALID: "공용·개인 사용 설정이 이 연결과 맞지 않습니다. Key 필요 여부와 공용 사용 설정을 확인하세요.",
   PROVIDER_PERSONAL_SYSTEM_KEY_FORBIDDEN: "개인 사용 연결에는 시스템 Key를 저장할 수 없습니다. 공용으로 바꾸거나 Key 입력을 비우세요.",
+  PROVIDER_PERSONAL_KEY_NOT_ALLOWED: "개인 Key를 받지 않는 연결입니다(공용 연결이거나 Key가 필요 없는 연결). 새로고침해 연결 설정을 확인하세요.",
+  PROVIDER_OWN_CREDENTIAL_UNAVAILABLE: "공용 Key로 올릴 내 계정 Key를 읽지 못했습니다(서버 암호화 키가 바뀌었거나 저장값이 손상됨). Key를 직접 입력해 저장하거나, 공용 사용을 끄고 내 계정 Key를 다시 등록하세요.",
   PROVIDER_ADAPTER_IMMUTABLE: "저장된 연결의 호환 방식은 바꿀 수 없습니다. 새 연결을 추가하세요.",
   PROVIDER_TEST_CREDENTIAL_FORBIDDEN: "이 연결에는 시험용 Key를 쓸 수 없습니다.",
   PROVIDER_AUTO_MODEL_ID_INVALID: "Auto 모델 ID가 올바르지 않습니다.",
