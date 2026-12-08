@@ -2,7 +2,7 @@
 import { parsePptxBlock, isPptxBlockContent, pptxBlockLabel } from "./shared-pptx-block.js";
 import { isOfficePageKind, parseOfficePage, isOfficePageContent, officePageLabel, officeBlockLabel, OFFICE_PAGE_MAX_BYTES } from "./shared-office-page.js";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "@daon2-user/design-tokens/tokens.css";
 import { canCreateGroundedReport, createProductWorkspaceState, normalizeProductWorkspaceState, projectQuestionFailureState, parseImageRegion, parseSheetCell, isSheetCellContent } from "./product-workspace-model.js";
 import { createProductStudioState } from "./product-studio-model.js";
@@ -699,6 +699,18 @@ export function transcriptCitations(state) {
 
 export const MAX_QUESTION_SOURCES = 8;
 
+// 대화 창이 맨 아래에서 이만큼 안쪽이면 「맨 아래에 있다」로 보고 새 차례를 따라 내려간다(WO-N13 59절).
+export const TRANSCRIPT_FOLLOW_SLACK_PX = 80;
+// 가장 최근 차례의 질문 시작을 대화 창 맨 위에 둔다(창 끝보다 더 내려가지는 않음). 대화 창 안에서만 움직인다.
+export function scrollTranscriptToTurn(pane, turn) {
+  if (!pane || !turn || typeof pane.getBoundingClientRect !== "function" || typeof turn.getBoundingClientRect !== "function") return null;
+  const limit = Math.max(0, pane.scrollHeight - pane.clientHeight);
+  const offset = turn.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  const top = Math.max(0, Math.min(Math.round(pane.scrollTop + offset - 8), limit));
+  pane.scrollTop = top;
+  return top;
+}
+
 // selectedSource는 단일 Source 또는 체크된 Source 배열(다중 선택). 배열은 최대 8개까지만 쓴다.
 export function buildQuestionKnowledgeContext(selectedSource, selectedKnowledgeId) {
   const sources = (Array.isArray(selectedSource) ? selectedSource : selectedSource ? [selectedSource] : []).slice(0, MAX_QUESTION_SOURCES);
@@ -1121,6 +1133,13 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
   const workspaceMountedRef = useRef(false);
   const citationUrlsRef = useRef(new Set());
   const questionEpochRef = useRef(0);
+  const transcriptRef = useRef(null);
+  const latestTurnRef = useRef(null);
+  // 사용자가 위로 올려 읽는 중이면 false. 그때는 목록이 바뀌어도 끌어내리지 않는다(내가 보낸 질문은 예외).
+  const transcriptFollowRef = useRef(true);
+  const transcriptAutoTopRef = useRef(null);
+  // 다음 차례 변화 때 가장 최근 차례로 옮길지. 처음 열 때 true, 질문을 보낼 때 true, 답이 붙으면 false.
+  const transcriptJumpRef = useRef(true);
   const questionRequestRef = useRef(null);
   const questionPasswordRef = useRef(null);
   const workspaceLoadEpochRef = useRef(0);
@@ -1142,6 +1161,26 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
     setQuestionAuthPending(false);
     setQuestionAuthError(null);
     setQuestionPending(false);
+  };
+
+  // 노트북을 열거나 질문·답이 붙으면 가장 최근 차례로 내려간다(WO-N13 59절). 위로 올려 읽는 중이면 그대로 둔다.
+  // 움직이는 때는 처음 대화 기록을 불러올 때와, 내가 보낸 질문이 붙고 그 답이 올 때까지뿐이다.
+  // 목록을 다시 읽어 차례 id가 바뀌는 것(화면 임시 id → run id)만으로는 움직이지 않는다(검토 반영).
+  const latestTurn = viewState.turns?.at(-1);
+  const latestTurnKey = latestTurn ? `${viewState.turns.length}|${latestTurn.id}|${latestTurn.pending ? "pending" : "done"}` : "";
+  useLayoutEffect(() => {
+    if (!latestTurnKey || !transcriptJumpRef.current) return;
+    if (transcriptFollowRef.current) transcriptAutoTopRef.current = scrollTranscriptToTurn(transcriptRef.current, latestTurnRef.current);
+    if (!latestTurn.pending) transcriptJumpRef.current = false;
+  }, [latestTurnKey]);
+  const onTranscriptScroll = () => {
+    const pane = transcriptRef.current;
+    if (!pane) return;
+    // 위에서 코드가 옮긴 자리에서 나는 스크롤 알림은 사용자가 움직인 것이 아니다.
+    const autoTop = transcriptAutoTopRef.current;
+    if (autoTop !== null && Math.abs(pane.scrollTop - autoTop) < 2) return;
+    transcriptAutoTopRef.current = null;
+    transcriptFollowRef.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= TRANSCRIPT_FOLLOW_SLACK_PX;
   };
 
   useEffect(() => {
@@ -1744,7 +1783,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
     setQuestionPending(true);
     const turnId = `turn-${questionEpoch}-${Date.now()}`;
     const askedText = question.trim();
-    // 새 질문은 앞선 대화를 지우지 않고 시간순으로 뒤에 쌓인다.
+    // 새 질문은 앞선 대화를 지우지 않고 시간순으로 뒤에 쌓인다. 내가 보낸 질문은 위로 올려 읽던 중이어도 따라 내려간다.
+    transcriptFollowRef.current = true;
+    transcriptJumpRef.current = true;
     setViewState(current => ({
       ...current, answer: null, answerIntent: null, conversationSafeError: null,
       turns: [...(current.turns ?? []), { id: turnId, question: askedText, answer: null, error: null, pending: true }],
@@ -2450,7 +2491,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
           </section> : null}
         </SafePane>
         <SafePane id="product-pane-conversation" title="대화·실행" description="ready Source 선택 후 실제 질문과 Citation을 사용합니다.">
-          {desktopEditor ? desktopEditor : <div className="conversation-workspace"><div className="conversation-transcript" aria-live="polite">
+          {desktopEditor ? desktopEditor : <div className="conversation-workspace"><div className="conversation-transcript" aria-live="polite" ref={transcriptRef} onScroll={onTranscriptScroll}>
           <div className="context-selection-status" role="status">질문 컨텍스트 · {selectedKnowledgeId ? "Daon 승인 지식" : ""}{selectedKnowledgeId && viewState.selectedSource ? " + " : ""}{viewState.selectedSource ? "Raw Source" : !selectedKnowledgeId ? "일반 상담" : ""}</div>
           {questionScopeNotice ? <div className="context-selection-status" role="status">{questionScopeNotice}</div> : null}
           <NotebookOverview studio={adapter?.studioV2} notebookId={adapter?.notebookContext?.notebook_id ?? null} refreshKey={overviewRefreshKey}
@@ -2629,7 +2670,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
             };
             return turns.map((turn, index) => {
               const last = index === turns.length - 1;
-              return <div className="conversation-turn" key={turn.id} data-turn-state={turn.pending ? "pending" : turn.error ? "failed" : "answered"}>
+              return <div className="conversation-turn" key={turn.id} ref={last ? latestTurnRef : undefined} data-turn-state={turn.pending ? "pending" : turn.error ? "failed" : "answered"}>
                 {turn.question ? <article className="user-message"><div><span className="message-author">나</span><p>{turn.question}</p></div></article> : null}
                 {turn.pending ? <div className="context-selection-status" role="status">답변을 기다리고 있습니다.</div> : null}
                 {turn.error ? <div className="inline-alert compact" role="alert">{turn.error === "QUESTION_CANCELLED" ? "질문이 중단되었습니다." : turn.error === "CONVERSATION_TURN_UNAVAILABLE" ? "이 답변은 접근 권한이 바뀌어 표시할 수 없습니다." : turn.error === "SELECTED_MODEL_UNAVAILABLE" ? "선택한 모델을 사용할 수 없어 답변하지 못했습니다. 다른 모델로 자동 전환하지 않습니다. 모델을 다시 고르거나 기본 모델로 되돌려 주세요." : turn.error === "SOURCE_AGGREGATION_ONLY" ? "이 표는 데이터 집계에만 쓸 수 있습니다." : `질문 실행에 실패했습니다. (${turn.error}) 입력을 확인한 뒤 다시 제출해 주세요.`}{turn.errorProcess ? renderProcess(null, turn.errorProcess) : null}</div> : null}
