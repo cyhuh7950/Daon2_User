@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { summarizeConnectionUsage } from "./provider-settings-usage.js";
+import { summarizeConnectionUsage } from "../../packages/ui/src/provider-settings-usage.js";
 
 test("summarizes multiple enabled provider connections as routing candidates", () => {
   assert.deepEqual(

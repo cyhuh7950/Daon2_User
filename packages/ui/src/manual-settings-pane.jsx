@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ManualHubView } from "@daon2-user/ui/manual-hub-view";
-import { downloadManualAsset, getManualManifest, readManualDocument } from "../lib/manual-api.js";
+import { ManualHubView } from "./manual-hub-view.jsx";
+import { downloadManualAsset, getManualManifest, readManualDocument } from "./manual-api.js";
 
 function saveDownload(result) {
   const href = URL.createObjectURL(result.blob);

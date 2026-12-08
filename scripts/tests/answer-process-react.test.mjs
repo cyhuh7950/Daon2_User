@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { citationContentUrl } from "../../apps/web/lib/question-answering-api.js";
+import { citationContentUrl } from "../../packages/ui/src/question-answering-api.js";
 import { MinimalEvent, buttonByText, findElements, installMinimalDom } from "./product-studio-dom.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");

@@ -343,7 +343,7 @@ test("Daon2-RAG·Daon2 연결은 따로 스위치로 보이지 않고 승인 지
     await openMenu(view);
     assert.equal(switches(view.container).length, 1);
     assert.ok(switchFor(view.container, "Daon 승인 지식"));
-    assert.doesNotMatch(view.container.textContent, /Daon2-RAG/u);
+    assert.equal(view.container.textContent.includes("Daon2-RAG"), false, "옛 연결 이름을 보이지 않는다");
     assert.match(view.container.textContent, /문서 근거·온톨로지·규칙을 함께 찾습니다/u);
   } finally { await view.close(); }
 });

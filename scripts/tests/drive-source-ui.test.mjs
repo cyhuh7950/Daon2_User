@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { MinimalEvent, findElements, installMinimalDom, buttonByText } from './product-studio-dom.mjs';
 import { createNotebookContextWorkspaceAdapter } from '../../packages/ui/src/notebook-context-adapter.js';
 import { uploadSource } from '../../apps/web/lib/source-upload-api.js';
-import { citationContentUrl } from '../../apps/web/lib/question-answering-api.js';
+import { citationContentUrl } from '../../packages/ui/src/question-answering-api.js';
 
 let Shell, output;
 const repo = path.resolve(import.meta.dirname, '../..');

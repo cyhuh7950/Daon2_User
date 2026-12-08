@@ -1,11 +1,11 @@
 "use client";
 import { parseImageRegion } from "@daon2-user/ui/product-workspace-model";
-import { citationKeys, validCitationDocumentName } from "./citation-document-name.js";
-import { parseSheetCell } from "./sheet-cell-locator.js";
-import { parseDocxBlock } from "./docx-block-locator.js";
-import { parsePptxBlock } from "./pptx-block-locator.js";
-import { parseOfficePage } from "./office-page-locator.js";
-import { parseAudioSegment } from "./audio-segment-locator.js";
+import { citationKeys, validCitationDocumentName } from "@daon2-user/ui/citation-document-name";
+import { parseSheetCell } from "@daon2-user/ui/sheet-cell-locator";
+import { parseDocxBlock } from "@daon2-user/ui/docx-block-locator";
+import { parsePptxBlock } from "@daon2-user/ui/pptx-block-locator";
+import { parseOfficePage } from "@daon2-user/ui/office-page-locator";
+import { parseAudioSegment } from "@daon2-user/ui/audio-segment-locator";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const VIEW_KEYS = Object.freeze(["notebook_id", "title", "source_count", "output_count", "updated_at", "status", "etag"]);

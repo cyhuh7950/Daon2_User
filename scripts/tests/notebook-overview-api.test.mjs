@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createBffProxy } from "../../apps/web/lib/bff-api-proxy.js";
-import { getNotebookOverview, regenerateNotebookOverview, StudioV2Error } from "../../apps/web/lib/studio-v2-api.js";
-import { createStudioV2Adapter } from "../../apps/web/lib/studio-v2-adapter.js";
+import { getNotebookOverview, regenerateNotebookOverview, StudioV2Error } from "../../packages/ui/src/studio-v2-api.js";
+import { createStudioV2Adapter } from "../../packages/ui/src/studio-v2-adapter.js";
 
 // 노트북 개요·추천 질문(WO-N1 NB2-F2): BFF 경로 허용, 웹 API 클라이언트 응답 검사, 노트북 범위 어댑터.
 const COOKIE = "__Host-daon_session=opaque-session";

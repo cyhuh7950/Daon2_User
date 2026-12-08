@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isPptxBlockContent } from '../../apps/web/lib/pptx-block-locator.js';
+import { isPptxBlockContent } from '../../packages/ui/src/pptx-block-locator.js';
 export const pptxContent=()=>({source_version_id:'sv-1',source_sha256:'a'.repeat(64),serialization_version:'pptx-structure-v1',selected_block_id:'s:2:tb:3:r:1:c:2:p:1',selected_start:1,selected_end:2,blocks:[{block_id:'s:2:tb:3:r:1:c:2:p:1',ordinal:4,slide:2,object_id:3,block_type:'table_cell_paragraph',text:'가😀나 <script>bad</script>',table:{row:1,column:2,paragraph:1}}]});
 // 예전 근거를 지금 서버가 다시 열면 새 해석기 모양(pptx-structure-v2, kind 포함)으로 온다.
 export const pptxContentV2=()=>({source_version_id:'sv-1',source_sha256:'a'.repeat(64),serialization_version:'pptx-structure-v2',selected_block_id:'s:2:sp:2:p:2',selected_start:6,selected_end:18,blocks:[

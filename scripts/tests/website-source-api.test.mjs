@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createNotebookContextWorkspaceAdapter } from '../../packages/ui/src/notebook-context-adapter.js';
 import { createBffProxy } from "../../apps/web/lib/bff-api-proxy.js";
-import { listWorkspaceSources } from "../../apps/web/lib/product-workspace-api.js";
+import { listWorkspaceSources } from "../../packages/ui/src/product-workspace-api.js";
 
 test("BFF selected website query와 bounded metadata 응답", async () => {
   const calls = [];
@@ -19,8 +19,8 @@ test("BFF selected website query와 bounded metadata 응답", async () => {
 });
 
 async function api() {
-  assert.ok(existsSync("apps/web/lib/website-source-api.js"), "실제 웹사이트 consumer 필요");
-  return import("../../apps/web/lib/website-source-api.js");
+  assert.ok(existsSync("packages/ui/src/website-source-api.js"), "실제 웹사이트 consumer 필요");
+  return import("../../packages/ui/src/website-source-api.js");
 }
 
 test('Notebook wrapper의 웹 요청/원문 query는 현재 Notebook을 강제한다',async()=>{

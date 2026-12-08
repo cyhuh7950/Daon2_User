@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { MinimalEvent,findElements,installMinimalDom,buttonByText } from './product-studio-dom.mjs';
 import { createNotebookContextWorkspaceAdapter } from '../../packages/ui/src/notebook-context-adapter.js';
-import { citationContentUrl } from '../../apps/web/lib/question-answering-api.js';
+import { citationContentUrl } from '../../packages/ui/src/question-answering-api.js';
 let module,webModule,output;
 test.before(async()=>{
   await import('react');await import('react-dom/client');

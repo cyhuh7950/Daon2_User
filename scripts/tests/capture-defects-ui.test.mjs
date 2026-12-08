@@ -36,9 +36,9 @@ test("실패한 Source 줄은 재처리 버튼이 다음 줄로 내려가고 파
 });
 
 test("새 메모 제목은 서버 UTC가 아니라 사용자의 현지 시각으로 붙는다", async () => {
-  const { localMemoTitle } = await load("apps/web/lib/memo-title.js");
+  const { localMemoTitle } = await load("packages/ui/src/memo-title.js");
   assert.equal(localMemoTitle(new Date(2026, 10, 11, 8, 2)), "메모 2026-11-11 08:02");
-  const adapter = await read("apps/web/lib/studio-v2-adapter.js");
+  const adapter = await read("packages/ui/src/studio-v2-adapter.js");
   assert.match(adapter, /createMemo: \(input\) => createStudioMemo\(workspaceId, scope\(\{ \.\.\.input, title: input\?\.title \?\? localMemoTitle\(\) \}\)\)/u);
 });
 

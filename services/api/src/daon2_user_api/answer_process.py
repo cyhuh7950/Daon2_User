@@ -2,7 +2,7 @@
 
 시스템이 실제로 한 일(범위·근거 찾기·외부 전송 판정·모델·검증)만 이름·개수·코드로 남긴다.
 모델 내부 추론, 프롬프트·질문 원문, 근거 본문, 비밀값, 내부 주소, DB ID(소스 ID 제외)는 넣지 않는다.
-웹 클라이언트 `apps/web/lib/answer-process.js`가 같은 허용 목록으로 다시 검사한다.
+웹 클라이언트 `packages/ui/src/answer-process-model.js`가 같은 허용 목록으로 다시 검사한다.
 """
 
 from __future__ import annotations

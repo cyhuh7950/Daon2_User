@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createNotebook, getCurrentNotebookSession, getNotebook, getNotebookContext, listNotebooks, updateNotebookTitle } from "../../apps/web/lib/notebook-api.js";
-import { listWorkspaceSources } from "../../apps/web/lib/product-workspace-api.js";
+import { listWorkspaceSources } from "../../packages/ui/src/product-workspace-api.js";
 import { createNotebookContextWorkspaceAdapter, projectNotebookSelectedContext } from "../../packages/ui/src/notebook-context-adapter.js";
 
 const VIEW = Object.freeze({ notebook_id: "notebook-1", title: "Notebook", source_count: 0, output_count: 0, updated_at: "2026-08-16T01:02:03Z", status: "empty", etag: '"notebook:1"' });
@@ -102,7 +102,7 @@ test("Web saved sheet_cell context preserves exact Notebook SourceVersion and re
   assert.equal(calls[0].url, '/bff/api/workspaces/workspace-1/notebooks/notebook-1/context');
   assert.equal(calls[0].init.credentials, 'same-origin');
   const { createNotebookContextWorkspaceAdapter } = await import('../../packages/ui/src/notebook-context-adapter.js');
-  const { citationContentUrl } = await import('../../apps/web/lib/question-answering-api.js');
+  const { citationContentUrl } = await import('../../packages/ui/src/question-answering-api.js');
   const restored = await createNotebookContextWorkspaceAdapter({ citationUrl: (citation, options) => citationContentUrl('workspace-1', citation, options) }, result.data).loadNotebookConversation();
   assert.equal(restored.citations.length, 5);
   assert.deepEqual(restored.citations[0].locator, citations[0].locator);
@@ -128,7 +128,7 @@ test("DOCX 저장 답변 재진입은 exact raw SourceVersion binding과 compact
   const get=value=>getNotebookContext('workspace-1','notebook-1',{fetchImpl:async()=>json({data:value,meta:META},{headers:{ETag:'"notebook-binding:1"'}})});
   const result=await get(data);
   const {createNotebookContextWorkspaceAdapter}=await import('../../packages/ui/src/notebook-context-adapter.js');
-  const {citationContentUrl}=await import('../../apps/web/lib/question-answering-api.js');
+  const {citationContentUrl}=await import('../../packages/ui/src/question-answering-api.js');
   const answer=await createNotebookContextWorkspaceAdapter({citationUrl:(value,opts)=>citationContentUrl('workspace-1',value,opts)},result.data).loadNotebookConversation();
   assert.equal(answer.citations[0].content_url,'/bff/api/workspaces/workspace-1/citations/citation-docx/content?notebook_id=notebook-1');
   assert.deepEqual(answer.citations[0].locator,citation.locator);

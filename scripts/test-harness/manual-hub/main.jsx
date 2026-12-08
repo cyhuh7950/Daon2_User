@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { downloadManualAsset, getManualManifest, readManualDocument } from "../../../apps/web/lib/manual-api.js";
+import { downloadManualAsset, getManualManifest, readManualDocument } from "../../../packages/ui/src/manual-api.js";
 import { createProductWorkspaceState } from "../../../packages/ui/src/product-workspace-model.js";
 import { ProductWorkspaceShell } from "../../../packages/ui/src/product-workspace-shell.jsx";
 

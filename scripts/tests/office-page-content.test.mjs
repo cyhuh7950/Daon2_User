@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseOfficePage, isOfficePageContent, officePageLabel } from '../../apps/web/lib/office-page-locator.js';
+import { parseOfficePage, isOfficePageContent, officePageLabel } from '../../packages/ui/src/office-page-locator.js';
 
 // 서버 근거 보기(WO-N11 ⓪)가 돌려주는 모양: 그 슬라이드·부분의 블록 전부, 256KiB 넘으면 앞쪽 블록만 + truncated.
 export const slideContent = () => ({source_version_id:'sv-1',source_sha256:'a'.repeat(64),serialization_version:'pptx-structure-v2',slide:3,truncated:false,blocks:[

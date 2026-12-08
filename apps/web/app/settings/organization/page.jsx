@@ -3,7 +3,7 @@
 import { EgressPolicyPane } from "@daon2-user/ui/egress-policy";
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
-import { getEffectiveEgressPolicy, getOrganizationSettingsContext, saveOrganizationEgressPolicy, saveWorkspaceEgressPolicy } from "../../../lib/egress-policy-api.js";
+import { getEffectiveEgressPolicy, getOrganizationSettingsContext, saveOrganizationEgressPolicy, saveWorkspaceEgressPolicy } from "@daon2-user/ui/egress-policy-api";
 
 const adapter = {
   loadContext: getOrganizationSettingsContext,

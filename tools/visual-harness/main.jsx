@@ -10,7 +10,7 @@ import { TtsEnginesPane } from "../../packages/ui/src/tts-engines-pane.jsx";
 import { OrganizationJoinForm } from "../../apps/web/components/organization-join-form.jsx";
 import OrganizationAdminConsole from "../../apps/web/components/organization-admin-console.jsx";
 import { AuthPane } from "../../apps/web/lib/auth-pane.jsx";
-import { studioResearchOf } from "../../apps/web/lib/studio-v2-api.js";
+import { studioResearchOf } from "../../packages/ui/src/studio-v2-api.js";
 import { AnswerProcess } from "../../packages/ui/src/answer-process.jsx";
 import { ProductWorkspaceShell } from "../../packages/ui/src/product-workspace-shell.jsx";
 import { QuestionToolsMenu } from "../../packages/ui/src/question-tools-menu.jsx";

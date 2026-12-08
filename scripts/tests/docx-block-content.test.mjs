@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isDocxBlockContent } from '../../apps/web/lib/docx-block-locator.js';
+import { isDocxBlockContent } from '../../packages/ui/src/docx-block-locator.js';
 
 export function docxContent() {
   return {source_version_id:'sv-1',source_sha256:'a'.repeat(64),serialization_version:'docx-structure-v1',selected_block_id:'t:3:r:1:c:2:p:1',selected_start:1,selected_end:2,blocks:[

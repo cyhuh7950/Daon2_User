@@ -14,8 +14,8 @@ import { concealProtectedDesktop, revealProtectedDesktop } from "./desktop-prote
 import { NativeAuthPanel } from "./native-auth-panel.jsx";
 import { createWindowsWorkspaceAdapter } from "./windows-workspace-adapter.js";
 import { createWindowsManualFetch, createWindowsOnlineFeatures } from "./windows-online-features.js";
-import { ProviderSettingsWorkspace } from "../../web/components/provider-settings-workspace.jsx";
-import { ManualSettingsPane } from "../../web/components/manual-settings-pane.jsx";
+import { ProviderSettingsWorkspace } from "@daon2-user/ui/provider-settings-workspace";
+import { ManualSettingsPane } from "@daon2-user/ui/manual-settings-pane";
 import { createOfflineStudioState, reduceOfflineStudioState } from "./offline-studio-model.js";
 import { WorkspaceOperationsModal } from "./workspace-operations-modal.jsx";
 import { WorkspaceSettingsModal } from "./workspace-settings-modal.jsx";

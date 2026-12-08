@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   askGroundedQuestion,
   citationContentUrl,
-} from "../../apps/web/lib/question-answering-api.js";
+} from "../../packages/ui/src/question-answering-api.js";
 
 
 test("question client posts only to same-origin BFF with bounded lineage input", async () => {

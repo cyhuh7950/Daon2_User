@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createBffProxy } from "../../apps/web/lib/bff-api-proxy.js";
-import { getQuestionTools, saveQuestionTools, StudioV2Error } from "../../apps/web/lib/studio-v2-api.js";
+import { getQuestionTools, saveQuestionTools, StudioV2Error } from "../../packages/ui/src/studio-v2-api.js";
 
 // 질문 도구 켜고 끄기(WO-N1 NB2-F1): BFF 경로 허용과 웹 API 클라이언트의 응답 검사.
 const COOKIE = "__Host-daon_session=opaque-session";
@@ -122,7 +122,7 @@ test("서버 오류 코드는 그대로 전달된다", async () => {
 });
 
 test("답변 과정 scope.tools의 켜진 도구 라벨 목록(빈 목록 포함)을 웹 검사가 받는다", async () => {
-  const { validateAnswerProcess } = await import("../../apps/web/lib/answer-process.js");
+  const { validateAnswerProcess } = await import("../../packages/ui/src/answer-process-model.js");
   const base = {
     version: 1, scope: { source_count: 0, knowledge_packages: [], tools: ["Daon 승인 지식", "법령"] }, evidence: null,
     egress: { decision: "not_needed", masked: false, redacted: false, policy_ref: null }, model: null,

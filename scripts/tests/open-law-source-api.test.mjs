@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import * as api from '../../apps/web/lib/product-workspace-api.js';
+import * as api from '../../packages/ui/src/product-workspace-api.js';
 import { createBffProxy } from '../../apps/web/lib/bff-api-proxy.js';
 
 const source='law-source-'+ 'a'.repeat(32), version='law-version-'+ 'a'.repeat(32), snapshotId='law-snapshot-'+ 'a'.repeat(32);

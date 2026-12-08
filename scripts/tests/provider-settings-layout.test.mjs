@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 
-const css = postcss.parse(readFileSync(fileURLToPath(new URL("../app/settings/model-connections/provider-settings.css", import.meta.url)), "utf8"));
+const css = postcss.parse(readFileSync(fileURLToPath(new URL("../../packages/ui/src/provider-settings.css", import.meta.url)), "utf8"));
 
 function declarations(selector) {
   const result = {};
@@ -39,12 +39,12 @@ test("model checkboxes keep native compact dimensions inside the detail grid", (
 });
 
 test("provider styles load with the shared component for standalone and embedded entry points", () => {
-  const component = readFileSync(fileURLToPath(new URL("./provider-settings-workspace.jsx", import.meta.url)), "utf8");
-  assert.match(component, /import ["']\.\.\/app\/settings\/model-connections\/provider-settings\.css["']/u);
+  const component = readFileSync(fileURLToPath(new URL("../../packages/ui/src/provider-settings-workspace.jsx", import.meta.url)), "utf8");
+  assert.match(component, /import ["']\.\/provider-settings\.css["']/u);
 });
 
 test("shared workspace selects use theme colors regardless of web CSS load order", () => {
-  const workspaceCss = postcss.parse(readFileSync(new URL("../../../packages/ui/src/workspace.css", import.meta.url), "utf8"));
+  const workspaceCss = postcss.parse(readFileSync(new URL("../../packages/ui/src/workspace.css", import.meta.url), "utf8"));
   const colors = {};
   workspaceCss.walkRules("select", (rule) => {
     if (rule.parent.type !== "root") return;

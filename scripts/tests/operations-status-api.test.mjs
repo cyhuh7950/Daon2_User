@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 
-import { getWorkspaceOperationsStatus } from "../../apps/web/lib/product-workspace-api.js";
+import { getWorkspaceOperationsStatus } from "../../packages/ui/src/product-workspace-api.js";
 import { recoveryApi } from "../../apps/web/lib/recovery-api.js";
 
 const ids = ["document_pending", "document_retry_wait", "document_leased", "document_dead_letter", "object_pending", "object_retry_wait", "object_leased", "object_dead_letter", "object_oldest_pending_seconds", "source_waiting_model", "index_records_current", "source_storage_bytes", "reported_prompt_tokens", "reported_completion_tokens", "reported_total_tokens", "attempts_without_reported_usage"];

@@ -1,4 +1,4 @@
-import { getWorkspaceOperationsStatus, listWorkspaceSources } from "./product-workspace-api.js";
+import { getWorkspaceOperationsStatus, listWorkspaceSources } from "@daon2-user/ui/product-workspace-api";
 import { getNotebookContext, listNotebooks } from "./notebook-api.js";
 
 const JSON_HEADERS = Object.freeze({ "Content-Type": "application/json" });

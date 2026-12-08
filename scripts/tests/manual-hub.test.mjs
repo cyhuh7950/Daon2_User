@@ -34,7 +34,7 @@ async function withoutManualWebCrypto(run) {
 }
 
 test("S33 WebCrypto 없는 HTTP 조건에서도 배포 원문과 DOCX PDF의 정확한 bytes hash를 검증한다", async (t) => {
-  const api = await import("../../apps/web/lib/manual-api.js");
+  const api = await import("../../packages/ui/src/manual-api.js");
   const current = JSON.parse(await read("apps/web/public/manual/manifest.json"));
   const document = current.documents.find((item) => item.document_id === "daon-user-manual");
   await withoutManualWebCrypto(async () => {
@@ -68,7 +68,7 @@ test("S33 WebCrypto 없는 HTTP 조건에서도 배포 원문과 DOCX PDF의 정
 });
 
 test("S33 HTTP 다운로드는 음성 25MiB 한도를 물려받지 않고 설명서 32MiB 경계를 유지한다", async (t) => {
-  const api = await import("../../apps/web/lib/manual-api.js");
+  const api = await import("../../packages/ui/src/manual-api.js");
   await withoutManualWebCrypto(async () => {
     for (const size of [25 * 1024 * 1024 + 1, 32 * 1024 * 1024]) await t.test(`${size} bytes`, async () => {
       const original = Uint8Array.from({ length: size }, (_, index) => index % 251);
@@ -101,7 +101,7 @@ test("S33 HTTP 다운로드는 음성 25MiB 한도를 물려받지 않고 설명
 });
 
 test("S33 WebCrypto 없는 DOCX PDF도 hash MIME byte 불일치를 계속 거부한다", async (t) => {
-  const api = await import("../../apps/web/lib/manual-api.js");
+  const api = await import("../../packages/ui/src/manual-api.js");
   const original = new Uint8Array([0, 255, 128, 1, 13, 10, 0, 42]);
   await withoutManualWebCrypto(async () => {
     for (const kind of ["docx", "pdf"]) for (const fault of ["hash", "mime", "bytes"]) await t.test(`${kind} ${fault}`, async () => {
@@ -119,7 +119,7 @@ test("S33 WebCrypto 없는 DOCX PDF도 hash MIME byte 불일치를 계속 거부
 });
 
 test("Manual Hub client는 allowlisted same-origin manifest만 읽고 bytes/hash/MIME를 검증한다", async () => {
-  const api = await import("../../apps/web/lib/manual-api.js");
+  const api = await import("../../packages/ui/src/manual-api.js");
   const encoder = new TextEncoder();
   const markdownText = "# Daon 사용자 설명서\n\n본문";
   const body = encoder.encode(markdownText);
@@ -193,7 +193,7 @@ test("Manual Hub client는 allowlisted same-origin manifest만 읽고 bytes/hash
 });
 
 test("Web 읽기는 caller duck manifest를 Network 전에 다시 검증한다", async () => {
-  const api = await import("../../apps/web/lib/manual-api.js");
+  const api = await import("../../packages/ui/src/manual-api.js");
   for (const mutate of [
     (value) => { value.documents[0].assets.markdown.href = "https://internal.invalid/manual.md"; },
     (value) => { value.documents[0].assets.markdown.href = "/manual/../secret.md"; },
@@ -215,7 +215,7 @@ test("Web 읽기는 caller duck manifest를 Network 전에 다시 검증한다",
 });
 
 test("DOCX/PDF 다운로드는 caller duck manifest를 Network 전에 다시 검증한다", async () => {
-  const api = await import("../../apps/web/lib/manual-api.js");
+  const api = await import("../../packages/ui/src/manual-api.js");
   for (const mutate of [
     (value) => { value.documents[0].assets.docx.mime = "application/octet-stream"; },
     (value) => { value.documents[0].assets.pdf.sha256 = "not-a-sha"; },

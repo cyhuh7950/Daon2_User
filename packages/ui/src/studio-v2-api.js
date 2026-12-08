@@ -1,7 +1,7 @@
 "use client";
 
-import { secureUuid } from "@daon2-user/ui/secure-uuid";
-import { withAnswerProcess } from "./answer-process.js";
+import { secureUuid } from "./secure-uuid.js";
+import { withAnswerProcess } from "./answer-process-model.js";
 
 // Studio v2 BFF 클라이언트(WO-S1 T-S1-01). 경로: /bff/api/workspaces/{ws}/notebooks/{nb}/studio/...
 // 규칙: 직접 fetch 호출 금지(fetchImpl 기본 인자), same-origin 쿠키, 쓰기는 Idempotency-Key, 응답은 모양을 검증한다.

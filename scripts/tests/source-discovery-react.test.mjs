@@ -588,8 +588,8 @@ test("사용한 자료: 추가 실패는 줄에 문구, 403이면 멈추고 체�
 });
 
 test("노트북 어댑터는 화면용 studioResearchOf를 researchOf로 넘긴다(보고서 보기의 사용한 자료)", async () => {
-  const { createStudioV2Adapter } = await import(pathToFileURL(path.join(root, "apps/web/lib/studio-v2-adapter.js")).href);
-  const { studioResearchOf } = await import(pathToFileURL(path.join(root, "apps/web/lib/studio-v2-api.js")).href);
+  const { createStudioV2Adapter } = await import(pathToFileURL(path.join(root, "packages/ui/src/studio-v2-adapter.js")).href);
+  const { studioResearchOf } = await import(pathToFileURL(path.join(root, "packages/ui/src/studio-v2-api.js")).href);
   const adapter = createStudioV2Adapter("ws-1", "nb-1", { fetchImpl: async () => { throw new Error("호출하지 않는다"); } });
   assert.equal(adapter.researchOf, studioResearchOf);
 });
@@ -713,7 +713,7 @@ const researchContent = () => ({ schema: "studio.report.v1", warnings: [{ code: 
     { type: "paragraph", text: "근거 부족: 접수 후 바로 지급됩니다.", refs: [] }] }] },
   research: { query: "보험금 청구", sub_questions: ["청구 서류"], candidates: [doc(1), pkg(1)], unavailable: [], tool_calls: 3 } });
 async function researchShellAdapter({ calls, initial = [] }) {
-  const { studioResearchOf } = await import(pathToFileURL(path.join(root, "apps/web/lib/studio-v2-api.js")).href);
+  const { studioResearchOf } = await import(pathToFileURL(path.join(root, "packages/ui/src/studio-v2-api.js")).href);
   let outputs = [...initial];
   let sources = [apiSource("source-a")];
   const fake = fakeResearch({
@@ -931,7 +931,7 @@ test("실제 브라우저: 긴 조사 보고서·사용한 자료 40개는 스�
   try {
     const entry = path.join(work, "entry.jsx");
     const shellPath = path.join(root, "packages/ui/src/product-workspace-shell.jsx").replaceAll("\\", "/");
-    const apiPath = path.join(root, "apps/web/lib/studio-v2-api.js").replaceAll("\\", "/");
+    const apiPath = path.join(root, "packages/ui/src/studio-v2-api.js").replaceAll("\\", "/");
     const tokensPath = path.join(root, "packages/design-tokens/tokens.css").replaceAll("\\", "/");
     const globalsPath = path.join(root, "apps/web/app/globals.css").replaceAll("\\", "/");
     writeFileSync(entry, `

@@ -10,7 +10,7 @@ const read = (file) => readFile(new URL(`../../${file}`, import.meta.url), "utf8
 const [view, shell, pane, css, globals] = await Promise.all([
   read("packages/ui/src/manual-hub-view.jsx"),
   read("packages/ui/src/product-workspace-shell.jsx"),
-  read("apps/web/components/manual-settings-pane.jsx"),
+  read("packages/ui/src/manual-settings-pane.jsx"),
   read("packages/ui/src/manual-hub.css"),
   read("apps/web/app/globals.css"),
 ]);
@@ -29,7 +29,7 @@ function rules(source, selector) {
 test("노트북 안 설명서 창과 설정 → 설명서 페이지가 같은 공용 부품을 쓴다", () => {
   assert.match(shell, /import \{ ManualHubView \} from "\.\/manual-hub-view\.jsx";/u);
   assert.match(shell, /<ManualHubView\b/u);
-  assert.match(pane, /import \{ ManualHubView \} from "@daon2-user\/ui\/manual-hub-view";/u);
+  assert.match(pane, /import \{ ManualHubView \} from "\.\/manual-hub-view\.jsx";/u);
   assert.match(pane, /<ManualHubView\b/u);
   for (const [name, source] of [["shell", shell], ["pane", pane], ["view", view]]) assert.doesNotMatch(source, /목록 보기/u, name);
 });
