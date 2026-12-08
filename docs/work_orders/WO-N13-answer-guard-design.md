@@ -757,3 +757,13 @@ ysna 72ac815c. 같은 노트북, 기본 모델. 질문은 모두 「청약을 �
 - **시험:** `scripts/tests/conversation-scroll-react.test.mjs` 5개(열 때, 위로 올려 읽다 질문할 때, 기다리는 중 위로 올렸을 때, 빈 노트북, 다시 읽기). 열 때·질문할 때 시험은 고치기 전 RED(스크롤 0), 다시 읽기 시험은 검토 반영 전 코드에서 RED(3192, 기대 3400) 확인 뒤 GREEN. 대화 셸을 쓰는 시험 24묶음 415개 중 실패 3개는 main 기준선과 같다(금지 Token 1, S16 2. 기준선에는 실제 브라우저 시험 흔들림 2개가 더 있었음). 린트 경고 3건(직접 fetch)도 main과 같다.
 - **남긴 Minor(검토):** 좁은 화면에서 탭을 오가면 대화 칸이 숨겨졌다 나타나며 맨 위로 돌아간다(전부터 있던 동작). 차례 위쪽 개요·원문 미리보기가 늦게 커지면 overflow-anchor가 없는 WebKit 계열에서 최신 차례가 밀릴 수 있다. 차례 없이 답만 있는 옛 경로와 데스크톱 편집기에서 돌아올 때는 움직이지 않는다.
 - 실제 화면 확인은 배포 뒤(무료, 질문을 새로 보내지 않고 다시 열어 보기)로 남긴다.
+
+### 63. 62절 병합·ysna 배포(2026-12-08, 신산님 「병합」·「배포 승인」)
+
+- 병합: main 3244c4fa(#298). PR Broker 방식, 작업 브랜치 트리와 같음.
+- 배포: ysna-server `~/deploy/daon2-user` 소스 72ac815c → 3244c4fa(detach checkout), `ysna-deploy.sh web`으로 `web`만 빌드·교체. DB 0091 그대로, 초기 설정은 「이미 저장됨」으로 건드리지 않음.
+  - 롤백 이미지: `daon2_user-web:rollback-fb29d53-before-3244c4f`(15b4d7bcb9be, 12-04 fb29d537 빌드). 새 web 이미지 304e28af4cb2.
+  - 요청서에 없던 일: compose가 web의 의존 서비스인 `api` 컨테이너를 같은 이미지(b51726fa10cc)로 다시 만들어 몇 초 재시작됨. 코드 변화 없음(지문 같음). studio-v2-worker·document-worker·studio-worker는 그대로.
+- 확인(무료): web·api healthy, 재시작 0, web 200(컨테이너 안), api health 200, web 빌드 파일에 새 스크롤 코드 있음, 배포 뒤 web·api 로그 오류 0. `question_answerability.py` 907a27ebe287f093, `question_answering.py` e9b390c562006e94가 소스=api=worker.
+- 미실행: 화면 확인(노트북 다시 열어 최근 질문 위치 보기, 무료).
+- 되돌리기: 롤백 이미지를 `daon2_user-web:latest`로 다시 태그하고 `web`만 다시 띄움, 소스는 `git checkout 72ac815c`.
