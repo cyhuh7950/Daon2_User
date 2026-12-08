@@ -101,3 +101,103 @@ def test_headline_lines_and_width_ratio():
     assert headline_lines("가" * 40, FOUR_THREE) >= headline_lines("가" * 40, WIDE) >= 2
     assert headline_lines("가" * 400, FOUR_THREE) == 3  # 제목 칸은 세 줄까지
     assert width_ratio(FOUR_THREE) == 0.75 and width_ratio(WIDE) == 1.0 and width_ratio((14_000_000, 6_858_000)) == 1.0
+
+
+# ---------------------------------------------------------------- 미리 계산(작업 서버 시작 때)
+
+SMALL = (10_000_003, 6_858_000)  # 다른 시험과 캐시가 겹치지 않는 크기(16:9와 4:3 사이)
+
+
+def test_warm_fills_the_cache_for_every_count_and_headline_line():
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    before = capacity._limits.cache_info().currsize
+    done = capacity.warm(sizes=(SMALL,), kinds=("compare", "kpi"))
+    # compare 1가지 항목 수 + kpi 4가지 항목 수, 헤드라인 1~3줄
+    assert done == (1 + 4) * capacity.TITLE_LINES_MAX
+    assert capacity._limits.cache_info().currsize >= before + 1
+    hits = capacity._limits.cache_info().hits
+    item_limits("kpi", 3, SMALL, 2)
+    assert capacity._limits.cache_info().hits == hits + 1  # 미리 계산한 값을 그대로 쓴다
+
+
+def test_warm_stops_when_asked_and_survives_errors(monkeypatch):
+    import threading
+
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    stop = threading.Event()
+    stop.set()
+    assert capacity.warm(sizes=(SMALL,), kinds=("cards",), stop=stop) == 0
+    calls = []
+
+    def boom(kind, count, size, lines):
+        calls.append(kind)
+        raise RuntimeError("draw failed")
+
+    monkeypatch.setattr(capacity, "item_limits", boom)
+    assert capacity.warm(sizes=(SMALL,), kinds=("compare",)) == 0  # 실패한 조합은 건너뛴다(생성 때 다시 잰다)
+    assert len(calls) == capacity.TITLE_LINES_MAX
+
+
+def test_start_warm_runs_in_a_daemon_thread(monkeypatch):
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    seen = []
+    monkeypatch.setattr(capacity, "warm", lambda sizes=capacity.COMMON_SIZES, kinds=None, stop=None: seen.append(sizes) or 0)
+    thread = capacity.start_warm()
+    thread.join(5)
+    assert thread.daemon and not thread.is_alive() and seen == [capacity.COMMON_SIZES]
+    assert capacity.COMMON_SIZES == (WIDE, FOUR_THREE)
+
+
+def test_warm_measures_common_combinations_first(monkeypatch):
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    calls = []
+    monkeypatch.setattr(capacity, "item_limits", lambda kind, count, size, lines: calls.append((lines, size)) or {})
+    capacity.warm(sizes=(WIDE, FOUR_THREE), kinds=("cards",))
+    # 한 줄 헤드라인을 두 크기 모두 먼저, 그다음 두 줄, 세 줄
+    assert [lines for lines, _ in calls] == sorted(lines for lines, _ in calls)
+    assert calls[:6] == [(1, WIDE)] * 3 + [(1, FOUR_THREE)] * 3
+
+
+def test_warm_gives_up_after_repeated_failures(monkeypatch):
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    calls = []
+
+    def boom(kind, count, size, lines):
+        calls.append(kind)
+        raise RuntimeError("font broken")
+
+    monkeypatch.setattr(capacity, "item_limits", boom)
+    assert capacity.warm(sizes=(SMALL,), kinds=("kpi",)) == 0
+    assert len(calls) == capacity.WARM_FAILURES_MAX  # 같은 원인으로 계속 실패하면 멈춘다(로그가 쏟아지지 않게)
+
+
+def test_start_warm_survives_an_exception_and_passes_the_stop_signal(monkeypatch):
+    import threading
+
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    seen = []
+
+    def broken(sizes=capacity.COMMON_SIZES, kinds=None, stop=None):
+        seen.append(stop)
+        raise ImportError("boom")
+
+    monkeypatch.setattr(capacity, "warm", broken)
+    stop = threading.Event()
+    thread = capacity.start_warm(stop)
+    thread.join(5)
+    assert not thread.is_alive() and seen == [stop]
+
+
+def test_search_steps_are_coarse_and_never_above_the_type_budget():
+    import daon2_user_api.authoring.slide_capacity as capacity
+
+    assert capacity.SEARCH_STEP == 5
+    for size in (WIDE, FOUR_THREE):
+        limits = item_limits("steps", 6, size, 2)
+        assert limits["text"] <= 50 and limits["title"] <= 16

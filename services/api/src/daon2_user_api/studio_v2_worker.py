@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from .authoring.slide_capacity import start_warm
 from .cloud_storage import CloudAccessContext, PostgresCloudStore
 from .studio_v2_generation import GenerationContext, GeneratorRegistry, StudioCancelled
 from .studio_v2_postgres import PostgresStudioV2Repository
@@ -352,6 +353,8 @@ def main() -> None:
     settings = StudioV2WorkerSettings.from_env()
     if not settings.enabled:
         return
+    stop = threading.Event()
+    start_warm(stop)  # 장표 글자 예산(내장 틀 칸 크기)을 백그라운드에서 미리 잰다 — 작업 처리는 기다리지 않는다
     cloud_store = PostgresCloudStore(settings.database_dsn)
     queue = PostgresStudioV2Queue(cloud_store, user_concurrency=settings.user_concurrency,
                                   global_concurrency=settings.global_concurrency)
@@ -364,7 +367,6 @@ def main() -> None:
                                           lease_seconds=settings.lease_seconds)
     worker = StudioV2Worker(queue, repository, registry, cloud_store,
                             worker_id=settings.worker_id, lease_seconds=settings.lease_seconds, overview=overview)
-    stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_a: stop.set())
     signal.signal(signal.SIGINT, lambda *_a: stop.set())
     try:
