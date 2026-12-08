@@ -67,7 +67,7 @@ test("Windows reader opens and validates the exact web manual assets", async () 
   const features = createWindowsOnlineFeatures("ws-one", "nb-one", async (command, { asset }) => {
     assert.equal(command, "native_read_manual");
     assert.ok(Object.hasOwn(media, asset));
-    const bytes = await readFile(new URL(`../../apps/web/public/manual/${asset}`, import.meta.url));
+    const bytes = await readFile(new URL(`../../packages/ui/public/manual/${asset}`, import.meta.url));
     return packNativeResponse(bytes, { headers: [["content-type", media[asset]]] });
   });
   const manifest = await features.getManualManifest();

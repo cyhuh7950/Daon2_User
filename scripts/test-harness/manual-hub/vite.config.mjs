@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const repository = path.resolve(root, "../../..");
-const publicManual = path.join(repository, "apps/web/public/manual");
+const publicManual = path.join(repository, "packages/ui/public/manual");
 const outDir = process.env.DAON_MANUAL_EVIDENCE_DIST;
 if (!outDir) throw new Error("DAON_MANUAL_EVIDENCE_DIST is required");
 const networkLog = process.env.DAON_MANUAL_NETWORK_LOG;

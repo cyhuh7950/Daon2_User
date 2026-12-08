@@ -351,7 +351,7 @@ test("실제 React Tree는 Login 실패·성공·권한 없음·Logout 경쟁을
       }];
       if (command === "workspace_list_studio_outputs") return [];
       if (command === "native_read_manual") {
-        const bytes = await readFile(new URL(`../../apps/web/public/manual/${args.asset}`, import.meta.url));
+        const bytes = await readFile(new URL(`../../packages/ui/public/manual/${args.asset}`, import.meta.url));
         const mime = args.asset === "manifest.json" ? "application/json" : "text/markdown; charset=utf-8";
         return packNativeResponse(bytes, { headers: [["content-type", mime]] });
       }

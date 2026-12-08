@@ -153,10 +153,10 @@ pub(crate) async fn native_notebook_request(
 #[tauri::command]
 pub(crate) fn native_read_manual(asset: &str) -> Result<tauri::ipc::Response, &'static str> {
     let (mime, bytes): (&str, &[u8]) = match asset {
-        "manifest.json" => ("application/json", include_bytes!("../../../web/public/manual/manifest.json")),
-        "daon-user-manual.md" => ("text/markdown; charset=utf-8", include_bytes!("../../../web/public/manual/daon-user-manual.md")),
-        "daon-user-manual.pdf" => ("application/pdf", include_bytes!("../../../web/public/manual/daon-user-manual.pdf")),
-        "daon-user-manual.docx" => ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", include_bytes!("../../../web/public/manual/daon-user-manual.docx")),
+        "manifest.json" => ("application/json", include_bytes!("../../../../packages/ui/public/manual/manifest.json")),
+        "daon-user-manual.md" => ("text/markdown; charset=utf-8", include_bytes!("../../../../packages/ui/public/manual/daon-user-manual.md")),
+        "daon-user-manual.pdf" => ("application/pdf", include_bytes!("../../../../packages/ui/public/manual/daon-user-manual.pdf")),
+        "daon-user-manual.docx" => ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", include_bytes!("../../../../packages/ui/public/manual/daon-user-manual.docx")),
         _ => return Err("MANUAL_DOCUMENT_NOT_FOUND"),
     };
     ipc_response(200, vec![("content-type".to_owned(), mime.to_owned())], bytes)

@@ -314,7 +314,7 @@ test("BFF server chunk 예외는 exact route와 NFT referencer 계보가 모두 
 
 test("Web production build는 Next 산출 직후 Web 제품 경계 Gate를 실행한다", async () => {
   const manifest = JSON.parse(await readFile(path.join(root, "apps/web/package.json"), "utf8"));
-  assert.equal(manifest.scripts.build, "next build && node ../../scripts/verify-product-ui-boundary.mjs --target web");
+  assert.equal(manifest.scripts.build, "node scripts/sync-ui-public.mjs && next build && node ../../scripts/verify-product-ui-boundary.mjs --target web");
 });
 
 test("account·organization React Route의 서버 렌더는 조회 대기만 표시하고 Network·Adapter·Tauri 호출이 0이다", async () => {

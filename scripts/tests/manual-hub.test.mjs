@@ -35,12 +35,12 @@ async function withoutManualWebCrypto(run) {
 
 test("S33 WebCrypto 없는 HTTP 조건에서도 배포 원문과 DOCX PDF의 정확한 bytes hash를 검증한다", async (t) => {
   const api = await import("../../packages/ui/src/manual-api.js");
-  const current = JSON.parse(await read("apps/web/public/manual/manifest.json"));
+  const current = JSON.parse(await read("packages/ui/public/manual/manifest.json"));
   const document = current.documents.find((item) => item.document_id === "daon-user-manual");
   await withoutManualWebCrypto(async () => {
     for (const kind of ["markdown", "docx", "pdf"]) await t.test(kind, async () => {
       const asset = document.assets[kind];
-      const original = await readFile(new URL(`../../apps/web/public${asset.href}`, import.meta.url));
+      const original = await readFile(new URL(`../../packages/ui/public${asset.href}`, import.meta.url));
       assert.equal(original.byteLength, asset.bytes);
       assert.equal(createHash("sha256").update(original).digest("hex"), asset.sha256);
       const calls = [];

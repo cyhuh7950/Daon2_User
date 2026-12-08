@@ -46,3 +46,6 @@ coverage/
 
 # Serena MCP 로컬 설정·캐시
 .serena/
+
+# 웹 dev·build가 packages/ui/public/manual에서 복사하는 설명서 사본
+/apps/web/public/manual/

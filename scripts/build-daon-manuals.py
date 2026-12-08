@@ -23,7 +23,7 @@ from docx.shared import Inches, Pt, RGBColor
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "docs" / "manual" / "dist"
-PUBLIC = ROOT / "apps" / "web" / "public" / "manual"
+PUBLIC = ROOT / "packages" / "ui" / "public" / "manual"
 RELEASE = "2.0.0"
 RELEASED_AT = "2026-11-24"
 DOCS = (
