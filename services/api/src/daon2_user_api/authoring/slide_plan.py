@@ -47,6 +47,7 @@ from .style_profile import _clean
 from .pptx_geometry import theme_fonts
 from .pptx_layouts import VISUALS
 from .pptx_render import BUILTIN, RenderResult, render_deck
+from .slide_capacity import headline_lines, item_limits, width_ratio
 from .style_profile import ENDING_NAMES, style_stats
 
 HEADLINE_MAX = 40
@@ -464,8 +465,24 @@ def scaled_limit(limit: int, scale: float = 1.0) -> int:
     return limit if scale >= 1 else max(1, math.floor(limit * scale))
 
 
-def _budget_issues(number: int, slide: dict[str, Any], scale: float = 1.0) -> list[str]:
-    """scale은 제목·설명·표 칸 글자 상한에만 쓴다(항목 수·값·헤드라인은 그대로)."""
+def item_limit(slide: Mapping[str, Any], key: str, size: tuple[int, int] | None = None) -> int | None:
+    """항목 제목·설명 글자 상한. size(슬라이드 크기)를 알면 내장 틀 칸 크기로 잰 값(`slide_capacity.item_limits`, 항목 수·
+    헤드라인 줄 수 기준), 모르면 ③ 예산. 값(value)과 그 유형에 없는 키는 ③ 값(없으면 None)."""
+    spec = SLIDE_TYPES.get(str(slide.get("visual") or ""), {})
+    limit = spec.get(key)
+    if not limit or key == "value" or size is None:
+        return limit
+    lines = headline_lines(str(slide.get("headline") or ""), size)
+    return item_limits(str(slide.get("visual")), len(slide.get("items") or []), size, lines).get(key, limit)
+
+
+def cell_limit(size: tuple[int, int] | None = None) -> int:
+    """표 칸 글자 상한(크기를 알면 폭 비율로 줄임)."""
+    return scaled_limit(SLIDE_TYPES["table"]["cell"], width_ratio(size) if size else 1.0)
+
+
+def _budget_issues(number: int, slide: dict[str, Any], size: tuple[int, int] | None = None) -> list[str]:
+    """size는 제목·설명·표 칸 글자 상한에만 쓴다(항목 수·값·헤드라인은 그대로)."""
     out = []
     spec = SLIDE_TYPES.get(slide["visual"], {})
     if len(slide["headline"]) > HEADLINE_MAX:
@@ -476,9 +493,7 @@ def _budget_issues(number: int, slide: dict[str, Any], scale: float = 1.0) -> li
     if lo_hi and not lo_hi[0] <= len(slide["items"]) <= lo_hi[1]:
         out.append(f"{number}번 슬라이드: {slide['visual']} 항목 수 {len(slide['items'])}개(허용 {lo_hi[0]}~{lo_hi[1]}개)")
     for key in ("title", "text", "value"):
-        limit = spec.get(key)
-        if limit and key != "value":
-            limit = scaled_limit(limit, scale)
+        limit = item_limit(slide, key, size)
         if limit and any(len(item[key] or "") > limit for item in slide["items"]):
             out.append(f"{number}번 슬라이드: {slide['visual']} 항목 {key}가 {limit}자를 넘습니다")
     table = slide["table"]
@@ -487,7 +502,7 @@ def _budget_issues(number: int, slide: dict[str, Any], scale: float = 1.0) -> li
             out.append(f"{number}번 슬라이드: 표 열이 {spec['columns']}개를 넘습니다")
         if len(table["rows"]) > spec["rows"]:
             out.append(f"{number}번 슬라이드: 표 행이 {spec['rows']}개를 넘습니다")
-        cell = scaled_limit(spec["cell"], scale)
+        cell = cell_limit(size)
         if any(len(text) > cell for row in [table["columns"]] + table["rows"] for text in row):
             out.append(f"{number}번 슬라이드: 표 칸 글자가 {cell}자를 넘습니다")
     if slide["visual"] == "requirements":

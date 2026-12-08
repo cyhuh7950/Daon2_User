@@ -846,26 +846,53 @@ def test_shorten_reask_that_does_not_help_keeps_first_and_clips():
 
 # ---------------------------------------------------------------- WO-N12 후속 1회차: 틀 폭 비례 글자 예산
 
-def test_budget_scales_with_template_width():
-    from daon2_user_api.authoring.storyline import budget_scale, over_budget, slide_budget
+FOUR_THREE = (9_144_000, 6_858_000)
+WIDE_SIZE = (12_192_000, 6_858_000)
 
-    assert budget_scale(9_144_000) == 0.75 and budget_scale(12_192_000) == 1.0 and budget_scale(None) == 1.0
-    assert budget_scale(14_000_000) == 1.0  # 16:9보다 넓어도 늘리지 않는다
-    # 4:3: 제목·설명·칸 상한만 0.75배(항목 수·값·헤드라인은 그대로)
-    assert slide_budget("cards", 0.75) == "항목 2~4개, 항목 제목 15자 이하, 항목 설명 60자 이하"
-    assert slide_budget("kpi", 0.75) == "항목 1~4개, 값 8자 이하, 항목 제목 15자 이하"
-    assert slide_budget("table", 0.75) == "표 열 5개 이하, 행 8개 이하, 칸 22자 이하"
-    assert slide_budget("cards") == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"  # 16:9 그대로
-    assert slide_budget("requirements") == "요구사항 대응표 행 10개 이하"
-    rows = [row(1, "이중화로 서비스 중단을 막습니다", "cards")]
-    data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": [item("가", "나" * 70), item("다", "라")],
+
+def test_budget_follows_builtin_cell_size():
+    from daon2_user_api.authoring.slide_capacity import headline_lines, item_limits
+    from daon2_user_api.authoring.storyline import over_budget, slide_budget
+
+    headline = "이중화로 서비스 중단을 막습니다"
+    lines = headline_lines(headline, FOUR_THREE)
+    four = item_limits("cards", 4, FOUR_THREE, lines)
+    # 크기를 모르면 ③ 예산 그대로
+    assert slide_budget("cards") == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"
+    assert slide_budget("requirements", FOUR_THREE, headline) == "요구사항 대응표 행 10개 이하"
+    assert slide_budget("table", FOUR_THREE, headline) == "표 열 5개 이하, 행 8개 이하, 칸 22자 이하"  # 표 칸은 폭 비율
+    # 4:3 카드: 항목 수마다 다른 상한을 적는다
+    text = slide_budget("cards", FOUR_THREE, headline)
+    assert text.startswith("항목 2~4개, 항목 수별 글자 상한(항목 제목/항목 설명): 2개 ")
+    assert f"4개 {four['title']}/{four['text']}자" in text and four["text"] < 80
+    # 16:9에서 한 줄 헤드라인 카드는 몇 장이든 ③ 예산 그대로 들어간다 → 예전 한 줄 그대로
+    assert slide_budget("cards", WIDE_SIZE, headline) == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"
+    rows = [row(1, headline, "cards")]
+    long = "나" * (four["text"] + 1)
+    data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"],
+                    "items": [item("가", long), item("다", "라"), item("마", "바"), item("사", "아")],
                     "table": None, "chart": None, "notes": ""})
-    assert over_budget(data, rows) == {}
-    assert over_budget(data, rows, 0.75) == {1: ["1번 장표: cards 항목 text가 60자를 넘습니다"]}
-    slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), scale=0.75)
-    assert len(slides[1]["items"][0]["text"]) <= 60 and "slide_cut" in flags[1] and violations
+    assert over_budget(data, rows) == {}  # 크기를 모르면 ③ 예산(80자) 안
+    assert over_budget(data, rows, FOUR_THREE) == {1: [f"1번 장표: cards 항목 text가 {four['text']}자를 넘습니다"]}
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), size=FOUR_THREE)
+    assert len(slides[1]["items"][0]["text"]) <= four["text"] and "slide_cut" in flags[1] and violations
     slides, flags, violations = validate_written(data, rows, EVIDENCE, set())
     assert not {"slide_shortened", "slide_cut"} & set(flags[1]) and violations == []
+
+
+def test_budget_uses_the_real_item_count():
+    from daon2_user_api.authoring.slide_capacity import headline_lines, item_limits
+    from daon2_user_api.authoring.storyline import over_budget
+
+    headline = "이중화로 서비스 중단을 막습니다"
+    lines = headline_lines(headline, FOUR_THREE)
+    two, four = item_limits("cards", 2, FOUR_THREE, lines), item_limits("cards", 4, FOUR_THREE, lines)
+    assert four["text"] < two["text"]
+    text = "나" * (four["text"] + 1)  # 4장이면 넘고 2장이면 들어가는 길이
+    rows = [row(1, headline, "cards")]
+    two_items = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"], "items": [item("가", text), item("다", "라")],
+                         "table": None, "chart": None, "notes": ""})
+    assert over_budget(two_items, rows, FOUR_THREE) == {}
 
 
 def test_four_by_three_template_shrinks_prompt_budget(monkeypatch):
@@ -874,11 +901,67 @@ def test_four_by_three_template_shrinks_prompt_budget(monkeypatch):
     pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
     pipeline._gather_unit = lambda *_: []
     pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
-    pipeline._slide_width = lambda ctx, session: 9_144_000  # 4:3 학습 틀
+    pipeline._slide_size = lambda ctx, session: FOUR_THREE  # 4:3 학습 틀
     pipeline.generate_units(ctx(), store.session)
     write = next(p for p in llm.prompts if p.schema_name == "authoring_slide_write")
     plan = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", write.user, re.S).group(1))
-    assert plan[0]["budget"] == "항목 2~4개, 항목 제목 15자 이하, 항목 설명 60자 이하"
+    from daon2_user_api.authoring.storyline import slide_budget
+    assert plan[0]["budget"] == slide_budget(plan[0]["type"], FOUR_THREE, plan[0]["headline"])
+    assert plan[0]["budget"] != slide_budget(plan[0]["type"])
+
+
+def test_deck_without_template_measures_the_16_9_theme(monkeypatch):
+    import daon2_user_api.authoring.pipeline as pipeline_module
+    from daon2_user_api.authoring.storyline import slide_write_prompt
+
+    sizes = []
+
+    def spy(rows, **kwargs):
+        sizes.append(kwargs.get("size"))
+        return slide_write_prompt(rows, **kwargs)
+
+    monkeypatch.setattr(pipeline_module, "slide_write_prompt", spy)
+    llm = SlideLlm()
+    store = Store(ppt_session())
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: []
+    pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
+    pipeline._slide_size = lambda ctx, session: None  # 틀 없음 → 고정 테마 16:9
+    pipeline.generate_units(ctx(), store.session)
+    assert sizes and all(size == WIDE_SIZE for size in sizes)
+
+
+def _cards(*texts):
+    return written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"],
+                    "items": [item(f"제목{index}", text) for index, text in enumerate(texts)], "table": None, "chart": None, "notes": ""})
+
+
+def test_budget_check_counts_items_left_after_pending_marks():
+    from daon2_user_api.authoring.slide_capacity import headline_lines, item_limits
+    from daon2_user_api.authoring.storyline import over_budget
+
+    headline = "이중화로 서비스 중단을 막습니다"
+    lines = headline_lines(headline, FOUR_THREE)
+    three, four = item_limits("cards", 3, FOUR_THREE, lines), item_limits("cards", 4, FOUR_THREE, lines)
+    text = "나" * (four["text"] + 1)  # 4장 상한은 넘고 3장 상한 안
+    assert len(text) <= three["text"]
+    data = _cards(text, "라", "마", "[확인 필요]")  # 미결 표시만 있는 항목은 빠져 3장이 된다
+    rows = [row(1, headline, "cards")]
+    assert over_budget(data, rows, FOUR_THREE) == {}
+    slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), size=FOUR_THREE)
+    assert len(slides[1]["items"]) == 3 and slides[1]["items"][0]["text"] == text
+    assert not [v for v in violations if "넘습니다" in v] and not {"slide_shortened", "slide_cut"} & set(flags[1])
+
+
+def test_extra_items_are_cut_before_measuring_the_text_limit():
+    from daon2_user_api.authoring.slide_capacity import headline_lines, item_limits
+
+    headline = "이중화로 서비스 중단을 막습니다"
+    four = item_limits("cards", 4, FOUR_THREE, headline_lines(headline, FOUR_THREE))
+    data = _cards("나" * 200, "라", "마", "바", "사")  # 5장 → 앞 4장만 두고 4장 상한으로 줄인다
+    slides, flags, _ = validate_written(data, [row(1, headline, "cards")], EVIDENCE, set(), size=FOUR_THREE)
+    assert len(slides[1]["items"]) == 4 and len(slides[1]["items"][0]["text"]) <= four["text"]
+    assert {"slide_shortened", "slide_cut"} & set(flags[1])
 
 
 # ---------------------------------------------------------------- 헤드라인만 다시 묻기(검토 수정)

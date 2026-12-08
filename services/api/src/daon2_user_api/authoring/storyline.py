@@ -21,10 +21,10 @@ from .outline_pages import AGENDA_PER_SLIDE
 from .pptx_layouts import VISUALS
 from .slide_plan import (BUDGET_TEXT, HEADLINE_MAX, MAX_RUN, SLIDE_TYPES, _ITEM_SCHEMA, _TABLE_SCHEMA, _CHART_SCHEMA, _as,
                          _budget_issues, _business_name, _chart_cards, _clip, _coerce, _drop_pending, _is_meta_headline, _merged,
-                         _numbers, _parts, _profile_block, _s, _unescaped, _unsupported_numbers, scaled_limit, slide_shape)
+                         _numbers, _parts, _profile_block, _s, _unescaped, _unsupported_numbers, cell_limit, item_limit, slide_shape)
+from .slide_capacity import headline_lines, item_limits
 from .style_profile import _clean
 
-WIDE_SLIDE_WIDTH = 12_192_000  # 16:9 폭(EMU). ③ 글자 예산의 기준 폭
 STORYLINE_TYPES = tuple(visual for visual in VISUALS if visual not in ("cover", "agenda", "section", "requirements"))
 FALLBACK_TYPES = ("cards", "steps", "compare", "grid")
 FALLBACK_FLAG = "STORYLINE_FALLBACK"
@@ -354,18 +354,15 @@ def apply_headlines(rows: Sequence[Mapping[str, Any]], data: Any, numbers: Seque
 # ---------------------------------------------------------------- 장표 작성
 
 
-def budget_scale(slide_width: int | None) -> float:
-    """틀 폭에 비례한 글자 예산 비율 = min(1, 폭 / 16:9 폭). 4:3(9,144,000)이면 0.75, 폭을 모르면 1."""
-    if not isinstance(slide_width, int) or isinstance(slide_width, bool) or slide_width <= 0:
-        return 1.0
-    return min(1.0, slide_width / WIDE_SLIDE_WIDTH)
+_ITEM_KEYS = (("title", "항목 제목"), ("text", "항목 설명"))
 
 
-def slide_budget(kind: str, scale: float = 1.0) -> str:
-    """③ SLIDE_TYPES 유형별 글자 예산을 장표 작성 프롬프트에 넣을 한 줄로(공백 포함 글자 수). scale은 제목·설명·칸 상한에만."""
+def slide_budget(kind: str, size: tuple[int, int] | None = None, headline: str = "") -> str:
+    """③ SLIDE_TYPES 유형별 글자 예산을 장표 작성 프롬프트에 넣을 한 줄로(공백 포함 글자 수). size(슬라이드 크기)를 알면
+    항목 제목·설명 상한은 내장 틀 칸 크기로 잰 값(항목 수·헤드라인 줄 수마다, `slide_capacity`), 표 칸은 폭 비율."""
     spec = SLIDE_TYPES.get(kind, {})
     if kind == "table":
-        return f"표 열 {spec['columns']}개 이하, 행 {spec['rows']}개 이하, 칸 {scaled_limit(spec['cell'], scale)}자 이하"
+        return f"표 열 {spec['columns']}개 이하, 행 {spec['rows']}개 이하, 칸 {cell_limit(size)}자 이하"
     if kind == "requirements":
         return f"요구사항 대응표 행 {spec['rows']}개 이하"
     if kind == "chart":
@@ -374,16 +371,26 @@ def slide_budget(kind: str, scale: float = 1.0) -> str:
     low, high = spec.get("items", (0, 0))
     if spec.get("items"):
         parts.append(f"항목 {low}개" if low == high else f"항목 {low}~{high}개")
-    for key, name in (("value", "값"), ("title", "항목 제목"), ("text", "항목 설명")):
-        if spec.get(key):
-            parts.append(f"{name} {spec[key] if key == 'value' else scaled_limit(spec[key], scale)}자 이하")
+    if spec.get("value"):
+        parts.append(f"값 {spec['value']}자 이하")
+    keys = [(key, name) for key, name in _ITEM_KEYS if spec.get(key)]
+    by_count = {count: item_limits(kind, count, size, headline_lines(headline, size)) for count in range(max(low, 1), high + 1)} \
+        if size is not None and keys else {}
+    if len({tuple(sorted(limits.items())) for limits in by_count.values()}) > 1:
+        names = "/".join(name for _, name in keys)
+        counts = ", ".join(f"{count}개 {'/'.join(str(limits[key]) for key, _ in keys)}자" for count, limits in by_count.items())
+        parts.append(f"항목 수별 글자 상한({names}): {counts}")
+        return ", ".join(parts)
+    only = next(iter(by_count.values()), {})
+    for key, name in keys:
+        parts.append(f"{name} {only.get(key, spec[key])}자 이하")
     return ", ".join(parts)
 
 
 def merge_shortened(first: Any, again: Any, over: Mapping[int, Sequence[str]],
-                    asked: Sequence[Mapping[str, Any]], scale: float = 1.0) -> dict[str, Any] | None:
+                    asked: Sequence[Mapping[str, Any]], size: tuple[int, int] | None = None) -> dict[str, Any] | None:
     """줄여 다시 물은 답(`again`)에서 예산 위반이 줄어든 장표만 처음 답(`first`)에 바꿔 넣는다(용어는 합침). 바꾼 것이 없으면 None."""
-    shorter = over_budget(again, asked, scale)
+    shorter = over_budget(again, asked, size)
     raw = again.get("slides") if isinstance(again, Mapping) else None
     replaced: dict[int, Mapping[str, Any]] = {}
     for item in raw if isinstance(raw, list) else []:
@@ -401,7 +408,7 @@ def merge_shortened(first: Any, again: Any, over: Mapping[int, Sequence[str]],
     return {**first, "slides": slides, "terms": terms}
 
 
-def over_budget(data: Any, rows: Sequence[Mapping[str, Any]], scale: float = 1.0) -> dict[int, list[str]]:
+def over_budget(data: Any, rows: Sequence[Mapping[str, Any]], size: tuple[int, int] | None = None) -> dict[int, list[str]]:
     """응답의 장표 중 유형별 글자 예산(③ `_budget_issues`, 헤드라인은 기획 값)을 넘은 것: 장표 번호 → 위반 문구
     (`validate_written`의 예산 위반 문구와 같다). 응답에 없는 장표는 넣지 않는다."""
     raw = data.get("slides") if isinstance(data, Mapping) else None
@@ -415,7 +422,9 @@ def over_budget(data: Any, rows: Sequence[Mapping[str, Any]], scale: float = 1.0
         if number not in by_no:
             continue
         slide = slide_shape({**_unescaped(by_no[number]), "visual": row["type"], "headline": row["headline"]})
-        issues = [issue.replace("번 슬라이드", "번 장표") for issue in _budget_issues(number, slide, scale)]
+        kept, _ = _drop_pending([slide])  # 상한이 항목 수에 따라 달라 `validate_written`처럼 미결 항목을 뺀 뒤 잰다
+        slide = kept[0] if kept else {**slide, "items": []}
+        issues = [issue.replace("번 슬라이드", "번 장표") for issue in _budget_issues(number, slide, size)]
         if issues:
             found[number] = issues
     return found
@@ -423,11 +432,11 @@ def over_budget(data: Any, rows: Sequence[Mapping[str, Any]], scale: float = 1.0
 
 def slide_write_prompt(rows: Sequence[Mapping[str, Any]], *, unit: Mapping[str, Any], label: str, overview: str,
                        glossary: Sequence[Mapping[str, Any]], evidence_block: str, violations: Sequence[str] = (),
-                       scale: float = 1.0) -> StudioPrompt:
+                       size: tuple[int, int] | None = None) -> StudioPrompt:
     """같은 잎의 장표 묶음(최대 3장) 작성 요청."""
     plan = [{"slide_no": row["slide_no"], "headline": _clean(row["headline"]), "type": row["type"],
              "purpose": _clean(row.get("purpose") or ""), "needs": _clean(row.get("needs") or ""),
-             "budget": slide_budget(row["type"], scale)} for row in rows]
+             "budget": slide_budget(row["type"], size, str(row["headline"]))} for row in rows]
     user = (f"[잎] {_clean(label)}\n[경로] {_clean(unit.get('purpose') or '')}\n"
             f"[사업 개요]\n<overview>\n{_clean(overview)}\n</overview>\n"
             f"[용어집]\n<glossary>\n{_glossary_block(glossary)}\n</glossary>\n"
@@ -471,7 +480,7 @@ def _shorten(text: str, limit: int) -> tuple[str, bool]:
     return (head[:space].rstrip() if space > 0 else head), False
 
 
-def _fit(slide: dict[str, Any], scale: float = 1.0) -> tuple[dict[str, Any], bool, bool]:
+def _fit(slide: dict[str, Any], size: tuple[int, int] | None = None) -> tuple[dict[str, Any], bool, bool]:
     """장수를 지키며 예산에 맞춘다(나누지 않음). 항목 수가 범위 밖이면 `_coerce`, 그래도 많으면 앞 항목만 두고 나머지는 노트로,
     글자 예산을 넘은 글은 `_shorten`, 표 행·열·칸도 상한까지. (맞춘 장표, 줄였는가, 문장이 끝나지 않은 채 잘렸는가)."""
     overflow = cut = False
@@ -487,9 +496,7 @@ def _fit(slide: dict[str, Any], scale: float = 1.0) -> tuple[dict[str, Any], boo
     for item in slide["items"]:
         fitted = dict(item)
         for key in ("title", "text", "value"):
-            limit = spec.get(key)
-            if limit and key != "value":
-                limit = scaled_limit(limit, scale)
+            limit = item_limit(slide, key, size)  # 항목 수는 앞 항목만 둔 뒤의 수
             if limit and fitted.get(key) and len(fitted[key]) > limit:
                 fitted[key], complete = _shorten(fitted[key], limit)
                 overflow, cut = True, cut or not complete
@@ -498,9 +505,9 @@ def _fit(slide: dict[str, Any], scale: float = 1.0) -> tuple[dict[str, Any], boo
     table = slide["table"]
     if slide["visual"] == "table" and table:
         limit = SLIDE_TYPES["table"]
-        cell_limit = scaled_limit(limit["cell"], scale)
-        done_columns = [_shorten(c, cell_limit) for c in table["columns"][:limit["columns"]]]
-        done_rows = [[_shorten(cell, cell_limit) for cell in row[:limit["columns"]]] for row in table["rows"][:limit["rows"]]]
+        cell = cell_limit(size)
+        done_columns = [_shorten(c, cell) for c in table["columns"][:limit["columns"]]]
+        done_rows = [[_shorten(text, cell) for text in row[:limit["columns"]]] for row in table["rows"][:limit["rows"]]]
         columns, rows = [text for text, _ in done_columns], [[text for text, _ in row] for row in done_rows]
         cut = cut or not all(complete for row in [done_columns, *done_rows] for _, complete in row)
         if columns != table["columns"] or rows != table["rows"]:
@@ -544,7 +551,7 @@ def _headline_numbers_missing(slide: Mapping[str, Any], evidence_texts: Mapping[
 
 
 def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_texts: Mapping[str, str],
-                     body_numbers: set[str], overview: str = "", *, label: str = "", scale: float = 1.0
+                     body_numbers: set[str], overview: str = "", *, label: str = "", size: tuple[int, int] | None = None
                      ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
     """(장표 번호 → ③ 한 장, 장표 번호 → 표시 코드, 다시 물을 위반). visual·headline은 기획 값으로 둔다.
     표시 코드: UNKNOWN_REF(알 수 없는 근거 번호만 버림), NO_EVIDENCE(남은 근거 번호 없음), UNSUPPORTED_NUMBER(kpi·chart 숫자가
@@ -574,13 +581,14 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
                 violations.append(f"{number}번 장표: 근거 번호 {', '.join(unknown)}를 찾을 수 없습니다")
         if not slide["refs"]:
             flags.append("NO_EVIDENCE")
-        violations.extend(issue.replace("번 슬라이드", "번 장표") for issue in _budget_issues(number, slide, scale))
         kept, moved = _drop_pending([slide])
         slide = kept[0] if kept else {**slide, "items": [], "notes": "\n".join(part for part in (slide["notes"], *moved) if part)}
+        # 상한이 항목 수에 따라 달라 미결 항목을 뺀 뒤 잰다(`_fit`이 줄이는 장표와 같은 항목 수)
+        violations.extend(issue.replace("번 슬라이드", "번 장표") for issue in _budget_issues(number, slide, size))
         slide = _shape_chart_kpi(slide, number, evidence_texts, body_numbers, violations, flags)
         if not slide["items"] and not slide["table"] and not slide["chart"]:
             violations.append(f"{number}번 장표: {slide['visual']} 내용(항목·표·차트)이 비어 있습니다")
-        slide, overflow, cut = _fit(slide, scale)
+        slide, overflow, cut = _fit(slide, size)
         if slide["refs"]:
             warnings = Warnings()
             check_anchors(_slide_text(slide), slide["refs"], _evidence_pack(slide["refs"], evidence_texts), warnings, f"slides.{number}")
