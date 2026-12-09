@@ -369,7 +369,7 @@ export function DesktopShell({ nativeInvoke = globalThis.window?.__TAURI_INTERNA
       <main className="desktop-login-shell" data-client-type="windows" data-runtime-state={localService.state} data-session-tree-key={sessionTreeKey}>
         <div className="desktop-login-card">
           <p className="desktop-eyebrow">Windows App</p>
-          <h1>Daon 사용자 프로그램</h1>
+          <h1>Daon2-User</h1>
           <NativeAuthPanel sessionBridge={sessionBridge} sessionStatus={nativeSession} onSessionChange={(status) => { void applyNativeSession(status); }} />
         </div>
       </main>

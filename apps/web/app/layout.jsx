@@ -4,7 +4,7 @@ import { WebShellRuntimeStatus } from "@daon2-user/ui/web-shell-runtime-status";
 import { ScreenThemeRuntime } from "../components/screen-theme-runtime.jsx";
 
 export const metadata = {
-  title: "Daon 사용자 Workspace",
+  title: "Daon2-User",
   description: "Release 1 실행형 Web Shell"
 };
 

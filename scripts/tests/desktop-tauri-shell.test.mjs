@@ -2120,7 +2120,7 @@ test("Desktop session revalidate epoch는 reverse status/context 응답 A-F를 l
       await dispatchRevalidate();
       oldStatus.resolve({ authenticated: true, session: session("old") });
       await act(async () => { await oldStatus.promise; await Promise.resolve(); });
-      assert.match(mountedCase.container.textContent, /Daon 사용자 프로그램/u);
+      assert.match(mountedCase.container.textContent, /Daon2-User/u);
       assert.doesNotMatch(mountedCase.container.textContent, /user-old|OLD/u);
       await unmount();
     });
@@ -2140,7 +2140,7 @@ test("Desktop session revalidate epoch는 reverse status/context 응답 A-F를 l
       oldStatus.resolve({ authenticated: false, session: null });
       await act(async () => { await oldStatus.promise; await Promise.resolve(); });
       assert.match(mountedCase.container.textContent, /LATEST HOME/u);
-      assert.doesNotMatch(mountedCase.container.textContent, /Daon 사용자 프로그램/u);
+      assert.doesNotMatch(mountedCase.container.textContent, /Daon2-User/u);
       await unmount();
     });
 
@@ -2159,7 +2159,7 @@ test("Desktop session revalidate epoch는 reverse status/context 응답 A-F를 l
       oldStatus.reject(new Error("OLD_STATUS_REJECTED"));
       await act(async () => { await oldStatus.promise.catch(() => {}); await Promise.resolve(); });
       assert.match(mountedCase.container.textContent, /LATEST AUTHENTICATED/u);
-      assert.doesNotMatch(mountedCase.container.textContent, /Daon 사용자 프로그램|NOTEBOOK_UNAVAILABLE/u);
+      assert.doesNotMatch(mountedCase.container.textContent, /Daon2-User|NOTEBOOK_UNAVAILABLE/u);
       await unmount();
     });
 
