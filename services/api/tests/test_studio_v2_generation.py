@@ -167,9 +167,23 @@ class GeneratorTests(unittest.TestCase):
                 DataTableGenerator(FakeReader(), llm).generate(gen_ctx("data_table")[0])
             self.assertEqual(len(llm.prompts), 2)
             self.assertIn("비교 대상 행 2개 이상", llm.prompts[1].user)
+            self.assertIn("행 수를 줄이고 칸 값을 더 짧게", llm.prompts[1].user)
         retried = ScriptedLLM({"columns": cols[:2], "rows": data["rows"]}, data)
         result = DataTableGenerator(FakeReader(), retried).generate(gen_ctx("data_table")[0])
         self.assertEqual(len(result.content["body"]["rows"]), 2)
+
+    def test_data_table_asks_for_a_table_that_fits_the_output_budget(self):
+        # F8-08: 행 40개 x 기준 7개를 3500토큰에 담지 못해 모든 모델 응답이 중간에 잘렸다.
+        cols = [{"key": "item", "label": "상품"}, {"key": "a", "label": "가"}, {"key": "b", "label": "나"}]
+        data = {"columns": cols, "rows": [{"cells": {"item": {"value": "x", "refs": ["S1"]}, "a": {"value": "1", "refs": ["S1"]},
+                                                     "b": {"value": "2", "refs": ["S1"]}}}] * 2}
+        llm = ScriptedLLM(data)
+        DataTableGenerator(FakeReader(), llm).generate(gen_ctx("data_table")[0])
+        prompt = llm.prompts[0]
+        self.assertGreaterEqual(prompt.max_output_tokens, 8000)
+        self.assertIn("행(rows, 2~15개)", prompt.user)
+        self.assertNotIn("2~40", prompt.user)
+        self.assertIn("40자 이내", prompt.user)
 
     def test_mind_map_builds_single_rooted_tree(self):
         data = {"nodes": [{"id": "r", "label": "약관", "parent": None}, {"id": "a", "label": "지급", "parent": "r", "refs": ["S1"]},
@@ -310,6 +324,14 @@ class TextGenerationTests(unittest.TestCase):
             StudioTextGenerator(resolver, FakeCatalog([("a", "m", "MS")]), transport=transport).generate(CTX, PROMPT)
         with self.assertRaisesRegex(StudioError, "PROVIDER_UNAVAILABLE"):
             StudioTextGenerator(resolver, FakeCatalog([]), transport=transport).generate(CTX, PROMPT)
+
+    def test_validation_failure_is_not_masked_by_a_later_unavailable_candidate(self):
+        # F8-08: 앞 후보들의 형식 실패가 마지막 후보의 '연결 없음'으로 덮여 재시도 대상으로 바뀌고 3회 반복됐다.
+        resolver = FakeResolver({"a": model("CUSTOM", "https://a.example/v1"), "b": model("OLLAMA", "https://b.example")}, unavailable={"b"})
+        transport = FakeTransport([openai_reply("cut"), openai_reply("cut")])
+        with self.assertRaisesRegex(StudioError, "STUDIO_VALIDATION_FAILED"):
+            StudioTextGenerator(resolver, FakeCatalog([("a", "m", "MS"), ("b", "m", "OL")]), transport=transport).generate(CTX, PROMPT)
+        self.assertEqual(resolver.calls, ["a", "b"])
 
     def test_authenticated_call_uses_key_and_keyless_does_not(self):
         resolver = FakeResolver({"a": model("CUSTOM", "https://a.example/v1", key="secret"), "b": model("CUSTOM", "https://b.example/v1", key=None)})

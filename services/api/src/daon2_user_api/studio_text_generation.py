@@ -117,6 +117,10 @@ class _EgressDenied(StudioError):
     """외부 전송 판정에서 막힌 후보(코드는 기존과 같은 PROVIDER_UNAVAILABLE). 모델 호출 전에만 생긴다."""
 
 
+# 모든 후보가 실패했을 때 남길 오류의 우선순위: 모델이 답했지만 형식이 틀림 > 시간 초과 > 연결 없음.
+_FAILURE_RANK = {"PROVIDER_UNAVAILABLE": 0, "PROVIDER_TIMEOUT": 1, "STUDIO_VALIDATION_FAILED": 2}
+
+
 class StudioTextGenerator:
     def __init__(self, resolver, catalog: StudioModelCatalog, *, transport=None, egress_gate=None,
                  schema_validator: Callable[[Mapping[str, object], Mapping[str, object]], None] | None = None) -> None:  # type: ignore[no-untyped-def]
@@ -146,12 +150,15 @@ class StudioTextGenerator:
                     return result if not masked else StudioGeneration(result.data, {**result.usage, "masked": 1}, result.model_id,
                                                                     result.provider_code, result.connection_short_code)
             except WorkspaceModelUnavailable:
-                last = StudioError("PROVIDER_UNAVAILABLE", 503)  # 키 없음(개인 Provider)·비활성 등은 다음 후보로
+                if last is None:  # 키 없음(개인 Provider)·비활성 등은 다음 후보로. 앞 후보의 실패는 그대로 둔다
+                    last = StudioError("PROVIDER_UNAVAILABLE", 503)
             except StudioError as error:
                 if error.code not in {"PROVIDER_UNAVAILABLE", "PROVIDER_TIMEOUT", "STUDIO_VALIDATION_FAILED"}:
                     raise
                 denied += isinstance(error, _EgressDenied)
-                last = error
+                # 앞 후보의 더 구체적인 실패(형식 오류 > 시간 초과)를 뒤 후보의 '연결 없음'이 덮지 않게 한다(F8-08).
+                if last is None or _FAILURE_RANK[error.code] >= _FAILURE_RANK[last.code]:
+                    last = error
         if report_egress_block and denied == len(candidates):
             raise StudioError("STUDIO_EGRESS_BLOCKED", 403)
         raise last or StudioError("PROVIDER_UNAVAILABLE", 503)
