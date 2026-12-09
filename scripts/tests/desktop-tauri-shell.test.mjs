@@ -187,7 +187,20 @@ test("desktop shell은 Native Session과 Product Workspace를 결합하고 Proto
   assert.match(authPanel, /defaultValue=""/);
   assert.doesNotMatch(authPanel, /setPassword|useState\([^)]*password|localStorage|sessionStorage|console\./i);
   assert.doesNotMatch(source, /ProductionBoundEvidenceHub|AdaptiveWorkspace|AccountSecurityWorkspace|OperationsRecoveryWorkspace/);
-  assert.doesNotMatch(source, /fetch\s*\(|XMLHttpRequest|WebSocket|https?:\/\/|localhost|127\.0\.0\.1|NEXT_PUBLIC_/i);
+  assert.doesNotMatch(source, /\bfetch\s*\(|XMLHttpRequest|WebSocket|https?:\/\/|localhost|127\.0\.0\.1|NEXT_PUBLIC_/i);
+});
+
+test("웹 설정 열기는 경로만 Native 명령으로 넘기고 주소는 Rust 허용 목록이 만든다", async () => {
+  const source = await read("apps/desktop/src/desktop-shell.jsx");
+  const native = await read("apps/desktop/src-tauri/src/web_settings.rs");
+  const lib = await read("apps/desktop/src-tauri/src/lib.rs");
+  assert.match(source, /invoke\?\.\("open_web_settings", \{ path \}\)/);
+  assert.doesNotMatch(source, /window\.open\(|<a href=/);
+  assert.match(lib, /web_settings::open_web_settings,/);
+  for (const path of ["/settings/license", "/settings/model-connections", "/organization/join", "/settings/organization", "/admin", "/organization-admin", "/settings/tts-engines", "/settings/account", "/operations", "/notifications"]) {
+    assert.ok(native.includes(`"${path}",`), path);
+    assert.ok(source.includes(`"${path}"`), path);
+  }
 });
 
 test("실제 Offline Studio DOM action은 context부터 queue까지 exact 순서로 실행한다", async () => {

@@ -55,7 +55,7 @@ impl NotebookRequest {
                         .as_ref().and_then(|value| value.get("notebook_id")).and_then(serde_json::Value::as_str) == Some(notebook)
             }
             ["workspaces", ws, "citations", _, "content"] => {
-                let url = reqwest::Url::parse(&format!("https://localhost/?{query}"));
+                let url = reqwest::Url::parse(&format!("{}/?{query}", crate::native_session::PUBLIC_GATEWAY));
                 *ws == workspace && self.method == "GET" && url.is_ok_and(|url| {
                     url.query_pairs().filter(|(key, _)| key == "notebook_id")
                         .map(|(_, value)| value.into_owned()).eq([notebook.to_owned()])
@@ -165,6 +165,26 @@ pub(crate) fn native_read_manual(asset: &str) -> Result<tauri::ipc::Response, &'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn citation_content_requires_exactly_the_active_notebook_query() {
+        let mut request = NotebookRequest {
+            method: "GET".into(), path: "/api/v1/workspaces/ws/citations/c1/content?notebook_id=nb".into(),
+            headers: Vec::new(), body: None,
+        };
+        assert!(request.valid("ws", "nb"));
+        assert!(!request.valid("ws", "other"));
+        assert!(!request.valid("other", "nb"));
+        for query in ["", "?notebook_id=other", "?notebook_id=nb&notebook_id=nb", "?x=1"] {
+            request.path = format!("/api/v1/workspaces/ws/citations/c1/content{query}");
+            assert!(!request.valid("ws", "nb"), "{query}");
+        }
+        request.path = "/api/v1/workspaces/ws/citations/c1/content?notebook_id=nb&page=2".into();
+        assert!(request.valid("ws", "nb"));
+        request.path = "/api/v1/workspaces/ws/citations/c1/content?notebook_id=nb".into();
+        request.method = "POST".into();
+        assert!(!request.valid("ws", "nb"));
+    }
 
     #[test]
     fn knowledge_scopes_only_allow_the_active_workspace_and_notebook() {

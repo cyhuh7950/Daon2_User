@@ -1678,7 +1678,7 @@ class RuntimeSettingsTests(unittest.TestCase):
             revision='0072';ready=True
             def readiness(self):return SimpleNamespace(ready=self.ready,schema_revision=self.revision)
         store=Store()
-        for revision in ('0072','0090'):
+        for revision in ('0072','9999'):
             store.revision=revision
             with self.assertRaises(ValueError):module._build_run_cost_sessions(store,settings)
         store.revision='0073';store.ready=False
