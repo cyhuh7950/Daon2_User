@@ -53,10 +53,12 @@ const WEB_ROUTES = Object.freeze({
   Notifications: ["/notifications", "알림"],
 });
 
+// 웹 주소는 Rust(web_settings.rs)의 허용 목록이 만든다. 화면 코드는 경로만 넘긴다.
 function openWebSettings(path) {
-  if (Object.values(WEB_SETTINGS).some(([destination]) => destination === path)) {
-    window.open("https://daon2-user.sinsan.kr" + path, "_blank", "noopener,noreferrer");
-  }
+  const known = [...Object.values(WEB_SETTINGS), ...Object.values(WEB_ROUTES)].some(([destination]) => destination === path);
+  if (!known) return;
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  void invoke?.("open_web_settings", { path })?.catch?.(() => {});
 }
 
 function WebSettingsLink({ destination, onClose }) {
@@ -64,7 +66,7 @@ function WebSettingsLink({ destination, onClose }) {
   return <section className="desktop-safe-surface" aria-label={label}>
     {onClose ? <button type="button" onClick={onClose}>홈으로 돌아가기</button> : null}
     <h2>{label}</h2>
-    <a href={'https://daon2-user.sinsan.kr' + path} target="_blank" rel="noopener noreferrer">웹에서 {label} 열기</a>
+    <button type="button" onClick={() => openWebSettings(path)}>웹에서 {label} 열기</button>
   </section>;
 }
 

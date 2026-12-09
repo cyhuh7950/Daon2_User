@@ -6,6 +6,7 @@ pub mod offline_sync_bridge;
 pub mod recovery_bridge;
 #[cfg(windows)]
 pub mod screen_preferences;
+pub mod web_settings;
 #[cfg(windows)]
 pub mod windows_credential;
 pub mod workspace_bridge;
@@ -236,6 +237,7 @@ pub fn run() {
                 workspace_list_studio_outputs,
                 workspace_get_license,
                 workspace_apply_license,
+                web_settings::open_web_settings,
                 $($platform_command),*
             ]
         };
