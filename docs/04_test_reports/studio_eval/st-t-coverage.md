@@ -10,7 +10,7 @@
 | ST-T02 | 생성 중 채팅 질문이 막히지 않음 | E2E `--st-t`: 보고서가 `generating`인 동안 같은 노트북에 채팅 질문 → 200, 1.2초 만에 답변, 답변 후에도 생성은 계속 진행 | **확인**(2026-10-26) |
 | ST-T03 | 연필 아이콘으로 설정 변경 후 생성 | 자동: `test_studio_v2_settings`, `studio-panel-react` 다이얼로그 연결(엔진·보이스 선택 포함). E2E `--st-t`: 포커스 설정이 산출물 `settings`·provenance `instruction.focus`에 기록되고 본문에 반영됨 | **확인** |
 | ST-T04 | 소스 0개일 때 타일 비활성·안내 | 자동: `studio-panel-model` "타일 활성 규칙", `studio-panel-react` "소스가 없으면 타일이 비활성…". E2E: 소스 없는 생성 409 | 확인 |
-| ST-T05 | 인용 번호 클릭 시 소스 위치 열림 | 자동: `studio-panel-react` "인용 번호를 누르면 그 근거의 소스 위치(발췌)가 열린다"(클릭 → `getEvidenceContent` 호출 → 발췌 표시), v2 근거 콘텐츠 엔드포인트(`test_studio_v2_runtime_http`). E2E: evidence content 200 | **확인**(PDF 쪽 이동 등 실제 브라우저 뷰어는 **미검증**) |
+| ST-T05 | 인용 번호 클릭 시 소스 위치 열림 | 자동: `studio-panel-react` "인용 번호를 누르면 그 근거의 소스 위치(발췌)가 열린다"(클릭 → `getEvidenceContent` 호출 → 발췌 표시), v2 근거 콘텐츠 엔드포인트(`test_studio_v2_runtime_http`). E2E: evidence content 200 | **확인**. 2026-12-10 ysna 실화면: Studio 보고서 인용이 PDF 쪽(1·2·3쪽)으로 저장되고, 2쪽 인용을 누르면 근거 창에 「원본 문서 열기 (2쪽)」이 나와 원본 PDF(3쪽)+#page=2를 연다. 노트북 개요 인용은 앱 안 PDF 뷰어를 2/3쪽으로 연다. 이 확인 중 PDF 쪽 본문 형식 결함을 찾아 #318로 고침 |
 | ST-T06 | 존재하지 않는 근거 참조 처리 | 자동: `test_studio_v2_generation`(알 수 없는 근거 제거·근거 없음 실패), 작성 점검 `evidence_integrity`(`test_authoring_checks`) | 확인 |
 | ST-T07 | 생성 중 취소 | 자동: IT "cancel queued job", `test_studio_v2_generation` "cancel check stops generation". E2E `--st-t`: **실행 중(generating)인 보고서에 취소 → 실제 워커가 멈추고 카드가 `cancelled`** | **확인** |
 | ST-T08 | 워커 강제 종료 후 재시도·실패 사유 | 자동: IT "sweeper dead letters exhausted lease" | 부분 확인(실제 프로세스 강제 종료는 임대 만료까지 기본 900초라 **미검증**) |
@@ -28,7 +28,7 @@
 | ST-T20 | 노트북 복사 | 자동: `notebook-menu` 대화상자, IT(메모·맞춤설정 복제, 새 소유자, 채팅 미복제, 멱등), E2E: 복사 201·재생 200·키 재사용 409. 실제 앱 화면: 복사 후 새 노트북으로 이동, 제목·맞춤설정 복제 | 확인(Source는 복사하지 않기로 결정, 안 C) |
 | ST-T21 | 산출물 공유 대화상자 | 자동: `studio-panel-react` 공유 대화상자("공개 링크 없음"). API: `test_sharing_is_notebook_scoped_and_provenance_hides_prompt_text` | 확인(조회 전용) |
 | ST-T22 | 슬라이드 생성·PPTX 다운로드 | E2E: slides export pptx 200. 자동: `test_studio_v2_export`. **PowerPoint에서 실제로 열어** 10장·장마다 제목·본문·근거 표기를 확인하고 슬라이드를 PNG로 렌더해 눈으로 확인 | **확인** |
-| ST-T23 | 마인드맵 노드 "이 개념으로 질문" | 자동: `product-workspace` "마인드맵 노드 질문…"(입력창 채움·자동 전송 없음·1회 범위) | 확인(브라우저 실화면 **미검증**) |
+| ST-T23 | 마인드맵 노드 "이 개념으로 질문" | 자동: `product-workspace` "마인드맵 노드 질문…"(입력창 채움·자동 전송 없음·1회 범위) | **확인**. 2026-12-10 ysna 실화면: 노드 「이 개념으로 질문」 → 입력창만 채움(자동 전송 없음)·「근거 소스 1개로만」 안내, 보낸 뒤 안내가 사라져 1회 범위, 답변은 해당 쪽(2쪽)을 인용 |
 | ST-T24 | 플래시카드·퀴즈 학습 모드 | 자동: `studio-panel-react` "플래시카드는 알아요/모르겠어요를 기록하고 '모르는 카드만' 모드는 모르는 카드만 보인다", 퀴즈 "틀린 문항만 다시"(1/1, 틀린 문항만 표시), IT "learning attempts" | **확인**(실제 브라우저 조작은 **미검증**) |
 | ST-T25 | 보고서 형식 선택 | 자동: `test_studio_v2_types`(presets), `PRESET_GUIDES`, 다이얼로그 시험. E2E `--st-t`: 같은 소스·포커스로 `summary`와 `briefing`을 만들면 **섹션 구조가 다름**(실행한 세 번 모두 다름: 3 vs 4, 4 vs 2 등), `format_id` 기록 | **확인**(결과 품질은 사람 평가) |
 | ST-T26 | 동시 생성 한도·대기 표시 | 자동: IT "per user concurrency limit and other user", `studio-panel-react`/`studio-panel-model` "대기 중" 시험 | 확인 |
