@@ -321,6 +321,22 @@ class StudioV2PostgresIntegration(unittest.TestCase):
         detail = self.repo.get_output(self.ctx, created["output_id"])
         self.assertEqual((detail["status"], detail["error_code"]), ("failed", "STUDIO_DEAD_LETTER"))
 
+    def test_restarted_worker_releases_own_lease_for_immediate_reclaim(self):
+        """F8-04 T08: 같은 ID로 다시 뜬 작업자는 자기 점유만 즉시 풀고, 횟수는 그대로 다음 claim에서 2회차가 된다."""
+        self.drain()
+        mine = self.repo.enqueue(self.ctx, {"type_id": "slides"}, self.key())
+        theirs = self.repo.enqueue(self.other, {"type_id": "slides"}, self.key())
+        job = self.queue.start(self.queue.claim("it-restart"), "it-restart")
+        other = self.queue.claim("it-restart-other")
+        self.assertEqual({job.output_id, other.output_id}, {mine["output_id"], theirs["output_id"]})
+        self.assertIsNone(self.queue.claim("it-restart-new"))  # 점유 중이라 아무도 못 잡는다
+        self.assertEqual(self.queue.release_own_leases("it-restart"), 1)
+        again = self.queue.claim("it-restart-new")
+        self.assertEqual((again.job_id, again.attempt), (job.job_id, job.attempt + 1))
+        self.assertIsNone(self.queue.claim("it-restart-new"))  # 다른 작업자의 점유는 그대로
+        for leased, owner in ((again, "it-restart-new"), (other, "it-restart-other")):
+            self.queue.finish(leased, owner, state="failed", error_code="IT_DONE")
+
     def test_learning_attempts_are_private_and_customization_is_versioned(self):
         created = self.repo.enqueue(self.ctx, {"type_id": "quiz"}, self.key())
         self.drain()
