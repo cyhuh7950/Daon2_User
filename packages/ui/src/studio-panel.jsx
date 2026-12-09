@@ -15,7 +15,7 @@ import { ResearchSourcesPanel } from "./source-discovery.jsx";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
-const MENU_ICONS = { share: "share", rename: "edit", download: "download", provenance: "info_sparkle", regenerate: "refresh", regenerate_with_settings: "settings_sliders", delete: "delete" };
+const MENU_ICONS = { share: "share", rename: "edit", download: "download", provenance: "info_sparkle", regenerate: "refresh", regenerate_with_settings: "settings_sliders", save_memo: "memo", delete: "delete" };
 const label = (type) => msg(`studio.tile.${type}`);
 // 생성 전 구성 확인에서 멈출 수 있는 유형(보고서 WO-K4, 슬라이드·동영상 WO-N1 NB3-F1).
 const OUTLINE_TYPES = new Set(["report", "slides", "video_overview"]);
@@ -217,6 +217,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
   canEdit = true, onMemoSourceChanged, openOutputRequest = null, focusOutputRequest = null, onDiscoveryAdded }) {
   const [state, dispatch] = useReducer(reduce, undefined, createStudioPanelState);
   const [menuFor, setMenuFor] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [renaming, setRenaming] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [evidence, setEvidence] = useState(null);
@@ -368,6 +369,19 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
       if (id === "regenerate") await regenerate(output);
       else setDialog({ kind: "regenerate", output });
     }
+    else if (id === "save_memo") await saveAsMemo(output);
+  };
+
+  // 메모로 저장(S1-13): 서버가 내보내기와 같은 마크다운으로 같은 제목의 메모를 만든다. 새 메모 카드가 보이게 목록을 다시 읽는다.
+  const saveAsMemo = async (output) => {
+    setNotice(null);
+    dispatch({ type: "BUSY", outputId: output.output_id, on: true });
+    try {
+      await studio.createMemo({ fromOutputId: output.output_id, title: output.title });
+      await reload();
+      setNotice(msg("studio.notice.memo_saved"));
+    } catch (error) { dispatch({ type: "ERROR", code: error?.code }); }
+    dispatch({ type: "BUSY", outputId: output.output_id, on: false });
   };
 
   const regenerate = async (output, settings, formatId) => {
@@ -395,6 +409,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
       <h2 className="studio-panel__title">{msg("studio.title")}</h2>
       {onToggleCollapse && <button type="button" className="studio-icon-button" aria-label={msg("studio.collapse")} onClick={onToggleCollapse}><StudioIcon name="panel_toggle" size={22} /></button>}
     </header>
+    {notice && !state.error && <p className="studio-notice" role="status">{notice} <button type="button" className="studio-btn" onClick={() => setNotice(null)}>{msg("studio.dialog.close")}</button></p>}
     {state.error && <p className="studio-alert" role="alert">{studioErrorMessage(state.error)} <button type="button" className="studio-btn" onClick={() => dispatch({ type: "ERROR_CLEARED" })}>{msg("studio.dialog.close")}</button></p>}
     {authoringOpen ? <AuthoringWizard studio={studio} sources={sources} outputId={authoringOpen.outputId} onChanged={() => reload().catch(() => {})}
       onOpenEvidence={(outputId, revision, ref) => openEvidence({ output_id: outputId, current_revision: revision }, ref)}

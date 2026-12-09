@@ -92,6 +92,7 @@ class MemoBody(_Strict):
     title: str | None = Field(default=None, max_length=160)
     markdown: str | None = Field(default=None, max_length=200_000)
     from_run_result_id: str | None = Field(default=None, max_length=256)
+    from_output_id: str | None = Field(default=None, max_length=256)
 
 
 def _parse_range(header: str | None, size: int) -> tuple[int, int] | None:
@@ -434,7 +435,11 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
         _require_query_keys(request, frozenset())
         _studio_idempotency_key(idempotency_key)
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
-        if body.from_run_result_id is not None:
+        if body.from_output_id is not None and (body.from_run_result_id is not None or body.markdown is not None):
+            raise StudioError("STUDIO_INPUT_INVALID", 400)
+        if body.from_output_id is not None:
+            data = await run(service.create_memo_from_output, ctx, _output_id(body.from_output_id), body.title, idempotency_key)
+        elif body.from_run_result_id is not None:
             data = await run(service.create_memo_from_run_result, ctx, body.from_run_result_id, body.title, idempotency_key)
         else:
             data = await run(service.create_memo, ctx, body.title, body.markdown or "", idempotency_key)

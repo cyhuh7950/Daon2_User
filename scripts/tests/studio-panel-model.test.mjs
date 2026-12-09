@@ -72,10 +72,25 @@ test("카드 상태와 메뉴 항목 규칙", () => {
   assert.equal(cardState(out({ status: "generating" })), "generating");
   assert.equal(cardState(out({ stale: true })), "stale");
   const generating = menuItems(out({ status: "generating", current_revision: 0 }));
-  assert.deepEqual(generating.map((i) => i.id), ["share", "rename", "download", "provenance", "regenerate", "regenerate_with_settings", "delete"]);
+  assert.deepEqual(generating.map((i) => i.id), ["share", "rename", "download", "provenance", "regenerate", "regenerate_with_settings", "save_memo", "delete"]);
+  assert.equal(generating.find((i) => i.id === "save_memo").disabled, true);
   assert.equal(generating.find((i) => i.id === "download").disabled, true);
   assert.equal(generating.find((i) => i.id === "delete").danger, true);
   assert.deepEqual(menuItems(out({ type_id: "memo" })).map((i) => i.id), ["share", "rename", "download", "provenance", "delete"]);
+});
+
+test("메모로 저장(S1-13)은 글 산출물이 완성됐을 때만 켜지고 오디오·마인드맵 등에는 없다", () => {
+  for (const type_id of ["report", "data_table", "flashcards", "quiz", "slides", "authored_document"]) {
+    const memo = menuItems(out({ type_id })).find((i) => i.id === "save_memo");
+    assert.ok(memo, type_id);
+    assert.equal(memo.disabled, false, type_id);
+  }
+  assert.equal(menuItems(out({ status: "failed" })).find((i) => i.id === "save_memo").disabled, true);
+  for (const type_id of ["audio_overview", "video_overview", "mind_map", "infographic", "memo", "web_page", "data_aggregation"]) {
+    assert.equal(menuItems(out({ type_id })).some((i) => i.id === "save_memo"), false, type_id);
+  }
+  assert.equal(msg("studio.menu.save_memo"), "메모로 저장");
+  assert.match(studioErrorMessage("MEMO_TOO_LARGE"), /너무 길어 메모로 저장할 수 없습니다/u);
 });
 
 test("멈춘 목차 작성 세션 카드는 완성·내려받기가 아니라 멈춤", () => {

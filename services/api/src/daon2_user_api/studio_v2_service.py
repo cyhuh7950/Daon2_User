@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from .question_answering_postgres import PostgresQuestionAnsweringRepository, QuestionContext, QuestionRepositoryError
-from .studio_v2_export import StudioV2Export, export_asset, export_v2, safe_stem
+from .studio_v2_export import StudioV2Export, export_asset, export_v2, render_markdown, safe_stem
 from .studio_v2_postgres import PostgresStudioV2Repository
 from .studio_v2_types import STUDIO_V2_TYPES
 from .studio_workspace import StudioContext, StudioError
@@ -24,6 +24,9 @@ class EvidenceContent:
 
 
 _MEDIA_KINDS = {"audio_overview": "mp3", "video_overview": "mp4"}
+# 「메모로 저장」 대상: 내보내기 마크다운(to_elements)으로 바꿀 수 있는 글 산출물. 화면 studio-panel-model.js의 MEMO_COPY_TYPES와 같다.
+MEMO_COPY_TYPES = frozenset({"report", "data_table", "flashcards", "quiz", "slides", "authored_document"})
+MEMO_MAX_BYTES = 200_000
 TABLE_PROFILE_SECONDS = 60.0
 TABLE_PROFILE_WAIT_SECONDS = 5.0
 # API 프로세스에서 표 정보 읽기는 한 번에 하나만(큰 표가 동시에 메모리에 올라오지 않게). 오래 기다리지 않고 503으로 돌려준다.
@@ -204,6 +207,23 @@ class StudioV2Service(PostgresStudioV2Repository):
         suffix = ("\n\n" + " ".join(f"[{r['ref_id']}]" for r in refs)) if refs else ""
         markdown = str(head[0]) + suffix
         return self.create_memo(context, title, markdown, idempotency_key, refs=refs)
+
+    def create_memo_from_output(self, context: StudioContext, output_id: str, title: str | None, idempotency_key: str):
+        """카드 메뉴 「메모로 저장」(S1-13): 글로 바꿀 수 있는 완성 산출물을 내보내기(md)와 같은 마크다운으로 메모에 복사한다.
+        근거는 각주 글자로만 옮긴다(메모의 근거 연결은 만들지 않는다)."""
+        self._require_notebook(context)
+        output = self.get_output(context, output_id)
+        if str(output.get("type_id")) not in MEMO_COPY_TYPES or output.get("status") != "completed" or output.get("revision") is None:
+            raise StudioError("STUDIO_INPUT_INVALID", 400)
+        body = ((output.get("revision") or {}).get("content") or {}).get("body")
+        if isinstance(body, dict) and body.get("outline_review"):
+            raise StudioError("OUTLINE_REVIEW_PENDING", 409)
+        name = (title or "").strip() or str(output.get("title") or "").strip()[:160] or None
+        markdown = render_markdown(output)
+        if len(markdown.encode("utf-8")) > MEMO_MAX_BYTES:
+            # 메모 한도(create_memo와 같은 200,000바이트)를 넘으면 「입력 확인」 대신 너무 길다고 알린다.
+            raise StudioError("MEMO_TOO_LARGE", 413)
+        return self.create_memo(context, name, markdown, idempotency_key)
 
     def evidence_content(self, context: StudioContext, output_id: str, ref_id: str, revision: int | None) -> EvidenceContent:
         """근거 보기용 원문. PDF는 원본 PDF(+쪽), 그 밖의 형식은 근거 구간 텍스트(JSON)."""

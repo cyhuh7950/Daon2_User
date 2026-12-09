@@ -50,6 +50,8 @@ test("생성·재생성·메모는 Idempotency-Key와 JSON 본문을 보낸다",
   assert.deepEqual(JSON.parse(calls[1].init.body), { settings: { focus: "x" } });
   await createStudioMemo("ws-1", { notebookId: "nb-1", fromRunResultId: "rr-1", fetchImpl });
   assert.deepEqual(JSON.parse(calls[2].init.body), { from_run_result_id: "rr-1" });
+  await createStudioMemo("ws-1", { notebookId: "nb-1", fromOutputId: OID, title: "보고서", fetchImpl });
+  assert.deepEqual(JSON.parse(calls[3].init.body), { title: "보고서", from_output_id: OID });
   await cancelStudioOutput("ws-1", OID, { notebookId: "nb-1", fetchImpl: async () => reply({ output_id: OID, cancel_requested: true }) });
   await regenerateStudioOutput("ws-1", OID, { notebookId: "nb-1", settings: { focus: "x" }, formatId: "briefing", fetchImpl });
   assert.deepEqual(JSON.parse(calls.at(-1).init.body), { settings: { focus: "x" }, format_id: "briefing" });

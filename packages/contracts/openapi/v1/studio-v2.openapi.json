@@ -5055,6 +5055,10 @@
           "from_run_result_id": {
             "type": "string",
             "maxLength": 256
+          },
+          "from_output_id": {
+            "type": "string",
+            "maxLength": 256
           }
         }
       },

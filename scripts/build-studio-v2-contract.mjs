@@ -142,7 +142,7 @@ const schemas = {
   StudioV2LearningAttempts: exact({ items: { type: "array", items: ref("StudioV2LearningAttempt") } }),
   StudioV2Customization: exact({ instruction: { type: "string", maxLength: 4000 }, version: { type: "integer", minimum: 0 } }),
   StudioV2CustomizationRequest: exact({ instruction: { type: "string", maxLength: 4000 } }),
-  StudioV2MemoRequest: exact({ title: { type: "string", maxLength: 160 }, markdown: { type: "string", maxLength: 200000 }, from_run_result_id: { type: "string", maxLength: 256 } }, []),
+  StudioV2MemoRequest: exact({ title: { type: "string", maxLength: 160 }, markdown: { type: "string", maxLength: 200000 }, from_run_result_id: { type: "string", maxLength: 256 }, from_output_id: { type: "string", maxLength: 256 } }, []),
   StudioV2MemoReceipt: exact({ output_id: id, status: { type: "string", enum: ["completed"] }, replayed: { type: "boolean" } }),
 };
 
