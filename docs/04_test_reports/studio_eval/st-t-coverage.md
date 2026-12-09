@@ -32,7 +32,7 @@
 | ST-T24 | 플래시카드·퀴즈 학습 모드 | 자동: `studio-panel-react` "플래시카드는 알아요/모르겠어요를 기록하고 '모르는 카드만' 모드는 모르는 카드만 보인다", 퀴즈 "틀린 문항만 다시"(1/1, 틀린 문항만 표시), IT "learning attempts" | **확인**(실제 브라우저 조작은 **미검증**) |
 | ST-T25 | 보고서 형식 선택 | 자동: `test_studio_v2_types`(presets), `PRESET_GUIDES`, 다이얼로그 시험. E2E `--st-t`: 같은 소스·포커스로 `summary`와 `briefing`을 만들면 **섹션 구조가 다름**(실행한 세 번 모두 다름: 3 vs 4, 4 vs 2 등), `format_id` 기록 | **확인**(결과 품질은 사람 평가) |
 | ST-T26 | 동시 생성 한도·대기 표시 | 자동: IT "per user concurrency limit and other user", `studio-panel-react`/`studio-panel-model` "대기 중" 시험 | 확인 |
-| ST-T27 | 내보내기 인증 | 기본 설정에서 추가 인증 없이 다운로드는 E2E로 확인. 정책 ON: 자동 `test_export_requires_step_up_only_when_the_organization_enabled_it`(승인 토큰 없으면 403, 있으면 200), UI 시험(비밀번호 대화상자→토큰→재시도). 관리자 정책 API 시험 | 확인(실제 토큰 발급·소비 E2E는 관리자 계정이 필요해 **미검증**) |
+| ST-T27 | 내보내기 인증 | 기본 설정에서 추가 인증 없이 다운로드는 E2E로 확인. 정책 ON: 자동 `test_export_requires_step_up_only_when_the_organization_enabled_it`(승인 토큰 없으면 403, 있으면 200), UI 시험(비밀번호 대화상자→토큰→재시도). 관리자 정책 API 시험 | **확인**. 2026-12-10 ysna(테넌트 admin): 관리자 화면에서 정책 ON(`studio_export_download` 행 추가, 이후 `require_step_up: true`, `can_disable: false`). 승인 토큰 없는 요청·위조 토큰 요청 모두 403 `STEP_UP_REQUIRED`. 신산님이 비밀번호 확인 → 승인 토큰 1건 발급(대상 결과물 1개), 발급 직후 소비(`used_at`) 기록. 재사용 시험은 토큰이 사용자 브라우저 안에만 있어 미실행(자동 시험이 일회성 확인). 정책은 켜진 채 유지 |
 
 ## 요약 (2026-10-26)
 
