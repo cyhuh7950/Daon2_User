@@ -73,6 +73,17 @@ class PostgresStudioV2Queue:
             return None
         return StudioV2Job(*[str(v) for v in row[:5]], int(row[5]), int(row[6]), int(row[7]), dict(row[8]))  # type: ignore[arg-type]
 
+    def release_own_leases(self, worker_id: str) -> int:
+        """작업자 시작 때 부른다(F8-04 T08). 같은 ID의 이전 프로세스가 강제 종료되며 남긴 점유를 지금 끝내
+        다음 claim이 바로 다시 잡게 한다. 시도 횟수·상태는 그대로 두므로 횟수를 다 쓴 작업은 sweep이 종전대로 dead-letter로 끝낸다.
+        같은 ID로 살아 있는 다른 프로세스가 없을 때만 불러야 한다(작업자의 advisory lock 확인)."""
+        with self._cloud_store._transaction(_WORKER_SCOPE) as connection:
+            rows = connection.execute(
+                "UPDATE studio_v2_jobs SET lease_until=now(),updated_at=now() "
+                "WHERE lease_owner=%s AND state IN ('leased','generating') AND lease_until>now() RETURNING job_id",
+                (worker_id,)).fetchall()
+        return len(rows)
+
     def start(self, job: StudioV2Job, worker_id: str) -> StudioV2Job:
         with self._cloud_store._transaction(self._scope(job)) as connection:
             row = connection.execute(

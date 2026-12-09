@@ -72,6 +72,22 @@ class StudioV2Worker:
         except Exception:  # 맞춤설정 조회 실패가 생성을 막지 않는다.
             return ""
 
+    def release_own_leases(self, *, exclusive: bool) -> int:
+        """시작 때 이전 프로세스(같은 ID)가 남긴 점유를 즉시 푼다(F8-04 T08). exclusive는 이 ID의 advisory lock을 쥐었는지다.
+        못 쥐었으면 같은 ID로 살아 있는 작업자가 있다는 뜻이라 그 점유를 빼앗지 않고 종전처럼 만료를 기다린다.
+        풀기에 실패해도 작업자는 계속 돈다(종전 동작: 점유 만료 뒤 재시도)."""
+        if not exclusive:
+            _LOGGER.warning("STUDIO_V2_WORKER_ID_IN_USE")
+            return 0
+        try:
+            released = self._queue.release_own_leases(self._worker_id)
+        except Exception:
+            _LOGGER.warning("STUDIO_V2_LEASE_RELEASE_FAILED")
+            return 0
+        if released:
+            _LOGGER.info("STUDIO_V2_LEASES_RELEASED count=%d", released)
+        return released
+
     def run_once(self) -> bool:
         self._sweep_if_due()
         job = self._queue.claim(self._worker_id, lease_seconds=self._lease_seconds)
@@ -241,6 +257,28 @@ class StudioV2Worker:
                 stop.wait(poll_seconds)
 
 
+def acquire_worker_identity(connect, worker_id: str):  # type: ignore[no-untyped-def]
+    """이 작업자 ID의 세션 advisory lock을 잡은 전용 연결을 돌려준다. 프로세스가 사는 동안 열어 두어야 한다.
+
+    작업자 ID는 compose에서 고정값(`<프로젝트>-studio-v2-worker-1`)이라 `--scale`이나 잘못된 설정이면 두 프로세스가 겹칠 수 있다.
+    강제 종료된 프로세스의 연결은 Postgres가 끊으며 잠금을 풀기 때문에, 잠금을 잡으면 같은 ID로 살아 있는 프로세스가 없다.
+    잠금을 못 잡거나 DB에 닿지 않으면 None(점유를 풀지 않고 종전처럼 만료를 기다린다)."""
+    try:
+        connection = connect()
+    except Exception:
+        _LOGGER.warning("STUDIO_V2_WORKER_IDENTITY_UNAVAILABLE")
+        return None
+    try:
+        row = connection.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0))",
+                                 (f"studio_v2_worker:{worker_id}",)).fetchone()
+        if row is not None and bool(row[0]):
+            return connection
+    except Exception:
+        _LOGGER.warning("STUDIO_V2_WORKER_IDENTITY_UNAVAILABLE")
+    connection.close()
+    return None
+
+
 def _object_storage_from_env():  # type: ignore[no-untyped-def]
     """원본 저장소 어댑터(데이터 집계용). document_processing_worker와 같은 환경 변수를 쓴다.
 
@@ -369,9 +407,15 @@ def main() -> None:
                             worker_id=settings.worker_id, lease_seconds=settings.lease_seconds, overview=overview)
     signal.signal(signal.SIGTERM, lambda *_a: stop.set())
     signal.signal(signal.SIGINT, lambda *_a: stop.set())
+    import psycopg
+    identity = acquire_worker_identity(lambda: psycopg.connect(settings.database_dsn, autocommit=True, connect_timeout=5),
+                                       settings.worker_id)
     try:
+        worker.release_own_leases(exclusive=identity is not None)
         worker.run_forever(stop, poll_seconds=settings.poll_seconds)
     finally:
+        if identity is not None:
+            identity.close()
         cloud_store.close()
 
 
