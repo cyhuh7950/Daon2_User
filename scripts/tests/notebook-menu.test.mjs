@@ -35,7 +35,7 @@ async function mount(props) {
     close: async () => { await act(async () => reactRoot.unmount()); dom.restore(); await rm(output, { recursive: true, force: true }); } };
 }
 
-test("상단 바: 만들기 버튼, 준비 중인 공유, ⋮ 메뉴(맞춤설정 열기·준비 중 항목 비활성)", async () => {
+test("상단 바: 만들기 버튼, 공유, ⋮ 메뉴(맞춤설정 열기·준비 중 항목 비활성)", async () => {
   const calls = [];
   const view = await mount({ studio: { getCustomization: async () => ({ instruction: "기존 지시", version: 2, etag: '"e2"' }),
     saveCustomization: async (text, options) => { calls.push([text, options]); return { instruction: text, version: 3, etag: '"e3"' }; } },
@@ -43,7 +43,7 @@ test("상단 바: 만들기 버튼, 준비 중인 공유, ⋮ 메뉴(맞춤설�
   try {
     await view.click(buttonByText(view.container, "+ 노트북 만들기"));
     assert.equal(calls[0], "create");
-    assert.equal(buttonByText(view.container, "공유").disabled, true);
+    assert.equal(buttonByText(view.container, "공유").disabled, false);
     await view.click(byLabel(view.container, "노트북 메뉴"));
     const items = findElements(view.container, (n) => n.getAttribute?.("role") === "menuitem");
     assert.deepEqual(items.map((n) => n.disabled === true), [false, false, true, true]);
@@ -60,6 +60,46 @@ test("상단 바: 만들기 버튼, 준비 중인 공유, ⋮ 메뉴(맞춤설�
     assert.deepEqual(calls[2], ["결론부터 말해 주세요", { etag: '"e2"' }]);
     assert.ok(view.container.textContent.includes("저장했습니다"));
   } finally { await view.close(); }
+});
+
+test("공유는 Workspace 구성원 범위를 안내하고 노트북 링크를 복사한다(S3-01)", async () => {
+  const copied = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text) => { copied.push(text); } } });
+  const view = await mount({ studio: {}, shareUrl: "https://daon.example/notebooks/nb-1" });
+  try {
+    await view.click(buttonByText(view.container, "공유"));
+    const dialog = findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
+    assert.ok(dialog, "공유 창");
+    assert.ok(dialog.textContent.includes("같은 Workspace 구성원"), dialog.textContent);
+    assert.ok(dialog.textContent.includes("로그인 없이 볼 수 있는 공개 링크는 만들지 않습니다"));
+    await view.click(buttonByText(dialog, "링크 복사"));
+    assert.deepEqual(copied, ["https://daon.example/notebooks/nb-1"]);
+    assert.ok(dialog.textContent.includes("복사했습니다"));
+    await view.click(buttonByText(dialog, "닫기"));
+    assert.equal(findElements(view.container, (n) => n.getAttribute?.("role") === "dialog").length, 0);
+  } finally {
+    await view.close();
+    if (previous) Object.defineProperty(globalThis.navigator, "clipboard", previous); else delete globalThis.navigator.clipboard;
+  }
+});
+
+test("링크 주소를 받지 않으면(데스크톱 앱) 복사 버튼 없이 안내만 한다", async () => {
+  const view = await mount({ studio: {} });
+  try {
+    await view.click(buttonByText(view.container, "공유"));
+    const dialog = findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
+    assert.ok(dialog.textContent.includes("같은 Workspace 구성원"));
+    assert.equal(buttonByText(dialog, "링크 복사"), undefined);
+  } finally { await view.close(); }
+});
+
+test("웹은 알림 쿼리 없이 /notebooks/<id> 주소만 공유 링크로 넘긴다", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const web = await readFile(new URL("../../apps/web/components/actual-workspace.jsx", import.meta.url), "utf8");
+  assert.match(web, /notebookShareUrl=\{notebookId && globalThis\.location\?\.origin \? `\$\{globalThis\.location\.origin\}\/notebooks\/\$\{encodeURIComponent\(notebookId\)\}` : null\}/u);
+  const shell = await readFile(new URL("../../packages/ui/src/product-workspace-shell.jsx", import.meta.url), "utf8");
+  assert.match(shell, /<NotebookTools studio=\{adapter\.studioV2\}[^\n]*shareUrl=\{notebookShareUrl\} \/>/u);
 });
 
 test("맞춤설정 저장 충돌이면 안내하고 저장을 막는다", async () => {
@@ -135,5 +175,5 @@ test("대화상자를 닫으면 포커스가 ⋮ 버튼으로 돌아온다(소�
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../../packages/ui/src/notebook-menu.jsx", import.meta.url), "utf8");
   assert.match(source, /closeDialog = \(\) => \{ setDialog\(null\);[^}]*focus\??\.?\(\)/);
-  assert.equal((source.match(/onClose=\{closeDialog\}/g) ?? []).length, 3);
+  assert.equal((source.match(/onClose=\{closeDialog\}/g) ?? []).length, 4);
 });

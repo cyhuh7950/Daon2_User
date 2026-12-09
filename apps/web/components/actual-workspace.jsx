@@ -98,6 +98,7 @@ export function ActualWorkspace({ workspaceId, notebookId, notebookTitle, adapte
     <ProductWorkspaceShell
       workspaceId={workspaceId}
       notebookTitle={notebookTitle}
+      notebookShareUrl={notebookId && globalThis.location?.origin ? `${globalThis.location.origin}/notebooks/${encodeURIComponent(notebookId)}` : null}
       adapter={activeAdapter}
       initialSourceVersionId={initialSourceVersionId}
       initialStudioOutput={initialStudioOutput}

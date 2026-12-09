@@ -881,7 +881,7 @@ function SheetOriginalTable({ content }) {
   </>;
 }
 
-function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state = createProductWorkspaceState(), adapter = null, processingPollOptions = null, memoSourcePollMs = MEMO_SOURCE_POLL_MS, desktopOfflineStudio = null, providerSettings = null, onLogout = null, onSettingsNavigate = null,
+function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, notebookShareUrl = null, state = createProductWorkspaceState(), adapter = null, processingPollOptions = null, memoSourcePollMs = MEMO_SOURCE_POLL_MS, desktopOfflineStudio = null, providerSettings = null, onLogout = null, onSettingsNavigate = null,
   initialSourceVersionId = null, initialStudioOutput = null, documentTemplatesSettings = true }) {
   const [viewState, setViewState] = useState(() => normalizeProductWorkspaceState(state));
   // 좁은 화면(≤820px)에서는 3면 중 하나만 보이고 하단 탭으로 전환한다(S6-03). 넓은 화면에서는 탭이 숨겨진다.
@@ -2298,7 +2298,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, state =
         <div className="workspace-brand"><span className="daon-mark" aria-hidden="true">D</span><div><h1>{notebookTitle || "Workspace"}</h1></div></div>
         <div className="workspace-app-actions">
           <span className={`workspace-status status-${viewState.status}`} role="status" title={`${sourceCompactState} · ${cloudCompactState}`} data-cloud-status={operationsStatus?.overall_status ?? "unknown"}><span className="status-dot" aria-hidden="true" /><span className="status-text">{sourceCompactState}<span className="status-connection"> · {cloudCompactState}</span></span></span>
-          {adapter?.studioV2 ? <NotebookTools studio={adapter.studioV2} title={notebookTitle ?? ""} counts={{ sources: Array.isArray(viewState.sources) ? viewState.sources.length : undefined }} onOpenChatSettings={() => openModal("llm", settingsButtonRef.current)} /> : null}
+          {adapter?.studioV2 ? <NotebookTools studio={adapter.studioV2} title={notebookTitle ?? ""} counts={{ sources: Array.isArray(viewState.sources) ? viewState.sources.length : undefined }} onOpenChatSettings={() => openModal("llm", settingsButtonRef.current)} shareUrl={notebookShareUrl} /> : null}
           <button type="button" aria-label="운영상태" title="운영상태" onClick={(event) => openModal("operations", event.currentTarget)}>
             <StudioIcon name="chart" size={18} className="app-action-icon" /><span className="app-action-label">운영상태</span></button>
           <div className="settings-menu-anchor">
