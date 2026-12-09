@@ -7,7 +7,8 @@ import { msg } from "./studio-messages.ko.js";
 import { StudioIcon } from "./studio-icon.js";
 
 // 상단 바의 노트북 도구(S3-01~S3-03): "+ 노트북 만들기", 공유, ⋮ 메뉴, 맞춤설정 입력 화면.
-// 복사·채팅 기록 삭제·공유는 서버 기능(F3-02/F3-03)이 준비되기 전까지 "준비 중"으로 표시한다. 애널리틱스는 1차에서 표시하지 않는다.
+// 복사·채팅 기록 삭제는 서버 기능이 없으면 꺼 둔다. 애널리틱스는 1차에서 표시하지 않는다.
+// 공유(S3-01, 2026-12-09 신산님 결정): 노트북별 공유가 없으므로 Workspace 구성원 범위를 안내하고 노트북 링크를 복사하는 창만 연다(공개 링크 없음, 설계 §6.5.1).
 
 export const CUSTOMIZATION_MAX = 4000;
 
@@ -67,6 +68,24 @@ function ModalFrame({ titleId, title, onClose, children }) {
   </div>;
 }
 
+// 링크 복사는 웹이 넘긴 노트북 주소(shareUrl)가 있을 때만 보인다. 데스크톱 앱의 내부 주소는 다른 사람이 열 수 없어 넘기지 않는다.
+
+export function ShareDialog({ url, onClose }) {
+  const [copy, setCopy] = useState(null);
+  const run = async () => {
+    try { await globalThis.navigator.clipboard.writeText(url); setCopy("copied"); } catch { setCopy("failed"); }
+  };
+  return <ModalFrame titleId="notebook-share-title" title={msg("notebook.share.title")} onClose={onClose}>
+    <p>{msg("notebook.share.scope")}</p>
+    <p><small>{msg("notebook.share.no_public")}</small></p>
+    {copy ? <p role="status">{msg(copy === "copied" ? "notebook.share.copied" : "notebook.share.copy_failed")}</p> : null}
+    <div className="studio-row">
+      {url ? <button type="button" onClick={() => void run()}>{msg("notebook.share.copy")}</button> : null}
+      <button type="button" onClick={onClose}>{msg("studio.dialog.close")}</button>
+    </div>
+  </ModalFrame>;
+}
+
 // 노트북 복사(S3-04, ST-T20): 복사할 범위를 고르고 새 노트북으로 이동한다. 같은 대화상자의 재시도는 같은 멱등 키를 쓴다.
 export function CopyDialog({ studio, title = "", counts = {}, onClose, onCopied = (id) => window.location.assign(`/notebooks/${encodeURIComponent(id)}`) }) {
   const [include, setInclude] = useState({ sources: false, memos: true, outputs: true, customization: true });
@@ -120,7 +139,7 @@ export function ClearHistoryDialog({ studio, onClose, onCleared = () => window.l
   </ModalFrame>;
 }
 
-export function NotebookTools({ studio, title = "", counts = {}, onCreateNotebook = () => window.location.assign("/notebooks"), onOpenChatSettings = null, onNotebookCopied = undefined, onChatCleared = undefined }) {
+export function NotebookTools({ studio, title = "", counts = {}, onCreateNotebook = () => window.location.assign("/notebooks"), onOpenChatSettings = null, onNotebookCopied = undefined, onChatCleared = undefined, shareUrl = null }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState(null);
   const anchorRef = useRef(null);
@@ -133,7 +152,7 @@ export function NotebookTools({ studio, title = "", counts = {}, onCreateNoteboo
   }, [menuOpen]);
   return <div className="notebook-tools">
     <button type="button" className="notebook-create" aria-label={msg("notebook.create")} title={msg("notebook.create")} onClick={onCreateNotebook}><StudioIcon name="add" size={18} className="app-action-icon" /><span className="app-action-label">{msg("notebook.create")}</span></button>
-    <button type="button" className="notebook-share" aria-label={msg("notebook.share")} disabled title={msg("notebook.share.pending")}><StudioIcon name="share" size={18} className="app-action-icon" /><span className="app-action-label">{msg("notebook.share")}</span></button>
+    <button type="button" className="notebook-share" aria-label={msg("notebook.share")} title={msg("notebook.share.title")} onClick={() => setDialog("share")}><StudioIcon name="share" size={18} className="app-action-icon" /><span className="app-action-label">{msg("notebook.share")}</span></button>
     <div className="settings-menu-anchor" ref={anchorRef}>
       <button type="button" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={msg("notebook.menu")} onClick={() => setMenuOpen((open) => !open)}><StudioIcon name="more_vertical" size={18} /></button>
       {menuOpen ? <div className="settings-menu" role="menu" aria-label={msg("notebook.menu")}>
@@ -143,6 +162,7 @@ export function NotebookTools({ studio, title = "", counts = {}, onCreateNoteboo
         <button type="button" role="menuitem" disabled={!studio?.clearChatHistory} onClick={() => { setMenuOpen(false); setDialog("clear"); }}><span><strong>{msg("notebook.menu.clear_history")}</strong><small>{msg("notebook.menu.clear_history.hint")}</small></span></button>
       </div> : null}
     </div>
+    {dialog === "share" ? <ShareDialog url={shareUrl} onClose={closeDialog} /> : null}
     {dialog === "customization" && studio ? <CustomizationDialog studio={studio} onClose={closeDialog} /> : null}
     {dialog === "copy" && studio ? <CopyDialog studio={studio} title={title} counts={counts} onCopied={onNotebookCopied} onClose={closeDialog} /> : null}
     {dialog === "clear" && studio ? <ClearHistoryDialog studio={studio} onCleared={onChatCleared} onClose={closeDialog} /> : null}

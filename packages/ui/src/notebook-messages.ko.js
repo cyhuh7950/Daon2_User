@@ -2,7 +2,12 @@
 export const NOTEBOOK_MESSAGES = {
   "notebook.create": "+ 노트북 만들기",
   "notebook.share": "공유",
-  "notebook.share.pending": "공유 기능은 준비 중입니다",
+  "notebook.share.title": "노트북 공유",
+  "notebook.share.scope": "이 노트북은 같은 Workspace 구성원이 함께 볼 수 있습니다. 소스·메모·산출물은 노트북 권한을 따르고, 채팅 기록은 나만 봅니다.",
+  "notebook.share.no_public": "로그인 없이 볼 수 있는 공개 링크는 만들지 않습니다. 볼 수 있는 사람을 늘리려면 관리자에게 Workspace 구성원 추가를 요청하세요.",
+  "notebook.share.copy": "링크 복사",
+  "notebook.share.copied": "복사했습니다. Workspace 구성원에게 보내면 이 노트북을 바로 엽니다.",
+  "notebook.share.copy_failed": "복사하지 못했습니다. 주소창의 주소를 직접 복사해 주세요.",
   "notebook.menu": "노트북 메뉴",
   "notebook.menu.chat_settings": "채팅 설정",
   "notebook.menu.chat_settings.hint": "답변에 쓰는 모델",
