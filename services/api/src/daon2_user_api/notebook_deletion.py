@@ -139,10 +139,14 @@ class PostgresNotebookDeletionStore:
                     (context.tenant_id, context.workspace_id, request_id),
                 )
                 # 이 노트북 소스로 만든 문서 템플릿은 소스 판이 사라지기 전에 같은 거래에서 지운다.
+                # 다른 노트북도 연결한 Source는 남으므로(0092) 그 판으로 만든 템플릿도 남긴다.
                 template_rows = connection.execute(
                     "DELETE FROM document_templates WHERE tenant_id=%s AND workspace_id=%s AND origin='generated' "
                     "AND source_version_id IN (SELECT b.version_id FROM notebook_bindings b WHERE b.tenant_id=%s "
-                    "AND b.workspace_id=%s AND b.notebook_id=%s AND b.binding_kind='source') RETURNING object_key",
+                    "AND b.workspace_id=%s AND b.notebook_id=%s AND b.binding_kind='source' "
+                    "AND NOT EXISTS (SELECT 1 FROM notebook_bindings other WHERE other.tenant_id=b.tenant_id "
+                    "AND other.workspace_id=b.workspace_id AND other.binding_kind='source' "
+                    "AND other.record_id=b.record_id AND other.notebook_id<>b.notebook_id)) RETURNING object_key",
                     (context.tenant_id, context.workspace_id, context.tenant_id, context.workspace_id, str(request[0])),
                 ).fetchall()
                 rows = connection.execute(
