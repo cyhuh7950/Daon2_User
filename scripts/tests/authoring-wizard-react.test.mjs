@@ -1038,6 +1038,23 @@ test("다시 열면 쪽수 미리보기는 서버 나누기(outline_estimate.all
   } finally { await view.close(); }
 });
 
+test("근거 원문이 짧아 서버가 분량을 줄였으면 확인 단계에 알린다(F8-06)", async () => {
+  const thin = { ...OUTLINE_REVIEW, output_formats: ["docx"], outline_meta: { ...OUTLINE_META, page_limit: null, source_chars: 1150 },
+    outline_estimate: { ...OUTLINE_REVIEW.outline_estimate, format: "docx", unit_label: "쪽", pages: 5, target_pages: 18, requested_pages: null,
+      alloc: { o2: 6, o3: 4, o4: 6 }, source_limited: true, source_chars: 1150 } };
+  const view = await mount(fakeStudio([thin]), { outputId: OID });
+  try {
+    await view.flush();
+    const text = view.container.textContent;
+    assert.match(text, /근거 자료가 짧아\(약 1,150자\) 기본 분량을 약 5쪽으로 줄여 씁니다/u);
+  } finally { await view.close(); }
+  const full = await mount(fakeStudio([OUTLINE_REVIEW]), { outputId: OID });
+  try {
+    await full.flush();
+    assert.doesNotMatch(full.container.textContent, /근거 자료가 짧아/u);
+  } finally { await full.close(); }
+});
+
 test("예전 세션은 예전 계획 목록", async () => {
   const legacy = { ...OUTLINE_REVIEW, outline: null, outline_meta: null, outline_estimate: null };
   const studio = fakeStudio([legacy]);

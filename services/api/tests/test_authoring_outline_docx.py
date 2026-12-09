@@ -186,6 +186,13 @@ def test_docx_length_check_warns_beyond_10_percent():
     assert ok["summary"] == {"target_pages": 10, "actual_pages": 10.4, "issues": 0} and ok["items"] == []
     short = docx_length_check(document(8_800), {"o2": 10}, labels)  # 8.8쪽: 12% 모자람도 경고
     assert short["summary"]["issues"] == 2
+    # F8-06: 원문이 짧아 기본 분량을 줄였으면(source_scale) 줄인 목표로 판정한다
+    scaled = docx_length_check(document(3_800), {"o2": 10}, labels, scale=0.375)
+    assert scaled["summary"] == {"target_pages": 3.8, "actual_pages": 3.8, "issues": 0}
+    assert docx_length_check(document(10_000), {"o2": 10}, labels, scale=0.375)["summary"]["issues"] == 2
+    # 단위 최소 글자(150자)보다 작은 목표로는 판정하지 않는다
+    tiny = docx_length_check(document(150), {"o2": 1}, labels, scale=0.045)
+    assert tiny["summary"]["issues"] == 0
 
 
 def test_docx_outline_pipeline_completes_100_page_outline():
@@ -279,3 +286,112 @@ def test_extend_only_for_outline_sessions():
     pipeline._gather_unit = lambda *_: []
     pipeline._write_unit(ctx(), legacy, template, legacy["units"][0], ContextPack((), False, 0), [])
     assert _extend_prompts(llm) == []  # 목차 세션이 아니면 지금 그대로
+
+
+class NumberLlm(Llm):
+    """F8-06: 처음 답은 필수 요구의 숫자(240)를 빠뜨리고, 빠진 요구를 알려 주면(fixes=True) 넣어 쓴다."""
+
+    def __init__(self, fixes=True):
+        super().__init__()
+        self.fixes = fixes
+
+    def generate(self, context, prompt, cancel_check=None):
+        result = super().generate(context, prompt, cancel_check)
+        if prompt.schema_name == "authoring_unit" and self.fixes and "[빠진 필수 요구]" in prompt.user:
+            result.data["paragraphs"].append({"text": "대상 카탈로그 240건을 디지털화한다.", "refs": ["S1"]})
+        return result
+
+
+def _requirement_session():
+    template, session = outline_session(OUTLINE[:2])
+    session["requirements"] = [{"id": "REQ-001", "text": "digitize 240 catalogue records.", "mandatory": True, "category": "goal", "refs": []},
+                               {"id": "REQ-002", "text": "provide title search.", "mandatory": True, "category": "scope", "refs": []}]
+    session["units"][0]["requirement_ids"] = ["REQ-001", "REQ-002"]
+    return template, session
+
+
+def _missing_prompts(llm):
+    return [p for p in _unit_prompts(llm) if "[빠진 필수 요구]" in p.user]
+
+
+def _write(session, template, llm):
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+    pipeline._gather_unit = lambda *_: []
+    return pipeline._write_unit(ctx(), session, template, session["units"][0], ContextPack((), False, 0), [])
+
+
+def test_missing_mandatory_requirement_number_is_rewritten_once():
+    template, session = _requirement_session()
+    llm = NumberLlm()
+    result = _write(session, template, llm)
+    prompts = _missing_prompts(llm)
+    assert len(prompts) == 1 and "digitize 240 catalogue records." in prompts[0].user.split("[빠진 필수 요구]", 1)[1]
+    assert "provide title search." not in prompts[0].user.split("[빠진 필수 요구]", 1)[1]  # 숫자가 없는 요구는 판정하지 않는다
+    assert any("240" in p["text"] for p in result["paragraphs"])
+    assert not any("필수 요구" in item for item in result["open_items"])
+
+
+def test_still_missing_requirement_number_goes_to_open_items():
+    template, session = _requirement_session()
+    llm = NumberLlm(fixes=False)
+    result = _write(session, template, llm)
+    assert len(_missing_prompts(llm)) == 1
+    assert "필수 요구 미반영: digitize 240 catalogue records." in result["open_items"]
+
+
+def test_requirement_number_present_or_optional_needs_no_rewrite():
+    template, session = _requirement_session()
+    session["requirements"][0]["mandatory"] = False
+    llm = NumberLlm()
+    _write(session, template, llm)
+    assert _missing_prompts(llm) == []
+
+
+class StageLlm(Llm):
+    """F8-06: 첫 답은 참고 제안서(세 단계)에 없는 '넷째 단계'를 쓰고, 근거 검사 후 수정 요청에는 뺀다."""
+
+    def generate(self, context, prompt, cancel_check=None):
+        if prompt.schema_name == "authoring_unit" and "[목표 글자 수]" not in prompt.user:  # 원문 발췌 다시 쓰기 등
+            self.prompts.append(prompt)
+            return SimpleNamespace(data={"paragraphs": [{"text": "보안 대책", "refs": ["R1"]}], "open_items": [], "summary": "요약", "terms": []},
+                                   usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
+        result = super().generate(context, prompt, cancel_check)
+        if prompt.schema_name == "authoring_unit":
+            for paragraph in result.data["paragraphs"]:
+                paragraph["refs"] = ["R1"]  # 시험 자료 묶음의 참고 제안서 라벨
+            if "[근거 검사 후 수정]" not in prompt.user:
+                result.data["paragraphs"].append({"text": "넷째 단계는 이용자 교육이다.", "refs": ["R1"]})
+        return result
+
+
+def test_reference_stage_count_is_fixed_in_prompt_and_mismatch_is_repaired():
+    from daon2_user_api.studio_context_builder import Passage
+    template, session = outline_session(OUTLINE[:2])
+    session["outline_meta"]["reference_stages"] = 3  # 분석 때 참고 원문 전체에서 읽어 둔 단계 수
+    reference = ContextPack((Passage("R1", "참고.pdf", "참고.pdf", "v", None, "page", "1", None, "Phase one: review existing data."),), False, 1)
+    llm = StageLlm()
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+    pipeline._gather_unit = lambda *_: []
+    result = pipeline._write_unit(ctx(), session, template, session["units"][0], ContextPack((), False, 0), [], reference)
+    prompts = _unit_prompts(llm)
+    assert "[단계 구성] 참고 제안서의 수행 단계는 3단계" in prompts[0].user
+    repair = [p for p in prompts if "[근거 검사 후 수정]" in p.user]
+    assert repair and "STAGE_COUNT_MISMATCH" in repair[0].user
+    assert not any("넷째 단계" in p["text"] for p in result["paragraphs"])
+
+
+def test_stage_check_only_for_outline_proposal_sessions():
+    from daon2_user_api.studio_context_builder import Passage
+    template, session = outline_session(OUTLINE[:2])
+    session["outline_meta"]["reference_stages"] = 3
+    legacy = copy.deepcopy(session)
+    legacy.pop("outline_meta")
+    for unit in legacy["units"]:
+        for key in ("outline_key", "part", "parts"):
+            unit.pop(key)
+    reference = ContextPack((Passage("R1", "참고.pdf", "참고.pdf", "v", None, "page", "1", None, "Retain the three-phase structure."),), False, 1)
+    llm = StageLlm()
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {})
+    pipeline._gather_unit = lambda *_: []
+    pipeline._write_unit(ctx(), legacy, template, legacy["units"][0], ContextPack((), False, 0), [], reference)
+    assert not any("[단계 구성]" in p.user or "STAGE_COUNT_MISMATCH" in p.user for p in _unit_prompts(llm))

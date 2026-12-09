@@ -476,3 +476,54 @@ def test_unspecified_pages_redistribute_on_leaf_delete():
     moved = sorted(key for key in after if after[key] != before[key])
     assert moved and set(preview["affected"]) == {"o3__u501"} | {unit["key"] for unit in studio.session["units"] if unit["outline_key"] in moved}
     assert all(unit["status"] == "pending" for unit in studio.session["units"] if unit["outline_key"] in moved)
+
+
+def _leaf_chars(session):
+    total = {}
+    for unit in session["units"]:
+        total[unit["outline_key"]] = total.get(unit["outline_key"], 0) + unit["target_chars"]
+    return total
+
+
+def _thin_session():
+    session = outline_session("docx")
+    session["outline_meta"]["source_chars"] = 1000  # 근거 원문 1,000자 × 3 = 3,000자 < 기본 본문 8,000자(잎 4 × 2쪽)
+    return session
+
+
+def test_thin_source_estimate_and_confirm_scale_docx_units():
+    service, studio = service_for(_thin_session())
+    estimate = service.get(CTX, "sv2-x")["outline_estimate"]
+    assert estimate["source_limited"] is True and estimate["source_chars"] == 1000
+    assert estimate["pages"] == 2 + 3
+    review(service, studio, confirm=True)
+    saved = studio.session
+    assert saved["source_scale"] == 0.375
+    assert [unit["target_chars"] for unit in saved["units"]] == [750, 750, 750, 750]
+    assert service.get(CTX, "sv2-x")["outline_estimate"]["pages"] == 2 + 3  # 확정 뒤에도 같은 예상
+
+
+def test_thin_source_scale_kept_on_outline_change_while_paused():
+    service, studio = service_for(_thin_session())
+    review(service, studio, confirm=True)
+    session = studio.session
+    session.update({"state": "paused", "pause_requested": False, "pause_reason": "cancelled"})
+    changed = copy.deepcopy(session["outline"])
+    del changed[4]  # o5 지움
+    change_outline(service, studio, changed, confirm=True)
+    saved = studio.session
+    assert saved["source_scale"] == 0.375
+    assert _leaf_chars(saved) == {key: round(pages * 1000 * 0.375) for key, pages in saved["outline_alloc"].items()}
+
+
+def test_author_target_or_enough_source_keeps_full_units():
+    service, studio = service_for(_thin_session())
+    assert "source_limited" in service.get(CTX, "sv2-x")["outline_estimate"]
+    review(service, studio, target_pages=10, confirm=True)
+    assert studio.session["source_scale"] == 1.0
+    saved = studio.session
+    assert _leaf_chars(saved) == {key: pages * 1000 for key, pages in saved["outline_alloc"].items()}
+    session = outline_session("docx")
+    session["outline_meta"]["source_chars"] = 50000
+    service, studio = service_for(session)
+    assert service.get(CTX, "sv2-x")["outline_estimate"]["source_limited"] is False

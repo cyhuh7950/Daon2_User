@@ -5,6 +5,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from .outline import outline_labels, strip_numbering
+from .agent import MIN_UNIT_CHARS
 from .outline_pages import DOCX_CHARS_PER_PAGE
 from .rfp import overlap
 from .session import GROUNDING_WARNINGS
@@ -42,7 +43,7 @@ def _pages(chars: int) -> float:
     return round(chars / DOCX_CHARS_PER_PAGE, 1)
 
 
-def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], labels: Mapping[str, str]) -> dict[str, Any]:
+def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], labels: Mapping[str, str], *, scale: float = 1.0) -> dict[str, Any]:
     """워드 쪽수 점검: 잎마다(목차 순서)와 전체에서 |실제 − 목표| / 목표 > 10%인 것만. 실제 쪽 = 본문 글자 수 ÷ 1,000(`DOCX_CHARS_PER_PAGE`, 소수 한 자리)."""
     chars: dict[str, int] = {}
     for section in document.get("sections") or []:
@@ -53,17 +54,22 @@ def docx_length_check(document: Mapping[str, Any], alloc: Mapping[str, int], lab
     order = [key for key in titles if key in alloc] + [key for key in alloc if key not in titles]
     items: list[dict[str, Any]] = []
 
-    def judge(location: str, target: int, written: int) -> None:
+    # 원문이 짧아 기본 분량을 줄였으면(F8-06 source_scale < 1) 줄인 목표(소수 한 자리 쪽)로 판정한다
+    shown = (lambda pages: pages) if scale >= 1.0 else (lambda pages: round(pages * scale, 1))
+
+    def judge(location: str, pages: int, written: int) -> None:
+        # 줄였으면 작성 단위와 같이 최소 글자(MIN_UNIT_CHARS) 아래로는 목표를 두지 않는다
+        target = pages if scale >= 1.0 else max(pages * scale, MIN_UNIT_CHARS / DOCX_CHARS_PER_PAGE)
         if target > 0 and abs(written / DOCX_CHARS_PER_PAGE - target) / target > DOCX_LENGTH_TOLERANCE:
-            items.append({"location": location, "target_pages": target, "actual_pages": _pages(written)})
+            items.append({"location": location, "target_pages": shown(pages), "actual_pages": _pages(written)})
 
     for key in order:
         judge(f"{labels.get(key, '')} {titles.get(key, '')}".strip(), int(alloc[key]), chars.get(key, 0))
-    target_total = sum(int(pages) for pages in alloc.values())
+    page_total = sum(int(pages) for pages in alloc.values())
     written_total = sum(chars.get(key, 0) for key in alloc)
-    judge("전체", target_total, written_total)
+    judge("전체", page_total, written_total)
     return {"id": "docx_length", "title": "쪽수 점검", "status": "done",
-            "summary": {"target_pages": target_total, "actual_pages": _pages(written_total), "issues": len(items)}, "items": items}
+            "summary": {"target_pages": shown(page_total), "actual_pages": _pages(written_total), "issues": len(items)}, "items": items}
 
 
 def _flag_codes(value: Any) -> list[str]:

@@ -418,7 +418,9 @@ def _tree_units(session: Mapping[str, Any], outline: Sequence[Mapping[str, Any]]
     target = session.get("target_pages")
     alloc, actual = session_allocate(cleaned, meta, fmt, target if isinstance(target, int) and not isinstance(target, bool) else None)
     previous = session.get("units") or []
-    units = outline_units(cleaned, alloc, fmt=fmt, previous_units=previous)
+    scale = session.get("source_scale")
+    units = outline_units(cleaned, alloc, fmt=fmt, previous_units=previous,
+                          scale=scale if isinstance(scale, (int, float)) and not isinstance(scale, bool) else 1.0)
     locked = {(unit.get("outline_key"), unit.get("part")): unit for unit in previous if unit.get("locked") and unit.get("outline_key")}
     kept_keys: set[str] = set()
     for index, unit in enumerate(units):

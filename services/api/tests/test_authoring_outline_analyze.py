@@ -47,7 +47,7 @@ RFP_DATA = {"items": [{"level": 1, "title": "사업 이해", "pages": None, "sco
             "page_limit": 40, "excludes": {"cover": True, "toc": True, "divider": True},
             "rule_quote": "표지와 목차는 쪽수에서 제외한다"}
 DESIGN = {"sections": [{"key": "approach", "title": "수행", "subsections": [{"title": "단계별 수행"}, {"title": "산출물"}]}]}
-META_KEYS = {"origin", "page_limit", "excludes", "rfp_outline", "warnings", "next_key", "requirements_for"}
+META_KEYS = {"origin", "page_limit", "excludes", "rfp_outline", "warnings", "next_key", "requirements_for", "source_chars", "reference_stages"}
 
 
 class Reader:
@@ -133,6 +133,8 @@ class AnalyzeOutlineTests(unittest.TestCase):
         self.assertEqual(result["units"], [])
         self.assertEqual([(s["key"], s["title"]) for s in result["plan"]["sections"]], [("o1", "추진 전략"), ("o3", "기술 부문")])
         self.assertIn((50, "목차 읽기"), self.progress)
+        # F8-06: 기본 분량을 원문 양에 맞추려고 근거 원문(RFP·참고 문서) 본문 글자 수를 남긴다(목차 파일은 넣지 않는다)
+        self.assertEqual(meta["source_chars"], sum(len(text) for _, text in DOCUMENTS["rfp-v1"][1]))
         outline_reads = [options for ids, options in self.reader.calls if ids == ("outline-v1",)]
         self.assertEqual(outline_reads, [{"require_body": True}])
 
@@ -193,6 +195,9 @@ class AnalyzeOutlineTests(unittest.TestCase):
         self.assertEqual(result["outline_meta"]["origin"], "file")
         self.assertEqual(result["outline_meta"]["rfp_outline"], [])
         self.assertEqual(len(self.llm.calls("authoring_outline_extract")), 1)
+        self.assertEqual(result["outline_meta"]["source_chars"], sum(len(text) for _, text in DOCUMENTS["proposal-v1"][1]))
+        self.assertIn("reference_stages", result["outline_meta"])
+        self.assertIsNone(result["source_scale"])  # 다시 분석하면 이전 확정의 분량 비율을 지운다
         plain = AuthoringPipeline(REGISTRY, self.reader, LLM(), None, lambda ctx, oid: None).analyze(
             _job([]), _collected(template_id="reference_proposal_draft"))
         self.assertEqual((plain["outline_meta"]["origin"], plain["outline_meta"]["warnings"]), ("default", []))
