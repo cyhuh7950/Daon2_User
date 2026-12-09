@@ -205,3 +205,46 @@ class EstimateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceScaleTests(unittest.TestCase):
+    """F8-06: 쪽수를 정하지 않았고 근거 원문이 짧으면 워드 기본 분량을 원문 양(× SOURCE_EXPANSION)에 맞춰 줄인다."""
+
+    def setUp(self):
+        from daon2_user_api.authoring.outline_pages import SOURCE_EXPANSION, source_scale
+        self.expansion, self.scale = SOURCE_EXPANSION, source_scale
+        self.outline = _outline([(1, "가", None), (1, "나", None), (1, "다", None), (1, "라", None)])
+        self.alloc, _ = allocate(self.outline, fmt="docx", target=None, scores={}, excludes=NONE)
+
+    def test_thin_source_scales_default_docx(self):
+        meta = {"page_limit": None, "source_chars": 1000}
+        self.assertEqual(self.scale(meta, "docx", None, self.alloc), 1000 * self.expansion / 8000)
+
+    def test_no_scale_when_author_or_rfp_sets_pages_or_pptx_or_unknown(self):
+        self.assertEqual(self.scale({"page_limit": None, "source_chars": 1000}, "docx", 8, self.alloc), 1.0)
+        self.assertEqual(self.scale({"page_limit": 8, "source_chars": 1000}, "docx", None, self.alloc), 1.0)
+        self.assertEqual(self.scale({"page_limit": None, "source_chars": 1000}, "pptx", None, self.alloc), 1.0)
+        self.assertEqual(self.scale({"page_limit": None}, "docx", None, self.alloc), 1.0)
+        self.assertEqual(self.scale({"page_limit": None, "source_chars": 100000}, "docx", None, self.alloc), 1.0)
+
+    def test_units_and_estimate_follow_scale(self):
+        units = outline_units(self.outline, self.alloc, fmt="docx", scale=0.375)
+        self.assertEqual([u["target_chars"] for u in units], [750, 750, 750, 750])
+        tiny = outline_units(self.outline, self.alloc, fmt="docx", scale=0.01)
+        self.assertTrue(all(u["target_chars"] == 150 for u in tiny))  # MIN_UNIT_CHARS 아래로는 줄이지 않는다
+        self.assertEqual(estimate(self.outline, self.alloc, fmt="docx", excludes=NONE, scale=0.375)["pages"], 2 + 3)
+        self.assertEqual(estimate(self.outline, self.alloc, fmt="docx", excludes=NONE)["pages"], 2 + 8)
+
+
+class SourceScaleReviewTests(unittest.TestCase):
+    def test_author_pinned_leaf_pages_disable_scale(self):
+        from daon2_user_api.authoring.outline_pages import source_scale
+        outline = _outline([(1, "가", 10), (1, "나", None)])
+        alloc, _ = allocate(outline, fmt="docx", target=None, scores={}, excludes=NONE)
+        self.assertEqual(source_scale({"page_limit": None, "source_chars": 100}, "docx", None, alloc, outline), 1.0)
+
+    def test_scaled_leaf_parts_follow_scaled_chars(self):
+        outline = _outline([(1, "가", None)])
+        units = outline_units(outline, {"o1": 10}, fmt="docx", scale=0.1)
+        self.assertEqual([u["target_chars"] for u in units], [1000])  # 10쪽 × 0.1 = 1,000자 한 부분(200자 다섯 부분이 아님)
+        self.assertEqual(estimate(outline, {"o1": 10}, fmt="docx", excludes=NONE, scale=0.1)["units"], 1)

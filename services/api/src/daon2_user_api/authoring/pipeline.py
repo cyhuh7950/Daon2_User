@@ -38,6 +38,7 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
 from . import docx_plan as docx_plan_module
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_template, points_to_template
+from .stages import reference_stage_count, stage_conflicts
 from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
@@ -503,7 +504,8 @@ class AuthoringPipeline:
         from_rfp = None
         if template.analysis == "rfp_requirements":
             ctx.cancel_check()
-            window = rfp_outline_window(rfp_sources or self._rfp_sources(ctx, session), self._context_chars)
+            rfp_sources = rfp_sources or self._rfp_sources(ctx, session)
+            window = rfp_outline_window(rfp_sources, self._context_chars)
             from_rfp = self._extract_outline(ctx, window, "rfp") if window else None
         section_items, requirements = outline_from_requirements(requirements)
         if from_rfp is not None:
@@ -550,10 +552,13 @@ class AuthoringPipeline:
         file_meta = from_file[1] if from_file is not None and origin == "file" else None
         page_limit = rfp_meta["page_limit"] if rfp_meta["page_limit"] is not None else (file_meta or {}).get("page_limit")
         excludes = rfp_meta["excludes"] if from_rfp is not None else (file_meta or {}).get("excludes", dict(NO_EXCLUDES))
+        # F8-06: 쪽수를 정하지 않았을 때 워드 기본 분량을 원문 양에 맞추려고 근거 원문(RFP·참고 문서) 본문 글자 수를 남긴다
+        source_chars = sum(len(section.text) for source in (*rfp_sources, *reference_sources) for section in source.sections)
         meta = {"origin": origin, "page_limit": page_limit, "excludes": dict(excludes), "rfp_outline": rfp_outline, "warnings": warnings,
-                "next_key": next_key, "requirements_for": None}
+                "next_key": next_key, "requirements_for": None, "source_chars": source_chars,
+                "reference_stages": reference_stage_count(section.text for source in reference_sources for section in source.sections)}
         updated = copy.deepcopy(dict(session))
-        updated.update({"requirements": requirements, "outline": outline, "outline_meta": meta,
+        updated.update({"requirements": requirements, "outline": outline, "outline_meta": meta, "source_scale": None,
                         "plan": {"sections": plan_from_outline(outline), "assumptions": []}, "units": [], "knowledge": []})
         return updated
 
@@ -609,6 +614,7 @@ class AuthoringPipeline:
             material = self._gather_unit(ctx, unit, knowledge)
         reference_role = ""
         reference_refs: list[str] = []
+        stages: int | None = None
         rfp_passages = pack.passages if template.analysis == "rfp_requirements" else ()
         if reference_pack is not None:
             refs = reference_pack.passages
@@ -622,6 +628,14 @@ class AuthoringPipeline:
                 if template.style == "proposal":
                     refs = tuple(_reference_proposal_passage(p) for p in refs)
             reference_role += ", ".join(reference_refs) or "없음"
+            meta = session.get("outline_meta")
+            if isinstance(meta, Mapping) and template.template_id in OUTLINE_TEMPLATES and template.style == "proposal":
+                # F8-06: 장마다 따로 쓰면 참고 제안서의 단계 수가 2·3·4로 갈린다. 분석 때 참고 원문 전체에서 읽은 단계 수를 모든 소목차에 고정한다.
+                found = meta.get("reference_stages")
+                stages = found if isinstance(found, int) and not isinstance(found, bool) else None
+                if stages is not None:
+                    reference_role += (f"\n[단계 구성] 참고 제안서의 수행 단계는 {stages}단계입니다. 단계를 말할 때는 모든 소목차에서 "
+                                       f"{stages}단계의 개수와 순서를 그대로 쓰고 단계를 나누거나 더하지 마세요.")
             pack = ContextPack(pack.passages + refs, pack.truncated or reference_pack.truncated, pack.total_sections + reference_pack.total_sections)
         done = [other for other in session["units"] if other["status"] in ("done", "needs_review", "flagged") and other["key"] != unit["key"]]
         inputs = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
@@ -700,9 +714,22 @@ class AuthoringPipeline:
                     generation = again
             except (StudioError, ValueError, KeyError, TypeError):
                 pass
+        missing = self._missing_requirement_numbers(session, unit, section_ids, requirements, generation.data)
+        if missing:
+            # F8-06: 이 잎에 이은 필수 요구의 숫자(예: 240건)가 본문에 없으면 1회만 빠진 요구를 알려 다시 쓴다. 덜 빠지면 그 답을 쓴다.
+            previous = json.dumps({"paragraphs": generation.data.get("paragraphs", [])}, ensure_ascii=False)
+            fill = replace(prompt, user=(f"{prompt.user}\n\n[빠진 필수 요구] 아래 필수 요구사항이 앞 답변에 반영되지 않았습니다. 앞 답변 내용을 유지하면서 "
+                                         "각 요구를 근거 구간에서 확인되는 표현과 수치 그대로 본문에 반영한 전체 JSON을 다시 쓰세요.\n"
+                                         + "\n".join(f"- {text}" for text in missing) + f"\n[앞 답변]\n{previous}"))
+            try:
+                again = self._llm.generate(ctx.context, fill, cancel_check=ctx.cancel_check)
+                if len(self._missing_requirement_numbers(session, unit, section_ids, requirements, again.data)) < len(missing):
+                    generation = again
+            except (StudioError, ValueError, KeyError, TypeError):
+                pass
         result_data = generation.data
         paragraphs, warnings, pending = self._checked_unit_paragraphs(
-            result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages)
+            result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages)
         if template.style == "proposal" and (warnings.items or any(NO_MATERIAL in p["text"] for p in paragraphs)):
             repair = (
                 "[근거 검사 후 수정]\n"
@@ -750,7 +777,7 @@ class AuthoringPipeline:
                                 raise
                             corrected, corrected_data = self._compose_proposal_from_excerpts(ctx, unit, selected, concise=True)
                     corrected_paragraphs, corrected_warnings, corrected_pending = self._checked_unit_paragraphs(
-                        corrected_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages)
+                        corrected_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages)
                 except StudioError:
                     continue
                 if not corrected_warnings.items and not any(NO_MATERIAL in p["text"] for p in corrected_paragraphs):
@@ -770,7 +797,7 @@ class AuthoringPipeline:
                     fallback.append({"text": "추진 상황을 점검하기 위해 참고 제안서의 주간 시연 방식을 적용한다.", "refs": [demo.ref]})
                 result_data = {"paragraphs": fallback, "summary": text}
                 paragraphs, warnings, pending = self._checked_unit_paragraphs(
-                    result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages)
+                    result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages)
                 lacking = bool(warnings.items)
                 break
         if (lacking and template.template_id in {"rfp_response_proposal", "reference_proposal_draft"}
@@ -785,13 +812,37 @@ class AuthoringPipeline:
             lacking = False
         compared = reference_refs if any(set(p["refs"]).intersection(reference_refs) for p in paragraphs) else []
         open_items = [text_field(item, 300) for item in result_data.get("open_items", []) if isinstance(item, str) and item.strip()]
+        # F8-06: 다시 써도 빠진 필수 요구는 미결 목록에 남긴다(대응표의 missing과 함께 사람이 확인)
+        required = [text_field(f"필수 요구 미반영: {text}", 300) for text in
+                    self._missing_requirement_numbers(session, unit, section_ids, requirements, {"paragraphs": paragraphs})]
         # 목차 세션(WO-N12 §3-8): 근거 불일치는 멈추지 않고 flagged로 표시한 채 계속한다. 약관·계약서·범용 문서 등은 지금처럼 needs_review로 멈춘다.
         flag_only = bool(session.get("outline_meta")) and template.template_id in OUTLINE_TEMPLATES
         return {"status": ("flagged" if flag_only else "needs_review") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
                 "terms": [text_field(t, 60) for t in result_data.get("terms", []) if isinstance(t, str) and t.strip()][:20],
-                "open_items": list(dict.fromkeys([*pending, *open_items]))[:10],
+                "open_items": list(dict.fromkeys([*required, *pending, *open_items]))[:10],
                 "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
                 "provider": (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))}
+
+    @staticmethod
+    def _missing_requirement_numbers(session: Mapping[str, Any], unit: Mapping[str, Any], section_ids: Sequence[str],
+                                     requirements: Mapping[str, Mapping[str, Any]], data: Mapping[str, Any]) -> list[str]:
+        """목차 세션 잎의 마지막 부분에서, 이 잎에 이은 필수 요구 중 숫자(수량·기한 등)가 잎 본문(앞 부분 포함)에 없는 요구 원문.
+        요구와 본문의 언어가 달라 낱말로는 판정하지 않고 숫자만 본다(오탐 없음)."""
+        if not session.get("outline_meta") or not unit.get("outline_key") or int(unit.get("part") or 1) < int(unit.get("parts") or 1):
+            return []
+        texts = [str(p.get("text") or "") for other in session.get("units") or []
+                 if other.get("outline_key") == unit["outline_key"] and other.get("key") != unit.get("key") for p in other.get("paragraphs") or []]
+        texts += [str(p.get("text") or "") for p in data.get("paragraphs") or [] if isinstance(p, Mapping)]
+        found = set().union(*(_numbers(text) for text in texts)) if texts else set()
+        missing = []
+        for rid in section_ids:
+            row = requirements.get(rid)
+            if row is None or not row.get("mandatory"):
+                continue
+            numbers = _numbers(str(row.get("text") or ""))
+            if numbers and not numbers <= found:
+                missing.append(str(row.get("text") or ""))
+        return missing
 
     def _compose_proposal_from_excerpts(self, ctx: GenerationContext, unit: Mapping[str, Any],
                                         selected: Mapping[str, Mapping[str, Any]], *,
@@ -850,7 +901,8 @@ class AuthoringPipeline:
     def _checked_unit_paragraphs(data: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
                                  pack: ContextPack, material: Sequence[Mapping[str, Any]],
                                  inputs: Mapping[str, str], *,
-                                 rfp_passages: Sequence[Passage] = ()) -> tuple[list[dict[str, Any]], Warnings, list[str]]:
+                                 rfp_passages: Sequence[Passage] = (),
+                                 stages: int | None = None) -> tuple[list[dict[str, Any]], Warnings, list[str]]:
         known_refs = {p.ref for p in pack.passages} | {row["ref"] for row in material}
         warnings = Warnings()
         paragraphs: list[dict[str, Any]] = []
@@ -914,6 +966,8 @@ class AuthoringPipeline:
             else:
                 # 소목차 전체가 미결이면 완료 처리하지 않는다.
                 paragraphs.extend({**p, "text": p["text"] if NO_MATERIAL in p["text"] else f"{p['text']} {NO_MATERIAL}"} for p in explicit_gaps)
+        for index in stage_conflicts([p["text"] for p in paragraphs], stages):  # F8-06: 참고 제안서와 다른 단계 수
+            warnings.add("STAGE_COUNT_MISMATCH", f"paragraphs[{index}]", expected=stages)
         if not paragraphs:
             raise StudioError("STUDIO_VALIDATION_FAILED", 502)
         return paragraphs, warnings, pending
@@ -1527,7 +1581,9 @@ class AuthoringPipeline:
             document["outline"] = [{"key": item["key"], "level": item["level"], "title": item["title"]} for item in outline]
             alloc = session.get("outline_alloc")
             if session.get("output_formats") == ["docx"] and isinstance(alloc, Mapping) and alloc:
-                checks.append(docx_length_check(document, alloc, outline_labels(outline)))
+                scale = session.get("source_scale")
+                checks.append(docx_length_check(document, alloc, outline_labels(outline),
+                                                scale=scale if isinstance(scale, (int, float)) and not isinstance(scale, bool) else 1.0))
         slide_warnings: list[str] = []
         if session.get("output_formats") == ["pptx"]:
             ctx.progress(95, "슬라이드 구성")

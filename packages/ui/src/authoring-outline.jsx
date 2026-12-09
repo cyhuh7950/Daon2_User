@@ -47,7 +47,10 @@ export function outlinePreview({ outline, meta, fmt, target, serverEstimate = nu
   const totals = { ...outlineTotals(outline, target, format, meta), target: computed.target };
   const requested = target ?? (Number.isInteger(meta?.page_limit) ? meta.page_limit : null);
   const raised = useServer ? Boolean(serverEstimate.raised) : requested !== null && computed.target > requested;
-  return { format, alloc: computed.alloc, pages: previewPages(outline, computed.alloc), totals, estimate, raised,
+  // F8-06: 쪽수를 정하지 않았고 근거 원문이 짧으면 서버가 기본 분량을 원문에 맞춰 줄인다(서버 보기를 쓸 때만 알 수 있다)
+  const sourceLimited = useServer && serverEstimate.source_limited === true;
+  return { format, alloc: computed.alloc, pages: previewPages(outline, computed.alloc), totals, estimate, raised, sourceLimited,
+    sourceChars: sourceLimited ? serverEstimate.source_chars : null,
     defaultTarget: allocateOutline(outline, null, format, meta).target };  // 칸을 비우면 실제로 쓰일 목표(RFP 쪽수 제한, 없으면 기본 나누기)
 }
 
@@ -114,6 +117,8 @@ export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, 
     {parsed === undefined && <p className="studio-alert" role="alert">{msg("authoring.outline.target.invalid")}</p>}
     {parsed !== undefined && preview.raised && <p role="status" className="studio-outline-editor__note">{msg("authoring.outline.raised", { target: preview.totals.target, unit })}</p>}
     <p role="status" className="studio-outline-editor__estimate">{msg(`authoring.outline.estimate.${preview.format}`, preview.estimate)}</p>
+    {preview.sourceLimited && <p role="note" className="studio-outline-editor__note">{msg("authoring.outline.source_limited",
+      { chars: Number(preview.sourceChars ?? 0).toLocaleString("ko-KR"), pages: preview.estimate.pages, unit })}</p>}
     {outline.some((item) => !item.title.trim()) && <p className="studio-alert" role="alert">{msg("authoring.outline.title_required")}</p>}
     {full && <p role="status" className="studio-outline-editor__note">{msg("authoring.outline.max_items", { max: OUTLINE_MAX_ITEMS })}</p>}
     <div className="studio-outline-editor__scroll">

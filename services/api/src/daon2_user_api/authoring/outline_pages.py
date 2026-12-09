@@ -32,6 +32,9 @@ DOCX_CHARS_PER_PAGE = 1000
 # 모델 프롬프트에 적는 글자 수만 목표의 1.5배. 모델은 요청보다 적게 쓴다(실서버 실측 요청의 약 60~70%): 1,500자를 요청하면
 # 쪽당 약 1,000자가 나온다. 판정에는 쓰지 않는다.
 PROMPT_CHARS_RATIO = 1.5
+# F8-06: 쪽수를 정하지 않은 워드 세션은 근거 원문 글자 수 × 3까지만 기본 분량으로 쓴다. 장마다 2쪽을 그대로 두면 짧은 원문에서
+# 모델이 방법·세부를 지어내거나 같은 문장을 되풀이한다(합성 평가: 원문 약 1,150자에 목표 8,000자).
+SOURCE_EXPANSION = 3
 
 
 def _split_int(total: int, weights: Sequence[Any], minimum: int = 1) -> list[int]:
@@ -180,16 +183,33 @@ def session_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, An
                     page_limit=page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else None)
 
 
-def _part_chars(pages: int, parts: int) -> list[int]:
-    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, size)) for size in _split_int(pages * DOCX_CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
+def source_scale(meta: Mapping[str, Any], fmt: str, target: int | None, alloc: Mapping[str, int],
+                 outline: Sequence[Mapping[str, Any]] = ()) -> float:
+    """작성자(전체 목표·목차 항목 쪽수)·RFP가 쪽수를 정하지 않은 워드 세션에서 근거 원문이 기본 분량보다 짧으면 (원문 × SOURCE_EXPANSION) ÷ 본문 글자 비율, 아니면 1."""
+    chars = meta.get("source_chars")
+    page_limit = meta.get("page_limit")
+    if fmt != "docx" or target is not None or (isinstance(page_limit, int) and not isinstance(page_limit, bool)):
+        return 1.0
+    if any(item.get("pages") is not None for item in outline):  # 작성자가 정한 쪽수가 있으면 줄이지 않는다
+        return 1.0
+    if not isinstance(chars, int) or isinstance(chars, bool) or chars <= 0:
+        return 1.0
+    body = sum(alloc.values()) * DOCX_CHARS_PER_PAGE
+    return min(1.0, chars * SOURCE_EXPANSION / body) if body > 0 else 1.0
 
 
-def _parts_of(pages: int) -> int:
-    return min(MAX_PARTS, max(1, ceil(pages * DOCX_CHARS_PER_PAGE / MAX_UNIT_CHARS)))
+def _part_chars(pages: int, parts: int, scale: float = 1.0) -> list[int]:
+    return [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, round(size * scale)))
+            for size in _split_int(pages * DOCX_CHARS_PER_PAGE, [1] * parts, MIN_UNIT_CHARS)]
+
+
+def _parts_of(pages: int, scale: float = 1.0) -> int:
+    chars = pages * DOCX_CHARS_PER_PAGE * min(scale, 1.0)
+    return min(MAX_PARTS, max(1, ceil(chars / MAX_UNIT_CHARS)))
 
 
 def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
-                  previous_units: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
+                  previous_units: Sequence[Mapping[str, Any]] = (), scale: float = 1.0) -> list[dict[str, Any]]:
     """잎마다 작성 단위. 워드는 잎을 부분으로 나누고, PPT는 잎 하나가 단위 하나."""
     _check_format(fmt)
     before = {unit.get("key"): unit for unit in previous_units}
@@ -203,7 +223,7 @@ def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int]
         if fmt == "pptx":
             sizes = [max(MIN_UNIT_CHARS, min(MAX_UNIT_CHARS, pages * CHARS_PER_PAGE))]
         else:
-            sizes = _part_chars(pages, _parts_of(pages))
+            sizes = _part_chars(pages, _parts_of(pages, scale), scale)
         for part, size in enumerate(sizes, 1):
             unit = _unit(section["key"], section["title"], number + part, leaf["title"], purpose, size)
             unit.update({"outline_key": leaf["key"], "part": part, "parts": len(sizes), "requirement_ids": []})
@@ -223,9 +243,9 @@ def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int]
 
 
 def estimate(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, fmt: str,
-             excludes: Mapping[str, bool]) -> dict[str, int]:
+             excludes: Mapping[str, bool], scale: float = 1.0) -> dict[str, int]:
     _check_format(fmt)
-    body = sum(alloc.values())
+    body = sum(alloc.values()) if scale >= 1.0 else max(1, ceil(sum(alloc.values()) * scale))
     pages = body + sum(fixed_pages(outline, fmt, excludes).values())
     if fmt == "pptx":
         units = len(alloc)
@@ -233,7 +253,7 @@ def estimate(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], *, 
         calls = units + 2 * groups
         seconds = units * PLAN_SECONDS + groups * SLIDE_BATCH_SECONDS
     else:
-        units = sum(_parts_of(count) for count in alloc.values())
+        units = sum(_parts_of(count, scale) for count in alloc.values())
         calls = 2 * units
         seconds = units * DOCX_UNIT_SECONDS
     return {"pages": pages, "units": units, "calls": calls, "minutes": ceil(seconds / 60)}

@@ -15,6 +15,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.outline.target.invalid": "목표 분량은 1부터 300 사이의 숫자로 입력해 주세요.",
   "authoring.outline.estimate.pptx": "장표 {pages}장, 예상 모델 호출 약 {calls}회, 예상 시간 약 {minutes}분",
   "authoring.outline.estimate.docx": "{pages}쪽, 예상 모델 호출 약 {calls}회, 예상 시간 약 {minutes}분",
+  "authoring.outline.source_limited": "근거 자료가 짧아(약 {chars}자) 기본 분량을 약 {pages}{unit}으로 줄여 씁니다. 더 길게 쓰려면 목표 분량을 정하세요.",
   "authoring.outline.raised": "정한 쪽수 합이 목표보다 커서 목표를 {target}{unit}으로 맞췄습니다.",
   "authoring.outline.warning.OUTLINE_FILE_UNUSABLE": "목차 파일에서 목차를 읽지 못해 다른 목차로 채웠습니다. 필요한 대로 고쳐 주세요.",
   "authoring.outline.warning.RFP_OUTLINE_NOT_FOUND": "제안요청서에서 목차를 찾지 못해 기본 목차로 채웠습니다. 필요한 대로 고쳐 주세요.",

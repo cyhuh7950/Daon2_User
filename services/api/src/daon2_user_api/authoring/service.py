@@ -14,7 +14,7 @@ from .agent import GENERAL_TEMPLATE_ID, reconcile_units, scale_units
 from .export import result_document
 from .storyline import expand_document
 from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline
-from .outline_pages import FORMAT_UNIT, estimate, outline_units, session_allocate
+from .outline_pages import FORMAT_UNIT, estimate, outline_units, session_allocate, source_scale
 from .templates import AuthoringError, TemplateRegistry
 
 TYPE_ID = "authored_document"
@@ -34,8 +34,12 @@ def _outline_estimate(content: Mapping[str, Any]) -> dict[str, Any]:
     target = content.get("target_pages")
     alloc, actual = _outline_allocate(outline, meta, fmt, target)
     requested = target if target is not None else meta.get("page_limit")
-    return {**estimate(outline, alloc, fmt=fmt, excludes=meta.get("excludes") or NO_EXCLUDES), "format": fmt, "unit_label": FORMAT_UNIT[fmt],
-            "target_pages": actual, "requested_pages": requested, "raised": requested is not None and actual > requested, "alloc": alloc}
+    # 확정 뒤에는 목표가 실제 값으로 저장되므로 확정 때 정한 비율(source_scale)을 쓴다
+    stored = content.get("source_scale")
+    scale = stored if isinstance(stored, (int, float)) and not isinstance(stored, bool) else source_scale(meta, fmt, target, alloc, outline)
+    return {**estimate(outline, alloc, fmt=fmt, excludes=meta.get("excludes") or NO_EXCLUDES, scale=scale), "format": fmt, "unit_label": FORMAT_UNIT[fmt],
+            "target_pages": actual, "requested_pages": requested, "raised": requested is not None and actual > requested, "alloc": alloc,
+            "source_limited": scale < 1.0, "source_chars": meta.get("source_chars")}
 
 
 def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, Any]:
@@ -241,8 +245,9 @@ class AuthoringService:
             if fmt not in FORMAT_UNIT:
                 raise AuthoringError("AUTHORING_INPUT_INVALID", 422)
             alloc, actual = _outline_allocate(outline_fields["outline"], outline_meta, fmt, outline_fields["target_pages"])
-            outline_fields.update({"outline_alloc": alloc, "target_pages": actual,
-                                   "units": outline_units(outline_fields["outline"], alloc, fmt=fmt, previous_units=current.get("units") or [])})
+            scale = source_scale(outline_meta, fmt, outline_fields["target_pages"], alloc, outline_fields["outline"])  # F8-06: 짧은 원문이면 기본 분량을 줄인다
+            outline_fields.update({"outline_alloc": alloc, "target_pages": actual, "source_scale": scale,
+                                   "units": outline_units(outline_fields["outline"], alloc, fmt=fmt, previous_units=current.get("units") or [], scale=scale)})
 
         def mutate(content: dict[str, Any]) -> dict[str, Any]:
             content.update({"requirements": cleaned, "plan": plan, **format_fields, **outline_fields})
