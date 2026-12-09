@@ -193,6 +193,8 @@ class ReportGenerator(_Base):
 
 class DataTableGenerator(_Base):
     type_id = "data_table"
+    # F8-08: 행 40개 x 기준 7개(칸마다 값·근거)는 3500토큰에 담기지 않아 모든 모델 응답이 잘렸다. 행을 줄이고 예산을 늘린다.
+    TABLE_TOKENS = 8000
     SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}, "columns": {"type": "array", "items": {"type": "object", "properties": {
         "key": {"type": "string"}, "label": {"type": "string"}, "type": {"type": "string", "enum": ["text", "number", "date"]}}, "required": ["key", "label"]}},
         "rows": {"type": "array", "items": {"type": "object", "properties": {"cells": {"type": "object"}}, "required": ["cells"]}},
@@ -202,18 +204,19 @@ class DataTableGenerator(_Base):
         pack = self._pack(ctx)
         ctx.progress(15, "표 구성")
         task = ("비교표를 만드세요. 첫 열(columns[0])은 비교 대상의 이름, 나머지 열은 대상들을 견주는 비교 기준(2~7개)입니다. "
-                              "행(rows, 2~40개)은 비교 대상 하나이고, 모든 기준 칸을 소스에서 확인한 값으로 채웁니다. "
+                              "행(rows, 2~15개)은 비교 대상 하나이고, 모든 기준 칸을 소스에서 확인한 값으로 채웁니다. "
+                              "각 칸의 value는 40자 이내로 짧게 쓰세요(출력이 잘리면 표 전체가 실패합니다). "
                               "소스에 없는 칸은 지어내지 말고 value를 \"소스에 없음\"으로 쓰세요. "
                               "각 행의 cells는 {열key: {\"value\": 값, \"refs\": [라벨]}} 형식입니다.")
         try:
-            body, warnings, used = V.validate_table(self._ask(ctx, task, self.SCHEMA, pack, tokens=3500), pack)
+            body, warnings, used = V.validate_table(self._ask(ctx, task, self.SCHEMA, pack, tokens=self.TABLE_TOKENS), pack)
         except StudioError as error:
             if error.code != "STUDIO_VALIDATION_FAILED":
                 raise
             # 비교표 구조(대상 2개 이상 x 기준 2개 이상)를 못 채웠으면 한 번만 다시 요청한다.
             ctx.progress(45, "표 구성 다시 확인")
-            retry = task + " 직전 결과가 비교표 구조를 만족하지 못했습니다: 비교 대상 행 2개 이상, 첫 열 외 비교 기준 열 2개 이상으로 다시 작성하세요."
-            body, warnings, used = V.validate_table(self._ask(ctx, retry, self.SCHEMA, pack, tokens=3500), pack)
+            retry = task + " 직전 결과가 비교표 구조를 만족하지 못했습니다: 비교 대상 행 2개 이상, 첫 열 외 비교 기준 열 2개 이상으로 다시 작성하세요. 응답이 잘렸다면 행 수를 줄이고 칸 값을 더 짧게 쓰세요."
+            body, warnings, used = V.validate_table(self._ask(ctx, retry, self.SCHEMA, pack, tokens=self.TABLE_TOKENS), pack)
         return self._finish(ctx, pack, body, warnings, used)
 
 
