@@ -52,6 +52,7 @@
 .studio-icon-button:hover:not(:disabled) { background: var(--studio-tile); }
 
 .studio-alert { margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--studio-tile); border: 1px solid var(--studio-danger); color: var(--studio-text); }
+.studio-notice { margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--studio-tile); border: 1px solid var(--studio-border); color: var(--studio-text); }
 
 .studio-v2-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .studio-tile { position: relative; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 12px; border: 0; border-radius: 28px;

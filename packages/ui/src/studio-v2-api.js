@@ -331,11 +331,12 @@ export async function getStudioSharing(workspaceId, outputId, { notebookId, sign
   return data;
 }
 
-export async function createStudioMemo(workspaceId, { notebookId, title, markdown, fromRunResultId, idempotencyKey, signal, fetchImpl } = {}) {
+export async function createStudioMemo(workspaceId, { notebookId, title, markdown, fromRunResultId, fromOutputId, idempotencyKey, signal, fetchImpl } = {}) {
   const body = {};
   if (title) body.title = title;
   if (markdown !== undefined) body.markdown = markdown;
   if (fromRunResultId) body.from_run_result_id = fromRunResultId;
+  if (fromOutputId) body.from_output_id = fromOutputId;
   const { data } = await json(await request("POST", `${base(workspaceId, notebookId)}/memos`,
     { body, idempotent: true, idempotencyKey, signal, fetchImpl }), (d) => exact(d, ["output_id", "status", "replayed"]));
   return data;

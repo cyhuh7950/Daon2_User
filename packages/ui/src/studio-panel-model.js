@@ -130,7 +130,9 @@ export function cardState(output) {
   return output.stale ? "stale" : "ready";
 }
 
-const PAUSED_HIDDEN = new Set(["share", "download", "regenerate", "regenerate_with_settings"]);
+const PAUSED_HIDDEN = new Set(["share", "download", "regenerate", "regenerate_with_settings", "save_memo"]);
+// 「메모로 저장」(설계 §6.5, S1-13) 대상: 서버가 내보내기 마크다운으로 바꿀 수 있는 글 산출물. 서버 studio_v2_service.MEMO_COPY_TYPES와 같다.
+export const MEMO_COPY_TYPES = new Set(["report", "data_table", "flashcards", "quiz", "slides", "authored_document"]);
 
 export function menuItems(output) {
   const state = cardState(output);
@@ -145,6 +147,7 @@ export function menuItems(output) {
   if (output.type_id !== "memo") {
     items.splice(4, 0, { id: "regenerate", disabled: state === "generating" }, { id: "regenerate_with_settings", disabled: state === "generating" });
   }
+  if (MEMO_COPY_TYPES.has(output.type_id)) items.splice(items.length - 1, 0, { id: "save_memo", disabled: !done });
   // 멈춘 목차 작성 세션은 열어서 이어 쓰기만 한다: 공유·내려받기·다시 만들기는 숨긴다.
   if (state === "paused") return items.filter((item) => !PAUSED_HIDDEN.has(item.id));
   return items;

@@ -130,7 +130,7 @@ test("메뉴는 항목 순서를 지키고 삭제는 확인 대화상자를 거�
     await view.click(byLabel(view.container, "더보기: 보고서 1"));
     const menu = findElements(view.container, (n) => n.getAttribute?.("role") === "menu")[0];
     const items = findElements(menu, (n) => n.getAttribute?.("role") === "menuitem").map((n) => n.textContent.trim());
-    assert.deepEqual(items, ["공유", "이름 바꾸기", "다운로드", "프롬프트 및 소스 보기", "다시 생성", "설정 변경 후 다시 생성", "삭제"]);
+    assert.deepEqual(items, ["공유", "이름 바꾸기", "다운로드", "프롬프트 및 소스 보기", "다시 생성", "설정 변경 후 다시 생성", "메모로 저장", "삭제"]);
     await view.click(findElements(menu, (n) => n.getAttribute?.("role") === "menuitem" && n.textContent.trim() === "삭제")[0]);
     const dialog = findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
     assert.ok(dialog.textContent.includes("산출물을 삭제할까요?"));
@@ -155,6 +155,23 @@ test("프롬프트 및 소스 보기와 다시 생성 메뉴는 대화상자·AP
     await view.click(byLabel(view.container, "더보기: 보고서 1"));
     await view.click(menuitem("다시 생성"));
     assert.deepEqual(studio.calls.at(-1), ["regenerate", OID("a"), { settings: undefined }]);
+  } finally { await view.close(); }
+});
+
+test("메모로 저장은 산출물 내용을 같은 제목의 메모로 복사하고 목록을 다시 읽는다", async () => {
+  const studio = fakeStudio();
+  let listed = 0;
+  const list = studio.listOutputs;
+  studio.listOutputs = async (...args) => { listed += 1; return list(...args); };
+  const view = await mount(studio);
+  try {
+    const before = listed;
+    await view.click(byLabel(view.container, "더보기: 보고서 1"));
+    await view.click(findElements(view.container, (n) => n.getAttribute?.("role") === "menuitem" && n.textContent.trim() === "메모로 저장")[0]);
+    assert.deepEqual(studio.calls.at(-1), ["memo", { fromOutputId: OID("a"), title: "보고서 1" }]);
+    assert.ok(listed > before, "목록 다시 읽기");
+    const status = findElements(view.container, (n) => n.getAttribute?.("role") === "status" && n.textContent.includes("메모로 저장했습니다"))[0];
+    assert.ok(status, "저장 알림");
   } finally { await view.close(); }
 });
 
