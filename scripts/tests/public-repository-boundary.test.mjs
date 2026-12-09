@@ -46,7 +46,7 @@ test("the boundary classifier flags secrets, signing material and reference-only
     ".env.example",
     "docs/daon2-user-studio-design.md",
     "docs/manual/daon-user-manual/index.md",
-    "apps/web/public/manual/daon-user-manual.md",
+    "packages/ui/public/manual/daon-user-manual.md",
     "services/api/src/daon2_user_api/provider_credentials.py",
   ]) {
     assert.equal(isForbiddenTrackedPath(relativePath), false, relativePath);
@@ -76,8 +76,8 @@ test("canonical manuals remain tracked", () => {
   const tracked = trackedFiles();
   assert.ok(tracked.some((item) => item.startsWith("docs/manual/")), "docs/manual must stay tracked");
   assert.ok(
-    tracked.some((item) => item.startsWith("apps/web/public/manual/")),
-    "web-published manuals must stay tracked",
+    tracked.some((item) => item.startsWith("packages/ui/public/manual/")),
+    "published manual copy must stay tracked",
   );
 });
 

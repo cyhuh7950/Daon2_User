@@ -13,7 +13,7 @@ const retired = ["daon-getting-started", "daon-knowledge-llm-guide"];
 
 test("S33 두 설명서는 게시본의 상세 절차와 최신 Provider 권한·호환 방식·Auto 설명을 함께 보존한다", async (t) => {
   for (const id of ["daon-user-manual"]) await t.test(id, async () => {
-    for (const file of [`docs/manual/${id}/index.md`, `apps/web/public/manual/${id}.md`]) {
+    for (const file of [`docs/manual/${id}/index.md`, `packages/ui/public/manual/${id}.md`]) {
       const markdown = await readFile(new URL(file, root), "utf8");
       for (const required of [
         /OpenAI 호환.*Chat Completions/su,
@@ -35,7 +35,7 @@ test("S33 두 설명서는 게시본의 상세 절차와 최신 Provider 권한�
 });
 
 test("S33 사용자 설명서는 조직 정책 잠금과 License의 사용자·Notebook 한도 및 서버 적용 권한을 보존한다", async () => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) {
     const markdown = await readFile(new URL(file, root), "utf8");
     assert.match(markdown, /Workspace에서는 조직의 외부 전송 정책을 읽기 전용/u);
     assert.match(markdown, /\/settings\/organization/u);
@@ -49,7 +49,7 @@ test("S33 사용자 설명서는 조직 정책 잠금과 License의 사용자·N
 });
 
 test("S33 지식 원칙 일곱 줄과 근거 용어 여섯 정의는 부록 B 용어집에 보존한다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const glossaryStart = markdown.indexOf("### 부록 B 용어집\n");
     assert.ok(glossaryStart >= 0, `${file}: 부록 B 용어집`);
@@ -78,7 +78,7 @@ test("S33 지식 원칙 일곱 줄과 근거 용어 여섯 정의는 부록 B �
 
 // WO-N1 단계 1(NB1-M): 답변 과정 보기·메모를 소스로 쓰기 절이 원본과 공개 사본에 모두 있어야 한다.
 test("N1 단계 1 두 절(2-13 답변 과정 보기, 2-14 메모를 소스로 쓰기)은 원본·공개 사본에 필수 내용과 함께 있다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const section = (heading) => {
       const start = markdown.indexOf(`\n${heading}\n`);
@@ -125,7 +125,7 @@ test("N1 단계 1 두 절(2-13 답변 과정 보기, 2-14 메모를 소스로 �
 
 // WO-N1 단계 2(NB2-M): 질문 도구 켜고 끄기·노트북 개요와 추천 질문 절이 원본과 공개 사본에 모두 있어야 한다.
 test("N1 단계 2 두 절(2-15 질문 도구 켜고 끄기, 2-16 노트북 개요와 추천 질문)은 원본·공개 사본에 필수 내용과 함께 있다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const section = (heading) => {
       const start = markdown.indexOf(`\n${heading}\n`);
@@ -174,7 +174,7 @@ test("N1 단계 2 두 절(2-15 질문 도구 켜고 끄기, 2-16 노트북 개�
 
 // WO-N1 단계 3(NB3-M): 만들기 전에 구성 확인(슬라이드·동영상)·소스 묶음 절이 원본과 공개 사본에 모두 있어야 한다.
 test("N1 단계 3 두 절(2-17 만들기 전에 구성 확인, 2-18 소스 묶음)은 원본·공개 사본에 필수 내용과 함께 있다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const section = (heading) => {
       const start = markdown.indexOf(`\n${heading}\n`);
@@ -236,7 +236,7 @@ test("N1 단계 3 두 절(2-17 만들기 전에 구성 확인, 2-18 소스 묶�
 
 // WO-N1 단계 4(NB4-M): 자료 찾기(빠른 찾기·심층 조사) 절이 원본과 공개 사본에 모두 있어야 한다.
 test("N1 단계 4 두 절(2-19 빠른 찾기, 2-20 심층 조사)은 원본·공개 사본에 필수 내용과 함께 있다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const section = (heading) => {
       const start = markdown.indexOf(`\n${heading}\n`);
@@ -321,7 +321,7 @@ test("한국어 Manual 정본은 1부 첫 업무 흐름과 공개 범위를 명�
 test("은퇴한 두 설명서는 원본·dist·공개 사본 어디에도 남지 않는다", () => {
   for (const id of retired) {
     for (const file of [`docs/manual/${id}/index.md`, `docs/manual/dist/${id}.docx`, `docs/manual/dist/${id}.pdf`,
-      `apps/web/public/manual/${id}.md`, `apps/web/public/manual/${id}.docx`, `apps/web/public/manual/${id}.pdf`]) {
+      `packages/ui/public/manual/${id}.md`, `packages/ui/public/manual/${id}.docx`, `packages/ui/public/manual/${id}.pdf`]) {
       assert.equal(existsSync(new URL(file, root)), false, file);
     }
   }
@@ -372,22 +372,22 @@ test("정본·dist·Web public copies는 한 권×3형식과 그림에서 byte-i
   for (const [id] of docs) {
     const [sourceMarkdown, publicMarkdown] = await Promise.all([
       readFile(new URL(`docs/manual/${id}/index.md`, root)),
-      readFile(new URL(`apps/web/public/manual/${id}.md`, root)),
+      readFile(new URL(`packages/ui/public/manual/${id}.md`, root)),
     ]);
     assert.deepEqual(publicMarkdown, sourceMarkdown, `${id}.md public copy must equal source bytes`);
     for (const extension of ["docx", "pdf"]) {
       const [dist, published] = await Promise.all([
         readFile(new URL(`docs/manual/dist/${id}.${extension}`, root)),
-        readFile(new URL(`apps/web/public/manual/${id}.${extension}`, root)),
+        readFile(new URL(`packages/ui/public/manual/${id}.${extension}`, root)),
       ]);
       assert.deepEqual(published, dist, `${id}.${extension} public copy must equal dist bytes`);
     }
     const { readdir } = await import("node:fs/promises");
     const sourceImages = (await readdir(new URL(`docs/manual/${id}/images/`, root))).filter((name) => /^[a-z0-9-]+\.png$/u.test(name)).sort();
-    const publicImages = (await readdir(new URL("apps/web/public/manual/images/", root))).sort();
+    const publicImages = (await readdir(new URL("packages/ui/public/manual/images/", root))).sort();
     assert.deepEqual(publicImages, sourceImages);
     for (const name of sourceImages) {
-      assert.deepEqual(await readFile(new URL(`apps/web/public/manual/images/${name}`, root)),
+      assert.deepEqual(await readFile(new URL(`packages/ui/public/manual/images/${name}`, root)),
         await readFile(new URL(`docs/manual/${id}/images/${name}`, root)), name);
     }
   }
@@ -396,7 +396,7 @@ test("정본·dist·Web public copies는 한 권×3형식과 그림에서 byte-i
 test("Release/Web manifest는 source·dist·public 실제 bytes와 deterministic hash를 결속한다", async () => {
   const [releaseText, webText] = await Promise.all([
     readFile(new URL("docs/manual/release-manifest.json", root), "utf8"),
-    readFile(new URL("apps/web/public/manual/manifest.json", root), "utf8"),
+    readFile(new URL("packages/ui/public/manual/manifest.json", root), "utf8"),
   ]);
   assert.equal(webText, releaseText);
   const manifest = JSON.parse(releaseText);
@@ -414,7 +414,7 @@ test("Release/Web manifest는 source·dist·public 실제 bytes와 deterministic
       assert.ok(Number.isInteger(asset.bytes) && asset.bytes > 0);
       assert.match(asset.sha256, /^[0-9a-f]{64}$/u);
       assert.match(asset.href, /^\/manual\/[a-z0-9-]+\.(?:md|docx|pdf)$/u);
-      const publicBytes = await readFile(new URL(`apps/web/public${asset.href}`, root));
+      const publicBytes = await readFile(new URL(`packages/ui/public${asset.href}`, root));
       const canonicalBytes = kind === "markdown"
         ? await readFile(new URL(`docs/manual/${id}/index.md`, root))
         : await readFile(new URL(`docs/manual/dist/${id}.${kind}`, root));
@@ -443,7 +443,7 @@ test("Evidence manifest의 Network 계수는 실제 JSONL row와 unique path를 
 
 // WO-N8: 웹 페이지 절이 원본과 공개 사본에 필수 내용과 함께 있어야 한다.
 test("WO-N8 2-21 웹 페이지 절은 원본·공개 사본에 필수 내용과 함께 있다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const start = markdown.indexOf("\n### 2-21 웹 페이지\n");
     assert.ok(start >= 0, `${file}: 2-21`);
@@ -468,7 +468,7 @@ test("WO-N8 2-21 웹 페이지 절은 원본·공개 사본에 필수 내용과 
 
 // WO-N9: 데이터 집계 절이 원본과 공개 사본에 필수 내용과 함께 있어야 한다.
 test("WO-N9 2-22 데이터 집계 절은 원본·공개 사본에 필수 내용과 함께 있다", async (t) => {
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) await t.test(file, async () => {
     const markdown = await readFile(new URL(file, root), "utf8");
     const start = markdown.indexOf("\n### 2-22 데이터 집계\n");
     assert.ok(start >= 0, `${file}: 2-22`);
@@ -495,7 +495,7 @@ test("WO-N9 2-22 데이터 집계 절은 원본·공개 사본에 필수 내용�
 
 test("N10 사용자 설명서는 승인 규칙 사례 대조 점검을 두 사본에 같은 문단으로 설명한다", async () => {
   const paragraphs = [];
-  for (const file of ["docs/manual/daon-user-manual/index.md", "apps/web/public/manual/daon-user-manual.md"]) {
+  for (const file of ["docs/manual/daon-user-manual/index.md", "packages/ui/public/manual/daon-user-manual.md"]) {
     const markdown = await readFile(new URL(file, root), "utf8");
     const paragraph = markdown.split(/\r?\n\r?\n/u).find((block) => block.includes("승인 규칙 사례 대조"));
     assert.ok(paragraph, file);
