@@ -75,6 +75,26 @@ def _chunks(text: str, limit: int = MAX_SECTION_CHARS) -> list[str]:
     return parts
 
 
+def _numbered_pages(pages: object, *, objects: bool) -> list[tuple[int, str]]:
+    """쪽별 본문 → [(쪽 번호, 글)]. 예전 문자열 목록(순번이 쪽)과, objects=True(PDF 글자층)일 때 {"page": 정수, "text": 글} 객체 목록을 받는다.
+
+    글 파일 등 다른 해석 결과도 전체 글을 1쪽 객체로 감싸 저장하지만 실제 쪽이 아니므로 쪽으로 나누지 않는다(제목 단위 분할 유지).
+    """
+    if not isinstance(pages, (list, tuple)):
+        return []
+    result: list[tuple[int, str]] = []
+    for index, item in enumerate(pages, 1):
+        if isinstance(item, str):
+            number, text = index, item
+        elif objects and isinstance(item, Mapping) and type(item.get("page")) is int and isinstance(item.get("text"), str):
+            number, text = int(item["page"]), str(item["text"])
+        else:
+            continue
+        if text.strip():
+            result.append((number, text))
+    return result
+
+
 def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_chars: int,
                    spans_by_page: Mapping[int, str] | None = None, office_kind: str | None = None) -> tuple[list[SourceSection], bool]:
     """parser_validation → 섹션 목록. PDF 등 쪽 단위 본문은 page 로케이터, 그 밖은 section 순번."""
@@ -117,10 +137,9 @@ def split_sections(source_version_id: str, parser: Mapping[str, object], *, max_
             if not add(office_kind, locator, None, body):
                 break
         return sections, truncated
-    if isinstance(pages, (list, tuple)) and any(isinstance(p, str) and p.strip() for p in pages):
-        for number, page in enumerate(pages, 1):
-            if not isinstance(page, str):
-                continue
+    numbered = _numbered_pages(pages, objects=parser.get("role") == "pdf_text_layer")
+    if numbered:
+        for number, page in numbered:
             for piece in _chunks(page):
                 if not add("page", str(number), None, piece):
                     return sections, truncated
