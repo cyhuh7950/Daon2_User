@@ -58,6 +58,24 @@ class SectionSplitTests(unittest.TestCase):
                          [("page", "1", None), ("page", "2", "span-2")])
         self.assertFalse(truncated)
 
+    def test_stored_pdf_page_objects_become_page_sections(self):
+        # 실제 저장 형식(PDF 글자층): page_texts는 {"page", "text"} 객체 목록이다. 문자열만 읽으면 전체가 섹션 s1 하나가 된다.
+        parser = {"role": "pdf_text_layer", "text": "첫 쪽 둘째 쪽 넷째 쪽",
+                  "page_texts": [{"page": 1, "text": "첫 쪽"}, {"page": 2, "text": "둘째 쪽"}, {"page": 3, "text": " "},
+                                 {"page": 4, "text": "넷째 쪽"}]}
+        sections, truncated = split_sections("sv-1", parser, max_chars=1000, spans_by_page={2: "span-2"})
+        self.assertEqual([(s.locator_kind, s.locator_value, s.evidence_span_id, s.text) for s in sections],
+                         [("page", "1", None, "첫 쪽"), ("page", "2", "span-2", "둘째 쪽"), ("page", "4", None, "넷째 쪽")])
+        self.assertFalse(truncated)
+        # 쪽 번호가 정수가 아니거나 글이 없는 항목은 건너뛴다. 쓸 쪽이 하나도 없으면 전체 본문으로 대신한다.
+        fallback, _ = split_sections("sv-1", {"page_texts": [{"page": "1", "text": "x"}, {"page": 2}], "text": "전체 본문"}, max_chars=1000)
+        self.assertEqual([(s.locator_kind, s.locator_value) for s in fallback], [("section", "s1")])
+        # 글 파일(original_text_validation)도 전체 글을 1쪽 객체로 감싸 저장한다. 이건 쪽이 아니므로 기존처럼 제목으로 나눈다.
+        body = chr(10).join(["# 총칙", "내용 하나", "", "# 보장", "내용 둘"])
+        text_file = {"role": "original_text_validation", "markdown": body, "page_texts": [{"page": 1, "text": body}]}
+        sections, _ = split_sections("sv-1", text_file, max_chars=1000)
+        self.assertEqual([(s.locator_kind, s.heading) for s in sections], [("section", "총칙"), ("section", "보장")])
+
     def test_markdown_headings_become_sections_and_limit_truncates(self):
         parser = {"markdown": "# 총칙\n내용 하나\n\n# 보장\n내용 둘"}
         sections, _ = split_sections("sv-1", parser, max_chars=1000)
