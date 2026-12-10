@@ -166,6 +166,7 @@ daon-user의 `deploy/daon-user/compose.yaml`, `compose.wsl-postgres.yaml` 패턴
 | DB | **daon2_user 전용 PostgreSQL 컨테이너**(`daon2_user-postgres-1`, pgvector 0.8.2 PG15, 공유 `local-postgres`와 분리), DB `daon2_user`, 앱 역할 `daon_app`. 관리 포트는 **`127.0.0.1:5436` 한정**(`DAON_DB_ADMIN_HOST_PORT`) | 2026-10-20 결정·적용. 공유 클러스터에서는 DB 함수 본문의 MD5 고정값 111개가 역할 이름 변경으로 어긋나 준비 상태 검사가 실패하므로 원래 역할 이름(`daon_app` 등)을 유지하고 클러스터를 분리했다. 스키마·RLS는 Alembic으로 관리 |
 | 설정 | `/home/daon/deploy/daon2-user/.env` (Git 제외), 비밀은 `secrets/` 디렉터리 read-only 마운트 | 값은 문서·로그에 출력하지 않음 |
 | 이미지 태그 | 배포 커밋 SHA 앞 8자 | 롤백·추적 |
+| API 이미지 OS 패키지 | `tesseract-ocr`(kor·eng), `fonts-nanum`, `libreoffice-impress-nogui`, `poppler-utils` | 2026-12-10 슬라이드 디자인 1단계: 스튜디오 슬라이드 화면 그림(PPTX→PDF→PNG). 없으면 그림 없이 글 카드로 보인다 |
 
 ### 5.1 MCP 연동 네트워크 [제안]
 
