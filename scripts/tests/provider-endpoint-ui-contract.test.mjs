@@ -26,7 +26,8 @@ test("provider connection draft keeps endpoint and read-only user boundary witho
   assert.match(source, /CREDENTIAL_REQUIRED_PROVIDERS/u);
   assert.match(source, /providerRequiresCredential\(providerCode, baseUrl/u);
   assert.doesNotMatch(source, /관리자 재인증 비밀번호/u);
-  assert.match(source, /연결 이름과 허용 모델은 읽기 전용입니다/u);
+  // 읽기 전용 사용자에게는 설명문 대신 값만 보인다(디자인 표준 §8.1: 본문 설명문 금지).
+  assert.match(source, /사용 허용 모델: \{\(selectedConnection\?\.allowed_model_ids/u);
   assert.match(source, /호환 방식/u);
   assert.match(source, /모델 ID 직접 입력/u);
   assert.doesNotMatch(source, /기능별 모델 선택|모델 기능 보정/u);

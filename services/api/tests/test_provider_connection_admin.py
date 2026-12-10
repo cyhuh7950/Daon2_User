@@ -1111,19 +1111,6 @@ def test_openrouter_listed_auto_refresh_keeps_one_upstream_row(monkeypatch) -> N
     assert refreshed["allowed_model_ids"] == ["openrouter/auto"]
 
 
-def test_openrouter_auto_counts_toward_four_allowed_models(monkeypatch) -> None:
-    transport = FixtureTransport()
-    service, database = compatible_service(monkeypatch, transport)
-    command = replace(
-        route_command(model_ids=("openrouter/auto", "m1", "m2", "m3", "m4")),
-        connection_id="openrouter-1", provider_code="OPENROUTER", display_name="OpenRouter",
-        base_url="https://openrouter.ai/api/v1", short_code="OR", adapter_type="OPENROUTER",
-        provider_name="OpenRouter",
-    )
-    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_MODEL_IDS_INVALID$"):
-        service.create_connection(context(), command, "openrouter-auto-fifth")
-    assert database.system_connection is None
-    assert transport.requests == []
 
 
 @pytest.mark.parametrize("model_ids", [("auto",), ("cc/claude-sonnet",), ("combo-writing",)])
@@ -1159,17 +1146,6 @@ def test_omniroute_explicit_model_takes_precedence_over_previous_auto(monkeypatc
     ]
 
 
-def test_omniroute_auto_plus_four_explicit_counts_as_four_probes(monkeypatch) -> None:
-    transport = FixtureTransport()
-    transport.responses["https://omniroute.example/v1/responses"] = TransportResponse(200, {"output_text": "ready"})
-    service, _ = compatible_service(monkeypatch, transport)
-
-    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_MODEL_IDS_INVALID$"):
-        service.create_connection(
-            context(), route_command(model_ids=("auto", "m1", "m2", "m3", "m4")),
-            "route-auto-plus-four-create",
-        )
-    assert transport.requests == []
 
 
 def test_omniroute_unlisted_auto_survives_refresh_and_keeps_allowlist(monkeypatch) -> None:
@@ -1393,41 +1369,8 @@ def test_omniroute_health_rechecks_each_allowed_model(monkeypatch) -> None:
     ]
 
 
-@pytest.mark.parametrize("access_mode", ["public", "personal"])
-def test_omniroute_create_rejects_fifth_model_before_network_or_mutation(monkeypatch, access_mode: str) -> None:
-    transport = FixtureTransport()
-    transport.responses["https://omniroute.example/v1/responses"] = TransportResponse(200, {"output_text": "ready"})
-    service, database = compatible_service(monkeypatch, transport)
-    command = route_command(model_ids=("m1", "m2", "m3", "m4", "m5"))
-    if access_mode == "personal":
-        command = replace(command, credential=None, access_mode="personal")
-
-    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_MODEL_IDS_INVALID$"):
-        service.create_connection(context(), command, f"route-too-many-create-{access_mode}")
-
-    assert transport.requests == []
-    assert database.system_connection is None
-    assert database.idempotency == {}
 
 
-def test_omniroute_update_rejects_fifth_model_without_changing_connection(monkeypatch) -> None:
-    transport = FixtureTransport()
-    transport.responses["https://omniroute.example/v1/responses"] = TransportResponse(200, {"output_text": "ready"})
-    service, database = compatible_service(monkeypatch, transport)
-    service.create_connection(context(), route_command(), "route-too-many-update-create")
-    before = durable_state(database)
-    transport.requests.clear()
-
-    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_MODEL_IDS_INVALID$"):
-        service.update_connection(context(), "route-1", ProviderConnectionUpdateCommand(
-            display_name="OmniRoute", base_url="https://omniroute.example/v1", credential=None,
-            logical_model_ids=("m1", "m2", "m3", "m4", "m5"), enabled=True, expected_version=1,
-            access_mode="public", credential_requirement="required", short_code="OM",
-            adapter_type="OMNIROUTE", allowed_model_ids=("m1", "m2", "m3", "m4", "m5"), provider_name="OmniRoute",
-        ), "route-too-many-update")
-
-    assert durable_state(database) == before
-    assert transport.requests == []
 
 
 @pytest.mark.parametrize("legacy_allowed", [
@@ -1516,25 +1459,6 @@ def test_omniroute_unchanged_legacy_allowlist_survives_admin_rename_and_disable(
     assert transport.requests == []
 
 
-def test_omniroute_legacy_allowlist_change_still_rejects_five_selected_models(monkeypatch) -> None:
-    transport = FixtureTransport()
-    transport.responses["https://omniroute.example/v1/responses"] = TransportResponse(200, {"output_text": "ready"})
-    service, database = compatible_service(monkeypatch, transport)
-    service.create_connection(context(), route_command(), "route-legacy-change-seed")
-    database.allowed_model_ids = ["m1", "m2", "m3", "m4", "m5"]
-    before = durable_state(database)
-    transport.requests.clear()
-
-    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_MODEL_IDS_INVALID$"):
-        service.update_connection(context(), "route-1", ProviderConnectionUpdateCommand(
-            display_name="Changed", base_url="https://omniroute.example/v1", credential=None,
-            logical_model_ids=("m1", "m2", "m3", "m4", "m6"), enabled=True, expected_version=1,
-            access_mode="public", credential_requirement="required", short_code="OM",
-            adapter_type="OMNIROUTE", allowed_model_ids=("m1", "m2", "m3", "m4", "m6"), provider_name="OmniRoute",
-        ), "route-legacy-change-rejected")
-
-    assert durable_state(database) == before
-    assert transport.requests == []
 
 
 def test_omniroute_explicit_legacy_model_change_removes_auto_only_after_probe(monkeypatch) -> None:
@@ -2542,3 +2466,22 @@ def test_adding_an_unlisted_model_that_fails_still_blocks_save(monkeypatch) -> N
     service.create_connection(context(), custom_command(), "typo-seed")
     with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_CONNECTION_FAILED$"):
         service.update_connection(context(), "custom-1", _update(("manual-model", "typo-model")), "typo-001")
+
+
+def test_allowed_models_have_no_fixed_four_model_limit(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(), "many-seed")
+    many = ("manual-model", "m-2", "m-3", "m-4", "m-5", "m-6")
+    saved, _ = service.update_connection(context(), "custom-1", _update(many), "many-001")
+    assert sorted(saved["allowed_model_ids"]) == sorted(many)
+
+
+def test_omniroute_accepts_more_than_four_selected_models(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses["https://omniroute.example/v1/responses"] = TransportResponse(200, {"output_text": "ready"})
+    service, database = compatible_service(monkeypatch, transport)
+    saved, _ = service.create_connection(
+        context(), route_command(model_ids=("auto", "m1", "m2", "m3", "m4")), "route-five-create")
+    assert sorted(saved["allowed_model_ids"]) == ["auto", "m1", "m2", "m3", "m4"]

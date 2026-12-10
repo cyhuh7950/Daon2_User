@@ -606,7 +606,9 @@ test("실제 Provider 설정 View는 credential-safe 초기 화면과 capability
     const { renderToStaticMarkup } = await import("react-dom/server");
     const { ProviderSettingsWorkspace, formatModelChoice, projectProviderConnection, safeProviderErrorMessage } = await bundle("packages/ui/src/provider-settings-workspace.jsx", "web-final-provider", output);
     const html = renderToStaticMarkup(createElement(ProviderSettingsWorkspace, { workspaceId: "workspace-1", embedded: true }));
-    assert.match(html, /Workspace 기본 모델/u);
+    // 첫 조회 전에는 본문(연결 목록·기본 모델)을 그리지 않는다(목록이 들어오며 화면이 뛰는 깜박임 방지).
+    assert.match(html, /Provider 연결/u);
+    assert.doesNotMatch(html, /Workspace 기본 모델/u);
     assert.doesNotMatch(html, /역할 매핑 저장|api[_-]?key|secret_value|type="password"/iu);
     assert.deepEqual(projectProviderConnection({ enabled: true, configured: true, verification_status: "verified" }), { label: "활성 · Credential 설정됨 · 확인됨", verified: true });
     assert.equal(formatModelChoice({ display_name: "LAN Ollama" }, { model_id: "qwen3" }), "LAN Ollama · qwen3");
