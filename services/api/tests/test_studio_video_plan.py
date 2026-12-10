@@ -113,3 +113,14 @@ def test_empty_scenes_raise_validation_failed():
         with pytest.raises(StudioError) as error:
             call(arg)
         assert error.value.code == "STUDIO_VALIDATION_FAILED"
+
+
+def test_scenes_from_slides_clips_long_notes_at_sentence_boundary():
+    sentence = "이 문장은 발표자 노트의 한 문장입니다. "
+    notes = sentence * 40  # 600자를 넘는다
+    slides = {"title": "T", "slides": [{**s("cover", "표지"), "notes": notes}, {**s("cards", "가", items=ITEMS), "notes": "짧은 노트."}]}
+    body, warnings, _ = scenes_from_slides(slides)
+    narration = body["scenes"][0]["narration"]
+    assert len(narration) <= 600 and narration.endswith("입니다.")
+    assert [w for w in warnings if w["code"] == "NARRATION_TRUNCATED"] == [{"code": "NARRATION_TRUNCATED", "path": "scenes[0]"}]
+    assert body["scenes"][1]["narration"] == "짧은 노트." and len(warnings) == 1

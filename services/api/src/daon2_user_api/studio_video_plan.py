@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from .authoring import slide_plan as P
@@ -20,6 +21,25 @@ BULLETS_MAX = 4
 CARDS_MIN, CARDS_MAX = P.SLIDE_TYPES["cards"]["items"]
 CARDS_TEXT_MAX = P.SLIDE_TYPES["cards"]["text"]
 TEXT_TEXT_MAX = P.SLIDE_TYPES["text"]["text"]
+_SENTENCE_END = re.compile(r"(?<=[.!?。！？…])\s+")  # studio_video.split_sentences와 같은 경계
+
+
+def clip_at_sentence(text: str, limit: int) -> tuple[str, bool]:
+    """(limit자 안의 글, 잘렸는지). 넘치면 limit 안에서 끝나는 마지막 문장 경계에서 자르고, 첫 문장부터 넘치면
+    띄어쓰기에서 자른다(그것도 없으면 limit자에서)."""
+    clean = " ".join(str(text).split())
+    if len(clean) <= limit:
+        return clean, False
+    kept = ""
+    for sentence in _SENTENCE_END.split(clean):
+        candidate = f"{kept} {sentence}".strip()
+        if len(candidate) > limit:
+            break
+        kept = candidate
+    if not kept:
+        cut = clean.rfind(" ", 0, limit + 1)
+        kept = clean[:cut if cut > limit // 2 else limit].strip()
+    return kept, True
 
 
 def _video_schema() -> dict[str, Any]:
@@ -153,7 +173,10 @@ def scenes_from_slides(slides_body: Mapping[str, Any]) -> tuple[dict[str, Any], 
     used: list[str] = []
     for index, slide in enumerate(slides_body.get("slides") or []):
         scene = dict(slide)
-        narration = text_field(scene.get("notes"), NARRATION_MAX)
+        notes = scene.get("notes")
+        narration, truncated = clip_at_sentence(notes, NARRATION_MAX) if isinstance(notes, str) else ("", False)
+        if truncated:
+            warnings.append({"code": "NARRATION_TRUNCATED", "path": f"scenes[{index}]"})
         if not narration:
             narration = _fallback_narration(scene)
             warnings.append({"code": "NARRATION_FALLBACK", "path": f"scenes[{index}]"})
