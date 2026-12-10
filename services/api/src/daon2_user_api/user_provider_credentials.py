@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING, Sequence
 
-from .provider_connection_adapters import AdapterError, AdapterRegistry
+from .provider_connection_adapters import AdapterError, AdapterRegistry, verify_models_or_listed
 from .provider_credentials import (
     PERSONAL_CREDENTIAL_SCHEMA_VERSION,
     EncryptedCredential,
@@ -142,8 +142,8 @@ class PostgresUserProviderCredentialService:
                                      base_url=str(provider[1]), adapter_type=str(provider[5]),
                                      model_ids=model_ids, credential=credential)
                         if self._probe_memory is None or self._probe_memory.recall(**scope) is None:
-                            models = AdapterRegistry().adapter(provider_code, str(provider[5])).verify_models(
-                                profile, credential, model_ids,
+                            models = verify_models_or_listed(
+                                AdapterRegistry().adapter(provider_code, str(provider[5])), profile, credential, model_ids,
                             )
                             if self._probe_memory is not None:
                                 self._probe_memory.remember(models=tuple(models or ()), **scope)

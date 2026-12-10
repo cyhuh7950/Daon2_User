@@ -36,12 +36,28 @@ _SAFE_UPSTREAM_TOKEN = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
 
 
 def _safe_upstream_error(payload: object) -> dict[str, str]:
-    """상위 오류 본문에서 code·type·param만, 짧은 영문·숫자 토큰일 때만 남긴다(message는 버린다)."""
+    """상위 오류 본문에서 code·type·param(Google은 status·reason)만, 짧은 영문·숫자 토큰일 때만 남긴다(message는 버린다)."""
+    if isinstance(payload, list) and payload and isinstance(payload[0], Mapping):
+        payload = payload[0]  # Google OpenAI 호환 주소는 오류를 배열에 담는다
     error = payload.get("error") if isinstance(payload, Mapping) else None
     if not isinstance(error, Mapping):
         return {}
-    return {key: value for key in ("code", "type", "param")
+    safe = {key: value for key in ("code", "type", "param")
             if isinstance(value := error.get(key), str) and _SAFE_UPSTREAM_TOKEN.fullmatch(value)}
+    # 전송 계층이 이미 한 번 걸러 status_text·reason으로 바꿔 넘긴 값도 다시 받는다(두 번 걸러도 사라지지 않게).
+    status = error.get("status") if isinstance(error.get("status"), str) else error.get("status_text")
+    if isinstance(status, str) and _SAFE_UPSTREAM_TOKEN.fullmatch(status):
+        safe["status_text"] = status
+    details = error.get("details")
+    reason = next((item.get("reason") for item in details if isinstance(item, Mapping)
+                   and isinstance(item.get("reason"), str)), None) if isinstance(details, list) else error.get("reason")
+    if isinstance(reason, str) and _SAFE_UPSTREAM_TOKEN.fullmatch(reason):
+        safe["reason"] = reason
+    return safe
+
+
+# Google은 잘못된 Key를 400으로 돌려준다. 인증 실패로 알린다.
+_AUTH_FAILURE_REASONS = frozenset({"API_KEY_INVALID", "API_KEY_SERVICE_BLOCKED", "API_KEY_HTTP_REFERRER_BLOCKED"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +240,8 @@ class _BaseAdapter:
             raise AdapterError("PROVIDER_CATALOG_UNAVAILABLE", 503, retryable=True)
         if status < 200 or status >= 300:
             upstream = _safe_upstream_error(response.payload)
+            if upstream.get("reason") in _AUTH_FAILURE_REASONS:
+                raise AdapterError("PROVIDER_AUTHENTICATION_FAILED", 401)
             raise AdapterError("PROVIDER_CONNECTION_FAILED", 503, details={
                 "upstream_status": status, **{f"upstream_{key}": value for key, value in upstream.items()},
             })
@@ -722,3 +740,45 @@ class AdapterRegistry:
             return self._adapters[provider_code]
         except KeyError:
             raise AdapterError("PROVIDER_ADAPTER_UNSUPPORTED") from None
+
+
+# 글 생성 시험이 실패해도, 같은 Key로 조회한 모델 목록에 있으면 저장은 막지 않는다(그림·음성 모델 등).
+# Key 거부·호출 한도·주소 이동처럼 연결 자체의 문제는 목록으로 덮지 않는다.
+_LISTING_RECOVERABLE_CODES = frozenset({
+    "PROVIDER_CATALOG_UNAVAILABLE", "PROVIDER_CONNECTION_FAILED", "PROVIDER_PROBE_RESPONSE_INVALID",
+})
+
+
+def verify_models_or_listed(
+    adapter: object,
+    connection: ProviderConnection,
+    credential: str | bytes | None,
+    model_ids: Sequence[str],
+) -> tuple[DiscoveredModel, ...]:
+    """모델마다 글 생성 요청으로 확인한다. 실패한 모델이 조회 목록에 있으면 글 생성 능력 없이 남긴다."""
+    try:
+        ProviderCatalog.from_verified_text_models(connection.connection_id, connection.provider_code, model_ids)
+    except ProviderCatalogError as error:
+        raise AdapterError(error.args[0], 409) from None
+    listed: frozenset[str] | None = None
+    models: list[DiscoveredModel] = []
+    for model_id in model_ids:
+        try:
+            models.extend(adapter.verify_models(connection, credential, (model_id,)))  # type: ignore[attr-defined]
+            continue
+        except AdapterError as error:
+            if error.code not in _LISTING_RECOVERABLE_CODES:
+                raise
+            if listed is None:
+                discover = getattr(adapter, "discover_models", None)
+                try:
+                    listed = frozenset(item.model_id for item in discover(connection, credential)) if discover else frozenset()
+                except AdapterError:
+                    listed = frozenset()
+            if model_id not in listed:
+                raise
+        models.append(DiscoveredModel(
+            connection_id=connection.connection_id, provider_code=connection.provider_code, model_id=model_id,
+            reported_capabilities=(), routing_owner="provider", daon_fallback_allowed=True,
+        ))
+    return tuple(models)

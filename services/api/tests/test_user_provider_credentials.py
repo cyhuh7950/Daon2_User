@@ -225,7 +225,9 @@ def test_custom_personal_key_probes_only_db_allowed_models_before_encrypt(monkey
         )
         assert result.verification_status == "verified"
         assert any(item[0].startswith("INSERT INTO user_provider_credentials") for item in calls if len(item) == 2)
-    assert ("probe", secret, ("manual-a", "manual-b")) in calls
+    # 모델마다 따로 확인한다(조회 목록에 있는 그림 모델 등은 실패해도 저장을 막지 않기 위해).
+    probed = [item[2] for item in calls if item[0] == "probe"]
+    assert probed == ([("manual-a",)] if adapter_type == "anthropic_compatible" else [("manual-a",), ("manual-b",)])
 
 
 def test_pending_custom_without_allowed_models_cannot_verify_personal_key(monkeypatch) -> None:
@@ -610,4 +612,4 @@ def test_personal_key_save_reuses_recent_connection_test(monkeypatch) -> None:
     # 다른 Key면 다시 시험한다.
     service.replace_credential(tenant_id="tenant-1", user_id="user-1", connection_id="custom-1",
                                credential="other-key", expected_version=0)
-    assert probes == [("other-key", ("manual-a", "manual-b"))]
+    assert probes == [("other-key", ("manual-a",)), ("other-key", ("manual-b",))]

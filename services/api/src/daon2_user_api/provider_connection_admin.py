@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 from .cloud_storage import CloudAccessContext, PostgresCloudStore
 from .data_canon import canonical_json_bytes
-from .provider_connection_adapters import AdapterError, AdapterRegistry, OmniRouteAdapter
+from .provider_connection_adapters import AdapterError, AdapterRegistry, OmniRouteAdapter, verify_models_or_listed
 from .provider_catalog import ProviderCatalog, ProviderCatalogError, _valid_model_id
 from .provider_credentials import (
     EncryptedCredential,
@@ -462,10 +462,7 @@ class PostgresProviderConnectionService:
                 raise ProviderConnectionAdminError("PROVIDER_CATALOG_RESPONSE_INVALID", 503)
             return tuple(model.model_id for model in models)
         except (AdapterError, ProviderSettingsError) as error:
-            raise ProviderConnectionAdminError(
-                str(getattr(error, "code", str(error))), int(getattr(error, "status", 400)),
-                retryable=bool(getattr(error, "retryable", False)),
-            ) from None
+            raise admin_error_from(error) from None  # 상위 오류 status·code(안전한 토큰만)를 화면에 넘긴다
 
     def _saved_credential_for(
         self, context: ProviderConnectionAdminContext, connection_id: str, base_url: str,
@@ -691,7 +688,7 @@ class PostgresProviderConnectionService:
         """모델마다 방금 확인한 결과가 있으면 다시 호출하지 않고, 없는 모델만 확인한다."""
         memory = self._probe_memory if memory_scope is not None else None
         if memory is None:
-            return tuple(adapter.verify_models(profile, credential, model_ids))
+            return verify_models_or_listed(adapter, profile, credential, model_ids)
         scope = dict(memory_scope, connection_id=profile.connection_id, base_url=profile.base_url,
                      adapter_type=adapter_type, credential=credential)
         found: dict[str, tuple[object, ...]] = {}
@@ -703,7 +700,7 @@ class PostgresProviderConnectionService:
             else:
                 found[model_id] = hit
         if missing:
-            probed = tuple(adapter.verify_models(profile, credential, tuple(missing)))
+            probed = verify_models_or_listed(adapter, profile, credential, tuple(missing))
             for model_id in missing:
                 rows = tuple(item for item in probed if getattr(item, "model_id", None) == model_id)
                 found[model_id] = rows

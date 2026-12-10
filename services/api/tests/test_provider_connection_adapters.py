@@ -989,3 +989,117 @@ def test_probe_without_text_reports_which_model_failed() -> None:
                               ("first", "second"))
 
     assert captured.value.details == {"model_id": "second"}
+
+
+def _google_error(status: int, reason: str, google_status: str):
+    # Google OpenAI 호환 주소는 오류를 배열에 담아 돌려준다(code는 숫자).
+    return [{"error": {"code": status, "message": f"API key not valid. {TEST_CREDENTIAL}", "status": google_status,
+                       "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]}}]
+
+
+class _StaticTransport:
+    def __init__(self, status, payload):
+        self.status, self.payload, self.requests = status, payload, []
+
+    def request(self, method, url, headers, body, timeout_seconds, *, follow_redirects):
+        self.requests.append(url)
+        return TransportResponse(self.status, self.payload)
+
+
+def test_google_invalid_key_on_model_list_is_reported_as_authentication_failure() -> None:
+    adapter = AdapterRegistry(_StaticTransport(400, _google_error(400, "API_KEY_INVALID", "INVALID_ARGUMENT"))).adapter(
+        "CUSTOM", "openai_compatible")
+    with pytest.raises(AdapterError, match="^PROVIDER_AUTHENTICATION_FAILED$"):
+        adapter.discover_models(connection("CUSTOM", base_url="https://generativelanguage.googleapis.com/v1beta/openai"),
+                                TEST_CREDENTIAL)
+
+
+def test_google_array_error_keeps_safe_status_and_reason() -> None:
+    adapter = AdapterRegistry(_StaticTransport(400, _google_error(400, "SOME_OTHER_REASON", "FAILED_PRECONDITION"))).adapter(
+        "CUSTOM", "openai_compatible")
+    with pytest.raises(AdapterError, match="^PROVIDER_CONNECTION_FAILED$") as captured:
+        adapter.discover_models(connection("CUSTOM", base_url="https://generativelanguage.googleapis.com/v1beta/openai"),
+                                TEST_CREDENTIAL)
+    assert captured.value.details == {"upstream_status": 400, "upstream_status_text": "FAILED_PRECONDITION",
+                                      "upstream_reason": "SOME_OTHER_REASON"}
+    assert TEST_CREDENTIAL not in repr(captured.value.details)
+
+
+def _google_http_error_adapter(reason: str):
+    import io
+    import json as _json
+    import urllib.error
+
+    from daon2_user_api.provider_connection_adapters import UrllibAdapterTransport
+
+    body = _json.dumps(_google_error(400, reason, "INVALID_ARGUMENT")).encode("utf-8")
+
+    class _Opener:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+
+    return _Opener, AdapterRegistry(UrllibAdapterTransport()).adapter("CUSTOM", "openai_compatible")
+
+
+def test_google_invalid_key_through_real_transport_is_authentication_failure() -> None:
+    opener, adapter = _google_http_error_adapter("API_KEY_INVALID")
+    with patch("urllib.request.build_opener", return_value=opener()):
+        with pytest.raises(AdapterError, match="^PROVIDER_AUTHENTICATION_FAILED$"):
+            adapter.discover_models(connection("CUSTOM", base_url="https://generativelanguage.googleapis.com/v1beta/openai"),
+                                    TEST_CREDENTIAL)
+
+
+def test_google_reason_through_real_transport_reaches_details() -> None:
+    opener, adapter = _google_http_error_adapter("SOME_OTHER_REASON")
+    with patch("urllib.request.build_opener", return_value=opener()):
+        with pytest.raises(AdapterError, match="^PROVIDER_CONNECTION_FAILED$") as captured:
+            adapter.discover_models(connection("CUSTOM", base_url="https://generativelanguage.googleapis.com/v1beta/openai"),
+                                    TEST_CREDENTIAL)
+    assert captured.value.details == {"upstream_status": 400, "upstream_status_text": "INVALID_ARGUMENT",
+                                      "upstream_reason": "SOME_OTHER_REASON"}
+    assert TEST_CREDENTIAL not in repr(captured.value.details)
+
+
+class _ImageModelTransport:
+    """목록에는 image-x가 있고, 글 생성 요청에는 image-x만 503을 돌려준다."""
+
+    def __init__(self, *, listed=("text-a", "image-x"), probe_status=503):
+        self.listed, self.probe_status, self.requests = listed, probe_status, []
+
+    def request(self, method, url, headers, body, timeout_seconds, *, follow_redirects):
+        self.requests.append((method, url, body["model"] if body else None))
+        if method == "GET" and url.endswith("/models"):
+            return TransportResponse(200, {"data": [{"id": item, "object": "model"} for item in self.listed]})
+        if body and body["model"] == "image-x":
+            return TransportResponse(self.probe_status, {"error": {"code": "x"}})
+        return TransportResponse(200, {"choices": [{"message": {"content": "ready"}}]})
+
+
+def test_listed_model_that_fails_text_probe_is_kept_without_text_capability() -> None:
+    from daon2_user_api.provider_connection_adapters import verify_models_or_listed
+
+    adapter = AdapterRegistry(_ImageModelTransport()).adapter("CUSTOM", "openai_compatible")
+    models = verify_models_or_listed(adapter, connection("CUSTOM", base_url="https://models.example/v1"),
+                                     TEST_CREDENTIAL, ("text-a", "image-x"))
+    assert [(item.model_id, item.reported_capabilities) for item in models] == [
+        ("text-a", ("text_generation",)), ("image-x", ()),
+    ]
+
+
+def test_unlisted_model_that_fails_text_probe_still_fails() -> None:
+    from daon2_user_api.provider_connection_adapters import verify_models_or_listed
+
+    adapter = AdapterRegistry(_ImageModelTransport(listed=("text-a",))).adapter("CUSTOM", "openai_compatible")
+    with pytest.raises(AdapterError, match="^PROVIDER_CATALOG_UNAVAILABLE$") as captured:
+        verify_models_or_listed(adapter, connection("CUSTOM", base_url="https://models.example/v1"),
+                                TEST_CREDENTIAL, ("text-a", "image-x"))
+    assert captured.value.details["model_id"] == "image-x"
+
+
+def test_rejected_key_on_text_probe_is_never_hidden_by_listing() -> None:
+    from daon2_user_api.provider_connection_adapters import verify_models_or_listed
+
+    adapter = AdapterRegistry(_ImageModelTransport(probe_status=401)).adapter("CUSTOM", "openai_compatible")
+    with pytest.raises(AdapterError, match="^PROVIDER_AUTHENTICATION_FAILED$"):
+        verify_models_or_listed(adapter, connection("CUSTOM", base_url="https://models.example/v1"),
+                                TEST_CREDENTIAL, ("text-a", "image-x"))

@@ -14,7 +14,9 @@ export function providerDiagnosticText(error) {
   const code = safe(provider.upstream_code);
   const param = safe(provider.upstream_param);
   // code가 있으면 code(거부된 매개변수 이름은 괄호), 없으면 param, 그다음 type
-  const reason = code ? `${code}${param ? ` (${param})` : ""}` : param ?? safe(provider.upstream_type);
+  // Google 형식은 reason, 없으면 status(INVALID_ARGUMENT 등)를 쓴다.
+  const reason = code ? `${code}${param ? ` (${param})` : ""}`
+    : param ?? safe(provider.upstream_type) ?? safe(provider.upstream_reason) ?? safe(provider.upstream_status_text);
   if (status !== null) parts.push(`Provider 응답: HTTP ${status}${reason ? ` ${reason}` : ""}`);
   return parts.length ? ` ${parts.join(" · ")}` : "";
 }

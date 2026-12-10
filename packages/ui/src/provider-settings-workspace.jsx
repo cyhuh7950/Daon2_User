@@ -485,12 +485,19 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         persist: savedAsIs,
       };
       const result = await api.testConnection(body);
+      setSaveResult(null);
       const persisted = result.payload?.data?.persisted === true;
       setTestResult({ kind: "ok", persisted });
       if (persisted) {
         const listed = await api.listConnections();
         const items = Array.isArray(listed.payload?.data) ? listed.payload.data : null;
-        if (items) applyConnections(items, connectionId);
+        // 확인 상태만 갱신한다. 연결을 다시 고르면 입력한 Key·모델 입력·조회 목록이 지워져 화면이 스스로 초기화된 것처럼 보인다.
+        if (items) {
+          const projected = withDefaultProviders(items);
+          setConnections(projected);
+          const fresh = projected.find((item) => item.connection_id === connectionId);
+          if (fresh) setDraft((current) => (current.connection_id === connectionId ? { ...current, version: fresh.version } : current));
+        }
       }
       setStatus({ kind: "ready", message: persisted
         ? "연결 시험에 성공했습니다. 저장된 설정의 확인 상태를 갱신했습니다."
@@ -543,6 +550,7 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
           credential, expected_version: current?.credential_version ?? 0
         });
         setUserCredentials((items) => ({ ...items, [connectionId]: result.payload.data }));
+        setSaveResult(null); // 앞선 저장 실패 표시가 성공 뒤에도 남지 않게 한다
         setCredential("");
         setStatus({ kind: "ready", message: result.payload.data.verification_status === "verified" ? "개인 Key 연결 시험에 성공했습니다. 이제 이 계정에서 사용할 수 있습니다." : "개인 Key 연결 시험이 확인되지 않았습니다." });
       } catch (error) {
@@ -645,10 +653,11 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       setStatus({ kind: "ready", message: ids.length
         ? `${ids.length}개 모델을 조회했습니다. 사용할 모델을 선택하거나 모델 ID를 직접 입력하세요.`
         : "조회된 모델이 없습니다. 모델 ID를 직접 입력해 시험할 수 있습니다." });
-    } catch {
+    } catch (error) {
       if (!ownsPreview()) return;
       setPreviewModelIds([]);
-      setStatus({ kind: "error", message: "모델 목록을 조회하지 못했습니다. 모델 ID를 직접 입력해 시험할 수 있습니다." });
+      const cause = providerErrorCause(error);
+      setStatus({ kind: "error", message: `모델 목록을 조회하지 못했습니다. ${cause?.text ?? ""}${providerDiagnosticText(error)}${cause ? ` (오류 코드: ${cause.code})` : ""} 모델 ID를 직접 입력해 시험할 수 있습니다.` });
     } finally {
       if (previewRequestRef.current === request) previewRequestRef.current = null;
     }

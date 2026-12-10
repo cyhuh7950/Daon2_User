@@ -1518,3 +1518,95 @@ test("new public compatible connection needs a Key before 저장", async () => {
     assert.equal(buttonByText(view.container, "저장").disabled, false);
   } finally { await view.cleanup(); }
 });
+
+test("연결 시험이 성공해 확인 상태가 갱신돼도 입력한 Key·모델 입력·조회 목록은 그대로 둔다(화면이 스스로 초기화되지 않는다)", async () => {
+  const connection = {
+    connection_id: "custom-personal", provider_code: "CUSTOM", adapter_type: "openai_compatible", provider_name: "개인 공급자", display_name: "개인 연결",
+    base_url: "https://models.example/v1", short_code: "PP", access_mode: "personal", credential_requirement: "required",
+    allowed_model_ids: ["manual-a"], enabled: true, configured: false, verification_status: "unverified", version: 2,
+    catalog_status: "ready", catalog_version: 2,
+    models: [{ model_id: "manual-a", catalog_status: "ready", catalog_version: 2, effective_capabilities: ["text_generation"] }],
+  };
+  const fixture = adminFixture({ existingConnections: [connection] });
+  const originalFetch = fixture.fetch;
+  let listed = 0;
+  fixture.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (target === "/bff/api/admin/provider-connections/test") {
+      fixture.requests.push({ path: target, method: "POST", body: JSON.parse(options.body) });
+      connection.verification_status = "verified"; connection.version = 3;
+      return Response.json({ data: { ok: true, persisted: true, model_count: 1, checked_at: "2026-12-10T00:00:00Z" } });
+    }
+    if (target === "/bff/api/admin/provider-connections/model-preview") {
+      return Response.json({ data: { model_ids: ["listed-b", "listed-c"] } });
+    }
+    if (target === "/bff/api/admin/provider-connections" && (!options.method || options.method === "GET")) listed += 1;
+    return originalFetch(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "test-keeps-inputs");
+  try {
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "typed-own-key");
+    await click(view.act, buttonByText(view.container, "모델 목록 조회"));
+    await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "manual-a\nlisted-b");
+    const listedBefore = listed;
+    await click(view.act, buttonByText(view.container, "연결 시험"));
+    assert.match(view.container.textContent, /연결 시험에 성공했습니다/u);
+    assert.ok(listed > listedBefore, "확인 상태는 목록을 다시 받아 갱신한다");
+    assert.equal(controlFor(view.container, "API Key 또는 Client Key").value, "typed-own-key", "입력한 Key가 지워지지 않는다");
+    assert.equal(controlFor(view.container, "모델 ID 직접 입력").value, "manual-a\nlisted-b", "모델 입력이 되돌아가지 않는다");
+    assert.match(view.container.textContent, /listed-c/u, "조회한 모델 목록이 사라지지 않는다");
+    assert.equal(buttonByText(view.container, "내 계정 키 저장").disabled, false);
+  } finally { await view.cleanup(); }
+});
+
+test("모델 목록 조회 실패는 원인·상위 응답·오류 코드를 보여 준다", async () => {
+  const connection = {
+    connection_id: "custom-personal", provider_code: "CUSTOM", adapter_type: "openai_compatible", provider_name: "개인 공급자", display_name: "개인 연결",
+    base_url: "https://models.example/v1", short_code: "PP", access_mode: "personal", credential_requirement: "required",
+    allowed_model_ids: [], enabled: true, configured: false, verification_status: "unverified", version: 2, models: [],
+  };
+  const fixture = adminFixture({ existingConnections: [connection] });
+  const originalFetch = fixture.fetch;
+  fixture.fetch = async (url, options = {}) => {
+    if (String(url) === "/bff/api/admin/provider-connections/model-preview") {
+      return Response.json({ error: { code: "PROVIDER_AUTHENTICATION_FAILED", details: {} } }, { status: 401 });
+    }
+    return originalFetch(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "preview-fail-cause");
+  try {
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "typed-own-key");
+    await click(view.act, buttonByText(view.container, "모델 목록 조회"));
+    assert.match(view.container.textContent, /모델 목록을 조회하지 못했습니다.*Key를 거부.*PROVIDER_AUTHENTICATION_FAILED/u);
+    assert.equal(controlFor(view.container, "API Key 또는 Client Key").value, "typed-own-key");
+  } finally { await view.cleanup(); }
+});
+
+test("모델 저장 실패 뒤 내 계정 키 저장이 성공하면 이전 '저장 실패' 표시는 사라진다", async () => {
+  const connection = {
+    connection_id: "custom-personal", provider_code: "CUSTOM", adapter_type: "openai_compatible", provider_name: "개인 공급자", display_name: "개인 연결",
+    base_url: "https://models.example/v1", short_code: "PP", access_mode: "personal", credential_requirement: "required",
+    allowed_model_ids: ["manual-a"], enabled: true, configured: false, verification_status: "unverified", version: 2,
+    catalog_status: "ready", catalog_version: 2,
+    models: [{ model_id: "manual-a", catalog_status: "ready", catalog_version: 2, effective_capabilities: ["text_generation"] }],
+  };
+  const fixture = adminFixture({ existingConnections: [connection], acceptNewOwnKey: true });
+  const originalFetch = fixture.fetch;
+  fixture.fetch = async (url, options = {}) => {
+    if (String(url) === "/bff/api/admin/provider-connections/custom-personal" && options.method === "PUT") {
+      return Response.json({ error: { code: "PROVIDER_CATALOG_UNAVAILABLE" } }, { status: 503 });
+    }
+    return originalFetch(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "stale-save-failure");
+  try {
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "typed-own-key");
+    await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "manual-a\nimage-model");
+    await click(view.act, buttonByText(view.container, "모델 저장"));
+    assert.match(view.container.textContent, /저장 실패/u);
+    await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "manual-a");
+    await click(view.act, buttonByText(view.container, "내 계정 키 저장"));
+    assert.match(view.container.textContent, /개인 Key 연결 시험에 성공했습니다/u);
+    assert.doesNotMatch(view.container.textContent, /저장 실패/u);
+  } finally { await view.cleanup(); }
+});

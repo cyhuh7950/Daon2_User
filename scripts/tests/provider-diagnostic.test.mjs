@@ -48,3 +48,10 @@ test("연결 시험 결과는 입력(Key·모델·설정)이 바뀌거나 저장
   assert.match(workspace, /useEffect\(\(\) => \{ setTestResult\(null\); \}, \[testInputKey\]\)/u);
   assert.match(workspace, /async function saveConnection\(includeCredential, options = \{\}\) \{\r?\n\s+setTestResult\(null\);/u);
 });
+
+test("Google 오류는 reason, 없으면 status를 사유로 보여 준다", () => {
+  assert.equal(providerDiagnosticText({ details: { provider: { upstream_status: 400, upstream_status_text: "FAILED_PRECONDITION", upstream_reason: "SOME_REASON" } } }),
+    " Provider 응답: HTTP 400 SOME_REASON");
+  assert.equal(providerDiagnosticText({ details: { provider: { upstream_status: 400, upstream_status_text: "FAILED_PRECONDITION" } } }),
+    " Provider 응답: HTTP 400 FAILED_PRECONDITION");
+});
