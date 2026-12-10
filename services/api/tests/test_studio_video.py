@@ -576,7 +576,7 @@ class VideoGeneratorV2Tests(unittest.TestCase):
         settings = {"scene_transition": "off", "item_reveal": "off", "subtitles": "off"}
         result = self.run_generator(self.make(), settings)
         body = result.content["body"]
-        self.assertIs(self.composed["kwargs"]["transitions"], False)
+        self.assertIs(self.composed["kwargs"]["transitions"], True)   # 합성기는 구간 전환 종류로 정한다(모두 cut)
         frames = self.composed["frames"]
         self.assertEqual(len(frames), len(body["scenes"]))
         self.assertEqual({f.transition for f in frames}, {"cut"})
@@ -584,6 +584,15 @@ class VideoGeneratorV2Tests(unittest.TestCase):
         self.assertEqual(body["video"], {"width": 1280, "height": 720, "fps": 24, "burned_subtitles": False, "transitions": False,
                                          "item_reveal": False})
         self.assertTrue(body["scenes"][1]["cues"])   # 자막 얹기를 꺼도 자막 파일(VTT)은 남는다
+
+    def test_scene_transitions_off_keeps_item_fades(self):
+        # 장면 전환만 끄면 장면 경계는 cut이지만 항목 등장(250ms)은 남아야 한다 → 합성기에는 늘 transitions=True
+        result = self.run_generator(self.make(), {"scene_transition": "off"})
+        self.assertIs(self.composed["kwargs"]["transitions"], True)
+        kinds = {f.transition for f in self.composed["frames"]}
+        self.assertIn("item", kinds)
+        self.assertNotIn("scene", kinds)
+        self.assertFalse(result.content["body"]["video"]["transitions"])
 
     def test_video_generator_from_slides_uses_notes_without_llm(self):
         calls = []

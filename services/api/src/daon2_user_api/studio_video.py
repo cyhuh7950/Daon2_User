@@ -502,7 +502,8 @@ class VideoOverviewGenerator(_Base):
         # 합성(최대 수 분) 직전에 진행 알림으로 작업 점유를 늘리고 취소를 확인한다.
         ctx.progress(80, "영상 합성")
         ctx.cancel_check()
-        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=motion.transitions)
+        # 장면 전환을 꺼도 항목 등장(250ms)은 남는다. 장면 경계는 build_frames가 이미 cut으로 만들었으므로 합성기는 구간 전환 종류로 정한다.
+        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=True)
         duration_ms = spans[-1]["end_ms"]
         body.update({"chapters": chapters, "duration_ms": duration_ms, "engine": engine.engine_id, "voice": voice,
                      "video": {"width": WIDTH, "height": HEIGHT, "fps": FPS, "burned_subtitles": motion.subtitles,
