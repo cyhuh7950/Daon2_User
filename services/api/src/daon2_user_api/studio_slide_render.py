@@ -24,7 +24,7 @@ CLOSING_NOTE = "AI 작성 초안, 전문가 검토 필요"
 def deck_pptx(body: Mapping[str, Any]) -> tuple[bytes, list[int]]:
     """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터)."""
     slides = [dict(slide) for slide in body.get("slides", [])]
-    result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE)
+    result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True)
     return result.content, list(result.overflow)
 
 

@@ -53,7 +53,8 @@ class RenderResult:
     overflow: list[int] = field(default_factory=list)  # 내장 틀이 본문 영역에 다 넣지 못한 슬라이드 번호(1부터)
 
 
-def render_deck(template: bytes | None, slides: list[dict], *, title: str, closing_note: str) -> RenderResult:
+def render_deck(template: bytes | None, slides: list[dict], *, title: str, closing_note: str,
+                shrink_title: bool = False) -> RenderResult:
     prs = Presentation(io.BytesIO(template)) if template else _fixed_theme_deck()
     patterns = [slide for slide in prs.slides if pattern_type_of(slide)]
     theme = {**DEFAULT_THEME, **theme_colors(prs)}
@@ -73,7 +74,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
             if builtin:
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
-                            template_title=template is not None)
+                            template_title=template is not None, shrink_title=shrink_title)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -86,7 +87,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
             else:
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
-                            template_title=template is not None)
+                            template_title=template is not None, shrink_title=shrink_title)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"

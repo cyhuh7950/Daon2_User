@@ -505,3 +505,47 @@ def test_table_widths_rebalanced_to_lower_table_height() -> None:
     assert sum(balanced) == width
     assert height(balanced) < height(plain)
     assert min(balanced) >= layouts.TABLE_MIN_RATIO * width - 1
+
+
+def _measured_text_height(shape) -> int:  # type: ignore[no-untyped-def]
+    from daon2_user_api.authoring.text_fit import measure_height
+    run = shape.text_frame.paragraphs[0].runs[0]
+    pt = run.font.size.pt
+    return measure_height(shape.text_frame.text, font_name=run.font.name or "Malgun Gothic", size_pt=pt, width_emu=shape.width - 2 * 91440)
+
+
+def test_long_headline_shrinks_to_fit_its_box_and_never_reaches_the_cards() -> None:
+    """긴 헤드라인(80자)이 줄 상한을 넘으면 글자를 줄여 제목 상자 안에 넣는다. 상자 아래 카드와 겹치지 않는다."""
+    prs, slide = blank_slide(WIDE)
+    data = spec("cards")
+    data["headline"] = "세 가지 강점으로 사업 위험을 줄이고 착수부터 운영까지 끊김 없이 이어 가며 품질을 단계마다 점검해 확인합니다 그리고 더 길게"
+    draw(slide, data, theme=dict(DEFAULT_THEME), dark=False, size=WIDE, shrink_title=True)
+    title = next(shape for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text == data["headline"])
+    assert _measured_text_height(title) <= title.height, "제목 글이 제목 상자 높이를 넘지 않는다"
+    below = [shape for shape in slide.shapes if shape is not title and shape.top > title.top]
+    assert below and min(shape.top for shape in below) >= title.top + title.height, "본문 도형은 제목 상자 아래에서 시작한다"
+
+
+def test_key_message_slide_without_items_shows_the_headline_as_the_message_in_the_middle() -> None:
+    """항목 없는 핵심 메시지(text) 장은 위쪽 제목만 있고 빈 화면이 되지 않게 헤드라인을 가운데 크게 둔다."""
+    prs, slide = blank_slide(WIDE)
+    data = spec("text")
+    data["items"] = []
+    draw(slide, data, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    boxes = [shape for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text.strip()]
+    assert [shape.text_frame.text for shape in boxes] == [data["headline"]]
+    box = boxes[0]
+    middle = box.top + box.height // 2
+    assert abs(middle - WIDE[1] // 2) < WIDE[1] * 0.1, "헤드라인이 세로 가운데에 있다"
+
+
+def test_headline_too_long_even_at_min_size_grows_its_box_and_pushes_the_body_down() -> None:
+    """편집으로 160자까지 들어온 헤드라인은 최소 크기로도 3줄을 넘는다. 상자를 키워 글을 담고 본문은 그 아래에서 시작한다."""
+    prs, slide = blank_slide(WIDE)
+    data = spec("cards")
+    data["headline"] = ("세 가지 강점으로 사업 위험을 줄이고 착수부터 운영까지 끊김 없이 이어 가며 품질을 단계마다 점검해 확인합니다 " * 3)[:160]
+    draw(slide, data, theme=dict(DEFAULT_THEME), dark=False, size=WIDE, shrink_title=True)
+    title = next(shape for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text == data["headline"])
+    assert _measured_text_height(title) <= title.height
+    below = [shape for shape in slide.shapes if shape is not title and shape.top > title.top]
+    assert min(shape.top for shape in below) >= title.top + title.height

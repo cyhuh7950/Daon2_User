@@ -88,3 +88,24 @@ def test_시간이_넘으면_프로세스_묶음을_통째로_끈다(monkeypatch
     with pytest.raises(subprocess.TimeoutExpired):
         R._run(["soffice"], 1)
     assert ("killpg", 4321) in killed or (not hasattr(os, "setsid") and "kill" in killed)
+
+
+def test_studio_deck_shrinks_long_headlines_instead_of_overflowing() -> None:
+    """스튜디오 덱은 긴 헤드라인을 줄여 그린다(넘침 장으로 보고하지 않는다)."""
+    from daon2_user_api.studio_slide_render import deck_pptx
+    long = "세 가지 강점으로 사업 위험을 줄이고 착수부터 운영까지 끊김 없이 이어 가며 품질을 단계마다 점검해 확인합니다 그리고 더 길게"
+    body = {"title": "시험", "slides": [
+        {"visual": "cover", "headline": "시험 덱", "items": [], "table": None, "chart": None, "notes": "", "refs": []},
+        {"visual": "cards", "headline": long, "items": [{"title": "가", "text": "하나", "value": None},
+                                                       {"title": "나", "text": "둘", "value": None}],
+         "table": None, "chart": None, "notes": "", "refs": ["S1"]}]}
+    import io as _io
+    from pptx import Presentation
+    from daon2_user_api.authoring.text_fit import measure_height
+    content, overflow = deck_pptx(body)
+    assert overflow == []
+    slide = Presentation(_io.BytesIO(content)).slides[1]
+    title = next(shape for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text == long)
+    run = title.text_frame.paragraphs[0].runs[0]
+    need = measure_height(long, font_name=run.font.name or "Malgun Gothic", size_pt=run.font.size.pt, width_emu=title.width - 2 * 91440)
+    assert need <= title.height, "긴 헤드라인이 제목 상자 안에 들어간다(아래 카드와 겹치지 않음)"
