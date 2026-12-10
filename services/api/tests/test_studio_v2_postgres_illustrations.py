@@ -54,9 +54,8 @@ class FakeConnection:
         if sql.startswith("INSERT INTO studio_v2_assets"):
             self.assets.append({"revision_no": params[4], "kind": params[5], "content": params[-1]})
             return _Rows()
-        if sql.startswith("DELETE FROM studio_v2_assets") and "kind='json'" in sql:
-            self.assets = [a for a in self.assets if not (a["revision_no"] == params[-1] and a["kind"] == "json")]
-            return _Rows()
+        if sql.lstrip().upper().startswith("DELETE") and "studio_v2_assets" in sql:
+            raise PermissionError("permission denied for table studio_v2_assets")  # 실제 권한: daon_app은 SELECT·INSERT·UPDATE만
         if sql.startswith("SELECT content FROM studio_v2_assets"):
             found = [a for a in self.assets if a["revision_no"] == params[-1] and a["kind"] == "json"]
             return _Rows((found[0]["content"],) if found else None)
@@ -136,11 +135,20 @@ FIVE = {"schema": "studio.slides.v2", "language": "ko", "warnings": [], "body": 
 FIVE_BUNDLE = pack_illustrations({0: b"P0", 2: b"P2", 3: b"P3", 4: b"P4"}, bundle_meta(FIVE["body"]["slides"]))
 
 
-def _preview_pictures(monkeypatch, content, connection=None, number=3):
-    """편집 리비전 number의 미리보기를 다시 그린다. 그때 넣은 그림({장: PNG})을 돌려준다."""
-    if connection is None:
-        connection = FakeConnection(current=number)
-        connection.assets = [{"revision_no": number, "kind": "json", "content": FIVE_BUNDLE}]
+def _bundle_connection(current=2):
+    connection = FakeConnection(current=current)
+    connection.assets = [{"revision_no": current, "kind": "json", "content": FIVE_BUNDLE}]
+    return connection
+
+
+def _save_edit(connection, content, current):
+    """편집 저장 트랜잭션처럼 current → current+1 리비전으로 잇는다(묶음은 _copy_lineage 안에서 다시 묶는다). 새 번호를 돌려준다."""
+    PostgresStudioV2Repository(FakeStore(connection))._copy_lineage(connection, CTX, OID, current + 1, current, content)
+    return current + 1
+
+
+def _preview(monkeypatch, connection, content, number):
+    """뒤에서 도는 미리보기 다시 그리기. 그때 넣은 그림({장: PNG})을 돌려준다."""
     original = connection.execute
 
     def execute(sql, params=()):
@@ -152,14 +160,20 @@ def _preview_pictures(monkeypatch, content, connection=None, number=3):
     seen = []
     monkeypatch.setattr(studio_user_edit, "edit_assets",
                         lambda type_id, c, illustrations=None: seen.append(illustrations) or ())
-    PostgresStudioV2Repository(FakeStore(connection))._attach_edit_assets(CTX, OID, "slides", number)
-    connection.execute = original
+    try:
+        PostgresStudioV2Repository(FakeStore(connection))._attach_edit_assets(CTX, OID, "slides", number)
+    finally:
+        connection.execute = original
     return seen[0]
 
 
-def _carry(connection, number):
-    """편집 저장 때 _copy_lineage처럼 묶음을 다음 리비전으로 그대로 옮긴다."""
-    connection.assets += [{**a, "revision_no": number + 1} for a in connection.assets if a["revision_no"] == number and a["kind"] == "json"]
+def _preview_pictures(monkeypatch, content):
+    """FIVE(리비전 2)를 content로 한 번 편집 저장하고, 새 리비전 미리보기에 넣은 그림을 돌려준다."""
+    connection = _bundle_connection()
+    number = _save_edit(connection, content, 2)
+    pictures = _preview(monkeypatch, connection, content, number)
+    assert not [sql for sql, _ in connection.calls if sql.lstrip().upper().startswith("DELETE")]
+    return pictures
 
 
 def test_chat_edit_delete_moves_pictures_with_their_slides(monkeypatch):
@@ -192,20 +206,23 @@ def test_unmatched_pictures_are_dropped_when_the_count_changes(monkeypatch):
 
 # ---------------------------------------------------------------- 여러 번 편집(검토 2차 지적)
 
-def test_delete_then_insert_across_two_edits_keeps_pictures_on_their_headlines(monkeypatch):
+def test_delete_then_insert_across_two_edits_keeps_pictures_on_their_headlines():
+    """A B C D E → 1차 편집 C 삭제 → 2차 편집 X 삽입(다시 5장). 사이에 뒤 단계(미리보기)가 돌지 않아도 X에는 그림이 없다."""
     import json as _json
 
     from daon2_user_api.studio_chat_edit import apply_changes
-    connection = FakeConnection(current=3)
-    connection.assets = [{"revision_no": 3, "kind": "json", "content": FIVE_BUNDLE}]
+    from daon2_user_api.studio_illustrations import illustrations_for
+    connection = _bundle_connection(current=2)
     first = apply_changes("slides", FIVE, [{"op": "delete", "id": "s3"}], {"S1"})
-    assert _preview_pictures(monkeypatch, first, connection, 3) == {0: b"P0", 2: b"P3", 3: b"P4"}
-    meta = _json.loads([a for a in connection.assets if a["kind"] == "json"][0]["content"])["meta"]
-    assert meta["slide_count"] == 4 and meta["headlines"]["2"] == "넷째"  # 이 리비전 묶음을 지금 장으로 다시 묶었다
-    _carry(connection, 3)
-    second = apply_changes("slides", first, [{"op": "insert_after", "id": "s1", "content": _cards("새 장")}], {"S1"})
-    assert [s["headline"] for s in second["body"]["slides"]] == ["표지", "새 장", "둘째", "넷째", "다섯째"]  # 다시 원래 장 수 5
-    assert _preview_pictures(monkeypatch, second, connection, 4) == {0: b"P0", 3: b"P3", 4: b"P4"}
+    number = _save_edit(connection, first, 2)
+    meta = _json.loads([a for a in connection.assets if a["revision_no"] == number][0]["content"])["meta"]
+    assert meta["slide_count"] == 4 and meta["headlines"]["2"] == "넷째"  # 저장 트랜잭션 안에서 지금 장으로 다시 묶었다
+    second = apply_changes("slides", first, [{"op": "insert_after", "id": "s1", "content": _cards("X")}], {"S1"})
+    assert [s["headline"] for s in second["body"]["slides"]] == ["표지", "X", "둘째", "넷째", "다섯째"]  # 다시 원래 장 수 5
+    number = _save_edit(connection, second, number)
+    blob = [a for a in connection.assets if a["revision_no"] == number][0]["content"]
+    assert illustrations_for(blob, second["body"]["slides"]) == {0: b"P0", 3: b"P3", 4: b"P4"}  # X(1번)에는 그림 없음
+    assert not [sql for sql, _ in connection.calls if sql.lstrip().upper().startswith("DELETE")]
 
 
 def test_delete_and_insert_in_one_edit_at_same_count_follow_headlines(monkeypatch):
@@ -216,20 +233,27 @@ def test_delete_and_insert_in_one_edit_at_same_count_follow_headlines(monkeypatc
     assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 3: b"P3", 4: b"P4"}  # 셋째 그림은 짝이 없어 버림
 
 
-def test_rekey_removes_bundle_when_no_picture_is_left(monkeypatch):
-    connection = FakeConnection(current=3)
-    connection.assets = [{"revision_no": 3, "kind": "json", "content": FIVE_BUNDLE}]
-    slides = [_cards("모두 새 제목")]
-    edited = {**FIVE, "body": {**FIVE["body"], "slides": slides}}
-    assert _preview_pictures(monkeypatch, edited, connection, 3) == {}
-    assert not [a for a in connection.assets if a["kind"] == "json"]
+def test_edit_with_no_picture_left_stores_no_bundle():
+    connection = _bundle_connection(current=2)
+    edited = {**FIVE, "body": {**FIVE["body"], "slides": [_cards("모두 새 제목")]}}
+    number = _save_edit(connection, edited, 2)
+    assert not [a for a in connection.assets if a["revision_no"] == number]  # 넣지 않는다(지우기도 없다)
+
+
+def test_fake_connection_rejects_asset_delete_like_the_real_grant():
+    import pytest
+    with pytest.raises(PermissionError):
+        FakeConnection().execute("DELETE FROM studio_v2_assets WHERE revision_no=%s", (3,))
 
 
 def test_both_edit_paths_reach_the_bundle_rekey():
-    """대화 편집(apply_edit_turn)·직접 편집(save_user_edit) 모두 커밋 뒤 _attach_edit_assets(묶음 다시 묶기)로 간다."""
+    """대화 편집·직접 편집 모두 저장 트랜잭션 안의 _copy_lineage에 새 내용을 넘겨 묶음을 다시 묶고, 커밋 뒤 미리보기만 다시 그린다."""
     import inspect
 
     from daon2_user_api.studio_v2_edit_turns import StudioV2EditTurnsMixin
     assert "_attach_edit_assets_soon(" in inspect.getsource(StudioV2EditTurnsMixin.apply_edit_turn)
     assert "_attach_edit_assets_soon(" in inspect.getsource(PostgresStudioV2Repository.save_user_edit)
-    assert "rekey_bundle(" in inspect.getsource(PostgresStudioV2Repository._attach_edit_assets)
+    assert "_copy_lineage(connection, context, output_id, number, current, content)" in inspect.getsource(StudioV2EditTurnsMixin._apply_turn_content)
+    assert "_copy_lineage(connection, context, output_id, number, current, new_content)" in inspect.getsource(PostgresStudioV2Repository.save_user_edit)
+    assert "rekey_bundle(" in inspect.getsource(PostgresStudioV2Repository._carry_bundle)
+    assert "rekey_bundle(" not in inspect.getsource(PostgresStudioV2Repository._attach_edit_assets)

@@ -184,7 +184,7 @@ class StudioV2EditTurnsMixin:
             content = self._web_page_preview_content(content, turn.get("preview_json"))
         number = self.add_revision(context, output_id, "user_edit", content, warnings=[], evidence=evidence, connection=connection,  # type: ignore[attr-defined]
                                    generated_with={"edited_by": "llm_chat", "change_reason": str(turn["instruction"])[:200]})
-        self._copy_lineage(connection, context, output_id, number, current)  # type: ignore[attr-defined]
+        self._copy_lineage(connection, context, output_id, number, current, content)  # type: ignore[attr-defined]  # 삽화 묶음도 새 장으로 다시 묶음
         return number
 
     @staticmethod

@@ -646,8 +646,9 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
         return {"content": bytes(row[0]), "content_type": str(row[1]), "duration_ms": row[2], "sha256": str(row[3]), "revision_no": int(row[4])}
 
-    def _copy_lineage(self, connection, context: StudioContext, output_id: str, number: int, current: int) -> None:
-        """직전 리비전의 근거·소스 연결을 새 리비전으로 잇는다."""
+    def _copy_lineage(self, connection, context: StudioContext, output_id: str, number: int, current: int,  # type: ignore[no-untyped-def]
+                      content: Mapping[str, Any] | None = None) -> None:
+        """직전 리비전의 근거·소스 연결을 새 리비전으로 잇는다. content(새 리비전 내용)로 삽화 묶음을 다시 묶어 옮긴다."""
         params = (context.tenant_id, context.workspace_id, output_id, number, context.tenant_id, context.workspace_id, output_id, current)
         connection.execute(
             "INSERT INTO studio_v2_evidence(tenant_id,workspace_id,output_id,revision_no,ref_id,source_version_id,evidence_span_id,locator_kind,locator_value,"
@@ -657,14 +658,31 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             "INSERT INTO studio_v2_sources(tenant_id,workspace_id,output_id,revision_no,source_version_id,source_id,content_digest_sha256) "
             "SELECT %s,%s,%s,%s,source_version_id,source_id,content_digest_sha256 FROM studio_v2_sources "
             "WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ON CONFLICT DO NOTHING", params)
-        # 삽화 그림 묶음(json)도 편집 리비전으로 옮긴다. 편집은 그림을 다시 그리지 않고 같은 그림으로 미리보기·내보내기를 한다.
+        self._carry_bundle(connection, context, output_id, number, current, content)
+
+    def _carry_bundle(self, connection, context: StudioContext, output_id: str, number: int, current: int,  # type: ignore[no-untyped-def]
+                      content: Mapping[str, Any] | None) -> None:
+        """삽화 그림 묶음(json)을 편집 리비전으로 옮긴다. 저장 트랜잭션 안에서 지금 저장하는 본문의 장 수·헤드라인으로 다시 묶어
+        한 번만 넣는다(여러 번 편집해도 meta가 원본에 머물지 않고, 다음 편집이 앞 편집의 다시 묶기를 기다리지 않는다).
+        남는 그림이 없으면 넣지 않는다. DELETE·UPDATE는 쓰지 않는다(daon_app 권한: SELECT·INSERT·UPDATE)."""
+        from .studio_illustrations import rekey_bundle
+        bundle = self._revision_bundle(connection, context, output_id, current)
+        if not bundle:
+            return
+        body = content.get("body") if isinstance(content, Mapping) else None
+        slides = (body.get("slides") or []) if isinstance(body, Mapping) else []
+        _, asset = rekey_bundle(bundle, slides)
+        if asset is None:
+            return
+        blob = bytes(asset["content"])
+        if len(blob) > MAX_ASSET_BYTES:
+            return
         asset_id = "sva-" + secrets.token_hex(16)
         connection.execute(
             "INSERT INTO studio_v2_assets(tenant_id,workspace_id,output_id,asset_id,revision_no,kind,object_key,bytes,sha256,duration_ms,"
-            "content_type,content) SELECT tenant_id,workspace_id,output_id,%s,%s,kind,%s,bytes,sha256,duration_ms,content_type,content "
-            "FROM studio_v2_assets WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s AND kind='json' "
-            "AND content IS NOT NULL AND cleaned_at IS NULL LIMIT 1 ON CONFLICT DO NOTHING",
-            (asset_id, number, f"inline:{asset_id}", context.tenant_id, context.workspace_id, output_id, current))
+            "content_type,content) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            (context.tenant_id, context.workspace_id, output_id, asset_id, number, asset["kind"], f"inline:{asset_id}",
+             len(blob), sha256_hex(blob), None, asset["content_type"], blob))
 
     @staticmethod
     def _revision_bundle(connection, context: StudioContext, output_id: str, number: int) -> bytes | None:
@@ -705,7 +723,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             new_content = {**dict(previous[0]), "body": body}
             number = self.add_revision(context, output_id, "user_edit", new_content, warnings=[],
                                        generated_with={"edited_by": "user", "change_reason": (change_reason or "")[:200]}, connection=connection)
-            self._copy_lineage(connection, context, output_id, number, current)
+            self._copy_lineage(connection, context, output_id, number, current, new_content)
         self._attach_edit_assets_soon(context, output_id, type_id, number)
         return number
 
@@ -727,9 +745,8 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
 
     def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, number: int) -> None:
         """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4).
-        삽화 그림 묶음은 편집 저장 때 _copy_lineage가 이 리비전으로 옮겨 두었다: 그 그림을 지금 장에 맞춰 미리보기를 다시 그리고,
-        이 리비전의 묶음도 지금 장 수·헤드라인으로 다시 묶어 바꾼다(다음 편집이 원본 meta로 자리를 잘못 잇지 않게). 대화 편집·직접 편집 모두 여기로 온다."""
-        from .studio_illustrations import rekey_bundle
+        삽화 그림 묶음은 편집 저장 트랜잭션에서 _copy_lineage가 이 리비전의 장으로 다시 묶어 넣어 두었다: 그 그림으로 미리보기만 다시 그린다."""
+        from .studio_illustrations import illustrations_for
         from .studio_user_edit import edit_assets
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             row = connection.execute(
@@ -740,20 +757,11 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             return
         body = row[0].get("body")
         slides = (body.get("slides") or []) if isinstance(body, Mapping) else []
-        images, rekeyed = rekey_bundle(bundle, slides) if bundle else ({}, None)
-        assets = list(edit_assets(type_id, row[0], images) or ())  # 장 구성이 바뀌었으면 헤드라인으로 옮긴 그림
-        if bundle:
-            assets.append({"kind": "json", "replace": True, **(rekeyed or {})})
+        assets = edit_assets(type_id, row[0], illustrations_for(bundle, slides))
         if not assets:
             return
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
             for asset in assets:
-                if asset.get("replace"):  # 이 리비전의 묶음을 지우고 다시 묶은 것으로(남은 그림이 없으면 지우기만)
-                    connection.execute(
-                        "DELETE FROM studio_v2_assets WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s AND kind='json'",
-                        (context.tenant_id, context.workspace_id, output_id, number))
-                    if "content" not in asset:
-                        continue
                 content_bytes = bytes(asset["content"])
                 if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES:
                     continue
