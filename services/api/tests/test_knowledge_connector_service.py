@@ -117,6 +117,41 @@ class EndpointValidationTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
                 service.register(context, {**spec, **change})
 
+    def test_private_document_oauth_is_bound_to_the_exact_tls_issuer_resource_and_scope(self):
+        from unittest import mock
+
+        endpoint = "https://daon2-rag-tls.internal:8671/rag/mcp"
+        oauth = {"token_url": "https://daon2-rag-tls.internal:8671/oauth/token", "resource": endpoint,
+                 "scope": "rag.mcp.evidence.read", "client_id": "client-test", "client_secret": "secret-test"}
+
+        class ApprovedRegistrationReached(Exception):
+            pass
+
+        class Store:
+            def _transaction(self, scope):
+                raise ApprovedRegistrationReached
+
+        with mock.patch("daon2_user_api.knowledge_connector_service.ssl.create_default_context") as tls:
+            service = KnowledgeConnectorService(
+                Store(), ProviderCredentialCipher(KEY, encryption_key_version=1),
+                production=True, private_document_mcp_endpoint=endpoint, private_document_mcp_ca_file="test-ca.pem",
+            )
+        tls.assert_called_once_with(cafile="test-ca.pem")
+        with mock.patch("daon2_user_api.knowledge_connector_service._is_private_host", return_value=True):
+            context = ConnectorContext("admin", "actor")
+            spec = {"kind": "daon2_rag", "name": "RAG", "endpoint_url": endpoint, "oauth": oauth}
+            with self.assertRaises(ApprovedRegistrationReached):
+                service.register(context, spec)
+            for override in (
+                {"token_url": "https://other.internal:8671/oauth/token"},
+                {"resource": "https://daon2-rag-tls.internal:8671/other"},
+                {"scope": "knowledge.read"},
+            ):
+                with self.subTest(override=override), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
+                    service.register(context, {**spec, "oauth": {**oauth, **override}})
+            with self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
+                service.register(context, {**spec, "oauth": None, "token": "test-token"})
+
 @unittest.skipUnless(DSN, "DAON_STUDIO_V2_TEST_DSN required")
 class KnowledgeConnectorServiceIntegration(unittest.TestCase):
     @classmethod
