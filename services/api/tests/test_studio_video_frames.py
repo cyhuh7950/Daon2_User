@@ -146,3 +146,48 @@ def test_motion_from_settings():
     assert Motion.from_settings({}) == Motion()
     assert Motion.from_settings({"scene_transition": "off", "item_reveal": "off", "subtitles": "off"}) == Motion(False, False, False)
     assert Motion.from_settings({"item_reveal": "on", "subtitles": "off"}) == Motion(True, True, False)
+
+
+def _record_overlay(monkeypatch) -> list[str]:
+    shown: list[str] = []
+
+    def fake(png: bytes, text: str) -> bytes:
+        shown.append(text)
+        return png + text.encode("utf-8")
+    monkeypatch.setattr(F, "overlay_subtitle", fake)
+    return shown
+
+
+def test_burned_subtitle_strips_ref_labels(monkeypatch):
+    _fake_render(monkeypatch)
+    shown = _record_overlay(monkeypatch)
+    cues = [[{"start_ms": 0, "end_ms": 2000, "text": "첫 문장 [S1]."}, {"start_ms": 2000, "end_ms": 4000, "text": "둘째 (S2, S3) 문장."}]]
+    build_frames([_cover_scene()], [{"start_ms": 0, "end_ms": 5000}], [[(0, 2000), (2000, 4000)]], cues, Motion())
+    assert shown == ["첫 문장.", "둘째 문장."]
+
+
+def test_long_whole_scene_cue_is_burned_in_timed_chunks(monkeypatch):
+    _fake_render(monkeypatch)
+    shown = _record_overlay(monkeypatch)
+    sentences = [f"{n}번째 문장은 자막 띠 두 줄을 채울 만큼 꽤 길게 이어지는 설명 문장입니다." for n in range(1, 7)]
+    text = " ".join(sentences)
+    assert F.wrap(text, F.SUBTITLE_SIZE, 1280 - 2 * F.SUBTITLE_MARGIN, 2)[1]  # 두 줄에 다 들어가지 않는 글
+    cues = [[{"start_ms": 0, "end_ms": 30000, "text": text}]]
+    frames, _ = build_frames([_cover_scene()], [{"start_ms": 0, "end_ms": 30000}], [[(0, 30000)]], cues, Motion())
+    _assert_contiguous(frames, 30000)
+    assert len(shown) >= 2 and len(frames) == len(shown)
+    assert " ".join(shown) == text  # 빠짐없이 차례대로
+    for piece in shown:
+        assert not F.wrap(piece, F.SUBTITLE_SIZE, 1280 - 2 * F.SUBTITLE_MARGIN, 2)[1]  # 조각마다 두 줄 안
+    durations = [f.end_ms - f.start_ms for f in frames]
+    lengths = [len(p) for p in shown]
+    for d, n in zip(durations, lengths):  # 글 길이에 비례한 시간
+        assert abs(d - 30000 * n / sum(lengths)) <= 50
+
+
+def test_subtitle_chunks_split_one_long_sentence_at_spaces():
+    sentence = "쉼표만 있고 마침표가 없는 아주 긴 한 문장이 자막 띠 두 줄을 여러 번 넘도록 길게 이어지는 경우에도, " * 3
+    sentence = sentence.strip()
+    pieces = F._subtitle_chunks(sentence)
+    assert len(pieces) >= 2 and " ".join(pieces) == sentence
+    assert all(not F.wrap(p, F.SUBTITLE_SIZE, F.SUBTITLE_WIDTH, 2)[1] for p in pieces)

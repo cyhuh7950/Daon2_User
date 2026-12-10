@@ -8,16 +8,20 @@
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from .authoring.pptx_layouts import REVEAL_VISUALS
 from .studio_infographic import _font, wrap
 from .studio_slide_render import deck_pptx, slide_pngs
+from .studio_v2_types import strip_ref_labels
 
 SCENE, ITEM, CUT = "scene", "item", "cut"
 REVEAL_TAIL_MS = 500  # 마지막 항목은 장면 끝 500ms 전까지는 나타난다
 BAND_HEIGHT, BAND_ALPHA, SUBTITLE_SIZE, SUBTITLE_MARGIN = 120, 170, 32, 60
+SUBTITLE_WIDTH = 1280 - 2 * SUBTITLE_MARGIN  # 동영상 그림 폭(1280)에서 자막 글이 들어가는 폭
+_SENTENCE_END = re.compile(r"(?<=[.!?。！？…])\s+")  # studio_video.split_sentences와 같은 경계
 _PLAN_ONLY = ("narration", "speech", "title", "bullets")  # 슬라이드 덱에 넘기지 않는 동영상 전용 키
 
 
@@ -112,7 +116,7 @@ def build_frames(scenes: Sequence[dict], scene_spans: Sequence[Mapping[str, int]
         starts = reveal_times(scene_steps, sentence_spans[index] if index < len(sentence_spans) else (), span)
         if len(pictures[index]) == 1:
             starts = starts[:1]
-        cues = cues_by_scene[index] if motion.subtitles and index < len(cues_by_scene) else ()
+        cues = burn_cues(cues_by_scene[index]) if motion.subtitles and index < len(cues_by_scene) else []
         first_of_scene = True
         for step, (begin, picture) in enumerate(zip(starts, pictures[index])):
             finish = starts[step + 1] if step + 1 < len(starts) else end_ms
@@ -127,6 +131,59 @@ def build_frames(scenes: Sequence[dict], scene_spans: Sequence[Mapping[str, int]
         first = frames[0]
         frames[0] = Frame(first.png, first.start_ms, first.end_ms, CUT)
     return frames, warnings
+
+
+def burn_cues(cues: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """그림에 얹을 자막 줄. 근거 표시([S1] 등)를 지우고, 띠 두 줄에 다 들어가지 않는 줄(문장 수가 맞지 않아 장면 전체에
+    붙은 한 줄 등)은 두 줄 안에 드는 조각으로 나눠 그 줄 시간을 글 길이에 비례해 차례로 나눈다.
+    저장하는 자막(scenes[].cues, WebVTT)은 그대로 둔다 — 재생기는 긴 줄도 다 보여 준다."""
+    out: list[dict[str, Any]] = []
+    for cue in cues:
+        start, end = int(cue["start_ms"]), int(cue["end_ms"])
+        text = strip_ref_labels(" ".join(str(cue.get("text") or "").split()))
+        pieces = _subtitle_chunks(text) if text else []
+        if len(pieces) <= 1:
+            out.append({"start_ms": start, "end_ms": end, "text": text})
+            continue
+        total = sum(len(piece) for piece in pieces)
+        done = 0
+        for piece in pieces:
+            a = start + (end - start) * done // total
+            done += len(piece)
+            out.append({"start_ms": a, "end_ms": start + (end - start) * done // total, "text": piece})
+    return out
+
+
+def _fits(text: str) -> bool:
+    return not wrap(text, SUBTITLE_SIZE, SUBTITLE_WIDTH, 2)[1]
+
+
+def _subtitle_chunks(text: str) -> list[str]:
+    """글을 띠 두 줄 안에 드는 조각들로. 문장을 앞에서부터 이어 붙이고, 한 문장이 두 줄을 넘으면 띄어쓰기에서 두 줄씩 자른다."""
+    if _fits(text):
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for sentence in _SENTENCE_END.split(text):
+        candidate = f"{current} {sentence}".strip()
+        if _fits(candidate):
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        if _fits(sentence):
+            current = sentence
+            continue
+        current = ""
+        for word in sentence.split(" "):  # 긴 문장은 띄어쓰기 단위로 두 줄씩(띄어쓰기 없는 아주 긴 낱말은 얹을 때 말줄임)
+            candidate = f"{current} {word}".strip()
+            if current and not _fits(candidate):
+                chunks.append(current)
+                candidate = word
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def _reveal_steps(scene: Mapping[str, Any], motion: Motion) -> int:
