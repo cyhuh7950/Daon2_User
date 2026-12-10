@@ -500,6 +500,15 @@ SLIDES_BODY = {"title": "슬라이드 발표", "slides": [
     {**_plan_scene("cards", "핵심 두 가지", [_item("기한", "3일 이내"), _item("면책", "90일")], "", ["S2"]), "notes": "둘째 장 노트입니다."}]}
 for _slide in SLIDES_BODY["slides"]:
     _slide.pop("narration")
+_EVIDENCE_ROW = {"source_version_id": "ver-7", "evidence_span_id": None, "locator_kind": "page", "locator_value": "1",
+                 "quote_sha256": "a" * 64, "origin": "notebook_source", "external_ref": None}
+# 슬라이드 리비전에 저장된 근거·소스(slides_loader가 돌려주는 모양). S3은 장면이 쓰지 않는다.
+SLIDES_STORED = {"body": SLIDES_BODY, "revision_no": 3,
+                 "sources": [{"source_version_id": "ver-7", "source_id": "src-7", "content_digest_sha256": "d7"},
+                             {"source_version_id": "ver-8", "source_id": "src-8", "content_digest_sha256": "d8"},
+                             {"source_version_id": "ver-9", "source_id": "src-9", "content_digest_sha256": "d9"}],
+                 "evidence": [{**_EVIDENCE_ROW, "ref_id": "S1"}, {**_EVIDENCE_ROW, "ref_id": "S2", "source_version_id": "ver-8"},
+                              {**_EVIDENCE_ROW, "ref_id": "S3", "source_version_id": "ver-9"}]}
 
 
 class VideoGeneratorV2Tests(unittest.TestCase):
@@ -579,23 +588,42 @@ class VideoGeneratorV2Tests(unittest.TestCase):
     def test_video_generator_from_slides_uses_notes_without_llm(self):
         calls = []
 
-        def loader(context, output_id):
-            calls.append((context.notebook_id, output_id))
-            return SLIDES_BODY
+        def loader(context, output_id, revision):
+            calls.append((context.notebook_id, output_id, revision))
+            return SLIDES_STORED
+
+        class NoKnowledge:   # 지식이 연결돼 있어도 슬라이드 경로는 팩(계획 단위 LLM 호출)을 만들지 않아야 한다
+            def __getattr__(self, name):
+                raise AssertionError(f"knowledge.{name} called")
+
+        class NoReader:
+            def read(self, *a, **k):
+                raise AssertionError("source reader called")
         generator = self.make(llm=ScriptedLLM(), slides_loader=loader)   # 응답이 없으므로 LLM을 부르면 실패한다
-        result = self.run_generator(generator, {"from_slides_output_id": "sv2-slides", "confirm_outline": "yes"})
+        generator._knowledge = NoKnowledge()
+        generator._reader = NoReader()
+        result = self.run_generator(generator, {"from_slides_output_id": "sv2-slides", "from_slides_revision": 3, "confirm_outline": "yes"})
         body = result.content["body"]
         self.assertEqual(self.llm.prompts, [])
-        self.assertEqual(calls, [("notebook-1", "sv2-slides")])
+        self.assertEqual(calls, [("notebook-1", "sv2-slides", 3)])   # 고정한 리비전을 그대로 읽는다
+        self.assertEqual(result.content["schema"], "studio.video.v2")
         self.assertEqual([s["narration"] for s in body["scenes"]], ["표지 노트입니다.", "둘째 장 노트입니다."])
         self.assertEqual([s["headline"] for s in body["scenes"]], ["발표 표지", "핵심 두 가지"])
         self.assertEqual(body["from_slides_output_id"], "sv2-slides")
         self.assertNotIn("outline_review", body)   # 슬라이드에서 만들 때는 장면 목록 확인을 쓰지 않는다
         self.assertEqual([call[0] for call in self.client.calls], ["표지 노트입니다.", "둘째 장 노트입니다."])
         self.assertEqual(result.assets[0]["kind"], "mp4")
+        self.assertEqual(result.generated_with["from_slides_revision"], 3)
+
+    def test_from_slides_evidence_and_sources_are_the_slide_rows_for_used_refs(self):
+        generator = self.make(llm=ScriptedLLM(), slides_loader=lambda context, output_id, revision: SLIDES_STORED)
+        result = self.run_generator(generator, {"from_slides_output_id": "sv2-slides", "from_slides_revision": 3})
+        # 장면이 쓰는 S1·S2만, 슬라이드에 저장된 행 그대로(쓰지 않은 S3는 빠진다)
+        self.assertEqual(list(result.evidence), SLIDES_STORED["evidence"][:2])
+        self.assertEqual(list(result.sources), SLIDES_STORED["sources"][:2])   # 근거가 가리키는 소스만
 
     def test_from_slides_loader_missing_is_input_invalid(self):
-        for loader in (None, lambda context, output_id: None):
+        for loader in (None, lambda context, output_id, revision: None):
             generator = self.make(llm=ScriptedLLM(), slides_loader=loader)
             with self.assertRaises(StudioError) as caught:
                 self.run_generator(generator, {"from_slides_output_id": "sv2-slides"})
@@ -603,23 +631,60 @@ class VideoGeneratorV2Tests(unittest.TestCase):
             self.assertEqual((self.client.calls, self.llm.prompts, self.composed), ([], [], {}))
 
 
-class VideoFromSlidesEnqueueTests(unittest.TestCase):
-    """산출물 만들기: from_slides_output_id는 같은 노트북의 완성된 v2 슬라이드여야 하고, 그 슬라이드의 소스를 그대로 쓴다."""
-    SLIDES_ID = "sv2-" + "s" * 32
+class _ParamRows:
+    def __init__(self, row):
+        self._row = row
 
-    def head(self, *, type_id="slides", status="completed", versions=("ver-7", "ver-8"), revision=2):
+    def fetchone(self):
+        return None if isinstance(self._row, list) else self._row
+
+    def fetchall(self):
+        return self._row if isinstance(self._row, list) else []
+
+
+class _ParamConnection:
+    """가짜 연결: SQL과 인자를 남기고 미리 정한 행을 차례로 돌려준다(목록이면 fetchall 결과)."""
+    def __init__(self, rows):
+        self.rows, self.statements, self.calls = list(rows), [], []
+
+    def execute(self, sql, params=None):
+        self.statements.append(sql)
+        self.calls.append((sql, params))
+        return _ParamRows(self.rows.pop(0) if self.rows else None)
+
+    def jsonb(self, prefix):
+        """prefix로 시작하는 SQL에 넘긴 Jsonb 인자 값들."""
+        return [getattr(p, "obj", None) for sql, params in self.calls if sql.startswith(prefix) for p in (params or ())
+                if hasattr(p, "obj")]
+
+
+class VideoFromSlidesEnqueueTests(unittest.TestCase):
+    """산출물 만들기·다시 만들기: from_slides_output_id는 같은 노트북의 완성된 v2 슬라이드여야 하고, 그 슬라이드의 소스를 그대로 쓰며
+    확인한 리비전을 고정한다."""
+    SLIDES_ID = "sv2-" + "s" * 32
+    VIDEO_ID = "sv2-" + "v" * 32
+    V2 = ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)
+
+    def head(self, *, type_id="slides", status="completed", versions=("ver-7", "ver-8"), revision=2, settings=None, output_id=None):
         from datetime import datetime, timezone
         from test_studio_v2_generation import CTX
         now = datetime(2026, 12, 10, tzinfo=timezone.utc)
-        return (self.SLIDES_ID, type_id, None, "슬라이드", status, None, {}, list(versions), revision, CTX.actor_id, now, now)
+        return (output_id or self.SLIDES_ID, type_id, None, "슬라이드", status, None, settings or {}, list(versions), revision,
+                CTX.actor_id, now, now)
 
-    def enqueue(self, rows):
-        from unittest import mock
+    def repo(self, rows):
         from test_data_aggregation_type import _repo
+        repo, store = _repo()
+        store.connection = _ParamConnection(rows)
+        return repo, store
+
+    def enqueue(self, rows, settings=None):
+        from unittest import mock
         from test_studio_v2_generation import CTX
         from daon2_user_api import studio_v2_postgres
-        repo, store = _repo([None, *rows])   # 첫 조회는 같은 요청 재전송 확인(없음)
-        request = {"type_id": "video_overview", "settings": {"from_slides_output_id": self.SLIDES_ID}, "source_version_ids": ["ver-1"]}
+        repo, store = self.repo([None, *rows])   # 첫 조회는 같은 요청 재전송 확인(없음)
+        request = {"type_id": "video_overview", "settings": settings or {"from_slides_output_id": self.SLIDES_ID},
+                   "source_version_ids": ["ver-1"]}
 
         def call():
             with mock.patch.object(studio_v2_postgres, "is_available", return_value=True):
@@ -632,7 +697,7 @@ class VideoFromSlidesEnqueueTests(unittest.TestCase):
             "missing": [None],
             "incomplete": [self.head(status="generating")],
             "v1": [self.head(), ({"schema": "studio.slides.v1", "body": {"slides": [{"title": "가"}]}},)],
-            "not slides": [self.head(type_id="report"), ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)],
+            "not slides": [self.head(type_id="report"), self.V2],
             "outline review": [self.head(), ({"schema": "studio.slides.v2", "body": {"slides": [], "outline_review": [{"title": "가"}]}},)],
         }
         for name, rows in cases.items():
@@ -642,21 +707,61 @@ class VideoFromSlidesEnqueueTests(unittest.TestCase):
             self.assertEqual((caught.exception.code, caught.exception.status), ("STUDIO_INPUT_INVALID", 400), name)
             self.assertEqual(_writes(store), [], name)
 
-    def test_from_slides_uses_the_slide_sources(self):
-        repo, store, call = self.enqueue([self.head(), ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)])
+    def test_from_slides_uses_the_slide_sources_and_pins_the_revision(self):
+        # 사용자가 보낸 리비전 번호는 무시하고 지금 확인한 리비전(2)을 고정한다
+        repo, store, call = self.enqueue([self.head(revision=2), self.V2],
+                                         settings={"from_slides_output_id": self.SLIDES_ID, "from_slides_revision": 1})
         receipt = call()
         self.assertEqual(receipt["status"], "queued")
         self.assertEqual(repo.scoped, [["ver-7", "ver-8"]])   # 요청한 ver-1이 아니라 슬라이드의 소스
+        stored = store.connection.jsonb("INSERT INTO studio_v2_outputs")[0]
+        job = store.connection.jsonb("INSERT INTO studio_v2_jobs")[0]
+        self.assertEqual(stored["from_slides_revision"], 2)
+        self.assertEqual(job["settings"]["from_slides_revision"], 2)
+        self.assertEqual(job["source_version_ids"], ["ver-7", "ver-8"])
+        revision_query = next(params for sql, params in store.connection.calls if "FROM studio_v2_revisions" in sql)
+        self.assertEqual(revision_query[-1], 2)
 
-    def test_slides_body_for_video_reads_only_complete_v2_slides(self):
-        from test_data_aggregation_type import _repo
+    def test_slides_for_video_reads_the_pinned_revision_with_its_evidence(self):
         from test_studio_v2_generation import CTX
-        repo, _ = _repo([self.head(), ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)])
-        self.assertEqual(repo.slides_body_for_video(CTX, self.SLIDES_ID), SLIDES_BODY)
-        repo, _ = _repo([self.head(status="failed")])
-        self.assertIsNone(repo.slides_body_for_video(CTX, self.SLIDES_ID))
-        repo, _ = _repo([None])
-        self.assertIsNone(repo.slides_body_for_video(CTX, self.SLIDES_ID))
+        source_rows = [(r["source_version_id"], r["source_id"], r["content_digest_sha256"]) for r in SLIDES_STORED["sources"]]
+        evidence_rows = [(r["ref_id"], r["source_version_id"], r["evidence_span_id"], r["locator_kind"], r["locator_value"],
+                          r["quote_sha256"], r["origin"], r["external_ref"]) for r in SLIDES_STORED["evidence"]]
+        repo, store = self.repo([self.head(revision=4), self.V2, source_rows, evidence_rows])
+        loaded = repo.slides_for_video(CTX, self.SLIDES_ID, 3)
+        self.assertEqual(loaded, {"body": SLIDES_BODY, "revision_no": 3, "sources": SLIDES_STORED["sources"],
+                                  "evidence": SLIDES_STORED["evidence"]})
+        # 리비전 본문·소스·근거 모두 고정한 3번을 읽는다
+        self.assertEqual([params[-1] for sql, params in store.connection.calls[1:]], [3, 3, 3])
+        for rows, revision in (([self.head(status="failed")], None), ([None], None), ([self.head(revision=2)], 3)):
+            repo, _ = self.repo(rows)
+            self.assertIsNone(repo.slides_for_video(CTX, self.SLIDES_ID, revision))   # 실패·없음·아직 없는 리비전
+
+    def regenerate(self, stored_settings, override, rows=()):
+        from test_studio_v2_generation import CTX
+        video = self.head(type_id="video_overview", settings=stored_settings, output_id=self.VIDEO_ID, revision=1)
+        repo, store = self.repo([video, None, *rows])   # 출력 행, 같은 다시 만들기 재전송 확인(없음)
+        return repo, store, (lambda: repo.regenerate(CTX, self.VIDEO_ID, override, "video-regen-key-0001"))
+
+    def test_regenerate_with_a_different_slide_is_rejected(self):
+        from test_data_aggregation_type import _writes
+        pinned = {"from_slides_output_id": self.SLIDES_ID, "from_slides_revision": 2}
+        other = "sv2-" + "o" * 32
+        for stored, override in ((pinned, {"from_slides_output_id": other}), ({}, {"from_slides_output_id": self.SLIDES_ID})):
+            repo, store, call = self.regenerate(stored, override)
+            with self.assertRaises(StudioError) as caught:
+                call()
+            self.assertEqual((caught.exception.code, caught.exception.status), ("STUDIO_INPUT_INVALID", 400))
+            self.assertEqual(_writes(store), [])
+
+    def test_regenerate_with_the_same_slide_repins_the_latest_revision(self):
+        pinned = {"from_slides_output_id": self.SLIDES_ID, "from_slides_revision": 2}
+        repo, store, call = self.regenerate(pinned, {"subtitles": "off", "from_slides_revision": 1}, [self.head(revision=5), self.V2])
+        self.assertEqual(call()["status"], "queued")
+        updated = store.connection.jsonb("UPDATE studio_v2_outputs")[0]
+        job = store.connection.jsonb("INSERT INTO studio_v2_jobs")[0]
+        self.assertEqual((updated["from_slides_revision"], updated["subtitles"]), (5, "off"))
+        self.assertEqual(job["settings"]["from_slides_revision"], 5)
 
 
 if __name__ == "__main__":

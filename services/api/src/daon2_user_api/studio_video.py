@@ -367,7 +367,8 @@ class VideoOverviewGenerator(_Base):
 
     def __init__(self, reader, llm, config: "TtsConfig | Callable[[str], TtsConfig | None]", *, egress_gate: StudioEgressGate | None = None,  # type: ignore[no-untyped-def]
                  client_factory: Callable[[TtsEngine], TtsClient] = TtsClient, composer: Callable[..., bytes] = compose_mp4,
-                 context_chars: int = 24_000, slides_loader: Callable[[StudioContext, str], Mapping[str, Any] | None] | None = None) -> None:
+                 context_chars: int = 24_000,
+                 slides_loader: Callable[[StudioContext, str, int | None], Mapping[str, Any] | None] | None = None) -> None:
         super().__init__(reader, llm, context_chars=context_chars)
         self._config = config
         self._gate = egress_gate
@@ -404,12 +405,31 @@ class VideoOverviewGenerator(_Base):
             raise StudioError(decision.reason, 409)
         return decision.masked
 
-    def _slides_body(self, ctx: GenerationContext, output_id: str) -> Mapping[str, Any]:
-        """같은 노트북의 v2 슬라이드 본문. 읽을 수 없으면(없음·완성 전·v1 등) STUDIO_INPUT_INVALID(400)."""
-        slides = self._slides_loader(ctx.context, output_id) if self._slides_loader is not None else None
-        if not slides:
+    def _slides(self, ctx: GenerationContext, output_id: str) -> Mapping[str, Any]:
+        """같은 노트북 v2 슬라이드의 고정한 리비전({"body", "revision_no", "sources", "evidence"}).
+        읽을 수 없으면(없음·완성 전·v1·리비전 없음 등) STUDIO_INPUT_INVALID(400)."""
+        pinned = ctx.settings.get("from_slides_revision")
+        revision = pinned if type(pinned) is int else None
+        slides = self._slides_loader(ctx.context, output_id, revision) if self._slides_loader is not None else None
+        if not slides or not isinstance(slides.get("body"), Mapping):
             raise StudioError("STUDIO_INPUT_INVALID", 400)
         return slides
+
+    def _finish_from_slides(self, ctx: GenerationContext, slides: Mapping[str, Any], body: dict[str, object],
+                            warnings: list[dict[str, object]], used: list[str]) -> GenerationResult:
+        """슬라이드에서 만든 동영상의 마무리. 근거 번호(S1…)는 슬라이드의 것이므로 새 팩을 만들지 않고, 그 슬라이드 리비전에
+        저장된 근거 행 중 쓰인 번호만, 소스는 그 근거가 가리키는 슬라이드 소스(없으면 슬라이드 소스 전부)를 그대로 옮긴다."""
+        wanted = set(used)
+        evidence = [dict(row) for row in slides.get("evidence") or [] if row.get("ref_id") in wanted]
+        versions = {row.get("source_version_id") for row in evidence}
+        stored = [dict(row) for row in slides.get("sources") or []]
+        sources = ([row for row in stored if row.get("source_version_id") in versions] or stored
+                   or [{"source_version_id": v} for v in ctx.source_version_ids])
+        generated_with = {"provider": "", "model": "", "connection": "", "prompt_version": f"{self.prompt_version}-{self.type_id}",
+                          "from_slides_revision": slides.get("revision_no")}
+        content = {"schema": VIDEO_V2, "language": ctx.language, "body": body, "warnings": warnings}
+        ctx.progress(95, "검증 완료")
+        return GenerationResult(content=content, warnings=warnings, generated_with=generated_with, sources=sources, evidence=evidence)
 
     def generate(self, ctx: GenerationContext) -> GenerationResult:
         if ffmpeg_path() is None:
@@ -418,13 +438,14 @@ class VideoOverviewGenerator(_Base):
         engine, voice = self._engine_and_voice(ctx, config)
         motion = Motion.from_settings(ctx.settings)
         from_slides = str(ctx.settings.get("from_slides_output_id") or "").strip()
-        slides = self._slides_body(ctx, from_slides) if from_slides else None
-        pack = self._pack(ctx)
+        slides = self._slides(ctx, from_slides) if from_slides else None
+        # 슬라이드에서 만들 때는 팩을 만들지 않는다(근거 번호는 슬라이드의 것이고, 지식 연결 시 팩 구성은 LLM을 부른다).
+        pack = self._pack(ctx) if slides is None else None
         confirmed = confirmed_list(ctx, self.type_id) if slides is None else None
         if slides is not None:
             # 슬라이드에서 만들기: 각 장의 발표자 노트를 내레이션으로 쓴다. 장면 작성(LLM)·장면 목록 확인을 하지 않는다.
             ctx.progress(8, "슬라이드 장면 사용")
-            body, warnings, used = scenes_from_slides(slides)
+            body, warnings, used = scenes_from_slides(slides["body"])
         elif confirmed is not None:
             # 사람이 확정한 장면 목록(WO-N1 NB3-F1): 장면 작성을 다시 하지 않고 그 목록으로 바로 음성·화면을 만든다.
             ctx.progress(8, "확정한 장면 사용")
@@ -488,7 +509,8 @@ class VideoOverviewGenerator(_Base):
                                "transitions": motion.transitions, "item_reveal": motion.reveal}})
         if from_slides:
             body["from_slides_output_id"] = from_slides
-        result = self._finish(ctx, pack, dict(body), warnings, used, schema=VIDEO_V2)
+        result = (self._finish_from_slides(ctx, slides, dict(body), warnings, used) if slides is not None
+                  else self._finish(ctx, pack, dict(body), warnings, used, schema=VIDEO_V2))
         generated_with = {**dict(result.generated_with), "tts_engine": engine.engine_id, "tts_voice": voice}
         return GenerationResult(content=result.content, warnings=result.warnings, generated_with=generated_with, sources=result.sources,
                                 evidence=result.evidence, assets=({"kind": "mp4", "content_type": "video/mp4", "content": video, "duration_ms": duration_ms},))

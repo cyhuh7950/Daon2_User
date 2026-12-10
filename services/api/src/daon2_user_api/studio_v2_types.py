@@ -16,6 +16,8 @@ _CONFIRMED_LIST = {"type": "string", "maxLength": 40000, "hidden": True}
 _ON_OFF = {"type": "string", "enum": ["on", "off"]}
 # 「슬라이드에서 만들기」: 같은 노트북의 완성된 v2 슬라이드 산출물 ID. 화면 설정 창에는 보이지 않는다.
 _FROM_SLIDES = {"type": "string", "maxLength": 256, "hidden": True}
+# 만들기·다시 만들기를 받을 때 확인한 그 슬라이드의 리비전 번호. 서버가 정해 넣고 작업자는 정확히 그 리비전을 읽는다.
+_FROM_SLIDES_REVISION = {"type": "integer", "minimum": 1, "maximum": 1_000_000, "hidden": True}
 # 심층 조사(WO-N1 NB4-F2): 보고서 설정에 둘이 함께 있으면 조사 생성기(studio_research.py)가 처리한다. 화면 설정 창에는 보이지 않는다.
 RESEARCH_SCOPES = ("knowledge", "documents")
 _RESEARCH_QUERY = {"type": "string", "maxLength": 500, "hidden": True}
@@ -71,7 +73,7 @@ STUDIO_V2_TYPES: Mapping[str, StudioV2Type] = {
                    "length": {"type": "string", "enum": ["short", "normal", "long"]},
                    "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST,
                    "scene_transition": _ON_OFF, "item_reveal": _ON_OFF, "subtitles": _ON_OFF,
-                   "from_slides_output_id": _FROM_SLIDES}),
+                   "from_slides_output_id": _FROM_SLIDES, "from_slides_revision": _FROM_SLIDES_REVISION}),
         _t("memo", ("md", "txt"), requires_llm=False),
         _t("authored_document", ("docx", "pptx"), phase="A1",  # PDF는 내려받지 않는다(신산님 2026-12-01)
            schema={"template_id": {"type": "string", "maxLength": 64}}),

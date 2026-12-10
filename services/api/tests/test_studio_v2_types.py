@@ -57,6 +57,7 @@ class StudioV2TypesTests(unittest.TestCase):
         for key in ("scene_transition", "item_reveal", "subtitles"):
             self.assertEqual(props[key], {"type": "string", "enum": ["on", "off"]})
         self.assertEqual(props["from_slides_output_id"], {"type": "string", "maxLength": 256, "hidden": True})
+        self.assertEqual(props["from_slides_revision"], {"type": "integer", "minimum": 1, "maximum": 1_000_000, "hidden": True})
         settings = {"scene_transition": "off", "item_reveal": "on", "subtitles": "off", "from_slides_output_id": "sv2-abc"}
         self.assertEqual(validate_settings("video_overview", None, settings)[1], settings)
         for bad in ({"subtitles": "maybe"}, {"from_slides_output_id": "x" * 257}):
