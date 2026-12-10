@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  cancelStudioOutput, createStudioMemo, createMemoSource, reflectMemoSource, createStudioOutput, applyStudioEditTurn, createStudioEditTurn, discardStudioEditTurn, listStudioEditTurns, createStudioRevision, deleteStudioOutput, downloadStudioExport, getStudioAudio, getStudioVideo, getStudioEvidenceContent,
+  cancelStudioOutput, createStudioMemo, createMemoSource, reflectMemoSource, createStudioOutput, applyStudioEditTurn, createStudioEditTurn, discardStudioEditTurn, listStudioEditTurns, createStudioRevision, deleteStudioOutput, downloadStudioExport, getStudioAudio, getStudioVideo, getStudioSlidesPreview, getStudioEvidenceContent,
   getStudioOutput, getStudioTableProfile, getStudioProvenance, getStudioSharing, listLearningAttempts, listStudioOutputs, listStudioTypes, recordLearningAttempt,
   regenerateStudioOutput, renameStudioOutput, getStudioCustomization, saveStudioCustomization,
   copyNotebook, clearChatHistory, listChatTurns, getModelSelection, saveModelSelection, getQuestionTools, saveQuestionTools, getNotebookOverview, regenerateNotebookOverview,
@@ -41,6 +41,7 @@ export function createStudioV2Adapter(workspaceId, notebookId, { fetchImpl } = {
     downloadExport: (outputId, format, options) => downloadStudioExport(workspaceId, outputId, format, scope(options)),
     getAudio: (outputId, options) => getStudioAudio(workspaceId, outputId, scope(options)),
     getVideo: (outputId, options) => getStudioVideo(workspaceId, outputId, scope(options)),
+    getSlidesPreview: (outputId, options) => getStudioSlidesPreview(workspaceId, outputId, scope(options)),
     getEvidenceContent: (outputId, refId, options) => getStudioEvidenceContent(workspaceId, outputId, refId, scope(options)),
     getSharing: (outputId, options) => getStudioSharing(workspaceId, outputId, scope(options)),
     recordLearningAttempt: (outputId, input) => recordLearningAttempt(workspaceId, outputId, scope(input)),

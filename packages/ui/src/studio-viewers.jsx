@@ -259,7 +259,58 @@ export function QuizViewer({ content, evidence, onOpenEvidence, onAttempt }) {
   </div>;
 }
 
-export function SlidesViewer({ content, evidence, onOpenEvidence }) {
+const SLIDES_V2 = "studio.slides.v2";
+
+// v2 슬라이드(디자인 1단계): 장별 그림을 세로로 이은 PNG 하나에서 현재 장을 배경 위치로 잘라 보이고, 아래에 글을 둔다.
+// 그림이 없거나 불러오지 못하면 글 카드만 보인다.
+function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision }) {
+  const slides = content.body?.slides ?? [];
+  const [index, setIndex] = useState(0);
+  const [notes, setNotes] = useState(false);
+  const [picture, setPicture] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    let objectUrl = null;
+    setPicture(null);
+    Promise.resolve(onLoadSlidesPreview?.()).then((file) => {
+      if (!alive || !file) return;
+      objectUrl = globalThis.URL.createObjectURL(new Blob([file.bytes], { type: file.contentType || "image/png" }));
+      setPicture(objectUrl);
+    }).catch(() => { if (alive) setPicture(null); });
+    return () => { alive = false; if (objectUrl) globalThis.URL.revokeObjectURL(objectUrl); };
+  }, [onLoadSlidesPreview, revision]);
+  const slide = slides[index];
+  if (!slide) return <p>{msg("viewer.slides.none")}</p>;
+  const count = slides.length;
+  const items = slide.items ?? [];
+  return <div className="studio-slides">
+    <div className="studio-thumbs" role="list">{slides.map((s, i) => <button key={i} role="listitem" type="button" className="studio-thumb" aria-current={i === index ? "true" : undefined} onClick={() => setIndex(i)}>{i + 1}. {s.headline}</button>)}</div>
+    <div>
+      {picture && <div role="img" aria-label={msg("viewer.slides.picture")} className="studio-slide-picture" style={{
+        width: "100%", aspectRatio: "16 / 9", backgroundImage: `url("${picture}")`, backgroundRepeat: "no-repeat",
+        backgroundSize: `100% ${count * 100}%`, backgroundPosition: `0% ${count > 1 ? (index / (count - 1)) * 100 : 0}%`,
+        borderRadius: 8, border: "1px solid var(--studio-border, #8883)",
+      }} />}
+      <div className="studio-slide" style={!picture && slide.visual === "cover" ? { display: "flex", flexDirection: "column", justifyContent: "safe center", textAlign: "center" } : undefined}>
+        <h4>{slide.headline}</h4>
+        {items.length > 0 && <ul style={{ listStyle: "none", padding: 0 }}>{items.map((item, i) => <li key={i}>
+          {item.value && <strong>{item.value} </strong>}{item.title && <b>{item.title}</b>}{item.title && item.text ? " — " : ""}{item.text}
+        </li>)}</ul>}
+        {slide.table && <table className="studio-table"><thead><tr>{(slide.table.columns ?? []).map((c, i) => <th key={i}>{c}</th>)}</tr></thead><tbody>{(slide.table.rows ?? []).map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody></table>}
+        <Refs refs={slide.refs ?? []} evidence={evidence} onOpen={onOpenEvidence} />
+      </div>
+      <div className="studio-row">
+        <button type="button" className="studio-btn" disabled={index === 0} onClick={() => setIndex(index - 1)}>{msg("viewer.prev")}</button>
+        <button type="button" className="studio-btn" disabled={index >= count - 1} onClick={() => setIndex(index + 1)}>{msg("viewer.next")}</button>
+        <button type="button" className="studio-btn" aria-pressed={notes} onClick={() => setNotes((v) => !v)}>{msg("viewer.slides.notes_toggle")}</button>
+      </div>
+      {notes && <p>{slide.notes || msg("viewer.slides.no_notes")}</p>}
+    </div>
+  </div>;
+}
+
+export function SlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision }) {
+  if (content.schema === SLIDES_V2) return <DesignedSlidesViewer content={content} evidence={evidence} onOpenEvidence={onOpenEvidence} onLoadSlidesPreview={onLoadSlidesPreview} revision={revision} />;
   const slides = content.body?.slides ?? [];
   const [index, setIndex] = useState(0);
   const [notes, setNotes] = useState(false);
@@ -479,7 +530,7 @@ export function VideoViewer({ content, evidence, onOpenEvidence, onLoadVideo, on
   </div>;
 }
 
-export function StudioViewer({ output, research = false, onConfirmOutline, onCancelOutline, onOpenEvidence, onAskAboutNode, onAttempt, onSaveMemo, memoSource = null, onLoadImage, onLoadAudio, onLoadVideo, onLoadCaptions }) {
+export function StudioViewer({ output, research = false, onConfirmOutline, onCancelOutline, onOpenEvidence, onAskAboutNode, onAttempt, onSaveMemo, memoSource = null, onLoadImage, onLoadAudio, onLoadVideo, onLoadCaptions, onLoadSlidesPreview }) {
   const content = output.revision?.content;
   if (!content) return <p>{msg("studio.card.generating")}</p>;
   const common = { content, evidence: output.evidence ?? [], onOpenEvidence };
@@ -493,7 +544,7 @@ export function StudioViewer({ output, research = false, onConfirmOutline, onCan
     case "mind_map": return <MindMapViewer {...common} onAskAboutNode={onAskAboutNode} />;
     case "flashcards": return <FlashcardsViewer {...common} onAttempt={(payload) => onAttempt?.("flashcard", payload)} />;
     case "quiz": return <QuizViewer {...common} onAttempt={(payload) => onAttempt?.("quiz", payload)} />;
-    case "slides": return <SlidesViewer {...common} />;
+    case "slides": return <SlidesViewer {...common} onLoadSlidesPreview={onLoadSlidesPreview} revision={output.current_revision} />;
     case "infographic": return <InfographicViewer {...common} onLoadImage={onLoadImage} />;
     case "audio_overview": return <AudioViewer {...common} onLoadAudio={onLoadAudio} />;
     case "video_overview": return <VideoViewer {...common} onLoadVideo={onLoadVideo} onLoadCaptions={onLoadCaptions} confirmedOutline={Boolean(output.settings?.confirmed_outline)} />;
