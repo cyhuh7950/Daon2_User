@@ -727,8 +727,9 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
 
     def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, number: int) -> None:
         """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4).
-        삽화 그림 묶음은 편집 저장 때 _copy_lineage가 이 리비전으로 옮겨 두었다: 그 그림을 넣어 미리보기를 다시 그린다."""
-        from .studio_illustrations import illustrations_for
+        삽화 그림 묶음은 편집 저장 때 _copy_lineage가 이 리비전으로 옮겨 두었다: 그 그림을 지금 장에 맞춰 미리보기를 다시 그리고,
+        이 리비전의 묶음도 지금 장 수·헤드라인으로 다시 묶어 바꾼다(다음 편집이 원본 meta로 자리를 잘못 잇지 않게). 대화 편집·직접 편집 모두 여기로 온다."""
+        from .studio_illustrations import rekey_bundle
         from .studio_user_edit import edit_assets
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             row = connection.execute(
@@ -739,11 +740,20 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             return
         body = row[0].get("body")
         slides = (body.get("slides") or []) if isinstance(body, Mapping) else []
-        assets = edit_assets(type_id, row[0], illustrations_for(bundle, slides))  # 장 구성이 바뀌었으면 헤드라인으로 옮긴다
+        images, rekeyed = rekey_bundle(bundle, slides) if bundle else ({}, None)
+        assets = list(edit_assets(type_id, row[0], images) or ())  # 장 구성이 바뀌었으면 헤드라인으로 옮긴 그림
+        if bundle:
+            assets.append({"kind": "json", "replace": True, **(rekeyed or {})})
         if not assets:
             return
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
             for asset in assets:
+                if asset.get("replace"):  # 이 리비전의 묶음을 지우고 다시 묶은 것으로(남은 그림이 없으면 지우기만)
+                    connection.execute(
+                        "DELETE FROM studio_v2_assets WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s AND kind='json'",
+                        (context.tenant_id, context.workspace_id, output_id, number))
+                    if "content" not in asset:
+                        continue
                 content_bytes = bytes(asset["content"])
                 if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES:
                     continue

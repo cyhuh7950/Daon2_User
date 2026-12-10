@@ -197,3 +197,26 @@ def test_generator_bundle_meta_records_count_and_headlines():
                                     [{"headline": "표지"}, {"headline": "둘째"}])
     meta = _json.loads(asset["content"])["meta"]
     assert meta["slide_count"] == 2 and meta["headlines"] == {"0": "표지", "1": "둘째"} and meta["provider"] == "FAKE"
+
+
+def test_illustrations_for_same_count_prefers_headlines_then_reworded_positions():
+    from daon2_user_api.studio_illustrations import bundle_meta, illustrations_for, pack_illustrations
+    old = [{"headline": h} for h in ("가", "나", "다", "라")]
+    blob = pack_illustrations({1: b"B", 2: b"C", 3: b"D"}, bundle_meta(old))
+    # 같은 장 수, 순서만 바뀜: 헤드라인을 따른다
+    assert illustrations_for(blob, [{"headline": h} for h in ("가", "라", "나", "다")]) == {1: b"D", 2: b"B", 3: b"C"}
+    # 같은 장 수, 다 삭제·새 장 삽입: 다 그림은 짝이 없고 그 자리(나)는 원래 장이라 채우지 않는다
+    assert illustrations_for(blob, [{"headline": h} for h in ("가", "새", "나", "라")]) == {2: b"B", 3: b"D"}
+    # 제목만 고침: 원래에 없던 헤드라인 자리는 자리로 잇는다
+    assert illustrations_for(blob, [{"headline": h} for h in ("가", "나", "다 고침", "라")]) == {1: b"B", 2: b"C", 3: b"D"}
+
+
+def test_rekey_bundle_records_current_slides():
+    import json as _json
+
+    from daon2_user_api.studio_illustrations import bundle_meta, pack_illustrations, rekey_bundle
+    blob = pack_illustrations({0: b"A", 2: b"C"}, bundle_meta([{"headline": "가"}, {"headline": "나"}, {"headline": "다"}], style="clean"))
+    images, asset = rekey_bundle(blob, [{"headline": "다"}, {"headline": "가"}])
+    meta = _json.loads(asset["content"])["meta"]
+    assert images == {0: b"C", 1: b"A"} and meta == {"style": "clean", "slide_count": 2, "headlines": {"0": "다", "1": "가"}}
+    assert rekey_bundle(blob, [{"headline": "없음"}]) == ({}, None)

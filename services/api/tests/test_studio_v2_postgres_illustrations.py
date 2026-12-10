@@ -54,6 +54,9 @@ class FakeConnection:
         if sql.startswith("INSERT INTO studio_v2_assets"):
             self.assets.append({"revision_no": params[4], "kind": params[5], "content": params[-1]})
             return _Rows()
+        if sql.startswith("DELETE FROM studio_v2_assets") and "kind='json'" in sql:
+            self.assets = [a for a in self.assets if not (a["revision_no"] == params[-1] and a["kind"] == "json")]
+            return _Rows()
         if sql.startswith("SELECT content FROM studio_v2_assets"):
             found = [a for a in self.assets if a["revision_no"] == params[-1] and a["kind"] == "json"]
             return _Rows((found[0]["content"],) if found else None)
@@ -133,9 +136,11 @@ FIVE = {"schema": "studio.slides.v2", "language": "ko", "warnings": [], "body": 
 FIVE_BUNDLE = pack_illustrations({0: b"P0", 2: b"P2", 3: b"P3", 4: b"P4"}, bundle_meta(FIVE["body"]["slides"]))
 
 
-def _preview_pictures(monkeypatch, content):
-    connection = FakeConnection(current=3)
-    connection.assets = [{"revision_no": 3, "kind": "json", "content": FIVE_BUNDLE}]
+def _preview_pictures(monkeypatch, content, connection=None, number=3):
+    """편집 리비전 number의 미리보기를 다시 그린다. 그때 넣은 그림({장: PNG})을 돌려준다."""
+    if connection is None:
+        connection = FakeConnection(current=number)
+        connection.assets = [{"revision_no": number, "kind": "json", "content": FIVE_BUNDLE}]
     original = connection.execute
 
     def execute(sql, params=()):
@@ -147,8 +152,14 @@ def _preview_pictures(monkeypatch, content):
     seen = []
     monkeypatch.setattr(studio_user_edit, "edit_assets",
                         lambda type_id, c, illustrations=None: seen.append(illustrations) or ())
-    PostgresStudioV2Repository(FakeStore(connection))._attach_edit_assets(CTX, OID, "slides", 3)
+    PostgresStudioV2Repository(FakeStore(connection))._attach_edit_assets(CTX, OID, "slides", number)
+    connection.execute = original
     return seen[0]
+
+
+def _carry(connection, number):
+    """편집 저장 때 _copy_lineage처럼 묶음을 다음 리비전으로 그대로 옮긴다."""
+    connection.assets += [{**a, "revision_no": number + 1} for a in connection.assets if a["revision_no"] == number and a["kind"] == "json"]
 
 
 def test_chat_edit_delete_moves_pictures_with_their_slides(monkeypatch):
@@ -177,3 +188,48 @@ def test_unmatched_pictures_are_dropped_when_the_count_changes(monkeypatch):
     slides[2]["headline"] = "다른 제목"  # 셋째 그림의 짝이 없다
     edited = {**FIVE, "body": {**FIVE["body"], "slides": slides}}
     assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 3: b"P3"}
+
+
+# ---------------------------------------------------------------- 여러 번 편집(검토 2차 지적)
+
+def test_delete_then_insert_across_two_edits_keeps_pictures_on_their_headlines(monkeypatch):
+    import json as _json
+
+    from daon2_user_api.studio_chat_edit import apply_changes
+    connection = FakeConnection(current=3)
+    connection.assets = [{"revision_no": 3, "kind": "json", "content": FIVE_BUNDLE}]
+    first = apply_changes("slides", FIVE, [{"op": "delete", "id": "s3"}], {"S1"})
+    assert _preview_pictures(monkeypatch, first, connection, 3) == {0: b"P0", 2: b"P3", 3: b"P4"}
+    meta = _json.loads([a for a in connection.assets if a["kind"] == "json"][0]["content"])["meta"]
+    assert meta["slide_count"] == 4 and meta["headlines"]["2"] == "넷째"  # 이 리비전 묶음을 지금 장으로 다시 묶었다
+    _carry(connection, 3)
+    second = apply_changes("slides", first, [{"op": "insert_after", "id": "s1", "content": _cards("새 장")}], {"S1"})
+    assert [s["headline"] for s in second["body"]["slides"]] == ["표지", "새 장", "둘째", "넷째", "다섯째"]  # 다시 원래 장 수 5
+    assert _preview_pictures(monkeypatch, second, connection, 4) == {0: b"P0", 3: b"P3", 4: b"P4"}
+
+
+def test_delete_and_insert_in_one_edit_at_same_count_follow_headlines(monkeypatch):
+    from daon2_user_api.studio_chat_edit import apply_changes
+    edited = apply_changes("slides", FIVE, [{"op": "insert_after", "id": "s1", "content": _cards("새 장")},
+                                            {"op": "delete", "id": "s3"}], {"S1"})
+    assert [s["headline"] for s in edited["body"]["slides"]] == ["표지", "새 장", "둘째", "넷째", "다섯째"]
+    assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 3: b"P3", 4: b"P4"}  # 셋째 그림은 짝이 없어 버림
+
+
+def test_rekey_removes_bundle_when_no_picture_is_left(monkeypatch):
+    connection = FakeConnection(current=3)
+    connection.assets = [{"revision_no": 3, "kind": "json", "content": FIVE_BUNDLE}]
+    slides = [_cards("모두 새 제목")]
+    edited = {**FIVE, "body": {**FIVE["body"], "slides": slides}}
+    assert _preview_pictures(monkeypatch, edited, connection, 3) == {}
+    assert not [a for a in connection.assets if a["kind"] == "json"]
+
+
+def test_both_edit_paths_reach_the_bundle_rekey():
+    """대화 편집(apply_edit_turn)·직접 편집(save_user_edit) 모두 커밋 뒤 _attach_edit_assets(묶음 다시 묶기)로 간다."""
+    import inspect
+
+    from daon2_user_api.studio_v2_edit_turns import StudioV2EditTurnsMixin
+    assert "_attach_edit_assets_soon(" in inspect.getsource(StudioV2EditTurnsMixin.apply_edit_turn)
+    assert "_attach_edit_assets_soon(" in inspect.getsource(PostgresStudioV2Repository.save_user_edit)
+    assert "rekey_bundle(" in inspect.getsource(PostgresStudioV2Repository._attach_edit_assets)

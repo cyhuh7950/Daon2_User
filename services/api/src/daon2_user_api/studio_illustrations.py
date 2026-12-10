@@ -251,28 +251,43 @@ def bundle_meta(slides: Sequence[Mapping[str, Any]], **extra: Any) -> dict[str, 
 
 def illustrations_for(blob: bytes | None, slides: Sequence[Mapping[str, Any]]) -> dict[int, bytes]:
     """그림 묶음을 지금 장 목록에 맞춘다(묶음 → 장 사양을 잇는 유일한 곳: 편집 미리보기·내보내기·슬라이드에서 만든 동영상).
-    장 수가 묶을 때와 같으면 자리 그대로(제목만 고친 장도 그림을 지킨다). 다르면 헤드라인이 똑같은 장(아직 안 쓴 첫 장)으로
-    옮기고 짝이 없는 그림은 버린다. 장 수나 헤드라인 기록이 없는 묶음은 장 수가 같다고 확인될 때만 자리로 잇는다(그 밖은 버림)."""
+    1) 헤드라인이 똑같은 장(아직 안 쓴 첫 장)에 먼저 놓는다. 2) 장 수가 묶을 때와 같으면 남은 그림은 같은 자리에 놓되,
+    그 자리가 비었고 그 장 헤드라인이 묶을 때 어느 장의 것도 아닐 때만(제목만 고친 장). 짝이 없는 그림은 버린다.
+    장 수·헤드라인 기록이 없는 묶음은 장 수가 같다고 확인될 때만 자리로 잇는다(그 밖은 버림)."""
     images, meta = _load(blob)
     if not images:
         return {}
-    if meta.get("slide_count") == len(slides):
-        return {index: png for index, png in images.items() if index < len(slides)}
+    same_count = meta.get("slide_count") == len(slides)
     headlines = meta.get("headlines")
     if not isinstance(headlines, dict):
-        return {}
-    used: set[int] = set()
+        return {index: png for index, png in images.items() if index < len(slides)} if same_count else {}
+    current = [str(slide.get("headline") or "") for slide in slides]
     placed: dict[int, bytes] = {}
+    left: list[int] = []
     for index in sorted(images):
         headline = headlines.get(str(index))
-        if not isinstance(headline, str) or not headline:
-            continue
-        for target, slide in enumerate(slides):
-            if target not in used and str(slide.get("headline") or "") == headline:
-                placed[target] = images[index]
-                used.add(target)
-                break
+        target = next((t for t, text in enumerate(current) if isinstance(headline, str) and headline and text == headline
+                       and t not in placed), None)
+        if target is None:
+            left.append(index)
+        else:
+            placed[target] = images[index]
+    if same_count:
+        original = {text for text in headlines.values() if isinstance(text, str)}
+        for index in left:
+            if index < len(slides) and index not in placed and current[index] not in original:
+                placed[index] = images[index]
     return placed
+
+
+def rekey_bundle(blob: bytes | None, slides: Sequence[Mapping[str, Any]]) -> tuple[dict[int, bytes], dict[str, Any] | None]:
+    """편집 리비전용: 그림을 지금 장에 맞춘 뒤 지금 장 수·헤드라인으로 다시 묶는다(여러 번 편집해도 meta가 원본에 머물지 않게).
+    (맞춘 그림, 새 묶음 자산 또는 None). 그림이 남지 않으면 None. 32 MiB 규칙은 bundle_asset 그대로."""
+    _, old = _load(blob)
+    images = illustrations_for(blob, slides)
+    extra = {key: old[key] for key in ("provider", "model", "style") if key in old}
+    kept, asset, _ = bundle_asset(images, bundle_meta(slides, **extra), [])
+    return kept, asset
 
 
 def bundle_asset(images: Mapping[int, bytes], meta: Mapping[str, Any], warnings: Sequence[Mapping[str, Any]]
