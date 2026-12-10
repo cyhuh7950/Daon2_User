@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { StudioIcon, STUDIO_TYPE_STYLE } from "./studio-icon.js";
 import {
-  TILE_ORDER, cardState, cardSubtitle, createStudioPanelState, menuItems, optimisticOutput, pollInterval, progressPercent, reduce, researchProgress, tileState, waitingOutputIds, progressNoteKey, needsSettingsDialog, tableSources,
+  TILE_ORDER, cardState, cardSubtitle, createStudioPanelState, latestOutputOfType, menuItems, optimisticOutput, pollInterval, progressPercent, reduce, researchProgress, tileState, waitingOutputIds, progressNoteKey, needsSettingsDialog, tableSources,
 } from "./studio-panel-model.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { AggregationSettingsDialog, ConfirmDeleteDialog, EvidenceDialog, ExportStepUpDialog, ProvenanceDialog, SettingsDialog, ShareDialog } from "./studio-dialogs.jsx";
@@ -218,6 +218,9 @@ function Detail({ studio, outputId, canEdit = true, onBack, onOpenEvidence, onAs
  * Studio v2 패널. `studio`는 어댑터의 studioV2(노트북 범위가 이미 주입된 함수 묶음)이다.
  * sourceStats: { sourceCount, checkedCount, readySourceCount, processingCount }.
  */
+// 지난 산출물 설정에서 삽화 선택(표현 방식·화풍·직접 입력·그림 넣을 장)만 꺼내 창의 initial로 쓴다.
+const illustrationInitial = (settings) => ({ expression: settings?.expression, art_style: settings?.art_style, art_style_custom: settings?.art_style_custom, illustrate: settings?.illustrate });
+
 export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSourceVersionIds = [], onToggleCollapse, onAskAboutNode, refreshToken = 0, now = () => Date.now(),
   canEdit = true, onMemoSourceChanged, openOutputRequest = null, focusOutputRequest = null, onDiscoveryAdded }) {
   const [state, dispatch] = useReducer(reduce, undefined, createStudioPanelState);
@@ -323,7 +326,20 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
   const regenTarget = dialog?.kind === "regenerate" ? dialog.output : null;
   // 동영상은 지난 움직임 설정(장면 전환·항목 등장·자막)을 체크에 보이려고 읽는다.
   const regenType = regenTarget ? typeById.get(regenTarget.type_id) : null;
-  const regenNeedsRequest = Boolean(regenTarget && (needsSettingsDialog(regenType) || regenType?.settings_schema?.properties?.scene_transition));
+  const regenNeedsRequest = Boolean(regenTarget && (needsSettingsDialog(regenType) || regenType?.settings_schema?.properties?.scene_transition
+    || regenType?.settings_schema?.properties?.expression));
+  // 새로 만들기 창(삽화): 같은 유형의 가장 최근 산출물 설정으로 표현 방식·화풍·직접 입력·그림 넣을 장을 채운다. 목록 항목에는 settings가 없어 상세를 한 번 읽는다.
+  const createTypeId = dialog?.kind === "settings" ? dialog.typeId : null;
+  const createHasIllustration = Boolean(createTypeId && typeById.get(createTypeId)?.settings_schema?.properties?.expression);
+  const lastOutputId = createHasIllustration ? latestOutputOfType(state.outputs, createTypeId)?.output_id ?? null : null;
+  const [lastSettings, setLastSettings] = useState(null);
+  useEffect(() => {
+    setLastSettings(null);
+    if (!lastOutputId) return undefined;
+    let alive = true;
+    Promise.resolve(studio.getOutput(lastOutputId)).then((detail) => { if (alive) setLastSettings(detail?.settings ?? null); }).catch(() => {});
+    return () => { alive = false; };
+  }, [lastOutputId]);
   // 데이터 집계(WO-N9): 표 소스는 처리 완료된 XLSX·CSV만, 시트 목록은 표 정보(table-profile)에서.
   const aggregationSources = tableSources(sources);
   const profileReader = useCallback((params) => studio.getTableProfile(params), [studio]);
@@ -484,9 +500,11 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
         sheet: regenSettings?.sheet, header_row: regenSettings?.header_row }} loading={regenLoading} lockSource loadProfile={loadTableProfile} onCancel={() => setDialog(null)}
       onSubmit={(values) => { const target = dialog.output; setDialog(null); regenerate(target, values.settings); }} />}
     {dialog?.kind === "settings" && dialog.typeId !== "data_aggregation" && <SettingsDialog type={typeById.get(dialog.typeId)} typeLabel={label(dialog.typeId)} onCancel={() => setDialog(null)}
+      initial={illustrationInitial(lastSettings)} illustration={state.types.illustration}
       onSubmit={(values) => { const typeId = dialog.typeId; setDialog(null); create(typeId, values); }} />}
     {dialog?.kind === "regenerate" && dialog.output.type_id !== "data_aggregation" && <SettingsDialog type={typeById.get(dialog.output.type_id)} typeLabel={label(dialog.output.type_id)} initial={{ format_id: dialog.output.format_id, page_request: regenSettings?.page_request,
-        scene_transition: regenSettings?.scene_transition, item_reveal: regenSettings?.item_reveal, subtitles: regenSettings?.subtitles }} loading={regenLoading}
+        scene_transition: regenSettings?.scene_transition, item_reveal: regenSettings?.item_reveal, subtitles: regenSettings?.subtitles,
+        ...illustrationInitial(regenSettings) }} loading={regenLoading} illustration={state.types.illustration}
       fromSlidesOutputId={typeof regenSettings?.from_slides_output_id === "string" && regenSettings.from_slides_output_id ? regenSettings.from_slides_output_id : null} onCancel={() => setDialog(null)}
       onSubmit={(values) => { const target = dialog.output; setDialog(null); regenerate(target, values.settings, values.formatId); }} />}
     {dialog?.kind === "from_slides" && <SettingsDialog type={typeById.get("video_overview")} typeLabel={label("video_overview")} fromSlidesOutputId={dialog.output.output_id}

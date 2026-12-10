@@ -354,8 +354,8 @@ class TypeAndRouteRuleTests(unittest.TestCase):
         # 두 번째 목소리(voice_b)는 없다. 생성 전 구성 확인(WO-N1 NB3-F1)으로 confirm_outline·confirmed_outline이,
         # 디자인 2단계로 움직임 설정 셋과 슬라이드에서 만들기(from_slides_output_id)가 더해졌다.
         self.assertEqual(sorted(on["settings_schema"]["properties"]),
-                         ["confirm_outline", "confirmed_outline", "engine", "focus", "from_slides_output_id", "from_slides_revision", "item_reveal", "language",
-                          "length", "scene_transition", "subtitles", "voice_a"])
+                         ["art_style", "art_style_custom", "confirm_outline", "confirmed_outline", "engine", "expression", "focus", "from_slides_output_id",
+                          "from_slides_revision", "illustrate", "item_reveal", "language", "length", "scene_transition", "subtitles", "voice_a"])
         self.assertEqual(STUDIO_V2_TYPES["video_overview"].export_formats, ("mp4", "vtt"))
 
     def test_settings_validation(self):

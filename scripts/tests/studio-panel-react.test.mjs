@@ -1152,3 +1152,141 @@ test("동영상 설정 변경 후 다시 생성: 지난 움직임 설정(꺼 둔
     assert.deepEqual(options.settings, { scene_transition: "on", item_reveal: "on", subtitles: "off" });
   } finally { await view.close(); }
 });
+
+// ---- 삽화 3단계 작업 4: 표현 방식·화풍·그림 넣을 장 ----
+const ILLUSTRATION_PROPS = { expression: { type: "string", enum: ["basic", "editable"] }, art_style: { type: "string", enum: ["clean", "watercolor", "whiteboard", "brand", "custom"] },
+  art_style_custom: { type: "string", maxLength: 200 }, illustrate: { type: "string", enum: ["cover_section", "all", "pick"] } };
+const SLIDES_SCHEMA = { type: "object", properties: { focus: { type: "string" }, length: { type: "string", enum: ["short", "normal", "long"] },
+  confirm_outline: { type: "string", enum: ["no", "yes"] }, confirmed_outline: { type: "string", hidden: true }, ...ILLUSTRATION_PROPS } };
+function illustrationStudio({ illustration = { available: true, inspectAvailable: true, maxImages: 10 }, outputs = [] } = {}) {
+  const studio = fakeStudio(outputs);
+  studio.listTypes = async () => Object.assign(TYPES.map((t) => (t.type_id === "slides" ? { ...t, settings_schema: SLIDES_SCHEMA } : t)), { illustration });
+  return studio;
+}
+const openSlidesDialog = async (view) => { await view.click(byLabel(view.container, "슬라이드 자료 설정 변경 후 만들기")); return findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0]; };
+const radio = (dialog, name, value) => findElements(dialog, (n) => n.tagName === "INPUT" && reactProps(n)?.type === "radio" && reactProps(n)?.name === name && reactProps(n)?.value === value)[0];
+const boxLabeled = (dialog, name) => findElements(dialog, (n) => n.tagName === "INPUT" && reactProps(n)?.type === "checkbox" && n.parentNode?.textContent.trim() === name)[0];
+
+test("이미지 생성 모델이 없으면 「편집형 + 삽화」는 회색이고 ⓘ에 연결 필요 안내가 있으며, 화풍·그림 칸은 보이지 않는다", async () => {
+  const studio = illustrationStudio({ illustration: { available: false, inspectAvailable: false, maxImages: 10 } });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    const dialog = await openSlidesDialog(view);
+    assert.ok(dialog.textContent.includes("표현 방식"));
+    assert.equal(reactProps(radio(dialog, "studio-expression", "editable")).disabled, true);
+    assert.equal(reactProps(radio(dialog, "studio-expression", "basic")).checked, true);
+    assert.ok(byLabel(dialog, "편집형 + 삽화 도움말"), "ⓘ");
+    assert.ok(dialog.textContent.includes("이미지 생성 모델 연결 필요"));
+    assert.equal(dialog.textContent.includes("화풍"), false);
+    await submitForm(view);
+    const [, args] = studio.calls.find((c) => c[0] === "create");
+    assert.equal(args.settings.expression, "basic");
+  } finally { await view.close(); }
+});
+
+test("편집형을 고르면 화풍·직접 입력·그림 넣을 장·견적이 보이고, 「장마다 고르기」는 구성 확인을 켜 두고 회색으로 고정한다", async () => {
+  const studio = illustrationStudio();
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    const dialog = await openSlidesDialog(view);
+    assert.equal(reactProps(radio(dialog, "studio-expression", "editable")).disabled, false);
+    assert.equal(dialog.textContent.includes("그림 넣을 장"), false, "기본일 때는 숨김");
+    await view.act(async () => reactProps(radio(dialog, "studio-expression", "editable")).onChange({ target: { value: "editable" } }));
+    for (const word of ["화풍", "그림 넣을 장", "깔끔한 일러스트", "수채화", "화이트보드", "테마 색", "표지·장 구분만", "모든 장", "장마다 고르기"]) assert.ok(dialog.textContent.includes(word), word);
+    assert.ok(dialog.textContent.includes("그림 최대 4장 · 호출 최대 8회"), "보통 길이: 표지 1 + 장 구분 3, 검사 2배");
+    const outline = boxLabeled(dialog, "만들기 전에 구성 확인");
+    assert.ok(outline);
+    assert.equal(reactProps(outline).checked, false);
+    assert.equal(reactProps(outline).disabled, false);
+    await view.act(async () => reactProps(findElements(dialog, (n) => n.tagName === "SELECT" && n.getAttribute("id") === "studio-illustrate")[0]).onChange({ target: { value: "pick" } }));
+    assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).checked, true);
+    assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).disabled, true);
+    assert.ok(byLabel(dialog, "만들기 전에 구성 확인 도움말"), "이유 ⓘ");
+    assert.ok(dialog.textContent.includes("그림 최대 10장 · 호출 최대 20회"));
+    await view.act(async () => reactProps(findElements(dialog, (n) => n.tagName === "SELECT" && n.getAttribute("id") === "studio-illustrate")[0]).onChange({ target: { value: "all" } }));
+    assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).checked, false, "고르기를 풀면 원래 선택으로");
+    assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).disabled, false);
+  } finally { await view.close(); }
+});
+
+test("편집형 설정은 expression·art_style·illustrate로 보내고, 장마다 고르기는 구성 확인(yes)을 함께 보낸다. 직접 입력은 art_style=custom", async () => {
+  const studio = illustrationStudio();
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    const dialog = await openSlidesDialog(view);
+    await view.act(async () => reactProps(radio(dialog, "studio-expression", "editable")).onChange({ target: { value: "editable" } }));
+    const byId = (id) => findElements(dialog, (n) => n.getAttribute?.("id") === id)[0];
+    await view.act(async () => reactProps(byId("studio-art-style")).onChange({ target: { value: "watercolor" } }));
+    await view.act(async () => reactProps(byId("studio-illustrate")).onChange({ target: { value: "pick" } }));
+    await submitForm(view);
+    let [, args] = studio.calls.find((c) => c[0] === "create");
+    assert.deepEqual(args.settings, { expression: "editable", art_style: "watercolor", illustrate: "pick", confirm_outline: "yes", confirmed_outline: "" });
+  } finally { await view.close(); }
+  const second = illustrationStudio();
+  const again = await mount(second);
+  try {
+    await wait(again);
+    const dialog = await openSlidesDialog(again);
+    await again.act(async () => reactProps(radio(dialog, "studio-expression", "editable")).onChange({ target: { value: "editable" } }));
+    const custom = findElements(dialog, (n) => n.getAttribute?.("id") === "studio-art-style-custom")[0];
+    assert.equal(reactProps(custom).maxLength, 200);
+    await again.act(async () => reactProps(custom).onChange({ target: { value: " 연필 스케치 " } }));
+    await submitForm(again);
+    const [, args] = second.calls.find((c) => c[0] === "create");
+    assert.deepEqual(args.settings, { expression: "editable", art_style: "custom", art_style_custom: "연필 스케치", illustrate: "cover_section" });
+  } finally { await again.close(); }
+});
+
+test("새로 만들 때 같은 유형의 가장 최근 산출물 설정(표현 방식·화풍·직접 입력·그림 넣을 장)으로 채운다", async () => {
+  const recent = item({ output_id: OID("r"), type_id: "slides", format_id: null, title: "슬라이드 최근", created_at: "2026-10-21T00:00:00Z" });
+  const older = item({ output_id: OID("o"), type_id: "slides", format_id: null, title: "슬라이드 예전", created_at: "2026-10-01T00:00:00Z" });
+  const studio = illustrationStudio({ outputs: [older, recent] });
+  // 가장 최근(recent)의 설정만 편집형이다. 예전 산출물을 읽었다면 채워지는 값이 달라진다.
+  studio.getOutput = async (id) => ({ ...recent, output_id: id, evidence: [], assets: [], revision: null,
+    settings: id === OID("r") ? { expression: "editable", art_style: "custom", art_style_custom: "크레용", illustrate: "all" } : { expression: "basic" } });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    const dialog = await openSlidesDialog(view);
+    await wait(view);
+    assert.equal(reactProps(radio(dialog, "studio-expression", "editable")).checked, true);
+    assert.equal(reactProps(findElements(dialog, (n) => n.getAttribute?.("id") === "studio-art-style-custom")[0]).value, "크레용");
+    assert.equal(reactProps(findElements(dialog, (n) => n.getAttribute?.("id") === "studio-illustrate")[0]).value, "all");
+  } finally { await view.close(); }
+});
+
+test("이미지 모델이 없으면 지난 설정이 편집형이어도 기본으로 채운다", async () => {
+  const recent = item({ output_id: OID("r"), type_id: "slides", format_id: null, title: "슬라이드 최근" });
+  const studio = illustrationStudio({ illustration: { available: false, inspectAvailable: false, maxImages: 10 }, outputs: [recent] });
+  studio.getOutput = async (id) => ({ ...recent, output_id: id, settings: { expression: "editable", illustrate: "all" }, evidence: [], assets: [], revision: null });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    const dialog = await openSlidesDialog(view);
+    await wait(view);
+    assert.equal(reactProps(radio(dialog, "studio-expression", "basic")).checked, true);
+    assert.equal(dialog.textContent.includes("그림 넣을 장"), false);
+  } finally { await view.close(); }
+});
+
+test("다시 만들기 창도 지난 산출물 설정을 같은 키로 채운다", async () => {
+  const slides = item({ output_id: OID("s"), type_id: "slides", format_id: null, title: "슬라이드 1" });
+  const studio = illustrationStudio({ outputs: [slides] });
+  studio.getOutput = async (id) => ({ ...slides, output_id: id, settings: { expression: "editable", art_style: "whiteboard", illustrate: "pick" }, evidence: [], assets: [],
+    revision: { content: { schema: "studio.slides.v2", body: { title: "발표", slides: [{ title: "표지", points: [] }] }, warnings: [] } } });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    await view.click(menuItemNamed(view.container, "설정 변경 후 다시 생성"));
+    await wait(view);
+    const dialog = findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
+    assert.equal(reactProps(radio(dialog, "studio-expression", "editable")).checked, true);
+    assert.equal(reactProps(findElements(dialog, (n) => n.getAttribute?.("id") === "studio-art-style")[0]).value, "whiteboard");
+    assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).checked, true);
+    assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).disabled, true);
+  } finally { await view.close(); }
+});

@@ -5405,8 +5405,16 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                                                   allow_private=_tts_connector_env()["allow_private"])
             studio_v2_service.tts_resolver = tts_engine_service
             register_tts_engine_routes(app, dependencies, tts_engine_service)
+        # 삽화(3단계): 이미지 모델 해석기가 있을 때만 그림을 그릴 수 있다. 없으면 /types가 available=false로 알린다.
+        from .studio_image_wiring import build_studio_image
+        studio_image_service, studio_image_settings = build_studio_image(
+            dependencies.cloud_store,
+            PostgresWorkspaceModelResolver(dependencies.cloud_store, provider_cipher, user_provider_credential_service)
+            if dependencies.cloud_store is not None and provider_cipher is not None else None,
+            egress_policy_service)
         register_studio_v2_routes(app, dependencies, studio_v2_service, _studio_v2_license_check, authoring=authoring_service,
-                                  tts_resolver=tts_engine_service, memo_sources=memo_source_service)
+                                  tts_resolver=tts_engine_service, memo_sources=memo_source_service,
+                                  image_service=studio_image_service, image_settings=studio_image_settings)
         if authoring_service is not None:
             register_authoring_routes(app, dependencies, authoring_service, _studio_v2_license_check)
         # 노트북 개요·추천 질문(NB2-F2): 생성은 studio_v2_worker가 하므로 스튜디오 v2가 켜진 경우에만 연다.

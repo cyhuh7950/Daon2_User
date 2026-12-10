@@ -89,12 +89,20 @@ export const validOutput = (o) => listKeys(o) && (!Object.hasOwn(o, "progress") 
   && Number.isSafeInteger(o.source_count) && Number.isSafeInteger(o.current_revision) && typeof o.stale === "boolean";
 const validReceipt = (r) => exact(r, ["output_id", "job_id", "status"]) && OUTPUT_ID.test(r.output_id) && STATUSES.has(r.status);
 
+// 삽화 정보(3단계): 이미지 생성 모델 사용 가능·그림 검사 가능(모델 능력과 사용자 설정을 합친 값)·사용자 그림 상한.
+const validIllustration = (i) => exact(i, ["available", "inspect_available", "max_images"]) && typeof i.available === "boolean"
+  && typeof i.inspect_available === "boolean" && Number.isSafeInteger(i.max_images) && i.max_images >= 1;
+
 export async function listStudioTypes(workspaceId, { notebookId, signal, fetchImpl } = {}) {
   const { data } = await json(await request("GET", `${base(workspaceId, notebookId)}/types`, { signal, fetchImpl }),
-    (d) => exact(d, ["types", "limits"]) && Array.isArray(d.types) && d.types.every(validType)
-      && exact(d.limits, ["user_concurrency"]) && Number.isSafeInteger(d.limits.user_concurrency) && d.limits.user_concurrency >= 1);
-  // 배열에 한도를 붙여 돌려준다(기존 호출부는 배열 그대로 쓴다).
-  return Object.assign([...data.types], { limits: { userConcurrency: data.limits.user_concurrency } });
+    (d) => isObject(d) && Object.keys(d).every((key) => ["types", "limits", "illustration"].includes(key)) && Array.isArray(d.types) && d.types.every(validType)
+      && exact(d.limits, ["user_concurrency"]) && Number.isSafeInteger(d.limits.user_concurrency) && d.limits.user_concurrency >= 1
+      && (!Object.hasOwn(d, "illustration") || validIllustration(d.illustration)));
+  // 배열에 한도·삽화 정보를 붙여 돌려준다(기존 호출부는 배열 그대로 쓴다). 삽화 정보가 없는 이전 서버 응답은 쓸 수 없음으로 본다.
+  const illustration = data.illustration
+    ? { available: data.illustration.available, inspectAvailable: data.illustration.inspect_available, maxImages: data.illustration.max_images }
+    : { available: false, inspectAvailable: false, maxImages: 10 };
+  return Object.assign([...data.types], { limits: { userConcurrency: data.limits.user_concurrency }, illustration });
 }
 
 export async function listStudioOutputs(workspaceId, { notebookId, cursor, limit = 25, signal, fetchImpl } = {}) {

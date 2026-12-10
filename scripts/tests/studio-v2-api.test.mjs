@@ -278,3 +278,14 @@ test("슬라이드 화면 그림은 GET으로 받고 PNG만 받아들인다", as
   const wrong = recorder(() => new Response("x", { status: 200, headers: { "Content-Type": "text/html" } }));
   await assert.rejects(getStudioSlidesPreview("ws-1", OID, { notebookId: "nb-1", fetchImpl: wrong.fetchImpl }), { code: "STUDIO_RESPONSE_INVALID" });
 });
+
+test("유형 조회는 삽화 정보(illustration)를 받고, 없으면 쓸 수 없음 기본값을 붙인다", async () => {
+  const types = [{ type_id: "slides", available: true, export_formats: ["pptx"], presets: [] }];
+  const withInfo = recorder(() => reply({ types, limits: { user_concurrency: 2 }, illustration: { available: true, inspect_available: false, max_images: 6 } }));
+  const first = await listStudioTypes("ws-1", { notebookId: "nb-1", fetchImpl: withInfo.fetchImpl });
+  assert.deepEqual(first.illustration, { available: true, inspectAvailable: false, maxImages: 6 });
+  const without = recorder(() => reply({ types, limits: { user_concurrency: 2 } }));
+  assert.deepEqual((await listStudioTypes("ws-1", { notebookId: "nb-1", fetchImpl: without.fetchImpl })).illustration, { available: false, inspectAvailable: false, maxImages: 10 });
+  const bad = recorder(() => reply({ types, limits: { user_concurrency: 2 }, illustration: { available: "yes" } }));
+  await assert.rejects(listStudioTypes("ws-1", { notebookId: "nb-1", fetchImpl: bad.fetchImpl }), { code: "STUDIO_RESPONSE_INVALID" });
+});

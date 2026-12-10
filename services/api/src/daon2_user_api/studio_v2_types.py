@@ -23,6 +23,16 @@ RESEARCH_SCOPES = ("knowledge", "documents")
 _RESEARCH_QUERY = {"type": "string", "maxLength": 500, "hidden": True}
 _RESEARCH_SCOPES = {"type": "array", "items": {"type": "string", "enum": list(RESEARCH_SCOPES)}, "minItems": 1,
                     "maxItems": len(RESEARCH_SCOPES), "uniqueItems": True, "hidden": True}
+# 삽화(3단계): 슬라이드·동영상 공통 설정. expression=editable일 때만 그림을 그린다. art_style_custom은 art_style=custom일 때만 쓴다.
+ART_STYLES = ("clean", "watercolor", "whiteboard", "brand", "custom")
+ART_STYLE_CUSTOM_MAX = 200
+_ILLUSTRATION = {
+    "expression": {"type": "string", "enum": ["basic", "editable"]},
+    "art_style": {"type": "string", "enum": list(ART_STYLES)},
+    "art_style_custom": {"type": "string", "maxLength": ART_STYLE_CUSTOM_MAX},
+    "illustrate": {"type": "string", "enum": ["cover_section", "all", "pick"]},
+}
+ILLUSTRATION_KEYS = tuple(_ILLUSTRATION)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +72,7 @@ STUDIO_V2_TYPES: Mapping[str, StudioV2Type] = {
            schema={"count": {"type": "integer", "minimum": 5, "maximum": 30},
                    "difficulty": {"type": "string", "enum": ["easy", "normal", "hard"]}}),
         _t("slides", ("pptx", "pdf"), schema={"length": {"type": "string", "enum": ["short", "normal", "long"]},
-                                              "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST}),
+                                              "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST, **_ILLUSTRATION}),
         _t("infographic", ("png", "svg", "pdf"), phase="2"),
         _t("audio_overview", ("mp3",), phase="3",
            schema={"engine": {"type": "string", "maxLength": 32}, "voice_a": {"type": "string", "maxLength": 40},
@@ -73,7 +83,7 @@ STUDIO_V2_TYPES: Mapping[str, StudioV2Type] = {
                    "length": {"type": "string", "enum": ["short", "normal", "long"]},
                    "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST,
                    "scene_transition": _ON_OFF, "item_reveal": _ON_OFF, "subtitles": _ON_OFF,
-                   "from_slides_output_id": _FROM_SLIDES, "from_slides_revision": _FROM_SLIDES_REVISION}),
+                   "from_slides_output_id": _FROM_SLIDES, "from_slides_revision": _FROM_SLIDES_REVISION, **_ILLUSTRATION}),
         _t("memo", ("md", "txt"), requires_llm=False),
         _t("authored_document", ("docx", "pptx"), phase="A1",  # PDF는 내려받지 않는다(신산님 2026-12-01)
            schema={"template_id": {"type": "string", "maxLength": 64}}),
@@ -259,6 +269,11 @@ def validate_settings(type_id: str, format_id: str | None, settings: Mapping[str
                 raise ValueError("STUDIO_INPUT_INVALID")
             value = list(value)
         clean[key] = value
+    if clean.get("art_style") != "custom":
+        clean.pop("art_style_custom", None)  # 직접 입력 화풍은 art_style=custom일 때만 쓴다
+    if type_id == "video_overview" and clean.get("from_slides_output_id"):
+        for key in ILLUSTRATION_KEYS:
+            clean.pop(key, None)  # 슬라이드에서 만든 동영상은 그 슬라이드의 그림을 다시 쓴다. 클라이언트가 보내도 지운다
     if format_id == "custom" and not str(clean.get("custom_instruction", "")).strip():
         raise ValueError("STUDIO_INPUT_INVALID")
     if type_id == "web_page" and not str(clean.get("page_request", "")).strip():

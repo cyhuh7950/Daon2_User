@@ -64,6 +64,33 @@ class StudioV2TypesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_settings("video_overview", None, bad)
 
+    def test_slides_schema_accepts_illustration_settings(self):
+        for type_id in ("slides", "video_overview"):
+            props = STUDIO_V2_TYPES[type_id].settings_schema["properties"]
+            self.assertEqual(props["expression"]["enum"], ["basic", "editable"])
+            self.assertEqual(props["art_style"]["enum"], ["clean", "watercolor", "whiteboard", "brand", "custom"])
+            self.assertEqual(props["art_style_custom"]["maxLength"], 200)
+            self.assertEqual(props["illustrate"]["enum"], ["cover_section", "all", "pick"])
+            settings = {"expression": "editable", "art_style": "custom", "art_style_custom": "연필 스케치", "illustrate": "pick"}
+            self.assertEqual(validate_settings(type_id, None, settings)[1], settings)
+        for bad in ({"expression": "fancy"}, {"art_style": "oil"}, {"illustrate": "some"}):
+            with self.assertRaises(ValueError):
+                validate_settings("slides", None, bad)
+
+    def test_art_style_custom_over_200_rejected(self):
+        validate_settings("slides", None, {"art_style": "custom", "art_style_custom": "가" * 200})
+        with self.assertRaisesRegex(ValueError, "STUDIO_INPUT_INVALID"):
+            validate_settings("slides", None, {"art_style": "custom", "art_style_custom": "가" * 201})
+
+    def test_art_style_custom_dropped_unless_art_style_custom(self):
+        _, clean = validate_settings("slides", None, {"art_style": "clean", "art_style_custom": "무시"})
+        self.assertEqual(clean, {"art_style": "clean"})
+
+    def test_from_slides_video_drops_illustration_settings(self):
+        settings = {"from_slides_output_id": "sv2-abc", "expression": "editable", "art_style": "watercolor", "illustrate": "all", "subtitles": "on"}
+        self.assertEqual(validate_settings("video_overview", None, settings)[1], {"from_slides_output_id": "sv2-abc", "subtitles": "on"})
+        self.assertEqual(validate_settings("video_overview", None, {"expression": "editable"})[1], {"expression": "editable"})
+
 
 if __name__ == "__main__":
     unittest.main()
