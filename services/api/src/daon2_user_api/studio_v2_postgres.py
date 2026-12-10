@@ -573,8 +573,12 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             self._owned_output(connection, context, output_id)
             row = connection.execute(
                 "SELECT content,content_type,duration_ms,sha256,revision_no FROM studio_v2_assets WHERE tenant_id=%s AND workspace_id=%s "
-                "AND output_id=%s AND kind=%s AND content IS NOT NULL AND cleaned_at IS NULL ORDER BY revision_no DESC LIMIT 1",
-                (context.tenant_id, context.workspace_id, output_id, kind)).fetchone()
+                "AND output_id=%s AND kind=%s AND content IS NOT NULL AND cleaned_at IS NULL "
+                + ("AND revision_no=(SELECT current_revision FROM studio_v2_outputs WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s) "
+                   if kind == "png" else "")
+                + "ORDER BY revision_no DESC LIMIT 1",
+                (context.tenant_id, context.workspace_id, output_id, kind)
+                + ((context.tenant_id, context.workspace_id, output_id) if kind == "png" else ())).fetchone()
         if row is None:
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
         return {"content": bytes(row[0]), "content_type": str(row[1]), "duration_ms": row[2], "sha256": str(row[3]), "revision_no": int(row[4])}
@@ -615,7 +619,26 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             number = self.add_revision(context, output_id, "user_edit", new_content, warnings=[],
                                        generated_with={"edited_by": "user", "change_reason": (change_reason or "")[:200]}, connection=connection)
             self._copy_lineage(connection, context, output_id, number, current)
-            return number
+        self._attach_edit_assets(context, output_id, type_id, new_content, number)
+        return number
+
+    def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, content: Mapping[str, object], number: int) -> None:
+        """편집 리비전의 화면 그림(v2 슬라이드)을 잠금 밖에서 그려 따로 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4)."""
+        from .studio_user_edit import edit_assets
+        assets = edit_assets(type_id, content)
+        if not assets:
+            return
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
+            for asset in assets:
+                content_bytes = bytes(asset["content"])
+                if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES:
+                    continue
+                asset_id = "sva-" + secrets.token_hex(16)
+                connection.execute(
+                    "INSERT INTO studio_v2_assets(tenant_id,workspace_id,output_id,asset_id,revision_no,kind,object_key,bytes,sha256,duration_ms,"
+                    "content_type,content) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (context.tenant_id, context.workspace_id, output_id, asset_id, number, asset["kind"], f"inline:{asset_id}",
+                     len(content_bytes), sha256_hex(content_bytes), None, asset["content_type"], content_bytes))
 
     # -- 작성(Authoring) 세션: 세션 상태는 불변 리비전으로 쌓는다 ----------------------------------
     def create_authoring_session(self, context: StudioContext, title: str, content: Mapping[str, object], idempotency_key: str) -> dict[str, object]:

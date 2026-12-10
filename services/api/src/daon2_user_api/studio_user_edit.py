@@ -87,7 +87,52 @@ def _quiz(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
     return {"questions": questions}
 
 
+def _slides_v2(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
+    """디자인 v2 슬라이드: 정해진 구성(visual)만, 헤드라인 필수, 근거는 연결된 것만(디자인 1단계 작업 4)."""
+    from .authoring.slide_plan import slide_shape
+    from .studio_slide_plan import STUDIO_VISUALS
+    slides = []
+    for index, raw in enumerate(as_list(body.get("slides"), 40)):
+        if not isinstance(raw, Mapping):
+            continue
+        slide = slide_shape(raw)
+        slide.pop("continued", None)
+        slide["headline"] = text_field(slide["headline"], 160)
+        if not slide["headline"]:
+            raise _invalid()
+        if index == 0:
+            slide["visual"] = "cover"
+        elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":
+            slide["visual"] = "cards"
+        slide["items"] = [{"title": text_field(i["title"], 120), "text": text_field(i["text"], 600),
+                           "value": text_field(i["value"], 40) or None} for i in slide["items"][:12]]
+        slide["notes"] = text_field(slide["notes"], 1500)
+        slide["refs"] = _refs(slide["refs"], known)
+        slides.append(slide)
+    if not slides:
+        raise _invalid()
+    return {"title": text_field(body.get("title"), 200), "slides": slides}
+
+
+def _is_v2_body(body: Mapping[str, Any]) -> bool:
+    slides = body.get("slides")
+    return isinstance(slides, list) and any(isinstance(s, Mapping) and "headline" in s for s in slides)
+
+
+def edit_assets(type_id: str, content: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+    """편집 저장 뒤 붙일 자산. v2 슬라이드면 화면 그림을 다시 그린다(실패하면 없음)."""
+    from . import studio_slide_render as render
+    from .studio_slide_plan import is_v2
+    if type_id != "slides" or not is_v2(content):
+        return ()
+    pptx, _ = render.deck_pptx(content.get("body") or {})
+    strip = render.preview_strip(pptx)
+    return () if strip is None else ({"kind": render.PREVIEW_KIND, "content_type": "image/png", "content": strip},)
+
+
 def _slides(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
+    if _is_v2_body(body):
+        return _slides_v2(body, known)
     slides = []
     for slide in as_list(body.get("slides"), 40):
         if not isinstance(slide, Mapping):
