@@ -25,7 +25,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class HttpJsonRpcTransport:
     def __init__(self, endpoint: str, *, token: str | None = None, timeout_seconds: float = 25.0,
                  max_response_bytes: int = MAX_RESPONSE_BYTES, extra_headers: Mapping[str, str] | None = None,
-                 token_provider: Callable[[], str] | None = None) -> None:
+                 token_provider: Callable[[], str] | None = None, direct: bool = False) -> None:
         parsed = urlsplit(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
             raise McpError("MCP_ENDPOINT_INVALID")
@@ -35,7 +35,10 @@ class HttpJsonRpcTransport:
         self._timeout = timeout_seconds
         self._max = max_response_bytes
         self._extra = dict(extra_headers or {})
-        self._opener = urllib.request.build_opener(_NoRedirect())
+        handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
+        if direct:
+            handlers.append(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(*handlers)
         self._counter = 0
 
     def __repr__(self) -> str:  # 토큰을 노출하지 않는다.
