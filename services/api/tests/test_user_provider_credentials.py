@@ -198,7 +198,7 @@ def test_custom_personal_key_probes_only_db_allowed_models_before_encrypt(monkey
         def verify_models(self, _profile, credential, model_ids):
             calls.append(("probe", credential, tuple(model_ids)))
             if adapter_type == "anthropic_compatible":
-                raise AdapterError("PROVIDER_PROBE_RESPONSE_INVALID", 503)
+                raise AdapterError("PROVIDER_PROBE_RESPONSE_INVALID", 503, details={"model_id": "m-1"})
             return ()
 
     class Registry:
@@ -211,11 +211,12 @@ def test_custom_personal_key_probes_only_db_allowed_models_before_encrypt(monkey
         Store(), ProviderCredentialCipher(bytes(range(32)), encryption_key_version=1),
     )
     if adapter_type == "anthropic_compatible":
-        with pytest.raises(module.UserProviderCredentialError, match="^PROVIDER_PROBE_RESPONSE_INVALID$"):
+        with pytest.raises(module.UserProviderCredentialError, match="^PROVIDER_PROBE_RESPONSE_INVALID$") as captured:
             service.replace_credential(
                 tenant_id="tenant-1", user_id="user-1", connection_id="custom-1",
                 credential=secret, expected_version=2,
             )
+        assert captured.value.details == {"model_id": "m-1"}  # 개인 키 저장도 실패한 모델을 알린다
         assert not any(item[0].startswith("INSERT INTO user_provider_credentials") for item in calls if len(item) == 2)
     else:
         result = service.replace_credential(
