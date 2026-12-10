@@ -2506,3 +2506,39 @@ def test_saved_own_key_is_not_sent_to_a_changed_address(monkeypatch) -> None:
     service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
                             base_url="https://elsewhere.example/v1", credential=None, model_ids=(), persist=False)
     assert all("admin-own-key" not in str(item[2]) for item in transport.requests)
+
+
+def test_model_lookup_failure_carries_safe_upstream_details(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses["https://models.example/v1/models"] = TransportResponse(404, {"error": {"code": "not_found"}})
+    service, _database = compatible_service(monkeypatch, transport)
+    with pytest.raises(ProviderConnectionAdminError) as captured:
+        service.preview_models(context(), connection_id="new-1", provider_code="CUSTOM", adapter_type="openai_compatible",
+                               base_url="https://models.example/v1", credential="typed")
+    assert captured.value.details == {"upstream_status": 404, "upstream_code": "not_found"}
+
+
+def test_adding_a_listed_image_model_saves_it_without_text_capability(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    transport.responses[(_CHAT, "image-model")] = TransportResponse(503, {"error": {"code": "x"}})
+    transport.responses["https://models.example/v1/models"] = TransportResponse(
+        200, {"data": [{"id": "manual-model", "object": "model"}, {"id": "image-model", "object": "model"}]})
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(), "img-seed")
+    saved, _ = service.update_connection(context(), "custom-1", _update(("manual-model", "image-model")), "img-001")
+    assert sorted(saved["allowed_model_ids"]) == ["image-model", "manual-model"]
+    image = next(item for item in saved["models"] if item["model_id"] == "image-model")
+    assert image["effective_capabilities"] == []
+
+
+def test_adding_an_unlisted_model_that_fails_still_blocks_save(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    transport.responses[(_CHAT, "typo-model")] = TransportResponse(404, {"error": {"code": "model_not_found"}})
+    transport.responses["https://models.example/v1/models"] = TransportResponse(
+        200, {"data": [{"id": "manual-model", "object": "model"}]})
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(), "typo-seed")
+    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_CONNECTION_FAILED$"):
+        service.update_connection(context(), "custom-1", _update(("manual-model", "typo-model")), "typo-001")
