@@ -592,11 +592,17 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       const item = result.payload.data;
       applyConnections([...connections.filter((connection) => connection.connection_id !== item.connection_id), item], item.connection_id);
       // 내 계정 Key 모드에서 설정만 저장했으면 입력한 Key는 아직 저장 전이므로 남겨 둔다.
-      if (!(adminOwnKeyMode && !compatible && item.access_mode === "personal")) setCredential("");
+      // 개인 연결을 시험 Key로 저장한 관리자도 같은 Key를 다시 입력하지 않게 남겨 두고, '내 계정 키 시험 및 저장'을 눌러야 저장한다.
+      // (연결 목록을 다시 고르면서 칸이 비워지므로 시험한 Key를 다시 넣는다.)
+      const keepForOwnKey = isSystemAdmin && personalProbed && item.access_mode === "personal";
+      if (keepForOwnKey) setCredential(credential);
+      else if (!(adminOwnKeyMode && !compatible && item.access_mode === "personal")) setCredential("");
       if(nativeAsr)await load();
       setSaveResult({ kind: "done", plain });
       setStatus({ kind: "ready", message: plain ? (item.verification_status === "verified" ? "설정을 저장했습니다. 연결 시험은 하지 않았습니다." : "설정을 저장했습니다. 연결 시험은 하지 않았습니다. '연결 시험'으로 확인해야 사용할 수 있습니다.") : nativeAsr ? "ASR ready/metadata를 확인하고 등록했습니다. 실제 전사는 WAV 처리 결과에서 확인하세요." : item.verification_status === "verified" ? "연결 시험에 성공했고 Provider 연결을 저장했습니다."
-        : personalProbed && item.access_mode === "personal" ? "모델 확인을 통과했고 연결을 저장했습니다. 개인 연결이라 시험 Key는 저장하지 않았습니다. 이 연결을 쓰려면 각자 개인 Key를 등록하세요."
+        : personalProbed && item.access_mode === "personal" ? (isSystemAdmin
+          ? "모델 확인을 통과했고 연결을 저장했습니다. 입력한 Key는 아직 저장하지 않았습니다. 내 계정에서 쓰려면 '내 계정 키 시험 및 저장'을 누르세요."
+          : "모델 확인을 통과했고 연결을 저장했습니다. 개인 연결이라 시험 Key는 저장하지 않았습니다. 이 연결을 쓰려면 각자 개인 Key를 등록하세요.")
         : "시험은 통과하지 않았습니다. Provider 연결을 사용 대기 상태로 저장했습니다." });
     } catch (error) {
       if (!compatible) setCredential("");

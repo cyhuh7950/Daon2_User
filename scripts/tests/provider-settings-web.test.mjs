@@ -55,7 +55,7 @@ async function click(act, button) {
   await act(async () => { button.dispatchEvent(new MinimalEvent("click")); await Promise.resolve(); });
 }
 
-function adminFixture({ previewModels = [], previewFails = false, saveFailures = 0, existingConnections = [], refreshResult = null, userCredentials = [] } = {}) {
+function adminFixture({ previewModels = [], previewFails = false, saveFailures = 0, existingConnections = [], refreshResult = null, userCredentials = [], acceptNewOwnKey = false } = {}) {
   const requests = [];
   let connections = existingConnections;
   let pendingSaveFailures = saveFailures;
@@ -72,6 +72,10 @@ function adminFixture({ previewModels = [], previewFails = false, saveFailures =
       if (path === "/bff/api/provider-credentials" && method === "GET") return Response.json({ data: { credentials: userCredentials } });
       if (path.startsWith("/bff/api/provider-credentials/") && method === "PUT") {
         const credential = userCredentials.find((item) => path.endsWith(encodeURIComponent(item.connection_id)));
+        if (!credential && acceptNewOwnKey) {
+          const connection_id = decodeURIComponent(path.slice("/bff/api/provider-credentials/".length));
+          return Response.json({ data: { connection_id, provider_code: "CUSTOM", configured: true, credential_version: body.expected_version + 1, verification_status: "verified" } });
+        }
         if (!credential) return Response.json({ error: { code: "PROVIDER_CONNECTION_NOT_FOUND" } }, { status: 404 });
         return Response.json({ data: { ...credential, configured: true, credential_version: body.expected_version + 1, verification_status: "verified" } });
       }
@@ -457,7 +461,7 @@ test("new OpenAI-compatible public connection keeps generated ID after preview f
 });
 
 test("new Anthropic-compatible personal connection selects previewed model and sends ephemeral test Key", async () => {
-  const fixture = adminFixture({ previewModels: ["anthropic-a", "anthropic-b"] });
+  const fixture = adminFixture({ previewModels: ["anthropic-a", "anthropic-b"], acceptNewOwnKey: true });
   const view = await mountAdminFixture(fixture, "custom-anthropic");
   const { container, act } = view;
   try {
@@ -487,8 +491,18 @@ test("new Anthropic-compatible personal connection selects previewed model and s
     assert.deepEqual(create.body.allowed_model_ids, ["anthropic-a"]);
     assert.equal(create.body.test_credential, "fixture-once-key");
     assert.equal(create.body.credential, undefined);
-    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");
+    // 시험을 통과한 Key는 칸에 남겨 두고, '내 계정 키 시험 및 저장'을 눌렀을 때만 내 계정에 저장한다(다시 입력하지 않게).
+    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "fixture-once-key");
     assert.doesNotMatch(container.textContent, /fixture-once-key/u);
+    const ownPath = `/bff/api/provider-credentials/${encodeURIComponent(create.body.connection_id)}`;
+    assert.equal(fixture.requests.some((item) => item.method === "PUT" && item.path === ownPath), false);
+    assert.match(container.textContent, /내 계정 키 시험 및 저장/u);
+    assert.equal(buttonByText(container, "내 계정 키 시험 및 저장")?.disabled, false);
+    await click(act, buttonByText(container, "내 계정 키 시험 및 저장"));
+    const own = fixture.requests.find((item) => item.method === "PUT" && item.path === ownPath);
+    assert.ok(own, "personal Key was not saved to the admin account");
+    assert.equal(own.body.credential, "fixture-once-key");
+    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");
   } finally { await view.cleanup(); }
 });
 
