@@ -320,3 +320,9 @@
 .studio-outline-editor__icon--up { transform: rotate(180deg); }
 .studio-outline-editor__icon--left { transform: rotate(180deg); }
 .studio-outline-editor__invalid { display: block; color: var(--studio-danger); }
+/* 동영상 움직임 묶음(동영상 디자인 2단계) */
+.studio-dialog__group { margin: 10px 0 0; padding: 0; border: 0; }
+.studio-dialog__group legend { display: flex; align-items: center; padding: 0; font-weight: 600; }
+.studio-dialog__group label { margin: 6px 0 0; font-weight: 400; }
+.studio-menu__row { display: flex; align-items: center; }
+.studio-menu__row > button { flex: 1; }

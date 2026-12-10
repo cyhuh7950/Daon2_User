@@ -67,6 +67,26 @@ def test_실제_변환은_장_수만큼_높이를_가진다():
     assert image.width == 1280 and image.height == 720 * 3
 
 
+@pytest.mark.skipif(shutil.which("soffice") is None or shutil.which("pdftoppm") is None, reason="LibreOffice·poppler 없음")
+def test_slide_pngs_returns_one_png_per_slide():
+    pngs = R.slide_pngs(deck_pptx(BODY_3)[0])
+    assert pngs is not None and len(pngs) == 3
+    assert all(Image.open(io.BytesIO(png)).size == (1280, 720) for png in pngs)
+
+
+def test_slide_pngs는_도구가_없으면_None(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert R.slide_pngs(deck_pptx(BODY_3)[0]) is None
+
+
+def test_preview_strip은_slide_pngs를_이어_붙인다(monkeypatch):
+    page = make_strip(1, 64, 36)
+    monkeypatch.setattr(R, "slide_pngs", lambda pptx, **kw: [page, page])
+    assert Image.open(io.BytesIO(preview_strip(b"pptx"))).size == (64, 72)
+    monkeypatch.setattr(R, "slide_pngs", lambda pptx, **kw: None)
+    assert preview_strip(b"pptx") is None
+
+
 def test_시간이_넘으면_프로세스_묶음을_통째로_끈다(monkeypatch):
     import os
     killed = []
@@ -109,3 +129,17 @@ def test_studio_deck_shrinks_long_headlines_instead_of_overflowing() -> None:
     run = title.text_frame.paragraphs[0].runs[0]
     need = measure_height(long, font_name=run.font.name or "Malgun Gothic", size_pt=run.font.size.pt, width_emu=title.width - 2 * 91440)
     assert need <= title.height, "긴 헤드라인이 제목 상자 안에 들어간다(아래 카드와 겹치지 않음)"
+
+
+def test_slide_pngs_logs_the_cause_on_timeout(monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def raise_timeout(command, timeout_s):
+        raise subprocess.TimeoutExpired(cmd="soffice", timeout=timeout_s)
+
+    monkeypatch.setattr(R, "_run", raise_timeout)
+    with caplog.at_level(logging.WARNING, logger=R.__name__):
+        assert R.slide_pngs(b"pptx", timeout_s=7) is None
+    record = next(r for r in caplog.records if r.name == R.__name__)
+    assert record.levelno == logging.WARNING and record.exc_info is not None

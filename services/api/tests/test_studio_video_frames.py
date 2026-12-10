@@ -1,0 +1,243 @@
+"""동영상 장면 그림 구간(studio_video_frames): 항목 등장 시각·구간 전환·자막 얹기·대체 그림."""
+from __future__ import annotations
+
+import io
+
+from PIL import Image
+
+from daon2_user_api import studio_video_frames as F
+from daon2_user_api.studio_video_frames import Frame, Motion, build_frames, overlay_subtitle, reveal_times
+
+_COLORS = [(200, 30, 30), (30, 200, 30), (30, 30, 200), (200, 200, 30), (30, 200, 200), (200, 30, 200), (120, 120, 120)]
+
+
+def _png(color: tuple[int, int, int], size: tuple[int, int] = (1280, 720)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _fake_render(monkeypatch, calls: list | None = None) -> None:
+    """slide_pngs를 장 수만큼 서로 다른 색 그림으로 바꾼다(덱의 장 수는 PPTX에서 센다)."""
+    from pptx import Presentation
+
+    def fake(pptx: bytes, **_kwargs):
+        count = len(Presentation(io.BytesIO(pptx)).slides)
+        if calls is not None:
+            calls.append(count)
+        return [_png(_COLORS[index % len(_COLORS)]) for index in range(count)]
+
+    monkeypatch.setattr(F, "slide_pngs", fake)
+
+
+def _color(png: bytes, xy: tuple[int, int] = (20, 20)) -> tuple[int, int, int]:
+    return Image.open(io.BytesIO(png)).convert("RGB").getpixel(xy)
+
+
+def _cards_scene() -> dict:
+    items = [{"title": f"항목 {n}", "text": f"설명 {n}", "value": ""} for n in range(1, 4)]
+    return {"visual": "cards", "headline": "세 가지 핵심", "items": items, "narration": "하나. 둘. 셋.",
+            "title": "세 가지 핵심", "bullets": ["항목 1", "항목 2", "항목 3"]}
+
+
+def _cover_scene() -> dict:
+    items = [{"title": "", "text": "부제", "value": ""}]
+    return {"visual": "cover", "headline": "표지", "items": items, "narration": "시작합니다.", "title": "표지", "bullets": ["부제"]}
+
+
+def _assert_contiguous(frames: list[Frame], end_ms: int) -> None:
+    assert frames[0].start_ms == 0
+    for before, after in zip(frames, frames[1:]):
+        assert before.end_ms == after.start_ms
+        assert before.start_ms < before.end_ms
+    assert frames[-1].end_ms == end_ms
+
+
+def test_reveal_times_follow_sentence_starts():
+    sentences = [(1000, 3000), (3200, 5000), (5300, 7000)]
+    assert reveal_times(3, sentences, {"start_ms": 1000, "end_ms": 8000}) == [1000, 3200, 5300]
+
+
+def test_reveal_times_spread_when_fewer_sentences():
+    times = reveal_times(4, [(0, 7000)], {"start_ms": 0, "end_ms": 8000})
+    assert times == [0, 2000, 4000, 6000]
+    assert all(b > a for a, b in zip(times, times[1:]))
+    assert times[-1] <= 8000 - 500
+    short = reveal_times(4, [], {"start_ms": 0, "end_ms": 1600})
+    assert short[0] == 0 and all(b > a for a, b in zip(short, short[1:])) and short[-1] <= 1100
+
+
+def test_reveal_times_repairs_repeated_sentence_starts():
+    # 항목 4·문장 2: floor(i*2/4) → 문장 0,0,1,1 → 같은 시각은 사이로 펼쳐 늘 증가시킨다
+    times = reveal_times(4, [(0, 4000), (4000, 9000)], {"start_ms": 0, "end_ms": 10000})
+    assert times[0] == 0 and times[2] == 4000
+    assert all(b > a for a, b in zip(times, times[1:])) and times[-1] <= 9500
+
+
+def test_build_frames_reveal_and_scene_transitions(monkeypatch):
+    calls: list[int] = []
+    _fake_render(monkeypatch, calls)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    sentences = [[(0, 2500)], [(3000, 5000), (6000, 8000), (9000, 11000)]]
+    frames, warnings = build_frames(scenes, spans, sentences, [[], []], Motion())
+    assert warnings == []
+    assert calls == [4]  # 표지 1장 + 카드 등장 단계 3장, 덱 한 번
+    assert len(frames) == 4
+    assert [f.transition for f in frames] == ["cut", "scene", "item", "item"]
+    assert [f.start_ms for f in frames] == [0, 3000, 6000, 9000]
+    _assert_contiguous(frames, 12000)
+    assert [_color(f.png) for f in frames] == _COLORS[:4]
+
+
+def test_build_frames_reveal_off_one_frame_per_scene(monkeypatch):
+    calls: list[int] = []
+    _fake_render(monkeypatch, calls)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    sentences = [[(0, 2500)], [(3000, 5000), (6000, 8000), (9000, 11000)]]
+    frames, warnings = build_frames(scenes, spans, sentences, [[], []], Motion(reveal=False))
+    assert warnings == [] and calls == [2]
+    assert [f.transition for f in frames] == ["cut", "scene"]
+    _assert_contiguous(frames, 12000)
+    off = build_frames(scenes, spans, sentences, [[], []], Motion(reveal=False, transitions=False))[0]
+    assert [f.transition for f in off] == ["cut", "cut"]
+
+
+def test_subtitle_splits_frames_at_cue_boundaries(monkeypatch):
+    _fake_render(monkeypatch)
+    scenes = [_cover_scene()]
+    spans = [{"start_ms": 0, "end_ms": 6000}]
+    cues = [[{"start_ms": 0, "end_ms": 2000, "text": "첫 문장"}, {"start_ms": 2000, "end_ms": 4500, "text": "둘째 문장"}]]
+    frames, _ = build_frames(scenes, spans, [[(0, 2000), (2000, 4500)]], cues, Motion())
+    assert [(f.start_ms, f.end_ms) for f in frames] == [(0, 2000), (2000, 4500), (4500, 6000)]
+    assert [f.transition for f in frames] == ["cut", "cut", "cut"]
+    bottom = (640, 700)
+    plain = _png(_COLORS[0])
+    assert frames[0].png != plain and frames[1].png != plain
+    assert frames[2].png == plain  # 자막 사이(꼬리 무음)는 자막 없음
+    assert _color(frames[0].png, bottom) != _COLORS[0]  # 아래 띠가 어둡게 얹힘
+    assert _color(frames[0].png) == _COLORS[0]  # 위쪽 그림은 그대로
+    no_subs = build_frames(scenes, spans, [[(0, 2000), (2000, 4500)]], cues, Motion(subtitles=False))[0]
+    assert len(no_subs) == 1 and no_subs[0].png == plain
+
+
+def test_subtitle_wraps_two_lines():
+    out = overlay_subtitle(_png((255, 255, 255)), "아주 긴 자막 문장입니다. " * 40)
+    image = Image.open(io.BytesIO(out))
+    assert image.size == (1280, 720)
+    assert image.convert("RGB").getpixel((5, 715))[0] < 200  # 띠가 반투명 어두운 바탕
+    assert image.convert("RGB").getpixel((5, 590)) == (255, 255, 255)  # 띠(120px) 위는 그대로
+
+
+def test_build_frames_falls_back_without_render_tools(monkeypatch):
+    monkeypatch.setattr(F, "slide_pngs", lambda pptx, **_kwargs: None)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    cues = [[{"start_ms": 0, "end_ms": 3000, "text": "시작"}], [{"start_ms": 3000, "end_ms": 12000, "text": "본문"}]]
+    frames, warnings = build_frames(scenes, spans, [[(0, 2500)], [(3000, 11000)]], cues, Motion())
+    assert [w["code"] for w in warnings] == ["VIDEO_DESIGN_UNAVAILABLE"]
+    assert len(frames) == 2 and [f.transition for f in frames] == ["cut", "scene"]
+    _assert_contiguous(frames, 12000)
+    assert Image.open(io.BytesIO(frames[0].png)).size == (1280, 720)
+
+
+def test_motion_from_settings():
+    assert Motion.from_settings({}) == Motion()
+    assert Motion.from_settings({"scene_transition": "off", "item_reveal": "off", "subtitles": "off"}) == Motion(False, False, False)
+    assert Motion.from_settings({"item_reveal": "on", "subtitles": "off"}) == Motion(True, True, False)
+
+
+def _record_overlay(monkeypatch) -> list[str]:
+    shown: list[str] = []
+
+    def fake(png: bytes, text: str) -> bytes:
+        shown.append(text)
+        return png + text.encode("utf-8")
+    monkeypatch.setattr(F, "overlay_subtitle", fake)
+    return shown
+
+
+def test_burned_subtitle_strips_ref_labels(monkeypatch):
+    _fake_render(monkeypatch)
+    shown = _record_overlay(monkeypatch)
+    cues = [[{"start_ms": 0, "end_ms": 2000, "text": "첫 문장 [S1]."}, {"start_ms": 2000, "end_ms": 4000, "text": "둘째 (S2, S3) 문장."}]]
+    build_frames([_cover_scene()], [{"start_ms": 0, "end_ms": 5000}], [[(0, 2000), (2000, 4000)]], cues, Motion())
+    assert shown == ["첫 문장.", "둘째 문장."]
+
+
+def test_long_whole_scene_cue_is_burned_in_timed_chunks(monkeypatch):
+    _fake_render(monkeypatch)
+    shown = _record_overlay(monkeypatch)
+    sentences = [f"{n}번째 문장은 자막 띠 두 줄을 채울 만큼 꽤 길게 이어지는 설명 문장입니다." for n in range(1, 7)]
+    text = " ".join(sentences)
+    assert F.wrap(text, F.SUBTITLE_SIZE, 1280 - 2 * F.SUBTITLE_MARGIN, 2)[1]  # 두 줄에 다 들어가지 않는 글
+    cues = [[{"start_ms": 0, "end_ms": 30000, "text": text}]]
+    frames, _ = build_frames([_cover_scene()], [{"start_ms": 0, "end_ms": 30000}], [[(0, 30000)]], cues, Motion())
+    _assert_contiguous(frames, 30000)
+    assert len(shown) >= 2 and len(frames) == len(shown)
+    assert " ".join(shown) == text  # 빠짐없이 차례대로
+    for piece in shown:
+        assert not F.wrap(piece, F.SUBTITLE_SIZE, 1280 - 2 * F.SUBTITLE_MARGIN, 2)[1]  # 조각마다 두 줄 안
+    durations = [f.end_ms - f.start_ms for f in frames]
+    lengths = [len(p) for p in shown]
+    for d, n in zip(durations, lengths):  # 글 길이에 비례한 시간
+        assert abs(d - 30000 * n / sum(lengths)) <= 50
+
+
+def test_subtitle_chunks_split_one_long_sentence_at_spaces():
+    sentence = "쉼표만 있고 마침표가 없는 아주 긴 한 문장이 자막 띠 두 줄을 여러 번 넘도록 길게 이어지는 경우에도, " * 3
+    sentence = sentence.strip()
+    pieces = F._subtitle_chunks(sentence)
+    assert len(pieces) >= 2 and " ".join(pieces) == sentence
+    assert all(not F.wrap(p, F.SUBTITLE_SIZE, F.SUBTITLE_WIDTH, 2)[1] for p in pieces)
+
+
+def test_long_variant_deck_is_rendered_in_chunks(monkeypatch):
+    calls: list[int] = []
+    _fake_render(monkeypatch, calls)
+    scenes = [_cover_scene()] + [_cards_scene() for _ in range(30)]  # 1 + 30×3 = 91 변형 장
+    spans = [{"start_ms": i * 9000, "end_ms": (i + 1) * 9000} for i in range(len(scenes))]
+    sentences = [[(s["start_ms"], s["start_ms"] + 2000), (s["start_ms"] + 3000, s["start_ms"] + 5000),
+                  (s["start_ms"] + 6000, s["start_ms"] + 8000)] for s in spans]
+    frames, warnings = build_frames(scenes, spans, sentences, [[] for _ in scenes], Motion(subtitles=False))
+    assert warnings == []
+    assert sum(calls) == 91 and max(calls) <= F.RENDER_CHUNK and len(calls) >= 3
+    assert len(frames) == 91
+    # 덩이를 나눠도 장 순서가 그대로다(가짜 그림은 덩이마다 색이 처음부터 다시 돈다)
+    _assert_contiguous(frames, spans[-1]["end_ms"])
+
+
+def test_render_failure_retries_one_picture_per_scene_before_pillow(monkeypatch, caplog):
+    import logging
+    calls: list[int] = []
+    good = []
+    _fake_render(monkeypatch, good)
+    fake = F.slide_pngs
+
+    def flaky(pptx: bytes, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("soffice 실패")
+        return fake(pptx, **kwargs)
+    monkeypatch.setattr(F, "slide_pngs", flaky)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    sentences = [[(0, 2500)], [(3000, 5000), (6000, 8000), (9000, 11000)]]
+    with caplog.at_level(logging.WARNING, logger=F.__name__):
+        frames, warnings = build_frames(scenes, spans, sentences, [[], []], Motion(subtitles=False))
+    assert [w["code"] for w in warnings] == ["VIDEO_REVEAL_UNAVAILABLE"]
+    assert good == [2]  # 다시 그릴 때는 장면마다 한 장
+    assert [f.transition for f in frames] == ["cut", "scene"] and [_color(f.png) for f in frames] == _COLORS[:2]
+    assert any(r.exc_info for r in caplog.records if r.name == F.__name__)
+
+
+def test_pillow_fallback_logs_the_cause(monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(F, "slide_pngs", lambda pptx, **_kwargs: None)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    with caplog.at_level(logging.WARNING, logger=F.__name__):
+        _, warnings = build_frames(scenes, spans, [[(0, 2500)], [(3000, 11000)]], [[], []], Motion())
+    assert [w["code"] for w in warnings] == ["VIDEO_DESIGN_UNAVAILABLE"]
+    assert len([r for r in caplog.records if r.name == F.__name__]) >= 2  # 등장 단계 실패·한 장 실패 둘 다 남긴다

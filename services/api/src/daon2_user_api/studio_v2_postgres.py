@@ -278,8 +278,17 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 if str(existing[2]) != fingerprint:
                     raise StudioError("IDEMPOTENCY_CONFLICT", 409)
                 return {"output_id": existing[0], "job_id": existing[3], "status": existing[1], "replayed": True}
+            from_slides = str(settings.get("from_slides_output_id") or "") if type_id == "video_overview" else ""
+            settings = {k: v for k, v in settings.items() if k != "from_slides_revision"}   # 리비전 고정은 서버만 정한다
             if research:
                 versions = []
+            elif from_slides:
+                # 「슬라이드에서 만들기」(동영상 디자인 2단계): 그 슬라이드의 소스를 그대로 쓰고(요청한 소스는 보지 않는다)
+                # 지금 확인한 리비전을 고정해 작업자가 정확히 그 리비전을 읽게 한다.
+                _, versions, revision_no = self._slides_for_video(connection, context, from_slides)
+                settings["from_slides_revision"] = revision_no
+                if versions:
+                    self.require_scope(connection, context, versions)
             elif spec.requires_llm or requested:
                 has_knowledge = self._has_selected_knowledge(connection, context, notebook_id)
                 # 소스를 하나도 고르지 않고 승인 지식만 고른 경우도 생성할 수 있다(WO-K4 4단계).
@@ -301,6 +310,50 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                  Jsonb(settings), versions, key_sha, fingerprint))
             self._insert_job(connection, context, output_id, job_id, "create", str(type_id), format_id, settings, versions, notebook_id)
         return {"output_id": output_id, "job_id": job_id, "status": "queued", "replayed": False}
+
+    def _slides_for_video(self, connection, context: StudioContext, output_id: str,
+                          revision: int | None = None) -> tuple[dict[str, object], list[str], int]:
+        """동영상 「슬라이드에서 만들기」: 같은 노트북의 완성된 v2 슬라이드 산출물의 (리비전 본문, 소스 버전 목록, 리비전 번호).
+        revision이 없으면 지금 리비전. 없거나(지움·다른 노트북 포함) 슬라이드가 아니거나 완성 전이거나 그 리비전이 없거나
+        v2가 아니거나 구성 검토 중이면 STUDIO_INPUT_INVALID(400)."""
+        from .studio_slide_plan import SCHEMA_NAME as SLIDES_V2
+        invalid = StudioError("STUDIO_INPUT_INVALID", 400)
+        try:
+            head = self._owned_output(connection, context, output_id)
+        except StudioError:
+            raise invalid from None
+        current = int(head[8] or 0)
+        number = current if revision is None else int(revision)
+        if head[1] != "slides" or head[4] != "completed" or not 0 < number <= current:
+            raise invalid
+        rev = connection.execute("SELECT content_json FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
+                                 (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+        content = rev[0] if rev is not None else None
+        body = content.get("body") if isinstance(content, Mapping) else None
+        if (not isinstance(content, Mapping) or content.get("schema") != SLIDES_V2 or not isinstance(body, Mapping)
+                or body.get("outline_review") or not body.get("slides")):
+            raise invalid
+        return dict(body), [str(v) for v in head[7] or []], number
+
+    def slides_for_video(self, context: StudioContext, output_id: str, revision: int | None) -> dict[str, object] | None:
+        """작업자의 slides_loader: 산출물 읽기와 같은 권한 경로(studio.v2.read·같은 노트북)로 고정한 리비전의 v2 슬라이드를 읽는다.
+        {"body", "revision_no", "sources", "evidence"} — 근거·소스는 그 슬라이드 리비전에 저장된 행 그대로다. 쓸 수 없으면 None."""
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
+            try:
+                body, _, number = self._slides_for_video(connection, context, output_id, revision)
+            except StudioError:
+                return None
+            params = (context.tenant_id, context.workspace_id, output_id, number)
+            sources = connection.execute(
+                "SELECT source_version_id,source_id,content_digest_sha256 FROM studio_v2_sources "
+                "WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ORDER BY source_version_id", params).fetchall()
+            evidence = connection.execute(
+                "SELECT ref_id,source_version_id,evidence_span_id,locator_kind,locator_value,quote_sha256,origin,external_ref "
+                "FROM studio_v2_evidence WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ORDER BY ref_id", params).fetchall()
+        return {"body": body, "revision_no": number,
+                "sources": [{"source_version_id": r[0], "source_id": r[1], "content_digest_sha256": r[2]} for r in sources],
+                "evidence": [{"ref_id": r[0], "source_version_id": r[1], "evidence_span_id": r[2], "locator_kind": r[3], "locator_value": r[4],
+                              "quote_sha256": r[5], "origin": r[6], "external_ref": r[7]} for r in evidence]}
 
     @staticmethod
     def _require_table_source(type_id: str, settings: Mapping[str, object], versions: list[str]) -> None:
@@ -338,6 +391,12 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 raise StudioError("RESOURCE_UNAVAILABLE", 404)
             merged = {**current_settings, **dict(settings_override or {})}
             format_id, merged = checked_settings(str(type_id), format_id, merged)
+            merged.pop("from_slides_revision", None)   # 리비전 고정은 서버만 정한다
+            if merged.get("from_slides_output_id"):
+                # 슬라이드에서 만든 동영상은 같은 슬라이드로만 다시 만든다(소스 범위가 그 슬라이드에 묶여 있다). 최신 리비전을 다시 고정한다.
+                if str(type_id) != "video_overview" or merged["from_slides_output_id"] != current_settings.get("from_slides_output_id"):
+                    raise StudioError("STUDIO_INPUT_INVALID", 400)
+                merged["from_slides_revision"] = self._slides_for_video(connection, context, str(merged["from_slides_output_id"]))[2]
             self._require_table_source(str(type_id), merged, versions)
             if versions:
                 self.require_scope(connection, context, versions)

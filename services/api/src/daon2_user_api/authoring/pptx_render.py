@@ -74,7 +74,8 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
             if builtin:
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
-                            template_title=template is not None, shrink_title=shrink_title)
+                            template_title=template is not None, shrink_title=shrink_title,
+                            reveal=_reveal(spec))
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -87,7 +88,8 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
             else:
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
-                            template_title=template is not None, shrink_title=shrink_title)
+                            template_title=template is not None, shrink_title=shrink_title,
+                            reveal=_reveal(spec))
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -103,6 +105,12 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
     buffer = io.BytesIO()
     prs.save(buffer)
     return RenderResult(_normalize_zip(buffer.getvalue()), used, overflow)
+
+
+def _reveal(spec: dict) -> int | None:
+    """내부 키 `reveal`(동영상 항목 등장용 보일 항목 수). 정수가 아니면 없는 것으로 본다."""
+    value = spec.get("reveal")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _from_pattern(prs: Any, patterns: list[Any], spec: dict, visual: str) -> tuple[Any | None, str]:

@@ -348,8 +348,11 @@ def _registry(cloud_store) -> GeneratorRegistry:  # type: ignore[no-untyped-def]
     from .studio_audio import AudioOverviewGenerator
     registry.register(AudioOverviewGenerator(reader, llm, tts_engines.for_tenant, egress_gate=gate, context_chars=context_chars))
     from .studio_video import VideoOverviewGenerator, ffmpeg_path
+    repository = PostgresStudioV2Repository(cloud_store)
     if ffmpeg_path() is not None:
-        registry.register(VideoOverviewGenerator(reader, llm, tts_engines.for_tenant, egress_gate=gate, context_chars=context_chars))
+        # 「슬라이드에서 만들기」: 같은 노트북의 완성된 v2 슬라이드(고정한 리비전의 본문·근거·소스)를 산출물 읽기와 같은 권한 경로로 읽는다.
+        registry.register(VideoOverviewGenerator(reader, llm, tts_engines.for_tenant, egress_gate=gate, context_chars=context_chars,
+                                                 slides_loader=repository.slides_for_video))
     from .authoring.pipeline import AuthoringPipeline
     from .authoring.service import AuthoringGenerator
     from .authoring.templates import TemplateRegistry
@@ -357,7 +360,6 @@ def _registry(cloud_store) -> GeneratorRegistry:  # type: ignore[no-untyped-def]
     from .knowledge_connector_service import KnowledgeConnectorService, settings_from_env
     from .knowledge_connector_egress import ConnectorEgressGate
     connectors = KnowledgeConnectorService(cloud_store, cipher, egress_gate=ConnectorEgressGate(EgressPolicyService(PostgresEgressPolicyRepository(cloud_store))), **settings_from_env())
-    repository = PostgresStudioV2Repository(cloud_store)
     from .knowledge_scope_service import KnowledgeScopeService
     from .question_external_evidence import NotebookKnowledgeEvidence
     knowledge_evidence = None

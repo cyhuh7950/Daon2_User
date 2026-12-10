@@ -28,6 +28,24 @@ def _sha(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def copied_output_id(new_notebook_id: str, output_id: str) -> str:
+    """복사본 결과물 id(같은 복사 요청이면 늘 같다)."""
+    return "sv2-" + _sha(f"copy|{new_notebook_id}|{output_id}")[:32]
+
+
+def copied_settings(settings: Mapping[str, Any] | None, new_notebook_id: str, copied_ids: set[str]) -> Mapping[str, Any] | None:
+    """복사본에 넣을 결과물 설정. 슬라이드에서 만든 동영상의 from_slides_output_id는 복사한 슬라이드 id로 바꾸고
+    (그 슬라이드를 복사하지 않았으면 지운다), from_slides_revision은 지운다(다시 만들 때 그 슬라이드 최신 리비전으로 다시 고정).
+    그대로 두면 복사본에서 다시 만들기가 원본 노트북의 슬라이드를 가리켜 늘 400이 된다."""
+    if not isinstance(settings, Mapping) or "from_slides_output_id" not in settings:
+        return settings
+    out = {k: v for k, v in settings.items() if k not in ("from_slides_output_id", "from_slides_revision")}
+    original = str(settings.get("from_slides_output_id") or "")
+    if original in copied_ids:
+        out["from_slides_output_id"] = copied_output_id(new_notebook_id, original)
+    return out
+
+
 class NotebookCopyService:
     def __init__(self, store: PostgresCloudStore, *, creation_enforcer=None, clock=None) -> None:  # type: ignore[no-untyped-def]
         self._store = store
@@ -198,12 +216,15 @@ class NotebookCopyService:
                     wanted = [o for o in outputs if (o[1] == "memo" and options["memos"]) or (o[1] != "memo" and options["outputs"])]
                     if len(wanted) > MAX_OUTPUTS:
                         raise NotebookError("NOTEBOOK_COPY_TOO_LARGE", 409)
+                    # 원본 Source가 새 노트북에 없으면 근거를 볼 수 없으므로 건너뛴다
+                    copying = {o[0] for o in wanted if not (any(v in denied for v in o[5] or ()) or o[5])}
                     for output_id, type_id, format_id, out_title, settings, versions, revision in wanted:
                         bucket = "memos" if type_id == "memo" else "outputs"
-                        if any(v in denied for v in versions or ()) or versions:  # 원본 Source가 새 노트북에 없으면 근거를 볼 수 없으므로 건너뛴다
+                        if output_id not in copying:
                             skipped[bucket] += 1
                             continue
-                        self._copy_output(connection, context, new_id, output_id, type_id, format_id, out_title, settings, versions, revision, idempotency_key)
+                        self._copy_output(connection, context, new_id, output_id, type_id, format_id, out_title,
+                                          copied_settings(settings, new_id, copying), versions, revision, idempotency_key)
                         copied[bucket] += 1
                 if options["customization"]:
                     row = connection.execute(
@@ -235,7 +256,7 @@ class NotebookCopyService:
 
     @staticmethod
     def _copy_output(connection, context, new_notebook_id, output_id, type_id, format_id, title, settings, versions, revision, key) -> None:  # type: ignore[no-untyped-def]
-        new_output = "sv2-" + _sha(f"copy|{new_notebook_id}|{output_id}")[:32]
+        new_output = copied_output_id(new_notebook_id, output_id)
         connection.execute(
             "INSERT INTO studio_v2_outputs(tenant_id,workspace_id,output_id,notebook_id,owner_actor_id,type_id,format_id,title,status,settings_json,source_version_ids,"
             "current_revision,idempotency_key_sha256,request_fingerprint) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'completed',%s,%s,1,%s,%s)",

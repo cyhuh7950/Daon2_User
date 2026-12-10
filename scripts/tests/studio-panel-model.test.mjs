@@ -123,3 +123,22 @@ test("메시지는 키로만 찾고 오류 코드는 안전한 문구로 바꾼�
   assert.equal(studioErrorMessage("select * from secrets"), STUDIO_MESSAGES["studio.error.generic"]);
   assert.equal(studioErrorMessage("UNKNOWN_CODE_X"), STUDIO_MESSAGES["studio.error.generic"]);
 });
+
+test("이 슬라이드로 동영상 만들기: 슬라이드 카드에 늘 보이고, 생성 중·구성 확인 중·동영상 유형 못 씀은 회색 + ⓘ 이유", () => {
+  const slides = out({ type_id: "slides", format_id: null });
+  const ids = (items) => items.map((i) => i.id);
+  const entry = (output, options) => menuItems(output, options).find((i) => i.id === "video_from_slides");
+  assert.deepEqual(ids(menuItems(slides, { videoAvailable: true })),
+    ["share", "rename", "download", "provenance", "regenerate", "regenerate_with_settings", "save_memo", "video_from_slides", "delete"]);
+  // v1이거나 상세를 아직 못 읽었어도 켜 둔다(누르면 서버가 400 → 「슬라이드를 다시 확인」)
+  assert.deepEqual(entry(slides, { videoAvailable: true }), { id: "video_from_slides", disabled: false, tip: null });
+  assert.deepEqual(entry(slides, { videoAvailable: false }), { id: "video_from_slides", disabled: true, tip: "unavailable" });
+  assert.deepEqual(entry(out({ type_id: "slides", status: "generating" }), { videoAvailable: true }), { id: "video_from_slides", disabled: true, tip: "generating" });
+  assert.deepEqual(entry(out({ type_id: "slides", status: "queued" }), { videoAvailable: true }), { id: "video_from_slides", disabled: true, tip: "generating" });
+  assert.deepEqual(entry(slides, { videoAvailable: true, outlinePending: true }), { id: "video_from_slides", disabled: true, tip: "outline" });
+  assert.equal(entry(out({ type_id: "slides", status: "failed" }), { videoAvailable: true }).disabled, false);
+  assert.equal(entry(out(), { videoAvailable: true }), undefined, "슬라이드가 아님");
+  assert.equal(msg("studio.menu.video_from_slides"), "이 슬라이드로 동영상 만들기");
+  for (const tip of ["unavailable", "generating", "outline"]) assert.equal(typeof msg(`studio.menu.video_from_slides.${tip}`), "string");
+  assert.equal(studioErrorMessage("STUDIO_FROM_SLIDES_INVALID"), "슬라이드를 다시 확인");
+});

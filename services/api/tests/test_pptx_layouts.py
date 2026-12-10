@@ -9,7 +9,8 @@ import pytest
 from pptx import Presentation
 from pptx.util import Emu
 
-from daon2_user_api.authoring.pptx_layouts import DEFAULT_THEME, GAP, MARGIN, VISUALS, draw, pick_layout
+from daon2_user_api.authoring.pptx_layouts import (DEFAULT_THEME, GAP, MARGIN, REVEAL_VISUALS, VISUALS, draw,
+                                                    pick_layout)
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -549,3 +550,59 @@ def test_headline_too_long_even_at_min_size_grows_its_box_and_pushes_the_body_do
     assert _measured_text_height(title) <= title.height
     below = [shape for shape in slide.shapes if shape is not title and shape.top > title.top]
     assert min(shape.top for shape in below) >= title.top + title.height
+
+
+# ---------------------------------------------------------------- 항목 등장용 부분 그리기(reveal, 동영상 2단계)
+
+def _drawn_reveal(visual: str, reveal: int | None, size: tuple[int, int] = WIDE):  # type: ignore[no-untyped-def]
+    prs, slide = blank_slide(size)
+    draw(slide, spec(visual), theme=dict(DEFAULT_THEME), dark=False, size=size, reveal=reveal)
+    return slide
+
+
+def _boxes(slide) -> set[tuple[int, int, int, int]]:  # type: ignore[no-untyped-def]
+    return {(int(s.left), int(s.top), int(s.width), int(s.height)) for s in slide.shapes}
+
+
+@pytest.mark.parametrize("visual", sorted(REVEAL_VISUALS))
+@pytest.mark.parametrize("size", [WIDE, NARROW])
+def test_reveal_keeps_positions_of_shown_items(visual: str, size: tuple[int, int]) -> None:
+    # 항목이 둘뿐인 compare는 2개를 보이면 전체와 같으므로 1개만 보인다
+    k = min(2, len(SPECS[visual]["items"]) - 1)
+    full = _drawn_reveal(visual, None, size)
+    part = _drawn_reveal(visual, k, size)
+    assert _boxes(part) <= _boxes(full)
+    assert len(part.shapes) < len(full.shapes)
+
+
+def test_reveal_zero_draws_only_headline() -> None:
+    slide = _drawn_reveal("cards", 0)
+    texts = [shape for shape in slide.shapes if shape.has_text_frame and shape.text_frame.text.strip()]
+    assert [shape.text_frame.text for shape in texts] == [SPECS["cards"]["headline"]]
+    assert len(slide.shapes) == 1
+
+
+@pytest.mark.parametrize("visual", ["table", "chart", "text", "cover"])
+def test_reveal_ignored_for_non_item_visuals(visual: str) -> None:
+    assert len(_drawn_reveal(visual, 0).shapes) == len(_drawn_reveal(visual, None).shapes)
+
+
+def test_reveal_does_not_change_body_size_or_layout_choice() -> None:
+    # 본문 글자 크기·배치는 항목 전체로 정한다: 보이는 항목의 글 크기·위치가 전체와 같다
+    full = _drawn_reveal("steps", None)
+    part = _drawn_reveal("steps", 1)
+    sizes = {(int(s.left), int(s.top)): _sizes(s._element) for s in full.shapes if s.has_text_frame}
+    for shape in part.shapes:
+        if shape.has_text_frame:
+            assert sizes[(int(shape.left), int(shape.top))] == _sizes(shape._element)
+
+
+def test_render_deck_passes_internal_reveal_key_to_draw() -> None:
+    import io
+
+    from daon2_user_api.authoring.pptx_render import render_deck
+    slides = [spec("cards"), {**spec("cards"), "reveal": 1}]
+    result = render_deck(None, slides, title="t", closing_note="")
+    deck = Presentation(io.BytesIO(result.content))
+    full, part = (_boxes(slide) for slide in deck.slides)
+    assert part < full and result.overflow == []

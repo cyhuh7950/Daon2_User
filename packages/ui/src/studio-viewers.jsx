@@ -476,6 +476,8 @@ export function VideoViewer({ content, evidence, onOpenEvidence, onLoadVideo, on
   const body = content.body ?? {};
   const scenes = body.scenes ?? [];
   const chapters = body.chapters ?? scenes.map((s) => ({ title: s.title, start_ms: s.start_ms }));
+  // v2 본문이 자막을 영상 화면에 넣었으면 자막 트랙을 기본으로 켜지 않는다(두 번 보이지 않게). v1 본문은 그대로 켠다.
+  const burnedSubtitles = body.video?.burned_subtitles === true;
   const videoRef = useRef(null);
   const [media, setMedia] = useState({ url: null, captions: null, error: false });
   const [speed, setSpeed] = useState(1);
@@ -511,7 +513,7 @@ export function VideoViewer({ content, evidence, onOpenEvidence, onLoadVideo, on
     {media.url && <div>
       <video ref={videoRef} controls preload="metadata" src={media.url} aria-label={msg("viewer.video.player")} style={{ width: "100%", maxHeight: "60vh" }}
         onTimeUpdate={(event) => setActive(activeChapterIndex(chapters, event.currentTarget.currentTime * 1000))}>
-        {media.captions && <track kind="captions" srcLang="ko" label={msg("viewer.video.captions")} src={media.captions} default />}
+        {media.captions && <track kind="captions" srcLang="ko" label={msg("viewer.video.captions")} src={media.captions} default={!burnedSubtitles} />}
       </video>
       <label>{msg("viewer.audio.speed")}{" "}
         <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>

@@ -917,3 +917,238 @@ test("html 내려받기 메뉴의 '출처 목록 넣기'는 menuitemcheckbox이�
     await view.close();
   }
 });
+
+// ---- 동영상 디자인 2단계(Task 6): 움직임 설정, 슬라이드에서 동영상 만들기, 자막 중복 방지 ----
+const ON_OFF = { type: "string", enum: ["on", "off"] };
+const VIDEO_SCHEMA = { type: "object", properties: { focus: { type: "string" }, engine: { type: "string", enum: ["kokoro"] }, voice_a: { type: "string", enum: ["ko-1"] },
+  length: { type: "string", enum: ["short", "normal", "long"] }, confirm_outline: { type: "string", enum: ["no", "yes"] }, confirmed_outline: { type: "string", hidden: true },
+  scene_transition: ON_OFF, item_reveal: ON_OFF, subtitles: ON_OFF, from_slides_output_id: { type: "string", hidden: true } } };
+const videoTypes = (available = true) => TYPES.map((t) => (t.type_id === "video_overview" ? { ...t, available, settings_schema: VIDEO_SCHEMA } : t));
+const motionBox = (container, name) => findElements(container, (n) => n.tagName === "INPUT" && reactProps(n)?.type === "checkbox" && n.parentNode?.textContent.trim() === name)[0];
+const submitForm = async (view) => {
+  const form = findElements(view.container, (n) => n.tagName === "FORM")[0];
+  await view.act(async () => reactProps(form).onSubmit({ preventDefault() {} }));
+  await wait(view);
+};
+
+test("동영상 만들기 창: 「움직임」 묶음에 장면 전환·항목 등장·자막 체크가 기본으로 켜져 있고, 끄면 \"off\"로 보낸다", async () => {
+  const studio = fakeStudio([]);
+  studio.listTypes = async () => videoTypes();
+  const view = await mount(studio);
+  try {
+    await view.click(byLabel(view.container, "동영상 개요 설정 변경 후 만들기"));
+    assert.ok(text(view.container).includes("움직임"));
+    assert.ok(byLabel(view.container, "움직임 도움말"), "묶음 제목 옆 ⓘ");
+    for (const name of ["장면 전환", "항목 등장", "자막"]) assert.equal(reactProps(motionBox(view.container, name)).checked, true, name);
+    await view.act(async () => reactProps(motionBox(view.container, "자막")).onChange({ target: { checked: false } }));
+    await submitForm(view);
+    const [, args] = studio.calls.find((c) => c[0] === "create");
+    assert.equal(args.typeId, "video_overview");
+    assert.deepEqual(args.settings, { scene_transition: "on", item_reveal: "on", subtitles: "off" });
+  } finally { await view.close(); }
+});
+
+const SLIDES_V2 = { schema: "studio.slides.v2", body: { title: "발표", slides: [{ title: "표지", points: [] }] }, warnings: [] };
+function slidesStudio({ content = SLIDES_V2, available = true } = {}) {
+  const slides = item({ output_id: OID("s"), type_id: "slides", format_id: null, title: "슬라이드 1" });
+  const studio = fakeStudio([slides]);
+  studio.listTypes = async () => videoTypes(available);
+  studio.getOutput = async (id) => ({ ...slides, output_id: id, settings: {}, evidence: [], assets: [], revision: { content } });
+  return studio;
+}
+const menuItemNamed = (container, name) => findElements(container, (n) => n.getAttribute?.("role") === "menuitem" && n.textContent.trim() === name)[0];
+
+test("완성된 슬라이드 v2 카드 메뉴의 「이 슬라이드로 동영상 만들기」는 음성·움직임만 있는 창을 열고 from_slides_output_id로 만든다", async () => {
+  const studio = slidesStudio();
+  const typesWithDefault = studio.listTypes;
+  studio.listTypes = async () => (await typesWithDefault()).map((t) => (t.type_id === "video_overview" ? { ...t, default_format: "brief" } : t));
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    const entry = menuItemNamed(view.container, "이 슬라이드로 동영상 만들기");
+    assert.ok(entry, "메뉴 항목");
+    assert.equal(entry.disabled, false);
+    await view.click(entry);
+    const dialog = findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
+    assert.ok(dialog, "동영상 창");
+    const ids = findElements(dialog, (n) => typeof n.getAttribute?.("id") === "string").map((n) => n.getAttribute("id"));
+    for (const hidden of ["studio-length", "studio-focus", "studio-language"]) assert.equal(ids.includes(hidden), false, hidden);
+    assert.ok(ids.includes("studio-tts-voice-a") && ids.includes("studio-tts-engine"), "음성");
+    assert.ok(!dialog.textContent.includes("만들기 전에 구성 확인"), "장면 목록 확인 칸 숨김");
+    assert.ok(motionBox(dialog, "장면 전환"), "움직임");
+    await submitForm(view);
+    const [, args] = studio.calls.find((c) => c[0] === "create");
+    assert.equal(args.typeId, "video_overview");
+    assert.deepEqual(args.settings, { from_slides_output_id: OID("s"), scene_transition: "on", item_reveal: "on", subtitles: "on" });
+    assert.equal(args.sourceVersionIds, undefined, "소스는 슬라이드에서 서버가 가져온다");
+    assert.equal(args.formatId, undefined, "기본 형식을 보내지 않는다");
+  } finally { await view.close(); }
+});
+
+test("슬라이드 v1 카드에도 「이 슬라이드로 동영상 만들기」가 켜져 있고, 누르면 서버 400 → 「슬라이드를 다시 확인」", async () => {
+  const studio = slidesStudio({ content: { body: { title: "발표", slides: [{ title: "표지", points: [] }] }, warnings: [] } });
+  studio.createOutput = async (args) => { studio.calls.push(["create", args]); throw Object.assign(new Error("x"), { code: "STUDIO_INPUT_INVALID", status: 400 }); };
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    const entry = menuItemNamed(view.container, "이 슬라이드로 동영상 만들기");
+    assert.ok(entry, "늘 보인다");
+    assert.equal(entry.disabled, false);
+    await view.click(entry);
+    await submitForm(view);
+    const alert = findElements(view.container, (n) => n.getAttribute?.("role") === "alert")[0];
+    assert.ok(alert?.textContent.includes("슬라이드를 다시 확인"), alert?.textContent);
+  } finally { await view.close(); }
+});
+
+test("구성 확인에서 멈춘 슬라이드는 「이 슬라이드로 동영상 만들기」가 회색이고 ⓘ로 이유를 보인다", async () => {
+  const studio = slidesStudio({ content: { schema: "studio.slides.v2", body: { title: "발표", slides: [], outline_review: [{ title: "표지" }] }, warnings: [] } });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    const entry = menuItemNamed(view.container, "이 슬라이드로 동영상 만들기");
+    assert.equal(entry.disabled, true);
+    const tip = byLabel(view.container, "이 슬라이드로 동영상 만들기 도움말");
+    assert.ok(tip.parentNode.textContent.includes("구성을 확정해"), tip.parentNode.textContent);
+  } finally { await view.close(); }
+});
+
+test("생성 중인 슬라이드는 「이 슬라이드로 동영상 만들기」가 회색이고 ⓘ로 이유를 보인다", async () => {
+  const studio = slidesStudio();
+  const slides = item({ output_id: OID("s"), type_id: "slides", format_id: null, title: "슬라이드 1", status: "generating", current_revision: 0 });
+  studio.listOutputs = async () => ({ items: [slides], nextCursor: null });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    const entry = menuItemNamed(view.container, "이 슬라이드로 동영상 만들기");
+    assert.equal(entry.disabled, true);
+    assert.ok(byLabel(view.container, "이 슬라이드로 동영상 만들기 도움말").parentNode.textContent.includes("슬라이드가 완성되면"));
+  } finally { await view.close(); }
+});
+
+test("카드 메뉴의 화살표 키는 메뉴 항목 사이만 오가고 ⓘ 단추로 가지 않는다", async () => {
+  const studio = slidesStudio({ available: false });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    const menu = findElements(view.container, (n) => n.getAttribute?.("role") === "menu")[0];
+    assert.ok(byLabel(view.container, "이 슬라이드로 동영상 만들기 도움말"), "ⓘ가 메뉴 안에 있다");
+    assert.equal(globalThis.document.activeElement?.getAttribute?.("role"), "menuitem", "처음 초점");
+    const seen = new Set();
+    for (let i = 0; i < 12; i += 1) {
+      await view.act(async () => reactProps(menu).onKeyDown({ key: i % 3 === 2 ? "ArrowUp" : "ArrowDown", preventDefault() {}, stopPropagation() {} }));
+      const active = globalThis.document.activeElement;
+      assert.equal(active?.getAttribute?.("role"), "menuitem", `${i}: ${active?.textContent}`);
+      assert.equal(active.disabled, false);
+      seen.add(active.textContent.trim());
+    }
+    assert.ok(seen.size >= 3, [...seen].join(","));
+  } finally { await view.close(); }
+});
+
+test("슬라이드에서 만든 동영상의 설정 변경 후 다시 생성은 음성·움직임만 보이고 같은 슬라이드로 보낸다", async () => {
+  const videoItem = item({ output_id: OID("h"), type_id: "video_overview", format_id: null, title: "동영상 3" });
+  const studio = fakeStudio([videoItem]);
+  studio.listTypes = async () => videoTypes().map((t) => (t.type_id === "video_overview" ? { ...t, default_format: "brief" } : t));
+  studio.getOutput = async (id) => ({ ...videoItem, output_id: id, settings: { from_slides_output_id: OID("s"), from_slides_revision: 2, subtitles: "off" }, evidence: [], assets: [],
+    revision: { content: { schema: "studio.video.v2", body: { title: "t", scenes: [], duration_ms: 0, from_slides_output_id: OID("s") }, warnings: [] } } });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 동영상 3"));
+    await view.click(menuItemNamed(view.container, "설정 변경 후 다시 생성"));
+    await wait(view);
+    const dialog = findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
+    const ids = findElements(dialog, (n) => typeof n.getAttribute?.("id") === "string").map((n) => n.getAttribute("id"));
+    for (const hidden of ["studio-length", "studio-focus", "studio-language"]) assert.equal(ids.includes(hidden), false, hidden);
+    assert.ok(!dialog.textContent.includes("만들기 전에 구성 확인"), "장면 목록 확인 칸 숨김");
+    assert.equal(reactProps(motionBox(dialog, "자막")).checked, false);
+    await submitForm(view);
+    const [name, id, options] = studio.calls.at(-1);
+    assert.deepEqual([name, id, options.formatId], ["regenerate", OID("h"), undefined]);
+    assert.deepEqual(options.settings, { from_slides_output_id: OID("s"), scene_transition: "on", item_reveal: "on", subtitles: "off" });
+  } finally { await view.close(); }
+});
+
+test("동영상 유형을 쓸 수 없으면 메뉴 항목은 보이되 회색이고 ⓘ로 이유를 보인다", async () => {
+  const studio = slidesStudio({ available: false });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    const entry = menuItemNamed(view.container, "이 슬라이드로 동영상 만들기");
+    assert.ok(entry);
+    assert.equal(entry.disabled, true);
+    const tip = byLabel(view.container, "이 슬라이드로 동영상 만들기 도움말");
+    assert.ok(tip, "ⓘ");
+    assert.ok(tip.parentNode.textContent.includes("동영상 개요를 지금 만들 수 없습니다"));
+  } finally { await view.close(); }
+});
+
+test("슬라이드에서 만들기가 400 STUDIO_INPUT_INVALID로 거부되면 「슬라이드를 다시 확인」을 보인다", async () => {
+  const studio = slidesStudio();
+  studio.createOutput = async (args) => { studio.calls.push(["create", args]); throw Object.assign(new Error("x"), { code: "STUDIO_INPUT_INVALID", status: 400 }); };
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 슬라이드 1"));
+    await view.click(menuItemNamed(view.container, "이 슬라이드로 동영상 만들기"));
+    await submitForm(view);
+    const alert = findElements(view.container, (n) => n.getAttribute?.("role") === "alert")[0];
+    assert.ok(alert?.textContent.includes("슬라이드를 다시 확인"), alert?.textContent);
+  } finally { await view.close(); }
+});
+
+for (const [name, video, expectDefault] of [["v2 자막을 영상에 넣었으면", { width: 1280, height: 720, fps: 24, burned_subtitles: true, transitions: true, item_reveal: true }, false],
+  ["v2 자막을 넣지 않았으면", { width: 1280, height: 720, fps: 24, burned_subtitles: false, transitions: true, item_reveal: true }, true],
+  ["v1 본문(video 없음)이면", undefined, true]]) {
+  test(`동영상 뷰어: ${name} 자막 트랙 default=${expectDefault}`, async () => {
+    const videoItem = item({ output_id: OID("f"), type_id: "video_overview", title: "동영상 1" });
+    const studio = fakeStudio([videoItem]);
+    const body = { title: "보험금", duration_ms: 4000, scenes: [{ title: "안내", refs: [], start_ms: 0, end_ms: 4000, cues: [] }], ...(video ? { video } : {}) };
+    studio.getOutput = async (id) => ({ ...videoItem, output_id: id, settings: {}, assets: [], evidence: [], revision: { content: { ...(video ? { schema: "studio.video.v2" } : {}), body, warnings: [] } } });
+    studio.getVideo = async () => ({ bytes: new Uint8Array([0]), contentType: "video/mp4" });
+    studio.downloadExport = async () => ({ bytes: new TextEncoder().encode("WEBVTT"), contentType: "text/vtt", disposition: "" });
+    const priorCreate = globalThis.URL.createObjectURL; const priorRevoke = globalThis.URL.revokeObjectURL;
+    let n = 0;
+    globalThis.URL.createObjectURL = () => `blob:fake-${(n += 1)}`;
+    globalThis.URL.revokeObjectURL = () => {};
+    const view = await mount(studio);
+    try {
+      await view.click(byLabel(view.container, "열기: 동영상 1"));
+      await wait(view);
+      const track = findElements(view.container, (node) => node.tagName === "TRACK")[0];
+      assert.ok(track, "자막 트랙은 그대로 둔다");
+      assert.equal(track.hasAttribute("default"), expectDefault);
+    } finally {
+      globalThis.URL.createObjectURL = priorCreate; globalThis.URL.revokeObjectURL = priorRevoke;
+      await view.close();
+    }
+  });
+}
+
+test("동영상 설정 변경 후 다시 생성: 지난 움직임 설정(꺼 둔 자막)을 읽어 체크에 보이고 그대로 보낸다", async () => {
+  const videoItem = item({ output_id: OID("g"), type_id: "video_overview", format_id: null, title: "동영상 2" });
+  const studio = fakeStudio([videoItem]);
+  studio.listTypes = async () => videoTypes();
+  studio.getOutput = async (id) => ({ ...videoItem, output_id: id, settings: { subtitles: "off", item_reveal: "on" }, evidence: [], assets: [],
+    revision: { content: { schema: "studio.video.v2", body: { title: "t", scenes: [], duration_ms: 0 }, warnings: [] } } });
+  const view = await mount(studio);
+  try {
+    await wait(view);
+    await view.click(byLabel(view.container, "더보기: 동영상 2"));
+    await view.click(menuItemNamed(view.container, "설정 변경 후 다시 생성"));
+    await wait(view);
+    assert.equal(reactProps(motionBox(view.container, "자막")).checked, false);
+    assert.equal(reactProps(motionBox(view.container, "장면 전환")).checked, true);
+    await submitForm(view);
+    const [name, id, options] = studio.calls.at(-1);
+    assert.deepEqual([name, id], ["regenerate", OID("g")]);
+    assert.deepEqual(options.settings, { scene_transition: "on", item_reveal: "on", subtitles: "off" });
+  } finally { await view.close(); }
+});
