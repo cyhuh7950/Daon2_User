@@ -1,6 +1,8 @@
 import base64
 import io
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -8,7 +10,7 @@ import pytest
 from PIL import Image
 
 from daon2_user_api.studio_egress import EgressDecision
-from daon2_user_api.studio_image_generation import ImageUnavailable, StudioImageService
+from daon2_user_api.studio_image_generation import ImageUnavailable, StudioImageService, UrlLibImageTransport
 from daon2_user_api.studio_workspace import StudioContext
 from daon2_user_api.workspace_model_defaults import WorkspaceModelUnavailable
 
@@ -85,7 +87,7 @@ def test_gemini_draw_posts_generate_content_with_goog_key():
     assert Image.open(io.BytesIO(result)).size == (8, 6)
 
 
-def test_gemini_large_response_under_20mib_ok_and_over_rejected():
+def test_gemini_large_response_under_20mib_ok():
     big = Image.effect_noise((1200, 900), 100)  # 잡음 이미지는 압축이 안 돼 PNG가 커진다
     out = io.BytesIO()
     big.save(out, format="PNG")
@@ -95,10 +97,6 @@ def test_gemini_large_response_under_20mib_ok_and_over_rejected():
         "pad": padding}).encode()
     assert 3 * 1024 * 1024 < len(ok) < 20 * 1024 * 1024
     assert _service(Transport(ok)).client(CONTEXT).draw("p")
-    too_big = b" " * (21 * 1024 * 1024)
-    with pytest.raises(ImageUnavailable) as raised:
-        _service(Transport(too_big)).client(CONTEXT).draw("p")
-    assert raised.value.code == "IMAGE_RESPONSE_TOO_LARGE"
 
 
 def test_gemini_no_image_part_raises():
@@ -159,3 +157,97 @@ def test_fake_env_makes_available_without_connection(monkeypatch):
     service = StudioImageService(Resolver(None), Gate())
     assert service.available(CONTEXT) == (True, True)
     assert service.client(CONTEXT).draw("x")
+
+
+class SizeGate:
+    def __init__(self, limit, masked=False):
+        self.limit, self.masked, self.sizes = limit, masked, []
+
+    def authorize(self, context, model, size_bytes):
+        self.sizes.append(size_bytes)
+        if size_bytes > self.limit:
+            return EgressDecision(False, "EGRESS_MAX_BYTES_EXCEEDED")
+        return EgressDecision(True, "policy_allowed", masked=self.masked)
+
+
+def test_masked_decision_masks_draw_prompt_and_skips_inspect():
+    transport = Transport(_response(_png()))
+    client = _service(transport, gate=SizeGate(10**9, masked=True)).client(CONTEXT)
+    client.draw("연락처 010-1234-5678 로고")
+    sent = transport.calls[0][2]["contents"][0]["parts"][0]["text"]
+    assert "010-1234-5678" not in sent and "[전화번호]" in sent
+    assert client.inspect(_png(), "q") is None
+    assert len(transport.calls) == 1  # inspect는 외부 호출을 하지 않았다
+
+
+def test_max_bytes_enforced_at_call_time_with_real_request_size():
+    transport = Transport(_response(_png()))
+    client = _service(transport, gate=SizeGate(2000)).client(CONTEXT)
+    client.draw("small")  # 작은 요청은 허용
+    big = io.BytesIO()
+    Image.effect_noise((200, 200), 100).save(big, format="PNG")
+    with pytest.raises(ImageUnavailable) as raised:
+        client.inspect(big.getvalue(), "q")
+    assert raised.value.code == "EGRESS_MAX_BYTES_EXCEEDED"
+    assert len(transport.calls) == 1
+
+
+class _Handler(BaseHTTPRequestHandler):
+    mode = "ok"
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:1/x")
+            self.end_headers()
+        elif self.mode == "error":
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b"boom")
+        elif self.mode == "big":
+            size = 21 * 1024 * 1024
+            self.send_response(200)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            try:
+                self.wfile.write(b" " * size)
+            except OSError:
+                pass
+        elif self.mode == "short":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"abc")
+        else:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+def _post(mode):
+    _Handler.mode = mode
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        return UrlLibImageTransport().post(f"http://127.0.0.1:{server.server_port}/p", {"x-goog-api-key": KEY}, b"{}", 10)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_real_transport_ok():
+    assert _post("ok") == b"{}"
+
+
+@pytest.mark.parametrize("mode,code", [("redirect", "IMAGE_PROVIDER_ERROR"), ("error", "IMAGE_PROVIDER_ERROR"),
+                                       ("big", "IMAGE_RESPONSE_TOO_LARGE"), ("short", "IMAGE_PROVIDER_UNREACHABLE")])
+def test_real_transport_failures(mode, code):
+    with pytest.raises(ImageUnavailable) as raised:
+        _post(mode)
+    assert raised.value.code == code
+    assert KEY not in str(raised.value) and raised.value.__cause__ is None

@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 from typing import Any, Mapping, Protocol
 from urllib.parse import urlsplit
 
-from .studio_egress import INTERNAL_KINDS
+from .studio_egress import INTERNAL_KINDS, mask_text
 from .studio_workspace import StudioContext
 from .workspace_model_defaults import WorkspaceModelContext, WorkspaceModelUnavailable
 
@@ -56,9 +58,12 @@ class UrlLibImageTransport:
         try:
             with opener.open(request, timeout=timeout_s) as response:
                 data = response.read(MAX_IMAGE_RESPONSE_BYTES + 1)
+                declared = response.headers.get("Content-Length")
+                if declared is not None and declared.isdigit() and len(data) < int(declared)                         and len(data) <= MAX_IMAGE_RESPONSE_BYTES:
+                    raise ImageUnavailable("IMAGE_PROVIDER_UNREACHABLE")  # 응답이 중간에 끊김
         except urllib.error.HTTPError:
             raise ImageUnavailable("IMAGE_PROVIDER_ERROR") from None
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
             raise ImageUnavailable("IMAGE_PROVIDER_UNREACHABLE") from None
         if len(data) > MAX_IMAGE_RESPONSE_BYTES:
             raise ImageUnavailable("IMAGE_RESPONSE_TOO_LARGE")
@@ -78,17 +83,17 @@ def _to_png(raw: bytes) -> bytes:
 
 
 class GeminiImageClient:
-    def __init__(self, model_id: str, api_key: str, transport) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, model_id: str, api_key: str, transport, authorize=None) -> None:  # type: ignore[no-untyped-def]
         self._model = model_id.removeprefix("models/")
         self._key = api_key
         self._transport = transport
+        # authorize(size_bytes) -> masked. 호출 직전 실제 요청 크기로 외부 전송을 판정한다(거부면 ImageUnavailable).
+        self._authorize = authorize or (lambda size: False)
 
-    def _call(self, payload: Mapping[str, Any], timeout_s: float) -> Mapping[str, Any]:
+    def _call(self, payload: Mapping[str, Any], timeout_s: float, *, data: bytes | None = None) -> Mapping[str, Any]:
         url = f"https://{GEMINI_HOST}/v1beta/models/{self._model}:generateContent"
         headers = {"x-goog-api-key": self._key, "Content-Type": "application/json"}
-        data = self._transport.post(url, headers, json.dumps(payload).encode("utf-8"), timeout_s)
-        if len(data) > MAX_IMAGE_RESPONSE_BYTES:
-            raise ImageUnavailable("IMAGE_RESPONSE_TOO_LARGE")
+        data = self._transport.post(url, headers, json.dumps(payload).encode("utf-8"), timeout_s)  # 응답 상한은 전송이 강제한다
         try:
             value = json.loads(data)
         except ValueError:
@@ -108,10 +113,13 @@ class GeminiImageClient:
         return [part for part in parts if isinstance(part, dict)]
 
     def draw(self, prompt: str, *, aspect: str = "16:9", timeout_s: int = 120) -> bytes:
-        response = self._call({
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect}},
-        }, timeout_s)
+        def body(text: str) -> dict[str, Any]:
+            return {"contents": [{"parts": [{"text": text}]}],
+                    "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect}}}
+
+        if self._authorize(len(json.dumps(body(prompt)).encode("utf-8"))):
+            prompt = mask_text(prompt)  # 정책이 마스킹을 요구하면 개인 식별 패턴을 가린 문구만 보낸다
+        response = self._call(body(prompt), timeout_s)
         for part in self._parts(response):
             inline = part.get("inlineData") or part.get("inline_data")
             if isinstance(inline, dict) and isinstance(inline.get("data"), str):
@@ -123,12 +131,15 @@ class GeminiImageClient:
         raise ImageUnavailable("IMAGE_RESPONSE_INVALID")
 
     def inspect(self, png: bytes, question: str, *, timeout_s: int = 60) -> Mapping[str, Any] | None:
-        response = self._call({
+        payload = {
             "contents": [{"parts": [
                 {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}},
                 {"text": question}]}],
             "generationConfig": {"responseMimeType": "application/json"},
-        }, timeout_s)
+        }
+        if self._authorize(len(json.dumps(payload).encode("utf-8"))):
+            return None  # 이미지는 마스킹할 수 없으므로 마스킹 정책에서는 검사하지 않는다(호출자는 건너뜀으로 처리)
+        response = self._call(payload, timeout_s)
         text = "".join(part["text"] for part in self._parts(response) if isinstance(part.get("text"), str))
         try:
             value = json.loads(text)
@@ -205,11 +216,24 @@ class StudioImageService:
             with self._resolver.resolve(self._model_context(context), CAPABILITY) as model:
                 if not self._is_gemini(model):
                     raise ImageUnavailable("IMAGE_PROVIDER_UNSUPPORTED")
-                if getattr(model, "provider_kind", "external_api") not in INTERNAL_KINDS:
-                    decision = self._gate.authorize(context, model, 0) if self._gate is not None else None
-                    if decision is None or not decision.allowed:
-                        raise ImageUnavailable(decision.reason if decision is not None else "EGRESS_POLICY_UNAVAILABLE")
+                # 해제될 자격증명 객체를 붙들지 않도록 게이트 판정에 필요한 값만 복사한다.
+                snapshot = SimpleNamespace(
+                    provider_kind=getattr(model, "provider_kind", "external_api"), base_url=model.base_url,
+                    model_id=model.model_id, provider_code=getattr(model, "provider_code", ""),
+                    connection_id=getattr(model, "connection_id", ""))
+                authorize = self._authorizer(context, snapshot)
+                authorize(0)  # 크기 검사가 아니라 대상·정책 사전 판정(목적지 거부 등)이다. 크기는 호출 때 실제 요청 크기로 판정한다.
                 key = model.credential_text(required=True)
-                return GeminiImageClient(model.model_id, key or "", self._transport)
+                return GeminiImageClient(model.model_id, key or "", self._transport, authorize)
         except WorkspaceModelUnavailable as error:
             raise ImageUnavailable(error.code) from None
+
+    def _authorizer(self, context: StudioContext, model):  # type: ignore[no-untyped-def]
+        def authorize(size_bytes: int) -> bool:
+            if model.provider_kind in INTERNAL_KINDS:
+                return False
+            decision = self._gate.authorize(context, model, size_bytes) if self._gate is not None else None
+            if decision is None or not decision.allowed:
+                raise ImageUnavailable(decision.reason if decision is not None else "EGRESS_POLICY_UNAVAILABLE")
+            return bool(decision.masked)
+        return authorize
