@@ -84,3 +84,32 @@ def test_scenes_from_slides_fallback_when_notes_empty():
     body, warnings, _ = scenes_from_slides(slides)
     assert len(warnings) == 2 and all(w["code"] == "NARRATION_FALLBACK" for w in warnings)
     assert "가" in body["scenes"][1]["narration"] and "빠른 착수" in body["scenes"][1]["narration"]
+
+
+def test_scenes_from_confirmed_clips_cards_to_slide_limits():
+    from daon2_user_api.authoring import slide_plan as P
+    confirmed = {"title": "T", "scenes": [{"title": "표지", "narration_summary": "a"},
+                                          {"title": "둘", "bullets": ["가" * 200, "나", "다", "라", "마", "바"], "narration_summary": "b"}]}
+    two = scenes_from_confirmed(confirmed)[0]["scenes"][1]
+    assert two["visual"] == "cards" and len(two["items"]) == 4 and len(two["items"][0]["text"]) == P.SLIDE_TYPES["cards"]["text"]
+
+
+def test_scenes_from_confirmed_one_bullet_is_text_not_cards():
+    confirmed = {"title": "T", "scenes": [{"title": "표지", "narration_summary": "a"},
+                                          {"title": "둘", "bullets": ["하나"], "narration_summary": "b"}]}
+    two = scenes_from_confirmed(confirmed)[0]["scenes"][1]
+    assert two["visual"] == "text" and [i["text"] for i in two["items"]] == ["하나"]
+
+
+def test_scenes_from_confirmed_clips_narration():
+    confirmed = {"title": "T", "scenes": [{"title": "표지", "narration_summary": "가" * 900},
+                                          {"title": "둘", "bullets": ["나" * 700, "다"], "narration_summary": ""}]}
+    scenes = scenes_from_confirmed(confirmed)[0]["scenes"]
+    assert len(scenes[0]["narration"]) == 600 and len(scenes[1]["narration"]) == 600
+
+
+def test_empty_scenes_raise_validation_failed():
+    for call, arg in ((scenes_from_confirmed, {"title": "T", "scenes": []}), (scenes_from_slides, {"title": "T", "slides": []})):
+        with pytest.raises(StudioError) as error:
+            call(arg)
+        assert error.value.code == "STUDIO_VALIDATION_FAILED"

@@ -17,6 +17,9 @@ SCHEMA_NAME = "studio.video.v2"
 NARRATION_MAX = 600
 HEADLINE_MAX = P.HEADLINE_MAX * 2
 BULLETS_MAX = 4
+CARDS_MIN, CARDS_MAX = P.SLIDE_TYPES["cards"]["items"]
+CARDS_TEXT_MAX = P.SLIDE_TYPES["cards"]["text"]
+TEXT_TEXT_MAX = P.SLIDE_TYPES["text"]["text"]
 
 
 def _video_schema() -> dict[str, Any]:
@@ -112,6 +115,8 @@ def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
 
 def scenes_from_confirmed(confirmed: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     """사람이 확정한 장면 목록(title·bullets·narration_summary)을 장면으로. 첫 장면 cover, 글머리가 있으면 cards, 없으면 text."""
+    if not confirmed.get("scenes"):
+        raise StudioError("STUDIO_VALIDATION_FAILED", 502)
     warnings: list[dict[str, Any]] = []
     scenes: list[dict[str, Any]] = []
     for index, item in enumerate(confirmed["scenes"]):
@@ -119,13 +124,16 @@ def scenes_from_confirmed(confirmed: Mapping[str, Any]) -> tuple[dict[str, Any],
         bullets = [str(b) for b in item.get("bullets", []) if str(b).strip()]
         if index == 0:
             visual, items = "cover", []
-        elif bullets:
-            visual, items = "cards", [{"title": "", "text": b, "value": None} for b in bullets]  # _label이 title 없으면 text를 쓴다
+        elif len(bullets) >= CARDS_MIN:  # 슬라이드 cards 한도: 항목 2~4개, 글 80자
+            visual = "cards"
+            items = [{"title": "", "text": text_field(b, CARDS_TEXT_MAX), "value": None} for b in bullets[:CARDS_MAX]]  # _label이 title 없으면 text를 쓴다
+        elif bullets:  # 글머리 1개는 text(항목 1개, 글 200자)
+            visual, items = "text", [{"title": "", "text": text_field(bullets[0], TEXT_TEXT_MAX), "value": None}]
         else:
             visual, items = "text", []
         scene: dict[str, Any] = {"visual": visual, "headline": headline, "items": items, "table": None, "chart": None,
                                  "notes": "", "refs": []}
-        narration = str(item.get("narration_summary") or "")
+        narration = text_field(str(item.get("narration_summary") or ""), NARRATION_MAX)
         if not narration:
             narration = text_field(" ".join([headline, *bullets]), NARRATION_MAX)
             warnings.append({"code": "NARRATION_FALLBACK", "path": f"scenes[{index}]"})
@@ -138,6 +146,8 @@ def scenes_from_confirmed(confirmed: Mapping[str, Any]) -> tuple[dict[str, Any],
 
 def scenes_from_slides(slides_body: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     """슬라이드 v2 본문의 각 장을 장면으로. narration = 그 장 notes(비면 headline+항목 글, NARRATION_FALLBACK). LLM을 부르지 않는다."""
+    if not slides_body.get("slides"):
+        raise StudioError("STUDIO_VALIDATION_FAILED", 502)
     warnings: list[dict[str, Any]] = []
     scenes: list[dict[str, Any]] = []
     used: list[str] = []
@@ -150,6 +160,6 @@ def scenes_from_slides(slides_body: Mapping[str, Any]) -> tuple[dict[str, Any], 
         scene["narration"] = narration
         used += [str(r) for r in scene.get("refs") or []]
         scenes.append(_compat(scene))
-    body: dict[str, Any] = {"title": str(slides_body.get("title") or (scenes[0]["headline"] if scenes else "")), "scenes": scenes}
+    body: dict[str, Any] = {"title": str(slides_body.get("title") or scenes[0]["headline"]), "scenes": scenes}
     ensure_size(body)
     return body, warnings, list(dict.fromkeys(used))
