@@ -1610,3 +1610,25 @@ test("모델 저장 실패 뒤 내 계정 키 저장이 성공하면 이전 '저
     assert.doesNotMatch(view.container.textContent, /저장 실패/u);
   } finally { await view.cleanup(); }
 });
+
+test("내 계정 Key로 쓰는 비공용 연결에서 '모델 저장'이 성공하면 실패 문구가 아니라 저장했다고 알린다", async () => {
+  const connection = {
+    connection_id: "custom-personal", provider_code: "CUSTOM", adapter_type: "openai_compatible", provider_name: "개인 공급자", display_name: "개인 연결",
+    base_url: "https://models.example/v1", short_code: "PP", access_mode: "personal", credential_requirement: "required",
+    allowed_model_ids: ["manual-a"], enabled: true, configured: false, verification_status: "unverified", version: 2,
+    catalog_status: "ready", catalog_version: 2,
+    models: [{ model_id: "manual-a", catalog_status: "ready", catalog_version: 2, effective_capabilities: ["text_generation"] }],
+  };
+  const fixture = adminFixture({
+    existingConnections: [connection],
+    userCredentials: [{ connection_id: "custom-personal", provider_code: "CUSTOM", configured: true, credential_version: 1, verification_status: "verified" }],
+  });
+  const view = await mountAdminFixture(fixture, "model-save-message");
+  try {
+    await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "manual-a\nimage-model");
+    await click(view.act, buttonByText(view.container, "모델 저장"));
+    assert.ok(fixture.requests.some((item) => item.method === "PUT" && item.path === "/bff/api/admin/provider-connections/custom-personal"));
+    assert.doesNotMatch(view.container.textContent, /시험은 통과하지 않았습니다/u);
+    assert.match(view.container.textContent, /모델을 저장했습니다/u);
+  } finally { await view.cleanup(); }
+});

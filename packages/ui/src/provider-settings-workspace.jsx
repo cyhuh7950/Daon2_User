@@ -625,6 +625,11 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         : personalProbed && item.access_mode === "personal" ? (isSystemAdmin
           ? "모델을 확인하고 저장했습니다. 입력한 Key는 아직 저장하지 않았습니다. 내 계정에서 쓰려면 '내 계정 키 저장'을 누르세요."
           : "모델 확인을 통과했고 연결을 저장했습니다. 개인 연결이라 시험 Key는 저장하지 않았습니다. 이 연결을 쓰려면 각자 개인 Key를 등록하세요.")
+        // 비공용 연결은 공통 상태가 늘 '사용 대기'라 그것으로 실패를 말하지 않는다(각자 Key로 쓴다).
+        : compatible && item.access_mode === "personal" ? (userCredentials[item.connection_id]?.verification_status === "verified"
+          ? "모델을 저장했습니다. 내 계정 Key로 바로 사용할 수 있습니다."
+          : "모델을 저장했습니다. 이 연결을 쓰려면 '내 계정 키 저장'으로 Key를 등록하세요.")
+        : item.verification_status === "verified" ? "모델을 확인하고 저장했습니다."
         : "시험은 통과하지 않았습니다. Provider 연결을 사용 대기 상태로 저장했습니다." });
     } catch (error) {
       if (!compatible) setCredential("");
