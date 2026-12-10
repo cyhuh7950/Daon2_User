@@ -232,20 +232,25 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(len(questions), 1)
         self.assertEqual(questions[0]["explanation"], "3일 이내")
 
-    def test_slides_after_the_cover_are_chapters_with_key_points(self):
-        data = {"title": "발표", "slides": [{"layout": "title", "title": "표지", "bullets": [], "refs": []},
-                                          {"layout": "bullets", "title": "빈 챕터", "bullets": [], "refs": ["S1"]},
-                                          {"layout": "bullets", "title": "지급", "bullets": ["3일 이내 지급"], "refs": ["S1"]}]}
-        result = SlidesGenerator(FakeReader(), ScriptedLLM(data)).generate(gen_ctx("slides", {"length": "short"})[0])
-        self.assertEqual([slide["title"] for slide in result.content["body"]["slides"]], ["표지", "지급"])
+    def test_slides_after_the_cover_are_designed_slides_with_key_points(self):
+        # 디자인 1단계: 글머리표 대신 슬라이드 계획(visual·headline·items). 항목이 빈 장은 버린다.
+        cover = {"visual": "cover", "headline": "표지", "items": [], "table": None, "chart": None, "notes": "", "refs": []}
+        empty = {"visual": "cards", "headline": "빈 챕터", "items": [], "table": None, "chart": None, "notes": "", "refs": ["S1"]}
+        paid = {"visual": "text", "headline": "3일 안에 지급합니다", "items": [{"title": "", "text": "3일 이내 지급", "value": None}],
+                "table": None, "chart": None, "notes": "", "refs": ["S1"]}
+        result = SlidesGenerator(FakeReader(), ScriptedLLM({"title": "발표", "slides": [cover, empty, paid]})).generate(
+            gen_ctx("slides", {"length": "short"})[0])
+        self.assertEqual(result.content["schema"], "studio.slides.v2")
+        self.assertEqual([slide["headline"] for slide in result.content["body"]["slides"]][0], "표지")
+        self.assertIn("3일 안에 지급합니다", [slide["headline"] for slide in result.content["body"]["slides"]])
 
-    def test_slides_first_slide_is_title_and_limits_bullets(self):
-        data = {"title": "발표", "slides": [{"layout": "bullets", "title": "표지", "bullets": [], "refs": []},
-                                          {"layout": "bullets", "title": "지급", "bullets": [f"항목 {i}" for i in range(9)], "refs": ["S1"], "notes": "노트"}]}
-        result = SlidesGenerator(FakeReader(), ScriptedLLM(data)).generate(gen_ctx("slides", {"length": "short"})[0])
-        slides = result.content["body"]["slides"]
-        self.assertEqual(slides[0]["layout"], "title")
-        self.assertEqual(len(slides[1]["bullets"]), 5)
+    def test_slides_first_slide_is_cover(self):
+        first = {"visual": "cards", "headline": "표지", "items": [], "table": None, "chart": None, "notes": "", "refs": []}
+        paid = {"visual": "text", "headline": "3일 안에 지급합니다", "items": [{"title": "", "text": "3일 이내 지급", "value": None}],
+                "table": None, "chart": None, "notes": "노트", "refs": ["S1"]}
+        result = SlidesGenerator(FakeReader(), ScriptedLLM({"title": "발표", "slides": [first, paid]})).generate(
+            gen_ctx("slides", {"length": "short"})[0])
+        self.assertEqual(result.content["body"]["slides"][0]["visual"], "cover")
 
     def test_cancel_check_stops_generation(self):
         def cancel():

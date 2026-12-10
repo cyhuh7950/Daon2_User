@@ -557,7 +557,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                  None if ref.get("external_ref") is None else Jsonb(ref["external_ref"])))
         for asset in assets:
             content_bytes = bytes(asset["content"])  # type: ignore[arg-type]
-            if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES or asset["kind"] not in {"mp3", "wav", "mp4"}:
+            if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES or asset["kind"] not in {"mp3", "wav", "mp4", "png"}:
                 raise StudioError("STUDIO_ASSET_INVALID", 413)
             asset_id = "sva-" + secrets.token_hex(16)
             connection.execute(
