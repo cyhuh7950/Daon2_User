@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from daon2_user_api import studio_video as video
+from daon2_user_api.studio_video_frames import Frame
 from daon2_user_api.studio_context_builder import build_pack
 from daon2_user_api.studio_validation import validate_video_scenes
 from daon2_user_api.studio_workspace import StudioError
@@ -112,6 +113,138 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(meta.startswith(";FFMETADATA1"))
 
 
+def _png(color):
+    out = io.BytesIO()
+    Image.new("RGB", (1280, 720), color).save(out, "PNG")
+    return out.getvalue()
+
+
+class _CaptureRunner:
+    """가짜 ffmpeg: 받은 명령과 concat 목록을 남기고 명령의 마지막 인자(출력 파일)를 만든다. fail_first면 첫 호출은 시간 초과."""
+    def __init__(self, fail_first=False):
+        self.commands, self.listings, self.fail_first = [], [], fail_first
+
+    def __call__(self, command, cwd=None, **kwargs):
+        self.commands.append(list(command))
+        listing = Path(cwd) / "list.txt"
+        self.listings.append(listing.read_text(encoding="utf-8") if listing.is_file() else "")
+        if self.fail_first and len(self.commands) == 1:
+            raise subprocess.TimeoutExpired("ffmpeg", 1)
+        (Path(cwd) / command[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        class Done:
+            returncode = 0
+        return Done()
+
+    def joined(self):
+        return [" ".join(c) for c in self.commands]
+
+
+class ComposeGraphTests(unittest.TestCase):
+    FRAMES = [Frame(b"a", 0, 1000, "cut"), Frame(b"b", 1000, 2000, "scene"), Frame(b"c", 2000, 3000, "item")]
+
+    def test_compose_builds_xfade_graph_for_transitions(self):
+        runner = _CaptureRunner()
+        video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=runner)
+        commands = runner.joined()
+        self.assertEqual(video.FPS, 24)
+        self.assertEqual(len(commands), 4)   # 조각 3개 + 이어 붙이기
+        seg0, seg1, seg2, final = commands
+        self.assertEqual(" ".join(commands).count("xfade"), 2)
+        self.assertIn("fps=24", seg0)
+        # 조각 안에서 offset = 앞 구간 끝 - 전환(조각 시작 기준)
+        self.assertIn("xfade=transition=fade:duration=0.400:offset=0.600", seg0)
+        self.assertIn("xfade=transition=fade:duration=0.250:offset=0.750", seg1)
+        self.assertNotIn("xfade", seg2)
+        # 입력은 -loop 1 -framerate 24 -t <구간 길이>, 다음 그림은 전환 길이만큼만
+        self.assertIn("-loop 1 -framerate 24 -t 1.000 -i f0.png -loop 1 -framerate 24 -t 0.400 -i f1.png", seg0)
+        self.assertIn("-t 1.000 -i f1.png -loop 1 -framerate 24 -t 0.250 -i f2.png", seg1)
+        for seg in (seg0, seg1, seg2):
+            for keep in ("-frames:v 24", "-threads 2", "-preset veryfast", "-crf 30"):
+                self.assertIn(keep, seg)
+        self.assertIn("-f concat", final)
+        self.assertIn("-c:v copy", final)
+        for keep in ("-shortest", "-map_chapters 2", "-map 1:a"):
+            self.assertIn(keep, final)
+        self.assertEqual(runner.listings[-1], "file 'seg0.mp4'\nfile 'seg1.mp4'\nfile 'seg2.mp4'\n")
+
+    def test_short_frames_merge_and_fades_clamp(self):
+        frames = [Frame(b"a", 0, 1000, "cut"), Frame(b"b", 1000, 1020, "item"),   # 한 영상 프레임보다 짧다 → 앞 구간에 합친다
+                  Frame(b"c", 1020, 1200, "scene"), Frame(b"d", 1200, 2000, "item")]
+        runner = _CaptureRunner()
+        video.compose_mp4(frames, b"", [], ffmpeg="ffmpeg", runner=runner)
+        seg0, seg1, seg2, final = runner.joined()
+        # 경계 프레임 round(1020*24/1000)=24, round(1200*24/1000)=29, 48 → 24·5·19 프레임
+        self.assertIn("-frames:v 24", seg0)
+        self.assertIn("-frames:v 5", seg1)
+        self.assertIn("-frames:v 19", seg2)
+        self.assertIn("duration=0.180:offset=0.820", seg0)   # min(0.4, 다음 구간 0.18)
+        self.assertIn("duration=0.180:offset=0.028", seg1)   # min(0.25, 앞 구간 0.18), 5프레임(0.208) - 0.18
+        self.assertIn("-i f0.png -loop 1 -framerate 24 -t 0.180 -i f1.png", seg0)   # 합친 뒤 번호: f1은 c
+
+    def test_cut_inside_transition_chain_has_no_fade(self):
+        frames = [Frame(b"a", 0, 1000, "cut"), Frame(b"b", 1000, 2000, "scene"), Frame(b"c", 2000, 3000, "cut")]
+        runner = _CaptureRunner()
+        video.compose_mp4(frames, b"", [], ffmpeg="ffmpeg", runner=runner)
+        commands = runner.joined()
+        self.assertEqual(" ".join(commands).count("xfade"), 1)
+        self.assertNotIn("xfade", commands[1])
+
+    def test_compose_uses_concat_when_transitions_off(self):
+        for frames, transitions in ((self.FRAMES, False), ([Frame(b"a", 0, 500, "cut"), Frame(b"b", 500, 900, "cut")], True)):
+            runner = _CaptureRunner()
+            video.compose_mp4(frames, b"", [], ffmpeg="ffmpeg", runner=runner, transitions=transitions)
+            self.assertEqual(len(runner.commands), 1)
+            command = runner.joined()[0]
+            self.assertIn("-f concat", command)
+            self.assertNotIn("xfade", command)
+            self.assertIn("-vf fps=24,format=yuv420p", command)
+            self.assertIn(f"duration {(frames[0].end_ms / 1000):.3f}", runner.listings[0])
+
+    def test_compose_retries_without_transitions_on_timeout(self):
+        runner = _CaptureRunner(fail_first=True)
+        mp4 = video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=runner)
+        self.assertEqual(mp4[4:8], b"ftyp")
+        first, second = runner.joined()
+        self.assertIn("xfade", first)
+        self.assertIn("-f concat", second)
+        self.assertNotIn("xfade", second)
+        self.assertIn("file 'f0.png'", runner.listings[1])
+
+    def test_retry_timeout_again_fails(self):
+        def timeout(*a, **k):
+            raise subprocess.TimeoutExpired("ffmpeg", 1)
+        with self.assertRaises(StudioError) as caught:
+            video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=timeout)
+        self.assertEqual((caught.exception.code, caught.exception.status), ("VIDEO_ENCODE_FAILED", 502))
+
+    def test_segment_failure_is_encode_failed(self):
+        class Done:
+            returncode = 1
+        with self.assertRaises(StudioError) as caught:
+            video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=lambda *a, **k: Done())
+        self.assertEqual(caught.exception.code, "VIDEO_ENCODE_FAILED")
+
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg가 없다")
+    def test_compose_real_ffmpeg_small(self):
+        import re
+        frames = [Frame(_png("red"), 0, 1000, "cut"), Frame(_png("green"), 1000, 2000, "scene"), Frame(_png("blue"), 2000, 3000, "item")]
+        rate = 22050
+        wav = video._wav_bytes(b"\x00\x00" * (rate * 3), rate)
+        chapters = [{"title": "하나", "start_ms": 0, "end_ms": 1500}, {"title": "둘", "start_ms": 1500, "end_ms": 3000}]
+        mp4 = video.compose_mp4(frames, wav, chapters)
+        self.assertEqual(mp4[4:8], b"ftyp")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "out.mp4"
+            path.write_bytes(mp4)
+            info = subprocess.run([video.ffmpeg_path(), "-hide_banner", "-i", str(path)], capture_output=True).stderr.decode("utf-8", "replace")
+        self.assertIn("Video: h264", info)
+        self.assertIn("24 fps", info)
+        self.assertEqual(info.count("Chapter #"), 2)
+        h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
+        self.assertAlmostEqual(int(h) * 3600 + int(m) * 60 + float(sec), 3.0, delta=0.3)
+
+
 @unittest.skipUnless(HAS_FFMPEG, "ffmpeg가 없다")
 class ComposeTests(unittest.TestCase):
     def test_real_ffmpeg_produces_h264_aac_with_chapters(self):
@@ -121,7 +254,8 @@ class ComposeTests(unittest.TestCase):
         parts = [TimelineTests().audio(1.0, 1), TimelineTests().audio(1.5, 1), TimelineTests().audio(1.0, 1)]
         pcm, spans, _ = video.assemble_timeline(parts, rate)
         chapters = [{"title": s["title"], "start_ms": sp["start_ms"], "end_ms": sp["end_ms"]} for s, sp in zip(scenes, spans)]
-        mp4 = video.compose_mp4(pngs, spans, video._wav_bytes(pcm, rate), chapters)
+        frames = [Frame(png, sp["start_ms"], sp["end_ms"], "cut") for png, sp in zip(pngs, spans)]
+        mp4 = video.compose_mp4(frames, video._wav_bytes(pcm, rate), chapters)
         self.assertEqual(mp4[4:8], b"ftyp")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "out.mp4"
@@ -139,17 +273,17 @@ class ComposeTests(unittest.TestCase):
         class Done:
             returncode = 1
         with self.assertRaises(StudioError) as caught:
-            video.compose_mp4([b"x"], [{"start_ms": 0, "end_ms": 1000}], b"", [], runner=lambda *a, **k: Done())
+            video.compose_mp4([Frame(b"x", 0, 1000, "cut")], b"", [], runner=lambda *a, **k: Done())
         self.assertEqual(caught.exception.code, "VIDEO_ENCODE_FAILED")
 
         def timeout(*a, **k):
             raise subprocess.TimeoutExpired("ffmpeg", 1)
         with self.assertRaises(StudioError) as caught:
-            video.compose_mp4([b"x"], [{"start_ms": 0, "end_ms": 1000}], b"", [], runner=timeout)
+            video.compose_mp4([Frame(b"x", 0, 1000, "cut")], b"", [], runner=timeout)
         self.assertEqual(caught.exception.code, "VIDEO_ENCODE_FAILED")
         from unittest import mock
         with mock.patch.object(video, "ffmpeg_path", return_value=None), self.assertRaises(StudioError) as caught:
-            video.compose_mp4([b"x"], [{"start_ms": 0, "end_ms": 1000}], b"", [], runner=lambda *a, **k: Done())
+            video.compose_mp4([Frame(b"x", 0, 1000, "cut")], b"", [], runner=lambda *a, **k: Done())
         self.assertEqual(caught.exception.code, "VIDEO_ENCODER_UNAVAILABLE")
 
 
@@ -159,8 +293,9 @@ class GeneratorTests(unittest.TestCase):
             config = load_config(config_file(directory, **(engine_over or {})))
         self.composed = {}
 
-        def fake_composer(pngs, spans, wav, chapters):
-            self.composed.update(pngs=pngs, spans=spans, wav=wav, chapters=chapters)
+        def fake_composer(frames, wav, chapters, **kwargs):
+            self.composed.update(pngs=[f.png for f in frames], spans=[{"start_ms": f.start_ms, "end_ms": f.end_ms} for f in frames],
+                                 wav=wav, chapters=chapters, kwargs=kwargs)
             return b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
         client = client or FakeClient(seconds=0.4)
         generator = video.VideoOverviewGenerator(FakeReader(), ScriptedLLM(data or SCENES), config, egress_gate=gate,
@@ -248,7 +383,7 @@ class VideoOutlineConfirmTests(unittest.TestCase):
             self.factory_calls += 1
             return self.client
 
-        def composer(pngs, spans, wav, chapters):
+        def composer(frames, wav, chapters, **kwargs):
             self.composed.append(chapters)
             return b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
         self.llm = llm or ScriptedLLM(data)

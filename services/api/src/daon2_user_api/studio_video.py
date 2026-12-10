@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -25,8 +26,9 @@ from .studio_v2_generation import GenerationContext, GenerationResult
 from .studio_workspace import StudioError
 from .tts_engines import AudioResult, Spoken, TtsClient, TtsConfig, TtsEngine, TtsError, synthesize_dialogue
 from .studio_v2_types import strip_ref_labels
+from .studio_video_frames import CUT, Frame
 
-WIDTH, HEIGHT, FPS = 1280, 720, 5
+WIDTH, HEIGHT, FPS = 1280, 720, 24
 MARGIN = 80
 GAP_SCENE_MS = 450
 TAIL_MS = 600
@@ -222,34 +224,130 @@ def chapter_metadata(chapters: Sequence[Mapping[str, Any]]) -> str:
 
 
 # ------------------------------------------------------------------ ffmpeg 합성
-def compose_mp4(pngs: Sequence[bytes], spans: Sequence[Mapping[str, int]], wav: bytes, chapters: Sequence[Mapping[str, Any]], *,
-                ffmpeg: str | None = None, timeout: int = FFMPEG_TIMEOUT, runner: Callable[..., Any] = subprocess.run) -> bytes:
-    """장면 이미지(각 장면 길이만큼)와 연결 음성을 H.264+AAC mp4 한 파일로 만든다. 챕터 메타데이터 포함."""
+FADE_MS = {"scene": 400, "item": 250}   # cut은 0(바로 바뀜)
+FRAME_MS = -(-1000 // FPS)   # 영상 한 프레임(42ms). 이보다 짧은 구간은 앞 구간에 합치고, 이보다 짧은 전환은 cut으로 본다
+_VIDEO = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "2"]
+_AUDIO = ["-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1", "-movflags", "+faststart", "-shortest", "out.mp4"]
+
+
+def _merge_short(frames: Sequence[Frame]) -> list[Frame]:
+    """한 영상 프레임보다 짧은 구간은 앞 구간에 합친다(앞 그림 유지). 첫 구간이 짧으면 다음 구간이 0부터 시작한다."""
+    merged: list[Frame] = []
+    for frame in frames:
+        if merged and frame.end_ms - frame.start_ms < FRAME_MS:
+            last = merged[-1]
+            merged[-1] = Frame(last.png, last.start_ms, frame.end_ms, last.transition)
+        elif merged and merged[-1].end_ms - merged[-1].start_ms < FRAME_MS:   # 짧은 첫 구간
+            merged[-1] = Frame(frame.png, merged[-1].start_ms, frame.end_ms, CUT)
+        else:
+            merged.append(frame)
+    return merged
+
+
+def _seconds(ms: float) -> str:
+    return f"{ms / 1000:.3f}"
+
+
+def _segments(frames: Sequence[Frame]) -> list[tuple[int, int, int]]:
+    """구간마다 (그림 번호, 영상 프레임 수, 다음 그림으로 넘어가는 전환 ms). 프레임 수는 누적 경계를 반올림해 정하므로
+    전체 길이는 마지막 구간 끝과 한 프레임 안에서 같다. 전환은 min(정해진 전환, 이 구간 길이, 다음 구간 길이)이고
+    한 프레임보다 짧으면 0(cut)이다. 프레임 수가 0인 구간은 뺀다."""
+    bounds = [0] + [round(f.end_ms * FPS / 1000) for f in frames]
+    counts = [b - a for a, b in zip(bounds, bounds[1:])]
+    kept = [(i, n) for i, n in enumerate(counts) if n > 0]
+    out = []
+    for position, (index, count) in enumerate(kept):
+        fade = 0
+        if position + 1 < len(kept):
+            nxt_index, nxt_count = kept[position + 1]
+            nominal = FADE_MS.get(frames[nxt_index].transition, 0)
+            fade = min(nominal, count * 1000 // FPS, nxt_count * 1000 // FPS,
+                       frames[index].end_ms - frames[index].start_ms, frames[nxt_index].end_ms - frames[nxt_index].start_ms)
+            fade = fade if fade >= FRAME_MS else 0
+        out.append((index, count, fade))
+    return out
+
+
+def compose_mp4(frames: Sequence[Frame], wav: bytes, chapters: Sequence[Mapping[str, Any]], *, ffmpeg: str | None = None,
+                timeout: int = FFMPEG_TIMEOUT, runner: Callable[..., Any] = subprocess.run, transitions: bool = True) -> bytes:
+    """정지 그림 구간(전환 포함)과 연결 음성을 H.264+AAC mp4(24fps) 한 파일로 만든다. 챕터 메타데이터 포함.
+
+    전환이 있으면 구간마다 짧은 영상 조각(그림을 들고 있다가 끝에서 xfade로 다음 그림이 서서히 나타남)을 따로 만들고
+    concat으로 복사해 이어 붙인 뒤 오디오를 얹는다. 한 번에 입력 두 개만 열어 구간이 수백 개여도 메모리가 늘지 않는다
+    (구간마다 입력을 여는 xfade 사슬 한 번은 5분짜리 120구간에서 9GB+였다). 전환을 끄거나 전환이 하나도 없으면
+    concat 한 번. 전환 합성이 시간 초과면 전환 없이 한 번 다시 합성하고, 그래도 실패하면 VIDEO_ENCODE_FAILED.
+    영상 길이는 마지막 구간 끝이며 오디오와는 -shortest로 맞춘다."""
     exe = ffmpeg or ffmpeg_path()
     if exe is None:
         raise StudioError("VIDEO_ENCODER_UNAVAILABLE", 503)
+    merged = _merge_short(frames)
+    if transitions and any(fade for _, _, fade in _segments(merged)):
+        try:
+            return _encode(exe, merged, wav, chapters, timeout, runner, crossfade=True)
+        except subprocess.TimeoutExpired:
+            pass   # 전환 없이 한 번 더
+    try:
+        return _encode(exe, merged, wav, chapters, timeout, runner, crossfade=False)
+    except subprocess.TimeoutExpired:
+        raise StudioError("VIDEO_ENCODE_FAILED", 502) from None
+
+
+def _segment_command(exe: str, number: int, segment: tuple[int, int, int], nxt: int) -> list[str]:
+    """조각 하나: 그림을 count 프레임 동안 보이고, fade가 있으면 마지막 fade ms 동안 다음 그림이 xfade로 나타난다.
+    다음 그림 입력은 전환 길이만큼만 열어 기다리는 프레임이 쌓이지 않는다."""
+    index, count, fade = segment
+    length = count * 1000 / FPS
+    prep = f"fps={FPS},scale={WIDTH}:{HEIGHT},setsar=1,format=yuv420p,settb=AVTB"
+    command = [exe, "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", str(FPS), "-t", _seconds(length), "-i", f"f{index}.png"]
+    if fade:
+        command += ["-loop", "1", "-framerate", str(FPS), "-t", _seconds(fade), "-i", f"f{nxt}.png", "-filter_complex",
+                    f"[0:v]{prep}[a];[1:v]{prep}[b];[a][b]xfade=transition=fade:duration={_seconds(fade)}:offset={_seconds(length - fade)}[v]",
+                    "-map", "[v]"]
+    else:
+        command += ["-vf", prep]
+    return command + ["-frames:v", str(count), "-an"] + _VIDEO + [f"seg{number}.mp4"]
+
+
+def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Mapping[str, Any]], timeout: int,
+            runner: Callable[..., Any], *, crossfade: bool) -> bytes:
+    """ffmpeg 실행(전환이면 조각마다 한 번 + 이어 붙이기 한 번). 시간 초과(전체 합)는 호출자가 다루도록 그대로 올린다."""
+    deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="daon-video-") as directory:
         base = Path(directory)
-        listing = []
-        for index, (png, span) in enumerate(zip(pngs, spans)):
-            (base / f"s{index}.png").write_bytes(png)
-            listing += [f"file 's{index}.png'", f"duration {(span['end_ms'] - span['start_ms']) / 1000:.3f}"]
-        listing.append(f"file 's{len(pngs) - 1}.png'")   # concat demuxer는 마지막 duration을 무시하므로 한 번 더 적는다
-        (base / "list.txt").write_text("\n".join(listing) + "\n", encoding="utf-8")
+
+        def run(command: list[str]) -> None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(command[0], timeout)
+            try:
+                done = runner(command, cwd=directory, capture_output=True, timeout=left)
+            except OSError:
+                raise StudioError("VIDEO_ENCODER_UNAVAILABLE", 503) from None
+            if done.returncode != 0:
+                raise StudioError("VIDEO_ENCODE_FAILED", 502)
+
+        for index, frame in enumerate(frames):
+            (base / f"f{index}.png").write_bytes(frame.png)
         (base / "audio.wav").write_bytes(wav)
         (base / "chapters.txt").write_text(chapter_metadata(chapters), encoding="utf-8")
-        command = [exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "audio.wav",
-                   "-i", "chapters.txt", "-map", "0:v", "-map", "1:a", "-map_metadata", "2", "-map_chapters", "2",
-                   "-vf", f"fps={FPS},format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "30",
-                   "-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1", "-threads", "2", "-movflags", "+faststart", "-shortest", "out.mp4"]
-        try:
-            done = runner(command, cwd=directory, capture_output=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise StudioError("VIDEO_ENCODE_FAILED", 502) from None
-        except OSError:
-            raise StudioError("VIDEO_ENCODER_UNAVAILABLE", 503) from None
+        if crossfade:
+            segments = _segments(frames)
+            for number, segment in enumerate(segments):
+                nxt = segments[number + 1][0] if number + 1 < len(segments) else segment[0]
+                run(_segment_command(exe, number, segment, nxt))
+            listing = [f"file 'seg{number}.mp4'" for number in range(len(segments))]
+            video = ["-map", "0:v", "-c:v", "copy"]
+        else:
+            listing = []
+            for index, frame in enumerate(frames):
+                listing += [f"file 'f{index}.png'", f"duration {_seconds(frame.end_ms - frame.start_ms)}"]
+            listing.append(f"file 'f{len(frames) - 1}.png'")   # concat demuxer는 마지막 duration을 무시하므로 한 번 더 적는다
+            video = ["-map", "0:v", "-vf", f"fps={FPS},format=yuv420p"] + _VIDEO
+        (base / "list.txt").write_text("\n".join(listing) + "\n", encoding="utf-8")
+        run([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "audio.wav",
+             "-i", "chapters.txt"] + video + ["-map", "1:a", "-map_metadata", "2", "-map_chapters", "2"] + _AUDIO)
         output = base / "out.mp4"
-        if done.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
+        if not output.is_file() or output.stat().st_size == 0:
             raise StudioError("VIDEO_ENCODE_FAILED", 502)
         return output.read_bytes()
 
@@ -389,7 +487,8 @@ class VideoOverviewGenerator(_Base):
         chapters = [{"title": str(s["title"]), "start_ms": s["start_ms"], "end_ms": s["end_ms"]} for s in scenes]
         ctx.progress(80, "영상 합성")
         ctx.cancel_check()
-        video = self._composer(pngs, spans, _wav_bytes(pcm, rate), chapters)
+        frames = [Frame(png, int(span["start_ms"]), int(span["end_ms"]), CUT) for png, span in zip(pngs, spans)]
+        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=False)
         duration_ms = spans[-1]["end_ms"]
         body.update({"chapters": chapters, "duration_ms": duration_ms, "engine": engine.engine_id, "voice": voice,
                      "video": {"width": WIDTH, "height": HEIGHT, "fps": FPS}})
