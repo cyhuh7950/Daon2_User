@@ -1,0 +1,86 @@
+"""스튜디오 동영상 v2 장면 계획 검증(동영상 디자인 2단계 작업 1)."""
+from __future__ import annotations
+
+import pytest
+
+from daon2_user_api.studio_video_plan import (SCHEMA_NAME, VIDEO_PLAN_SCHEMA, plan_prompt, scenes_from_confirmed,
+                                              scenes_from_slides, validate_video_plan)
+from daon2_user_api.studio_workspace import StudioError
+from test_studio_slide_plan import pack, s
+
+
+def scene(visual, headline, narration="내레이션입니다", **kw):
+    return {**s(visual, headline, **kw), "narration": narration}
+
+
+ITEMS = [{"title": "빠른 착수", "text": "2주 안에 시작합니다", "value": None},
+         {"title": "무인 대출", "text": "기기를 운영합니다", "value": None}]
+
+
+def test_validate_video_plan_keeps_plan_and_adds_compat_keys():
+    data = {"title": "T", "scenes": [scene("cover", "표지"), scene("cards", "가", "말하는 문장", items=ITEMS)]}
+    body, _, used = validate_video_plan(data, pack(["S1"]), max_scenes=10)
+    second = body["scenes"][1]
+    assert second["visual"] == "cards" and second["headline"] == "가" and second["title"] == "가"
+    assert second["bullets"] == ["빠른 착수 2주 안에 시작합니다", "무인 대출 기기를 운영합니다"]
+    assert second["narration"] == "말하는 문장" and used
+
+
+def test_validate_video_plan_falls_back_narration():
+    data = {"title": "T", "scenes": [scene("cover", "표지"), scene("cards", "가", "", items=ITEMS)]}
+    body, warnings, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
+    assert any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
+    assert "가" in body["scenes"][1]["narration"]
+
+
+def test_validate_video_plan_pairs_narration_after_dropped_scene():
+    data = {"title": "T", "scenes": [scene("cover", "표지", "표지 말"), scene("cards", "", "버려질 말"),
+                                     scene("cards", "나", "나 말", items=ITEMS)]}
+    body, _, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
+    assert [x["narration"] for x in body["scenes"]] == ["표지 말", "나 말"]
+
+
+def test_validate_video_plan_keeps_speech_only_when_different():
+    a = {**scene("cover", "표지", "90일"), "speech": "구십 일"}
+    b = {**scene("cards", "가", "같다", items=ITEMS), "speech": "같다"}
+    body, _, _ = validate_video_plan({"title": "T", "scenes": [a, b]}, pack(["S1"]), max_scenes=10)
+    assert body["scenes"][0]["speech"] == "구십 일" and "speech" not in body["scenes"][1]
+
+
+def test_validate_video_plan_needs_two_scenes():
+    with pytest.raises(StudioError) as error:
+        validate_video_plan({"title": "T", "scenes": [scene("cover", "표지")]}, pack(["S1"]), max_scenes=10)
+    assert error.value.code == "STUDIO_VALIDATION_FAILED"
+
+
+def test_schema_and_prompt():
+    props = VIDEO_PLAN_SCHEMA["properties"]["slides"]["items"]
+    assert "narration" in props["required"] and "speech" in props["properties"] and SCHEMA_NAME == "studio.video.v2"
+    text = plan_prompt(5, 8, "약 3분")
+    assert "5~8" in text and "speech" in text and "표지" in text and "정리" in text
+
+
+def test_scenes_from_confirmed_maps_cover_cards_text():
+    confirmed = {"title": "T", "scenes": [{"title": "표지", "bullets": ["무시"], "narration_summary": "인사"},
+                                          {"title": "둘", "bullets": ["가", "나"], "narration_summary": "둘 말"},
+                                          {"title": "셋", "bullets": [], "narration_summary": ""}]}
+    body, warnings, used = scenes_from_confirmed(confirmed)
+    one, two, three = body["scenes"]
+    assert one["visual"] == "cover" and two["visual"] == "cards" and three["visual"] == "text"
+    assert two["items"] == [{"title": "", "text": "가", "value": None}, {"title": "", "text": "나", "value": None}]
+    assert two["bullets"] == ["가", "나"] and two["title"] == "둘" and two["narration"] == "둘 말"
+    assert [w["path"] for w in warnings] == ["scenes[2]"] and "셋" in three["narration"] and used == []
+
+
+def test_scenes_from_slides_uses_notes_as_narration():
+    slides = {"title": "T", "slides": [{**s("cover", "표지"), "notes": "표지 노트"}, {**s("cards", "가", items=ITEMS), "notes": "둘째 노트"}]}
+    body, warnings, used = scenes_from_slides(slides)
+    assert [x["narration"] for x in body["scenes"]] == ["표지 노트", "둘째 노트"] and warnings == [] and used == ["S1"]
+    assert body["scenes"][1]["bullets"][0] == "빠른 착수 2주 안에 시작합니다" and body["scenes"][1]["refs"] == ["S1"]
+
+
+def test_scenes_from_slides_fallback_when_notes_empty():
+    slides = {"title": "T", "slides": [{**s("cover", "표지"), "notes": ""}, {**s("cards", "가", items=ITEMS), "notes": ""}]}
+    body, warnings, _ = scenes_from_slides(slides)
+    assert len(warnings) == 2 and all(w["code"] == "NARRATION_FALLBACK" for w in warnings)
+    assert "가" in body["scenes"][1]["narration"] and "빠른 착수" in body["scenes"][1]["narration"]
