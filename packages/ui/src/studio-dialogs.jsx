@@ -337,9 +337,13 @@ export function AggregationSettingsDialog({ typeLabel, sources = [], initial = {
   </Modal>;
 }
 
+const PROVENANCE_STYLES = [...ART_STYLES, "custom"];
+
 // 그림 공급자·모델·화풍(provenance.illustration). 그림 설명 원문은 보이지 않는다.
 export function IllustrationProvenance({ illustration }) {
-  const text = illustration ? [illustration.provider, illustration.model, illustration.style].filter((v) => typeof v === "string" && v).join(" · ") : "";
+  // 화풍은 알려진 코드만 한글 이름으로 보인다. 직접 입력(custom)은 글 없이 이름만, 모르는 값은 뺀다.
+  const style = PROVENANCE_STYLES.includes(illustration?.style) ? msg(`studio.dialog.art_style.${illustration.style}`) : "";
+  const text = illustration ? [illustration.provider, illustration.model, style].filter((v) => typeof v === "string" && v).join(" · ") : "";
   return text ? <><dt>{msg("studio.dialog.provenance.illustration")}</dt><dd>{text}</dd></> : null;
 }
 

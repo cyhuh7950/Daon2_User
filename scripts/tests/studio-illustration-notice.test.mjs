@@ -50,11 +50,16 @@ test("경고가 없거나 count가 올바르지 않으면 표시가 없다", asy
 
 test("프롬프트 및 소스: 그림 공급자·모델·화풍을 보이고 그림 설명은 보이지 않는다", async () => {
   const { IllustrationProvenance } = await bundle("studio-dialogs.jsx", "dialogs");
-  const html = renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: { provider: "openai", model: "img-1", style: "수채화", prompts: ["비밀 설명"] } }));
+  const html = renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: { provider: "openai", model: "img-1", style: "watercolor", prompts: ["비밀 설명"] } }));
   assert.match(html, /그림 공급자·모델·화풍/u);
   assert.match(html, /openai · img-1 · 수채화/u);
   assert.doesNotMatch(html, /비밀 설명/u);
   assert.equal(renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: undefined })), "");
+  const row = (style) => renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: { provider: "p", model: "m", style } }));
+  assert.match(row("watercolor"), /p · m · 수채화/u);
+  assert.match(row("custom"), /p · m · 직접 입력/u);
+  assert.ok(row("clean").includes("깔끔한 일러스트"));
+  assert.ok(!row("surprise").includes("surprise") && row("surprise").includes("p · m<"), "모르는 화풍은 뺀다");
 });
 
 test("provenance 계약: 선택 필드 illustration(공급자·모델·화풍만)을 OpenAPI와 API 클라이언트가 받는다", async () => {

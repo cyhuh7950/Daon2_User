@@ -168,7 +168,6 @@ SOURCE_VERSION_DIGESTS_SQL = (
     "AND d.source_id=sv.source_id AND d.source_active=false)")
 
 
-
 def illustration_provenance(generated_with: object) -> dict[str, str] | None:
     """provenance에 내보내는 삽화 정보: 공급자·모델·화풍만. 연결 이름·그림 설명(prompts)은 내보내지 않는다."""
     raw = generated_with.get("illustration") if isinstance(generated_with, Mapping) else None
@@ -176,6 +175,7 @@ def illustration_provenance(generated_with: object) -> dict[str, str] | None:
         return None
     picked = {key: raw[key] for key in ("provider", "model", "style") if isinstance(raw.get(key), str) and raw[key]}
     return picked or None
+
 
 class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
     def __init__(self, cloud_store, *, clock=None, object_storage=None) -> None:  # type: ignore[no-untyped-def]
