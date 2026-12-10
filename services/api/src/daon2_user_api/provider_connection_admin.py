@@ -11,6 +11,7 @@ import uuid
 from typing import Any, Callable, Mapping, Sequence, TypeVar, cast
 
 from psycopg import Connection
+from psycopg.errors import ForeignKeyViolation
 from psycopg.types.json import Jsonb
 
 from .cloud_storage import CloudAccessContext, PostgresCloudStore
@@ -1286,10 +1287,18 @@ class PostgresProviderConnectionService:
                 raise ProviderConnectionAdminError(
                     "PROVIDER_CONNECTION_REFERENCED", 409, references=references,
                 )
-            connection.execute(
-                "DELETE FROM system_provider_connections WHERE connection_id=%s AND version=%s",
-                (connection_id, expected_version),
-            )
+            try:
+                connection.execute(
+                    "DELETE FROM system_provider_connections WHERE connection_id=%s AND version=%s",
+                    (connection_id, expected_version),
+                )
+            except ForeignKeyViolation:
+                # 사용 비용 기록 같은 감사 근거가 이 연결을 참조한다. 관리자 DB 역할은 그 표를
+                # 읽을 수 없어 개수 대신 외래키 거부로 판별하고, 기록은 지우지 않는다.
+                raise ProviderConnectionAdminError(
+                    "PROVIDER_CONNECTION_REFERENCED", 409,
+                    references={**references, "usage_records": 1},
+                ) from None
             return {"connection_id": connection_id, "deleted": True, "version": expected_version}
 
         return self._mutations.run(

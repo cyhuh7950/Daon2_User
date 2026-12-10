@@ -151,7 +151,7 @@ const PROVIDER_CAUSE_MESSAGES = Object.freeze({
   PROVIDER_AUTO_MODEL_ID_INVALID: "Auto 모델 ID가 올바르지 않습니다.",
   PROVIDER_AUTO_MODEL_REFERENCED: "Auto 모델이 기본 모델로 쓰이고 있어 바꿀 수 없습니다. 기본 모델을 먼저 바꾸세요.",
   PROVIDER_MODEL_DEFAULT_REFERENCED: "Workspace 기본 모델로 쓰이는 모델이라 허용 목록에서 뺄 수 없습니다. 기본 모델을 먼저 바꾸세요.",
-  PROVIDER_CONNECTION_REFERENCED: "다른 설정이 참조하고 있어 삭제할 수 없습니다.",
+  PROVIDER_CONNECTION_REFERENCED: "사용 기록이나 다른 설정이 참조하고 있어 삭제할 수 없습니다. 쓰지 않으려면 사용 후보에서 빼세요.",
   PROVIDER_CONNECTION_NOT_FOUND: "연결이 이미 삭제되었거나 찾을 수 없습니다. 새로고침하세요.",
   IDEMPOTENCY_KEY_REUSED: "같은 요청이 이미 처리되었습니다. 새로고침해 결과를 확인하세요.",
   INVALID_REQUEST: "서버가 입력값을 받아들이지 않았습니다. 필수 입력(연결 이름·Endpoint·약어)과 형식을 확인하세요.",

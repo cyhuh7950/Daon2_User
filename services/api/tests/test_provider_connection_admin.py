@@ -786,6 +786,48 @@ def test_connection_delete_reports_references_without_deleting_any_data() -> Non
     assert database.connection_deleted is False
 
 
+def test_connection_delete_reports_usage_records_instead_of_database_error() -> None:
+    # 사용 비용 기록은 감사 근거라 지우지 않고, 관리자 DB 역할은 그 표를 읽을 수도 없다.
+    # 삭제가 외래키에 막히면 DB 오류(500) 대신 참조 중(409)으로 알린다.
+    from psycopg import errors as pg_errors
+    database = SharedDatabase()
+    database.system_connection = {
+        "connection_id": "provider-omniroute", "provider_code": "OMNIROUTE", "display_name": "OMNIROUTE",
+        "base_url": "http://host.docker.internal:20128/v1", "enabled": True,
+        "encrypted_credential": None, "credential_version": 0,
+        "verification_status": "verified", "verified_at": None, "version": 4,
+        "catalog_status": "ready", "catalog_version": 1,
+        "access_mode": "public", "credential_requirement": "required", "short_code": "AF", "adapter_type": "OMNIROUTE",
+    }
+
+    class UsageRecordConnection(Connection):
+        def execute(self, sql, params=()):
+            if sql.startswith("SELECT version FROM system_provider_connections"):
+                return Cursor((4,))
+            if sql.startswith("SELECT count(*) FROM user_provider_credentials"):
+                return Cursor((0,))
+            if sql.startswith("SELECT count(*) FROM workspace_model_defaults"):
+                return Cursor((0,))
+            if sql.startswith("DELETE FROM system_provider_connections"):
+                raise pg_errors.ForeignKeyViolation("still referenced from table operations_cost_receipts")
+            return super().execute(sql, params)
+
+    class UsageRecordStore(Store):
+        @contextmanager
+        def _transaction(self, _context):
+            yield UsageRecordConnection(database)
+
+    service = PostgresProviderConnectionService(
+        UsageRecordStore(database), ProviderCredentialCipher(bytes(range(32)), encryption_key_version=1),
+    )
+    with pytest.raises(ProviderConnectionAdminError, match="^PROVIDER_CONNECTION_REFERENCED$") as caught:
+        service.delete_connection(context(), "provider-omniroute", 4, "delete-usage-0001")
+
+    assert caught.value.status == 409
+    assert caught.value.references == {"user_credentials": 0, "workspace_defaults": 0, "usage_records": 1}
+    assert database.connection_deleted is False
+    assert database.outbox == []
+
 def test_catalog_refresh_keeps_catalog_history_and_admin_allowed_models() -> None:
     class CapturingConnection:
         def __init__(self) -> None:
