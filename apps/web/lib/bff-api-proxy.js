@@ -218,6 +218,9 @@ function studioV2Route(method, segments) {
   if (rest.length === 3 && rest[2] === "audio") {
     return make(`/outputs/${id}/audio`, ["GET"], { timeoutMs: 60_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });
   }
+  if (rest.length === 3 && rest[2] === "slides-preview") {
+    return make(`/outputs/${id}/slides-preview`, ["GET"], { timeoutMs: 30_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });
+  }
   if (rest.length === 3 && rest[2] === "video") {
     return make(`/outputs/${id}/video`, ["GET"], { timeoutMs: 60_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });
   }

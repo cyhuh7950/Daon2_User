@@ -66,3 +66,19 @@ def test_v1_편집은_그림을_만들지_않고_예전_그대로():
     assert edit_assets("slides", {"schema": "studio.slides.v1", "body": V1_BODY}) == ()
     cleaned = validate_user_edit("slides", V1_BODY, {"S1"}, V1_BODY)
     assert cleaned["slides"][1]["bullets"] == ["3일 이내"] and "visual" not in cleaned["slides"][1]
+
+
+def _service(output):
+    from daon2_user_api.studio_v2_service import StudioV2Service
+    service = StudioV2Service.__new__(StudioV2Service)
+    service.get_output = lambda ctx, oid, rev: output
+    service.get_asset = lambda ctx, oid, kind: {"kind": kind}
+    return service
+
+
+def test_그림_조회는_완료된_슬라이드만():
+    assert _service({"type_id": "slides", "status": "completed"}).get_slides_preview(None, "sv2-x") == {"kind": "png"}
+    for output in ({"type_id": "report", "status": "completed"}, {"type_id": "slides", "status": "running"}):
+        with pytest.raises(StudioError) as caught:
+            _service(output).get_slides_preview(None, "sv2-x")
+        assert caught.value.code == "RESOURCE_UNAVAILABLE"

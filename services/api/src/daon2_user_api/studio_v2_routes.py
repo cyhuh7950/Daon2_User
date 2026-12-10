@@ -374,6 +374,10 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
     async def studio_v2_audio(id: str, notebook_id: str, output_id: str, request: Request) -> Response:
         return await _serve_media(id, notebook_id, output_id, request, service.get_audio, "audio/mpeg")
 
+    @app.get(base + "/outputs/{output_id}/slides-preview")
+    async def studio_v2_slides_preview(id: str, notebook_id: str, output_id: str, request: Request) -> Response:
+        return await _serve_media(id, notebook_id, output_id, request, service.get_slides_preview, "image/png")
+
     @app.get(base + "/outputs/{output_id}/video")
     async def studio_v2_video(id: str, notebook_id: str, output_id: str, request: Request) -> Response:
         return await _serve_media(id, notebook_id, output_id, request, service.get_video, "video/mp4")

@@ -294,6 +294,15 @@ export async function getStudioAudio(workspaceId, outputId, { notebookId, signal
   return { bytes, contentType, durationMs: Number(response.headers.get("x-media-duration-ms")) || 0 };
 }
 
+export async function getStudioSlidesPreview(workspaceId, outputId, { notebookId, signal, fetchImpl } = {}) {
+  const response = await request("GET", `${outputPath(workspaceId, notebookId, outputId)}/slides-preview`, { signal, fetchImpl });
+  if (!response.ok) throw await failure(response);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim();
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXPORT_BYTES || contentType !== "image/png") throw new StudioV2Error("STUDIO_RESPONSE_INVALID", response.status);
+  return { bytes, contentType };
+}
+
 export async function getStudioVideo(workspaceId, outputId, { notebookId, signal, fetchImpl } = {}) {
   const response = await request("GET", `${outputPath(workspaceId, notebookId, outputId)}/video`, { signal, fetchImpl });
   if (!response.ok) throw await failure(response);
