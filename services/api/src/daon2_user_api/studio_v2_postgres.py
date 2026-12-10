@@ -168,6 +168,15 @@ SOURCE_VERSION_DIGESTS_SQL = (
     "AND d.source_id=sv.source_id AND d.source_active=false)")
 
 
+
+def illustration_provenance(generated_with: object) -> dict[str, str] | None:
+    """provenance에 내보내는 삽화 정보: 공급자·모델·화풍만. 연결 이름·그림 설명(prompts)은 내보내지 않는다."""
+    raw = generated_with.get("illustration") if isinstance(generated_with, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    picked = {key: raw[key] for key in ("provider", "model", "style") if isinstance(raw.get(key), str) and raw[key]}
+    return picked or None
+
 class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
     def __init__(self, cloud_store, *, clock=None, object_storage=None) -> None:  # type: ignore[no-untyped-def]
         self._cloud_store = cloud_store
@@ -856,14 +865,15 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         return int(row[8]), str(row[4]), content
 
     def provenance(self, context: StudioContext, output_id: str, revision: int | None = None) -> dict[str, object]:
-        """설계서 §6.5.2. 시스템 프롬프트 원문과 generated_with는 포함하지 않는다."""
+        """설계서 §6.5.2. 시스템 프롬프트 원문과 generated_with는 포함하지 않는다(삽화 공급자·모델·화풍만 illustration으로 낸다)."""
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             head = self._owned_output(connection, context, output_id)
             number = int(head[8]) if revision is None else revision
             if number <= 0:
                 raise StudioError("RESOURCE_UNAVAILABLE", 404)
-            if connection.execute("SELECT 1 FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
-                                  (context.tenant_id, context.workspace_id, output_id, number)).fetchone() is None:
+            revision_row = connection.execute("SELECT generated_with FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
+                                              (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+            if revision_row is None:
                 raise StudioError("RESOURCE_UNAVAILABLE", 404)
             customization = connection.execute(
                 "SELECT length(instruction)>0 FROM workspace_studio_v2_customization WHERE tenant_id=%s AND workspace_id=%s AND notebook_id=%s",
@@ -880,7 +890,9 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 "FROM studio_v2_evidence WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ORDER BY ref_id",
                 (context.tenant_id, context.workspace_id, output_id, number)).fetchall()
         settings = dict(head[6] or {})
+        illustration = illustration_provenance(revision_row[0])
         return {
+            **({"illustration": illustration} if illustration else {}),
             "output_id": output_id, "revision_no": number, "type_id": head[1], "format_id": head[2],
             "instruction": {"focus": settings.get("focus"), "customization_applied": bool(customization and customization[0])},
             "settings": settings,

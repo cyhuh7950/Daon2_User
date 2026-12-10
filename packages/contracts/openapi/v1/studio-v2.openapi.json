@@ -4952,6 +4952,21 @@
               }
             }
           },
+          "illustration": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
+              }
+            }
+          },
           "settings": {
             "type": "object"
           },

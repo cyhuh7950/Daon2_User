@@ -50,9 +50,24 @@ test("경고가 없거나 count가 올바르지 않으면 표시가 없다", asy
 
 test("프롬프트 및 소스: 그림 공급자·모델·화풍을 보이고 그림 설명은 보이지 않는다", async () => {
   const { IllustrationProvenance } = await bundle("studio-dialogs.jsx", "dialogs");
-  const html = renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: { provider: "openai", model: "img-1", connection: "c1", style: "수채화", prompts: ["비밀 설명"] } }));
+  const html = renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: { provider: "openai", model: "img-1", style: "수채화", prompts: ["비밀 설명"] } }));
   assert.match(html, /그림 공급자·모델·화풍/u);
   assert.match(html, /openai · img-1 · 수채화/u);
   assert.doesNotMatch(html, /비밀 설명/u);
   assert.equal(renderToStaticMarkup(createElement(IllustrationProvenance, { illustration: undefined })), "");
+});
+
+test("provenance 계약: 선택 필드 illustration(공급자·모델·화풍만)을 OpenAPI와 API 클라이언트가 받는다", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const spec = JSON.parse(await readFile(path.join(root, "packages/contracts/openapi/v1/studio-v2.openapi.json"), "utf8"));
+  const schema = spec.components.schemas.StudioV2Provenance;
+  assert.deepEqual(Object.keys(schema.properties.illustration.properties).sort(), ["model", "provider", "style"]);
+  assert.ok(!schema.required.includes("illustration"));
+  const { getStudioProvenance } = await import("../../packages/ui/src/studio-v2-api.js");
+  const base = { output_id: "sv2-1", revision_no: 1, type_id: "slides", format_id: null, instruction: { focus: null, customization_applied: false }, settings: {}, sources: [], evidence: [] };
+  const fetchFor = (body) => async () => new Response(JSON.stringify({ data: body, meta: {} }), { status: 200, headers: { "content-type": "application/json" } });
+  const ws = "ws-1", oid = `sv2-${"a".repeat(32)}`;
+  const withIllustration = { ...base, illustration: { provider: "p", model: "m", style: "clean" } };
+  assert.deepEqual((await getStudioProvenance(ws, oid, { notebookId: "nb-1", fetchImpl: fetchFor(withIllustration) })).illustration, withIllustration.illustration);
+  assert.equal((await getStudioProvenance(ws, oid, { notebookId: "nb-1", fetchImpl: fetchFor(base) })).illustration, undefined);
 });

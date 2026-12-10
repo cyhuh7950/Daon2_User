@@ -258,7 +258,7 @@ export async function discardStudioEditTurn(workspaceId, outputId, turnId, { not
 export async function getStudioProvenance(workspaceId, outputId, { notebookId, revision, signal, fetchImpl } = {}) {
   const suffix = revision ? `?revision=${encodeURIComponent(revision)}` : "";
   const { data } = await json(await request("GET", `${outputPath(workspaceId, notebookId, outputId)}/provenance${suffix}`, { signal, fetchImpl }),
-    (d) => isObject(d) && Array.isArray(d.sources) && Array.isArray(d.evidence));
+    (d) => isObject(d) && Array.isArray(d.sources) && Array.isArray(d.evidence) && (d.illustration === undefined || isObject(d.illustration)));
   return data;
 }
 
