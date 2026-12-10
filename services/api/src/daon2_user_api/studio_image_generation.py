@@ -85,8 +85,10 @@ def _to_png(raw: bytes) -> bytes:
 
 
 class GeminiImageClient:
-    def __init__(self, model_id: str, api_key: str, transport, authorize=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, model_id: str, api_key: str, transport, authorize=None, info=None) -> None:  # type: ignore[no-untyped-def]
         self._model = model_id.removeprefix("models/")
+        # 결과물 기록(generated_with)에 남길 공급자·모델·연결 이름. 비밀값은 넣지 않는다.
+        self.info = dict(info or {"provider": "", "model": model_id, "connection": ""})
         self._key = api_key
         self._transport = transport
         # authorize(size_bytes) -> masked. 호출 직전 실제 요청 크기로 외부 전송을 판정한다(거부면 ImageUnavailable).
@@ -154,6 +156,8 @@ class GeminiImageClient:
 
 class FakeImageClient:
     """시험용: 문구 해시 색 그라데이션과 도형. 글자는 넣지 않고 결과는 결정적이다."""
+
+    info = {"provider": "FAKE", "model": "fake-image", "connection": ""}
 
     def draw(self, prompt: str, *, aspect: str = "16:9", timeout_s: int = 120) -> bytes:
         from PIL import Image, ImageDraw
@@ -223,10 +227,12 @@ class StudioImageService:
                     provider_kind=getattr(model, "provider_kind", "external_api"), base_url=model.base_url,
                     model_id=model.model_id, provider_code=getattr(model, "provider_code", ""),
                     connection_id=getattr(model, "connection_id", ""))
+                info = {"provider": str(snapshot.provider_code or ""), "model": str(model.model_id),
+                        "connection": str(getattr(model, "connection_name", None) or "")}
                 authorize = self._authorizer(context, snapshot)
                 authorize(0)  # 크기 검사가 아니라 대상·정책 사전 판정(목적지 거부 등)이다. 크기는 호출 때 실제 요청 크기로 판정한다.
                 key = model.credential_text(required=True)
-                return GeminiImageClient(model.model_id, key or "", self._transport, authorize)
+                return GeminiImageClient(model.model_id, key or "", self._transport, authorize, info)
         except WorkspaceModelUnavailable as error:
             raise ImageUnavailable(error.code) from None
 

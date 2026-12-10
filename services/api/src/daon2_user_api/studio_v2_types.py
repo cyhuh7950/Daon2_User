@@ -33,6 +33,7 @@ _ILLUSTRATION = {
     "illustrate": {"type": "string", "enum": ["cover_section", "all", "pick"]},
 }
 ILLUSTRATION_KEYS = tuple(_ILLUSTRATION)
+ILLUSTRATION_CHOICES = ("first_n", "pick", "proceed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +187,7 @@ def _texts(value: object, count: int, limit: int) -> list[str]:
 
 def parse_confirmed_outline(type_id: str, raw: object) -> dict[str, Any]:
     """슬라이드 {slides:[{title, points}]}·동영상 {scenes:[{title, narration_summary, bullets?}]} 확정 목록을 검증·정규화한다.
+    항목의 선택 키 illustrate(true)와 목록의 선택 키 illustration_choice(first_n·pick·proceed)는 삽화용이다.
 
     빈 목록, 상한(슬라이드 30장·장면 20개) 초과, 빈 제목, 형식 오류는 OutlineInvalid.
     """
@@ -196,26 +198,37 @@ def parse_confirmed_outline(type_id: str, raw: object) -> dict[str, Any]:
         data = json.loads(raw)
     except ValueError:
         raise OutlineInvalid() from None
-    if not isinstance(data, Mapping) or set(data) - {"title", key}:
+    if not isinstance(data, Mapping) or set(data) - {"title", key, "illustration_choice"}:
+        raise OutlineInvalid()
+    choice = data.get("illustration_choice")
+    if choice is not None and choice not in ILLUSTRATION_CHOICES:
         raise OutlineInvalid()
     items = data.get(key)
     if not isinstance(items, list) or not 1 <= len(items) <= OUTLINE_LIMITS[type_id]:
         raise OutlineInvalid()
-    allowed = {"title", "points"} if type_id == "slides" else {"title", "narration_summary", "bullets"}
+    allowed = ({"title", "points"} if type_id == "slides" else {"title", "narration_summary", "bullets"}) | {"illustrate"}
     clean: list[dict[str, object]] = []
     for item in items:
         if not isinstance(item, Mapping) or set(item) - allowed:
             raise OutlineInvalid()
         title = _text(item.get("title"), _TITLE_MAX, required=True)
+        mark = item.get("illustrate")
+        if mark is not None and not isinstance(mark, bool):
+            raise OutlineInvalid()
         if type_id == "slides":
-            clean.append({"title": title, "points": _texts(item.get("points"), _POINTS_MAX, _POINT_MAX)})
+            entry: dict[str, object] = {"title": title, "points": _texts(item.get("points"), _POINTS_MAX, _POINT_MAX)}
         else:
-            scene: dict[str, object] = {"title": title, "narration_summary": _text(item.get("narration_summary"), _NARRATION_MAX)}
+            entry = {"title": title, "narration_summary": _text(item.get("narration_summary"), _NARRATION_MAX)}
             bullets = _texts(item.get("bullets"), _BULLETS_MAX, _POINT_MAX)
             if bullets:
-                scene["bullets"] = bullets
-            clean.append(scene)
-    return {"title": _text(data.get("title"), 160), key: clean}
+                entry["bullets"] = bullets
+        if mark:
+            entry["illustrate"] = True  # 삽화 「장마다 고르기」에서 고른 장
+        clean.append(entry)
+    result: dict[str, Any] = {"title": _text(data.get("title"), 160), key: clean}
+    if choice is not None:
+        result["illustration_choice"] = choice  # 그림 수가 상한을 넘을 때 고른 처리(앞의 n장·직접 고르기·그대로)
+    return result
 
 
 def checked_settings(type_id: str, format_id: str | None, settings: Mapping[str, object]) -> tuple[str | None, dict[str, object]]:

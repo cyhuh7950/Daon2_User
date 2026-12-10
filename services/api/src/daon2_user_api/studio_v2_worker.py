@@ -330,7 +330,8 @@ def _registry(cloud_store) -> GeneratorRegistry:  # type: ignore[no-untyped-def]
     from .egress_policy import EgressPolicyService
     from .egress_policy_postgres import PostgresEgressPolicyRepository
     from .studio_egress import StudioEgressGate
-    gate = StudioEgressGate(EgressPolicyService(PostgresEgressPolicyRepository(cloud_store)))
+    egress_policy = EgressPolicyService(PostgresEgressPolicyRepository(cloud_store))
+    gate = StudioEgressGate(egress_policy)
     llm = StudioTextGenerator(resolver, StudioModelCatalog(cloud_store), egress_gate=gate)
     context_chars = int(os.environ.get("DAON_STUDIO_V2_CONTEXT_CHARS", "16000"))
     storage = _object_storage_from_env()
@@ -353,6 +354,10 @@ def _registry(cloud_store) -> GeneratorRegistry:  # type: ignore[no-untyped-def]
         # 「슬라이드에서 만들기」: 같은 노트북의 완성된 v2 슬라이드(고정한 리비전의 본문·근거·소스)를 산출물 읽기와 같은 권한 경로로 읽는다.
         registry.register(VideoOverviewGenerator(reader, llm, tts_engines.for_tenant, egress_gate=gate, context_chars=context_chars,
                                                  slides_loader=repository.slides_for_video))
+    # 삽화(디자인 3단계): API와 같은 조립 함수로 이미지 서비스·그림 설정 저장소를 만들어 슬라이드·동영상 생성기에 넘긴다.
+    from .studio_image_wiring import build_studio_image
+    image_service, image_settings = build_studio_image(cloud_store, resolver, egress_policy)
+    registry.attach_images(image_service, image_settings)
     from .authoring.pipeline import AuthoringPipeline
     from .authoring.service import AuthoringGenerator
     from .authoring.templates import TemplateRegistry

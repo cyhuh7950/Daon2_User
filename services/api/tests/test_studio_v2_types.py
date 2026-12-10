@@ -94,3 +94,38 @@ class StudioV2TypesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_confirmed_outline_keeps_illustration_marks_and_choice():
+    import json as _json
+
+    import pytest as _pytest
+
+    from daon2_user_api.studio_v2_types import OutlineInvalid, parse_confirmed_outline
+    raw = _json.dumps({"title": "t", "illustration_choice": "first_n",
+                       "slides": [{"title": "a", "points": [], "illustrate": True}, {"title": "b", "points": [], "illustrate": False}]})
+    parsed = parse_confirmed_outline("slides", raw)
+    assert parsed["illustration_choice"] == "first_n"
+    assert parsed["slides"] == [{"title": "a", "points": [], "illustrate": True}, {"title": "b", "points": []}]
+    scenes = parse_confirmed_outline("video_overview", _json.dumps({"scenes": [{"title": "s", "illustrate": True}]}))
+    assert scenes["scenes"][0]["illustrate"] is True and "illustration_choice" not in scenes
+    for bad in ({"slides": [{"title": "a", "illustrate": "yes"}]}, {"illustration_choice": "all", "slides": [{"title": "a"}]}):
+        with _pytest.raises(OutlineInvalid):
+            parse_confirmed_outline("slides", _json.dumps(bad))
+
+
+def test_registry_attach_images_reaches_slides_and_video_generators():
+    from daon2_user_api.studio_v2_generation import GeneratorRegistry
+
+    class Gen:
+        def __init__(self, type_id):
+            self.type_id, self.got = type_id, None
+
+        def set_images(self, service, store):
+            self.got = (service, store)
+    registry = GeneratorRegistry()
+    slides, video = Gen("slides"), Gen("video_overview")
+    registry.register(slides)
+    registry.register(video)
+    registry.attach_images("svc", "store")
+    assert slides.got == video.got == ("svc", "store")

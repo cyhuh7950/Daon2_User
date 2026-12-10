@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .studio_audio import _EgressModel
 from .studio_egress import StudioEgressGate, mask_text
 from .studio_generators import _Base, confirmed_list
+from .studio_illustrations import unpack_illustrations
 from .studio_infographic import _font, _width, wrap
 from .studio_v2_generation import GenerationContext, GenerationResult
 from .studio_workspace import StudioContext, StudioError
@@ -437,6 +438,13 @@ def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Ma
 
 
 # ------------------------------------------------------------------ 생성기
+def _scene_review(scenes: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
+    """장면 목록 확인 항목(제목·내레이션 요지·글머리). 모델이 붙인 근거 표시([S1] 등)는 지운다."""
+    return [{"title": strip_ref_labels(s["title"]), "narration_summary": strip_ref_labels(s["narration"]),
+             **({"bullets": [b for b in (strip_ref_labels(x) for x in s["bullets"]) if b]} if s.get("bullets") else {})}
+            for s in scenes]
+
+
 class VideoOverviewGenerator(_Base):
     """동영상 개요 v2(디자인 2단계): 장면 = 슬라이드 계획 한 장 + 내레이션. 장면 그림은 슬라이드 디자인 엔진으로 그리고
     움직임 설정(장면 전환·항목 등장·자막 얹기)에 따라 그림 구간을 나눠 mp4로 합성한다.
@@ -521,11 +529,20 @@ class VideoOverviewGenerator(_Base):
         # 슬라이드에서 만들 때는 팩을 만들지 않는다(근거 번호는 슬라이드의 것이고, 지식 연결 시 팩 구성은 LLM을 부른다).
         pack = self._pack(ctx) if slides is None else None
         confirmed = confirmed_list(ctx, self.type_id) if slides is None else None
+        # 삽화: 단독 동영상만 그린다. 슬라이드에서 만든 동영상은 그 슬라이드 리비전의 그림 묶음을 다시 쓴다(그리지 않는다).
+        plan = self._illustration_plan(ctx) if slides is None else None
         if slides is not None:
             # 슬라이드에서 만들기: 각 장의 발표자 노트를 내레이션으로 쓴다. 장면 작성(LLM)·장면 목록 확인을 하지 않는다.
             ctx.progress(8, "슬라이드 장면 사용")
             body, warnings, used = scenes_from_slides(slides["body"])
         elif confirmed is not None:
+            if plan is not None and confirmed.get("illustration_choice") is None:
+                # 모든 장면·고른 장면은 확정 목록으로 수를 안다: 상한을 넘으면 처리를 묻고 멈춘다(통제 B).
+                known = (len(confirmed["scenes"]) if plan.mode == "all"
+                         else len(self._flagged(confirmed, "scenes")) if plan.mode == "pick" else 0)
+                if known > plan.settings.max_images:
+                    return self._choice_pause(ctx, pack, str(confirmed.get("title") or ""), "scenes",
+                                              [dict(item) for item in confirmed["scenes"]], plan, known, schema=VIDEO_V2)
             # 사람이 확정한 장면 목록(WO-N1 NB3-F1): 장면 작성을 다시 하지 않고 그 목록으로 바로 음성·화면을 만든다.
             ctx.progress(8, "확정한 장면 사용")
             body, warnings, used = scenes_from_confirmed(confirmed)
@@ -534,14 +551,25 @@ class VideoOverviewGenerator(_Base):
             ctx.progress(8, "장면 작성")
             data = self._ask(ctx, plan_prompt(lo, hi, span), VIDEO_PLAN_SCHEMA, pack, tokens=self.max_tokens)
             body, warnings, used = validate_video_plan(data, pack, max_scenes=hi + 4)
-            if ctx.settings.get("confirm_outline") == "yes":
+            if ctx.settings.get("confirm_outline") == "yes" or (plan is not None and plan.mode == "pick"):
                 # 장면 목록에서 멈춘다(보고서와 같은 outline_review 봉투). TTS·화면 그리기·MP4 합성은 확정한 뒤에만 한다.
-                # 화면에 보이는 장면 목록에서는 모델이 붙인 근거 표시([S1] 등)를 지운다(후속 A-3).
-                review = [{"title": strip_ref_labels(s["title"]), "narration_summary": strip_ref_labels(s["narration"]),
-                           **({"bullets": [b for b in (strip_ref_labels(x) for x in s["bullets"]) if b]} if s.get("bullets") else {})}
-                          for s in body["scenes"]]
-                return self._finish(ctx, pack, {"title": body["title"], "scenes": [], "outline_review": review}, [], [], schema=VIDEO_V2)
+                # 화면에 보이는 장면 목록에서는 모델이 붙인 근거 표시([S1] 등)를 지운다(후속 A-3). 「장마다 고르기」도 여기서 고른다.
+                return self._finish(ctx, pack, {"title": body["title"], "scenes": [], "outline_review": _scene_review(body["scenes"])},
+                                    [], [], schema=VIDEO_V2)
         scenes: list[dict[str, Any]] = body["scenes"]
+        images: dict[int, bytes] = {}
+        illustration: dict[str, object] | None = None
+        bundle: tuple[Mapping[str, object], ...] = ()
+        if slides is not None:
+            images = unpack_illustrations(slides.get("illustrations"), len(scenes))  # 장면 = 슬라이드 장(같은 순서)
+        elif plan is not None:
+            indexes, wanted = self._illustration_indexes(plan, scenes, confirmed, "scenes")
+            if indexes is None:
+                review = [dict(item) for item in confirmed["scenes"]] if confirmed is not None else _scene_review(scenes)
+                return self._choice_pause(ctx, pack, str(body.get("title") or ""), "scenes", review, plan, wanted, schema=VIDEO_V2)
+            # 내레이션 합성 전에 그린다: 실패 정책이 stop이면 음성 합성 비용을 쓰기 전에 끝난다.
+            images, warnings, illustration = self._draw_illustrations(ctx, plan, scenes, indexes, warnings, span=(9, 14))
+            images, bundle, warnings = self._bundle(images, illustration, warnings)
         spoken_texts = [str(s.get("speech") or s["narration"]) for s in scenes]
         sentences = [split_sentences(text) for text in spoken_texts]
         if self._authorize(ctx, engine, sum(len(t.encode("utf-8")) for t in spoken_texts)):
@@ -572,7 +600,7 @@ class VideoOverviewGenerator(_Base):
         # 장면 그림은 덱 하나로 한 번에 그린다(등장 단계 변형 장 포함). 그림 도구가 없으면 1단계 그림으로 대신하고 경고가 붙는다.
         ctx.progress(72, "장면 그림")
         ctx.cancel_check()
-        frames, frame_warnings = build_frames(scenes, spans, sentence_spans, cues, motion)
+        frames, frame_warnings = build_frames(scenes, spans, sentence_spans, cues, motion, illustrations=images)
         warnings = [*warnings, *frame_warnings]
         for index, scene in enumerate(scenes):
             scene.update(spans[index])
@@ -602,5 +630,9 @@ class VideoOverviewGenerator(_Base):
         result = (self._finish_from_slides(ctx, slides, dict(body), warnings, used) if slides is not None
                   else self._finish(ctx, pack, dict(body), warnings, used, schema=VIDEO_V2))
         generated_with = {**dict(result.generated_with), "tts_engine": engine.engine_id, "tts_voice": voice}
+        if illustration is not None:
+            generated_with["illustration"] = illustration
+        # 단독 편집형 동영상은 mp4와 그림 묶음(json) 두 자산을 갖는다(종류마다 하나).
         return GenerationResult(content=result.content, warnings=result.warnings, generated_with=generated_with, sources=result.sources,
-                                evidence=result.evidence, assets=({"kind": "mp4", "content_type": "video/mp4", "content": video, "duration_ms": duration_ms},))
+                                evidence=result.evidence,
+                                assets=({"kind": "mp4", "content_type": "video/mp4", "content": video, "duration_ms": duration_ms}, *bundle))

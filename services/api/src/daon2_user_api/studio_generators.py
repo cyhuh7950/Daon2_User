@@ -8,10 +8,13 @@ import logging
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from .studio_context_builder import ContextPack, build_pack
+from . import studio_illustrations as IL
+from .studio_image_settings import DEFAULT_ON_FAILURE, DEFAULT_INSPECT, DEFAULT_ORG_MAX, DEFAULT_USER_MAX, ImageSettings, effective
 from .studio_knowledge import UNIT_EVIDENCE_LIMIT
 from .studio_source_reader import StudioSourceReader
 from .studio_workspace import StudioContext, StudioError
@@ -74,6 +77,18 @@ def confirmed_list(ctx: GenerationContext, type_id: str) -> dict[str, Any] | Non
         raise StudioError("OUTLINE_INVALID", 422) from None
 
 
+PROMPTS_RECORDED, PROMPT_RECORD_CHARS = 40, 400  # generated_with에 남기는 그림 설명 수·길이
+
+
+@dataclass(frozen=True, slots=True)
+class IllustrationPlan:
+    """삽화 설정(expression=editable일 때만): 사용자 그림 설정·그림 넣을 장·화풍."""
+    settings: ImageSettings
+    mode: str
+    style: str
+    custom: str
+
+
 class _Base:
     type_id = ""
     schema_name = "studio_output"
@@ -81,9 +96,97 @@ class _Base:
     prompt_version = "studio-v1"
     _knowledge = None
     unit_knowledge = True
+    _image_service = None
+    _image_settings = None
 
     def set_knowledge(self, knowledge: object) -> None:
         self._knowledge = knowledge
+
+    def set_images(self, service: object, settings_store: object) -> None:
+        """삽화 이미지 서비스와 그림 설정 저장소(작업자가 주입). 서비스가 없어도 편집형 작업은 실패 정책대로 끝난다."""
+        self._image_service = service
+        self._image_settings = settings_store
+
+    # -- 삽화(디자인 3단계) -------------------------------------------------------
+    def _illustration_plan(self, ctx: GenerationContext) -> IllustrationPlan | None:
+        if ctx.settings.get("expression") != "editable":
+            return None
+        settings = ImageSettings(DEFAULT_ON_FAILURE, DEFAULT_INSPECT, DEFAULT_USER_MAX, DEFAULT_ORG_MAX)
+        if self._image_settings is not None:
+            try:
+                settings = effective(self._image_settings, tenant_id=ctx.context.tenant_id, actor_id=ctx.context.actor_id)
+            except Exception:  # noqa: BLE001 - 설정을 읽지 못하면 기본값으로 그린다(기록만)
+                _LOGGER.warning("STUDIO_IMAGE_SETTINGS_UNAVAILABLE")
+        mode = str(ctx.settings.get("illustrate") or "cover_section")
+        style = str(ctx.settings.get("art_style") or "clean")
+        return IllustrationPlan(settings, mode, style, str(ctx.settings.get("art_style_custom") or ""))
+
+    @staticmethod
+    def _flagged(confirmed: Mapping[str, Any] | None, key: str) -> list[int]:
+        return [i for i, item in enumerate((confirmed or {}).get(key) or []) if isinstance(item, Mapping) and item.get("illustrate")]
+
+    def _illustration_indexes(self, plan: IllustrationPlan, slides: list[Mapping[str, Any]], confirmed: Mapping[str, Any] | None,
+                              key: str) -> tuple[list[int] | None, int]:
+        """(그릴 장 번호, 원래 고른 수). 상한을 넘었는데 구성 확인에서 고른 처리가 없으면 장 번호 None(멈춰서 묻는다)."""
+        flagged = self._flagged(confirmed, key)
+        choice = (confirmed or {}).get("illustration_choice")
+        if choice == "pick":  # 직접 고르기: 사람이 체크한 장 그대로(조직 최대까지)
+            chosen = IL.apply_cap(list(range(len(slides))), "pick", plan.settings, picked=flagged)
+            return chosen, len(chosen)
+        indexes = IL.select_slides(slides, plan.mode, flagged)
+        if len(indexes) <= plan.settings.max_images:
+            return indexes, len(indexes)
+        if choice is None:
+            return None, len(indexes)
+        return IL.apply_cap(indexes, str(choice), plan.settings), len(indexes)
+
+    def _choice_pause(self, ctx: GenerationContext, pack: ContextPack, title: str, key: str, review: list[dict[str, object]],
+                      plan: IllustrationPlan, wanted: int, schema: str | None = None) -> GenerationResult:
+        """그림 수가 상한을 넘었다: 구성 확인 봉투에 illustration_choice를 붙여 멈춘다. 확정하면 고른 처리로 다시 만든다."""
+        body = {"title": title, key: [], "outline_review": review,
+                "illustration_choice": {"wanted": wanted, "max": plan.settings.max_images, "org_max": plan.settings.org_max}}
+        return self._finish(ctx, pack, body, [], [], schema=schema)
+
+    def _draw_illustrations(self, ctx: GenerationContext, plan: IllustrationPlan, slides: list[Mapping[str, Any]], indexes: list[int],
+                            warnings: list[dict[str, object]], *, span: tuple[int, int] = (86, 89)
+                            ) -> tuple[dict[int, bytes], list[dict[str, object]], dict[str, object] | None]:
+        """그림 설명(LLM 1회) → 동시 그리기 → 실패 정책. (그림, 경고, generated_with["illustration"])."""
+        if not indexes:
+            return {}, warnings, None
+        prompts: dict[int, str] = {}
+        if self._image_service is not None:  # 그릴 수 없으면 설명도 묻지 않는다(모두 missing으로 정책 처리)
+            try:
+                data = self._llm.generate(ctx.context, IL.prompt_request(slides, indexes, style=plan.style, custom=plan.custom),
+                                          cancel_check=ctx.cancel_check).data
+                for row in V.as_list(data.get("illustrations"), 2 * len(indexes)):
+                    if isinstance(row, Mapping) and type(row.get("index")) is int and isinstance(row.get("prompt"), str) and row["prompt"].strip():
+                        prompts.setdefault(int(row["index"]), row["prompt"].strip()[:IL.PROMPT_MAX_CHARS])
+            except StudioCancelled:
+                raise
+            except (StudioError, ValueError, KeyError, TypeError, AttributeError):
+                prompts = {}  # 설명이 없으면 장 제목으로 만든 기본 설명으로 그린다
+        style = plan.custom if plan.style == "custom" and plan.custom else IL.STYLE_TEXT.get(plan.style, IL.STYLE_TEXT["clean"])
+        items = [(i, prompts.get(i) or f"A scene symbolizing: {slides[i].get('headline') or ''}. {style}. "
+                                         "No text, no letters, no numbers, no logos, no real people.") for i in indexes]
+        low, high = span
+
+        def progress(done: int, total: int) -> None:
+            ctx.progress(low + (high - low) * done // max(total, 1), f"그림 {done}/{total}")
+        result = IL.draw_with_service(self._image_service, ctx.context, items, inspect=plan.settings.inspect, progress=progress,
+                                      cancel_check=ctx.cancel_check)
+        warnings = [*warnings, *IL.apply_failure_policy(result, len(items), plan.settings.on_failure)]
+        info: dict[str, object] = {"provider": result.info.get("provider", ""), "model": result.info.get("model", ""),
+                                   "connection": result.info.get("connection", ""), "style": plan.style,
+                                   "prompts": [prompt[:PROMPT_RECORD_CHARS] for _, prompt in items[:PROMPTS_RECORDED]]}
+        return dict(result.images), warnings, info
+
+    @staticmethod
+    def _bundle(images: dict[int, bytes], info: Mapping[str, object] | None, warnings: list[dict[str, object]]
+                ) -> tuple[dict[int, bytes], tuple[Mapping[str, object], ...], list[dict[str, object]]]:
+        """그림 묶음 자산. 상한을 넘으면 뒤 장부터 빼고 경고에 더한다. 남긴 그림으로 렌더해야 내보내기와 같다."""
+        meta = {key: (info or {}).get(key, "") for key in ("provider", "model", "style")}
+        kept, asset, warnings = IL.bundle_asset(images, meta, warnings)
+        return kept, ((asset,) if asset is not None else ()), warnings
 
     def __init__(self, reader: StudioSourceReader, llm: StudioTextGenerator, *, context_chars: int = 24_000) -> None:
         self._reader = reader
@@ -119,7 +222,8 @@ class _Base:
         return generation.data
 
     def _finish(self, ctx: GenerationContext, pack: ContextPack, body: dict[str, object], warnings: list[dict[str, object]],
-                used: list[str], *, schema: str | None = None, assets: tuple[Mapping[str, object], ...] = ()) -> GenerationResult:
+                used: list[str], *, schema: str | None = None, assets: tuple[Mapping[str, object], ...] = (),
+                illustration: Mapping[str, object] | None = None) -> GenerationResult:
         if pack.truncated:
             warnings = [*warnings, {"code": "SOURCE_TRUNCATED", "path": ""}]
         evidence = pack.evidence_rows(used)
@@ -128,6 +232,8 @@ class _Base:
         generation = getattr(self, "_last", None)
         generated_with = {"provider": getattr(generation, "provider_code", ""), "model": getattr(generation, "model_id", ""),
                           "connection": getattr(generation, "connection_short_code", ""), "prompt_version": f"{self.prompt_version}-{self.type_id}"}
+        if illustration is not None:
+            generated_with["illustration"] = dict(illustration)
         content = {"schema": schema or f"studio.{self.type_id}.v1", "language": ctx.language, "body": body, "warnings": warnings}
         ctx.progress(95, "검증 완료")
         return GenerationResult(content=content, warnings=warnings, generated_with=generated_with, sources=sources, evidence=evidence,
@@ -289,17 +395,35 @@ class SlidesGenerator(_Base):
         confirmed = confirmed_list(ctx, self.type_id)
         if confirmed is not None:
             return self._from_confirmed(ctx, pack, confirmed)
-        if ctx.settings.get("confirm_outline") == "yes":
+        plan = self._illustration_plan(ctx)
+        # 「장마다 고르기」는 구성 확인에서 장을 골라야 그릴 수 있다(만들기 창이 구성 확인을 켜지만 서버도 지킨다).
+        if ctx.settings.get("confirm_outline") == "yes" or (plan is not None and plan.mode == "pick"):
             return self._outline_review(ctx, pack, count)
+        if plan is not None and plan.mode == "all" and count > plan.settings.max_images:
+            # 모든 장에 그리면 장 수만큼이므로 계획 전에 알 수 있다: 구성 확인에서 처리를 고르게 하고 멈춘다(통제 B).
+            return self._outline_review(ctx, pack, count, plan=plan)
         ctx.progress(15, "슬라이드 구성")
         data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SLIDE_PLAN_SCHEMA, pack,
                          tokens=min(6000, 450 * count + 600))
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
 
+    @staticmethod
+    def _plan_review(slides: list[Mapping[str, Any]]) -> list[dict[str, object]]:
+        """계획의 헤드라인·항목 글로 구성 확인 목록을 만든다(구성 LLM을 다시 부르지 않는다)."""
+        review: list[dict[str, object]] = []
+        for slide in slides[:OUTLINE_LIMITS["slides"]]:
+            title = strip_ref_labels(V.text_field(slide.get("headline"), 100)) or "-"
+            points = [p for p in (strip_ref_labels(V.text_field(item.get("text") or item.get("title"), 120))
+                                  for item in (slide.get("items") or [])[:5] if isinstance(item, Mapping)) if p]
+            review.append({"title": title, "points": points})
+        return review
+
     def _designed(self, ctx: GenerationContext, pack: ContextPack, body: dict[str, Any], warnings: list[dict[str, object]],
-                  used: list[str], *, split: bool, headlines: list[str] | None = None) -> GenerationResult:
-        """넘침을 한 번 줄이고(fit_plan), 디자인 엔진으로 PPTX·화면 그림을 만들어 v2로 끝낸다(디자인 1단계 작업 3)."""
+                  used: list[str], *, split: bool, headlines: list[str] | None = None,
+                  confirmed: Mapping[str, Any] | None = None) -> GenerationResult:
+        """넘침을 한 번 줄이고(fit_plan), 디자인 엔진으로 PPTX·화면 그림을 만들어 v2로 끝낸다(디자인 1단계 작업 3).
+        편집형이면 고른 장에 삽화를 그려 렌더에 넣고 그림 묶음(json 자산)을 더한다(디자인 3단계)."""
         ctx.progress(85, "슬라이드 디자인")
 
         def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
@@ -315,7 +439,17 @@ class SlidesGenerator(_Base):
         if headlines is not None:  # 사용자가 확정한 제목은 줄이기가 바꾸지 못한다(split=False라 장 수가 같다)
             slides = [{**slide, "headline": title} for slide, title in zip(slides, headlines)]
         body = {**body, "slides": [{k: v for k, v in s.items() if k != "render" or v} for s in slides]}
-        pptx, _ = slide_render.deck_pptx(body)
+        images: dict[int, bytes] = {}
+        illustration: dict[str, object] | None = None
+        plan = self._illustration_plan(ctx)
+        if plan is not None:
+            indexes, wanted = self._illustration_indexes(plan, body["slides"], confirmed, "slides")
+            if indexes is None:  # 표지·장 구분처럼 계획 뒤에야 수를 아는 경우(통제 B)
+                review = ([dict(item) for item in confirmed["slides"]] if confirmed is not None else self._plan_review(body["slides"]))
+                return self._choice_pause(ctx, pack, str(body.get("title") or ""), "slides", review, plan, wanted)
+            images, warnings, illustration = self._draw_illustrations(ctx, plan, body["slides"], indexes, warnings)
+        images, bundle, warnings = self._bundle(images, illustration, warnings)
+        pptx, _ = slide_render.deck_pptx(body, images)
         ctx.progress(90, "화면 그림 만들기")
         strip = slide_render.preview_strip(pptx)
         assets: tuple[Mapping[str, object], ...] = ()
@@ -323,9 +457,9 @@ class SlidesGenerator(_Base):
             warnings = [*warnings, {"code": "SLIDE_PREVIEW_UNAVAILABLE", "path": ""}]
         else:
             assets = ({"kind": slide_render.PREVIEW_KIND, "content_type": "image/png", "content": strip},)
-        return self._finish(ctx, pack, body, warnings, used, schema=SP.SCHEMA_NAME, assets=assets)
+        return self._finish(ctx, pack, body, warnings, used, schema=SP.SCHEMA_NAME, assets=assets + bundle, illustration=illustration)
 
-    def _outline_review(self, ctx: GenerationContext, pack: ContextPack, count: int) -> GenerationResult:
+    def _outline_review(self, ctx: GenerationContext, pack: ContextPack, count: int, *, plan: IllustrationPlan | None = None) -> GenerationResult:
         """장 목록만 짧게 만들고 멈춘다(보고서와 같은 outline_review 봉투). 확정하면 confirmed_outline으로 다시 만든다."""
         ctx.progress(10, "구성 작성")
         data = self._ask(ctx, f"발표 자료 슬라이드 {count}장의 구성(장 목록)을 JSON으로 만드세요. 첫 장은 표지이고, 나머지는 소스의 챕터(주제) 하나당 한 장입니다. "
@@ -338,11 +472,21 @@ class SlidesGenerator(_Base):
                 review.append({"title": title, "points": points})
         if not review:
             raise StudioError("STUDIO_VALIDATION_FAILED", 502)
-        return self._finish(ctx, pack, {"title": strip_ref_labels(V.text_field(data.get("title"), 160)), "slides": [], "outline_review": review}, [], [])
+        title = strip_ref_labels(V.text_field(data.get("title"), 160))
+        if plan is not None:  # 모든 장 그리기가 상한을 넘는다: 고를 처리를 함께 보인다
+            return self._choice_pause(ctx, pack, title, "slides", review, plan, count)
+        return self._finish(ctx, pack, {"title": title, "slides": [], "outline_review": review}, [], [])
 
     def _from_confirmed(self, ctx: GenerationContext, pack: ContextPack, confirmed: Mapping[str, Any]) -> GenerationResult:
         """사람이 확정한 장 목록 그대로(순서·제목 고정) 본문을 채운다. 모델이 빠뜨린 장은 확정한 요지로 채운다."""
         items: list[Mapping[str, Any]] = confirmed["slides"]
+        illustration = self._illustration_plan(ctx)
+        if illustration is not None and confirmed.get("illustration_choice") is None:
+            # 모든 장·고른 장은 확정 목록으로 수를 안다: 상한을 넘으면 계획 전에 멈춰 처리를 묻는다(통제 B).
+            known = len(items) if illustration.mode == "all" else len(self._flagged(confirmed, "slides")) if illustration.mode == "pick" else 0
+            if known > illustration.settings.max_images:
+                return self._choice_pause(ctx, pack, str(confirmed.get("title") or ""), "slides", [dict(item) for item in items],
+                                          illustration, known)
         plan = "\n".join(f"{i + 1}. {item['title']}" + (f" — 요지: {'; '.join(item['points'])}" if item["points"] else "") for i, item in enumerate(items))
         ctx.progress(15, "확정한 구성으로 슬라이드 작성")
         task = (f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서는 바꾸지 않고, "
@@ -370,7 +514,7 @@ class SlidesGenerator(_Base):
                                               max_slides=OUTLINE_LIMITS["slides"], min_slides=1, headline_max=_TITLE_MAX)
         if [s["headline"] for s in body["slides"]] != titles:
             raise StudioError("STUDIO_VALIDATION_FAILED", 502)
-        return self._designed(ctx, pack, body, warnings, used, split=False, headlines=titles)
+        return self._designed(ctx, pack, body, warnings, used, split=False, headlines=titles, confirmed=confirmed)
 
 
 class InfographicGenerator(_Base):

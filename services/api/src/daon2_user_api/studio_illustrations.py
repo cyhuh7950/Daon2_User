@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
@@ -31,6 +34,8 @@ INSPECT_QUESTION = (
     "has_numbers_or_logos is true if any digits, numbers, brand logos or watermarks appear."
 )
 _COVER_SECTION = {"cover", "section"}
+BUNDLE_MAX_BYTES = 32 * 1024 * 1024  # studio_v2_postgres.MAX_ASSET_BYTES와 같다
+BUNDLE_KIND, BUNDLE_CONTENT_TYPE = "json", "application/json"
 
 
 def select_slides(slides: Sequence[Mapping[str, Any]], mode: str, picked: Sequence[int] | None) -> list[int]:
@@ -91,6 +96,7 @@ class DrawResult:
     missing: list[int] = field(default_factory=list)
     calls: int = 0
     last_error: str | None = None
+    info: dict[str, str] = field(default_factory=dict)  # 그린 모델의 공급자·모델·연결 이름(비밀값 아님)
 
 
 def _flagged(verdict: Mapping[str, Any] | None) -> bool:
@@ -170,7 +176,9 @@ def draw_with_service(service: Any, context: Any, items: list[tuple[int, str]], 
             code = exc.code
     if client is None:
         return DrawResult(missing=[index for index, _ in items], calls=0, last_error=code)
-    return draw_all(client, items, inspect=inspect, progress=progress, cancel_check=cancel_check)
+    result = draw_all(client, items, inspect=inspect, progress=progress, cancel_check=cancel_check)
+    result.info = {key: str(value) for key, value in (getattr(client, "info", None) or {}).items()}
+    return result
 
 
 def apply_failure_policy(result: DrawResult, total: int, on_failure: str) -> list[dict[str, Any]]:
@@ -181,3 +189,72 @@ def apply_failure_policy(result: DrawResult, total: int, on_failure: str) -> lis
         raise StudioError("ILLUSTRATION_FAILED", 502)
     return [{"code": "ILLUSTRATIONS_MISSING", "path": "", "count": len(result.missing),
              "reason": result.last_error or ""}]
+
+
+def missing_warning(warnings: Sequence[Mapping[str, Any]], count: int, reason: str) -> list[dict[str, Any]]:
+    """ILLUSTRATIONS_MISSING에 count를 더한다. 이미 있으면 그 경고 하나의 수를 늘리고, 없으면 새로 붙인다(받은 목록은 그대로)."""
+    out = [dict(warning) for warning in warnings]
+    if count <= 0:
+        return out
+    for warning in out:
+        if warning.get("code") == "ILLUSTRATIONS_MISSING":
+            warning["count"] = int(warning.get("count") or 0) + count
+            return out
+    return [*out, {"code": "ILLUSTRATIONS_MISSING", "path": "", "count": count, "reason": reason}]
+
+
+def _encoded(images: Mapping[int, bytes]) -> dict[str, str]:
+    return {str(index): base64.b64encode(images[index]).decode("ascii") for index in sorted(images)}
+
+
+def pack_illustrations(images: Mapping[int, bytes], meta: Mapping[str, Any]) -> bytes:
+    """그림 묶음 자산(kind json): {"version":1,"images":{"<장 번호>": "<base64>"},"meta":meta}."""
+    return json.dumps({"version": 1, "images": _encoded(images), "meta": dict(meta)}, ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def unpack_illustrations(blob: bytes | None, slide_count: int) -> dict[int, bytes]:
+    """그림 묶음을 {장 번호: PNG}로. 모양이 다르거나 읽을 수 없으면 빈 묶음, 장 수 범위 밖 번호는 버린다."""
+    if not blob:
+        return {}
+    try:
+        data = json.loads(bytes(blob))
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("images"), dict):
+        return {}
+    images: dict[int, bytes] = {}
+    for key, value in data["images"].items():
+        if not (isinstance(key, str) and key.isdigit() and isinstance(value, str)) or not 0 <= int(key) < slide_count:
+            continue
+        try:
+            png = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if png:
+            images[int(key)] = png
+    return images
+
+
+def bundle_asset(images: Mapping[int, bytes], meta: Mapping[str, Any], warnings: Sequence[Mapping[str, Any]]
+                 ) -> tuple[dict[int, bytes], dict[str, Any] | None, list[dict[str, Any]]]:
+    """(남긴 그림, 자산 또는 None, 경고). 자산 상한을 넘으면 뒤 장의 그림부터 빼고 뺀 수를 ILLUSTRATIONS_MISSING에 더한다.
+    남긴 그림으로 PPTX·화면 그림을 그려야 내보내기(묶음에서 다시 그림)와 같다."""
+    kept = dict(images)
+    if not kept:
+        return {}, None, [dict(warning) for warning in warnings]
+    sizes = {index: len(text) + len(str(index)) + 6 for index, text in _encoded(kept).items()}
+    overhead = len(pack_illustrations({}, meta))
+    dropped = 0
+    while kept and overhead + sum(sizes[str(index)] for index in kept) > BUNDLE_MAX_BYTES:
+        kept.pop(max(kept))
+        dropped += 1
+    blob = pack_illustrations(kept, meta)
+    while kept and len(blob) > BUNDLE_MAX_BYTES:  # 어림이 모자라면 실제 크기로 한 장씩 더 뺀다
+        kept.pop(max(kept))
+        dropped += 1
+        blob = pack_illustrations(kept, meta)
+    merged = missing_warning(warnings, dropped, "ILLUSTRATION_BUNDLE_TOO_LARGE")
+    if not kept:
+        return {}, None, merged
+    return kept, {"kind": BUNDLE_KIND, "content_type": BUNDLE_CONTENT_TYPE, "content": blob}, merged

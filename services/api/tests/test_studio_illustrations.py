@@ -138,3 +138,41 @@ def test_apply_cap_choices():
     assert apply_cap([5, 6, 7, 8, 9], "first_n", settings) == [5, 6]
     assert apply_cap([5, 6, 7, 8, 9], "proceed", settings) == [5, 6, 7, 8]
     assert apply_cap([5, 6, 7, 8, 9], "pick", settings, [9, 1, 7, 6, 5, 8]) == [9, 7, 6, 5]
+
+
+# ---------------------------------------------------------------- 그림 묶음(작업 6)
+
+def test_pack_and_unpack_round_trip_drops_out_of_range():
+    import json as _json
+
+    from daon2_user_api.studio_illustrations import pack_illustrations, unpack_illustrations
+    blob = pack_illustrations({0: b"a", 2: b"bb", 7: b"c"}, {"style": "clean"})
+    data = _json.loads(blob)
+    assert data["version"] == 1 and set(data["images"]) == {"0", "2", "7"} and data["meta"] == {"style": "clean"}
+    assert unpack_illustrations(blob, 3) == {0: b"a", 2: b"bb"}
+    assert unpack_illustrations(None, 3) == {} and unpack_illustrations(b"not json", 3) == {}
+    assert unpack_illustrations(b'{"version":2,"images":{"0":"YQ=="}}', 3) == {}
+
+
+def test_bundle_over_32mib_trimmed_with_warning():
+    from daon2_user_api.studio_illustrations import BUNDLE_MAX_BYTES, bundle_asset, unpack_illustrations
+    assert BUNDLE_MAX_BYTES == 32 * 1024 * 1024
+    big = 11 * 1024 * 1024  # base64로 약 14.7 MiB: 셋이면 32 MiB를 넘고 둘이면 들어간다
+    images = {0: b"\x01" * big, 3: b"\x02" * big, 5: b"\x03" * big}
+    warnings = [{"code": "ILLUSTRATIONS_MISSING", "path": "", "count": 2, "reason": "IMAGE_PROVIDER_ERROR"},
+                {"code": "SOURCE_TRUNCATED", "path": ""}]
+    kept, asset, merged = bundle_asset(images, {"style": "clean"}, warnings)
+    assert sorted(kept) == [0, 3]  # 뒤에서부터 뺀다
+    assert asset["kind"] == "json" and asset["content_type"] == "application/json"
+    assert len(asset["content"]) <= BUNDLE_MAX_BYTES and sorted(unpack_illustrations(asset["content"], 6)) == [0, 3]
+    missing = [w for w in merged if w["code"] == "ILLUSTRATIONS_MISSING"]
+    assert len(missing) == 1 and missing[0]["count"] == 3  # 한 경고로 합친다
+    assert warnings[0]["count"] == 2  # 받은 목록은 바꾸지 않는다
+    # 경고가 없던 경우에는 새로 붙는다
+    _, _, fresh = bundle_asset(images, {}, [])
+    assert fresh == [{"code": "ILLUSTRATIONS_MISSING", "path": "", "count": 1, "reason": "ILLUSTRATION_BUNDLE_TOO_LARGE"}]
+
+
+def test_bundle_without_images_has_no_asset():
+    from daon2_user_api.studio_illustrations import bundle_asset
+    assert bundle_asset({}, {}, []) == ({}, None, [])
