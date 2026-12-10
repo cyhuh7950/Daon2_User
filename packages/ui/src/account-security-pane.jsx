@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import "@daon2-user/design-tokens/tokens.css";
 import "./workspace.css";
+import { InfoTip } from "./info-tip.jsx";
 import {
   DETAILED_PERMISSIONS,
   MEMBERSHIP_ROLES,
@@ -33,10 +34,10 @@ const REALM_LABELS = {
   explicit_approval: "3 명시 승인", transfer_preview: "4 전송 Preview", version_audit: "5 버전·Audit"
 };
 
-function Info({ label }) {
+function Info({ label, detail }) {
   const [open, setOpen] = useState(false);
   const tooltipId = useId();
-  return <span className="security-info"><button type="button" aria-label={`${label} 설명`} aria-expanded={open} aria-controls={tooltipId} aria-describedby={open ? tooltipId : undefined} onClick={() => setOpen((value) => !value)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setOpen(false); } }}>i</button>{open && <span id={tooltipId} role="tooltip">{label}. Prototype Fixture의 판정 기준이며 실제 Backend 처리는 후속 단계입니다.</span>}</span>;
+  return <span className="security-info"><button type="button" aria-label={`${label} 설명`} aria-expanded={open} aria-controls={tooltipId} aria-describedby={open ? tooltipId : undefined} onClick={() => setOpen((value) => !value)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setOpen(false); } }}>i</button>{open && <span id={tooltipId} role="tooltip">{label}.{detail ? ` ${detail}.` : ""} Prototype Fixture의 판정 기준이며 실제 Backend 처리는 후속 단계입니다.</span>}</span>;
 }
 
 function Badge({ children, tone = "neutral" }) {
@@ -65,8 +66,7 @@ function SecurityHeader({ state, projection, routeMetadata, onNavigate }) {
 function StepUpPanel({ state, dispatch }) {
   const current = state.stepUpAuthorizations.at(-1);
   return <section className="security-card" aria-labelledby="step-up-title">
-    <div className="security-title"><h2 id="step-up-title">StepUpAuthorization</h2><Info label="민감 작업 단기 추가 인증" /></div>
-    <p>Actor + Action + Target + Policy Version 결합 · 장기 ApprovalRequest와 분리</p>
+    <div className="security-title"><h2 id="step-up-title">StepUpAuthorization</h2><Info label="민감 작업 단기 추가 인증" detail="Actor + Action + Target + Policy Version 결합 · 장기 ApprovalRequest와 분리" /></div>
     <div className="security-actions">
       <button type="button" onClick={() => dispatch({ type: "perform-sensitive-action", action: "revoke_device", target: "device-windows-001" })}>추가 인증 없이 철회 시도</button>
       <button type="button" onClick={() => dispatch({ type: "issue-step-up", actor: state.actorId, action: "revoke_device", target: "device-windows-001", policyVersion: state.policyVersion })}>장치 철회용 발급 Preview</button>
@@ -120,14 +120,14 @@ function AccessPanel({ state, dispatch }) {
   const partial = state.accessDecisions.findLast((decision) => decision.state === "partially_redacted");
   const blocked = state.accessDecisions.findLast((decision) => decision.state === "access_blocked");
   return <section className="security-card security-span-2">
-    <div className="security-title"><h2>과거 결과 현재 권한 재검증</h2><Info label="OutputVersion 불변·요청별 AccessDecision" /></div>
+    <div className="security-title"><h2>과거 결과 현재 권한 재검증</h2><Info label="OutputVersion 불변·요청별 AccessDecision" detail="이미 외부 Export된 사본은 회수 성공을 주장하지 않으며 시점·대상·후속 권한 변경을 Audit Preview로 경고합니다" /></div>
+    <p className="secondary">외부 Export 사본 회수 불가</p>
     <p>승인 Badge 대상 <strong>{state.historicalOutputVersion.id}</strong> · ApprovalRequest {state.historicalOutputVersion.approvalRequestId}</p>
     <div className="security-actions">{["available", "partially_redacted", "access_blocked"].map((accessState) => <button key={accessState} type="button" aria-pressed={state.accessState === accessState} onClick={() => dispatch({ type: "set-current-access", accessState })}>{accessState}</button>)}</div>
     <div className="security-actions">{["read", "citation", "export", "delivery", "knowledge_registration", "rerun"].map((operation) => <button key={operation} type="button" onClick={() => dispatch({ type: "evaluate-past-access", operation })}>{operation} 재판정</button>)}</div>
     {latest && <dl className="security-dl"><div><dt>AccessDecision</dt><dd>{latest.id} · {latest.state}</dd></div><div><dt>Code</dt><dd>{latest.code}</dd></div><div><dt>Masking</dt><dd>{latest.maskedReferences.join(", ") || "0건"}</dd></div><div><dt>판정 근거</dt><dd>{latest.reason}</dd></div></dl>}
     <p className="visible-warning">AccessDecision {state.accessDecisions.length}건 · 여섯 작업 판정 {state.accessDecisions.length >= 6 ? "6건 완료" : `${state.accessDecisions.length}/6`} · partially_redacted Masking {partial?.maskedReferences.join(", ") || "0건"} · access_blocked {blocked?.code || (state.accessState === "access_blocked" ? "CURRENT_ACCESS_DENIED" : "미판정")}</p>
     {state.rerunPreviews.at(-1) && <p className="visible-success">새 Run Preview {state.rerunPreviews.at(-1).id} · previous {state.rerunPreviews.at(-1).previousRunId} · 현재 정책 {state.rerunPreviews.at(-1).policyVersion} · 실제 Run 0건</p>}
-    <p className="secondary">이미 외부 Export된 사본은 회수 성공을 주장하지 않으며 시점·대상·후속 권한 변경을 Audit Preview로 경고합니다.</p>
   </section>;
 }
 
@@ -171,6 +171,6 @@ export function AccountSecurityWorkspace({ initialScreen = "account" }) {
     {state.screen === "account" ? <AccountView state={state} dispatch={dispatch} /> : <OrganizationView state={state} dispatch={dispatch} />}
     {state.safety && <section className="safe-error" role="alert"><strong>{state.safety.code}</strong><p>{state.safety.message}</p><p>{state.safety.userAction} · Trace {state.safety.traceId}</p></section>}
     <section className="security-audit"><div className="security-title"><h2>Append-only Audit Preview</h2><button type="button" onClick={() => dispatch({ type: "mutate-audit", operation: "delete", eventId: state.auditEvents[0]?.id })}>기존 Event 삭제 시도</button></div><p>Event {state.auditEvents.length}건 · Actor·Action·Target·Policy Version·Trace ID·판정·안전 Code</p>{state.auditEvents.slice(-4).map((event) => <p key={event.id}><strong>{event.action}</strong> · {event.target} · {event.decision}/{event.code} · {event.traceId}</p>)}</section>
-    <p className="prototype-unavailable">prototype_fixture · 실제 OIDC/PKCE·Cookie·CSRF·RLS·DB·API 401/403·Session/Key 철회·MFA·Egress·Connector 0건 · deferred_actual M3/M4/M5/M6/M8 · HTTP 403 계약 Preview · 실제 API 미실행</p>
+    <p className="prototype-unavailable">prototype_fixture · 실제 API 미실행<InfoTip label="Prototype 범위">실제 OIDC/PKCE·Cookie·CSRF·RLS·DB·API 401/403·Session/Key 철회·MFA·Egress·Connector 0건 · deferred_actual M3/M4/M5/M6/M8 · HTTP 403 계약 Preview</InfoTip></p>
   </main>;
 }

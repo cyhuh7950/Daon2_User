@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { BRANCH_STATES, EVIDENCE_STATES, RUN_STAGES } from "./run-model-evidence-model.js";
+import { InfoTip } from "./info-tip.jsx";
 
 const MODE_OPTIONS = [
   ["auto", "자동"],
@@ -88,10 +89,9 @@ export function RunModelEvidencePane({ actualQuestion = null, domainState, onDom
       <div className="pane-heading"><div><p className="eyebrow">Production-bound Prototype</p><h2 id="pane-conversation-title">대화·실행</h2></div><Help id="overview">Fixture와 순수 Reducer만 실행하며 실제 API·DB·LLM·Provider Network는 0건입니다.</Help></div>
 
       <div className="run-control-grid">
-        <label htmlFor="run-mode">모델 선택 Mode</label>
+        <label htmlFor="run-mode">모델 선택 Mode<InfoTip label="모델 선택 Mode">현재 설정 변경은 실행 중 Frozen Snapshot을 바꾸지 않고 다음 Run에만 적용됩니다.</InfoTip></label>
         <select id="run-mode" value={selectedMode} onChange={(event) => setMode(event.target.value)}>{MODE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         {settings.mode === "pinned" && <label htmlFor="pinned-model">허용 Deployment<select id="pinned-model" value={settings.pinnedDeploymentId ?? "dep-org-text"} onChange={(event) => onDomainAction({ type: "set-mode", mode: "pinned", pinnedDeploymentId: event.target.value })}><option value="dep-org-text">사내 Text 모델 · dep-org-text</option></select></label>}
-        <p className="secondary">현재 설정 변경은 실행 중 Frozen Snapshot을 바꾸지 않고 다음 Run에만 적용됩니다.</p>
         <button className="primary-action" type="button" onClick={() => onDomainAction({ type: "start" })}>새 Prototype Run 시작</button>
       </div>
 
@@ -103,7 +103,7 @@ export function RunModelEvidencePane({ actualQuestion = null, domainState, onDom
 
       {run.error && <section className="safe-error" role="alert"><strong>{run.error.code}</strong><p>{run.error.message}</p><dl className="version-snapshot"><div><dt>실패 단계</dt><dd>{run.error.failedStage}</dd></div><div><dt>영향</dt><dd>{run.error.impact}</dd></div><div><dt>재시도</dt><dd>{run.error.retryable ? "가능" : "불가"}</dd></div><div><dt>조치</dt><dd>{run.error.userAction}</dd></div><div><dt>Trace</dt><dd>{run.error.traceId}</dd></div></dl></section>}
       {run.nextActions.length > 0 && <div className="run-actions" aria-label="다음 행동">{run.nextActions.map((action) => <button key={action} type="button" onClick={() => onDomainAction(action === "retry" ? { type: "start" } : action === "choose_allowed_model" ? { type: "set-mode", mode: "auto" } : { type: "select-scenario", scenario: selectedScenario })}>{NEXT_ACTION_LABELS[action] ?? action}</button>)}</div>}
-      {run.status === "policy_blocked" && <section className="warning-state" aria-label="비용 차단 원장"><strong>비용 사전 차단</strong><p>{run.ledger.accumulatedCost} + 예상 {run.ledger.estimatedCost} / {run.ledger.costLimit} {run.ledger.currency} · 차단 시점 {run.ledger.costBlockedAt}</p><p>Attempt {run.attempts.length}건 · 동일 Frozen Context 자동 재시도 0건 · 미완성 결과 0건. 권한 있는 변경 후 새 Run만 생성할 수 있습니다.</p></section>}
+      {run.status === "policy_blocked" && <section className="warning-state" aria-label="비용 차단 원장"><strong>비용 사전 차단</strong><p>{run.ledger.accumulatedCost} + 예상 {run.ledger.estimatedCost} / {run.ledger.costLimit} {run.ledger.currency} · 차단 시점 {run.ledger.costBlockedAt}</p><p>Attempt {run.attempts.length}건 · 동일 Frozen Context 자동 재시도 0건 · 미완성 결과 0건<InfoTip label="비용 사전 차단">권한 있는 변경 후 새 Run만 생성할 수 있습니다.</InfoTip></p></section>}
 
       <section className="run-routing-summary" aria-label="모델 선택과 계보"><div className="card-row"><strong>모델 선택·계보</strong><span>{run.decision.selectedDeploymentId ?? "선택 없음"}</span></div><p>선택 이유 {run.decision.selectionReason}</p><p>Provider Profile {run.ledger.providerProfiles.join(" · ") || "없음"} · Deployment {run.ledger.deployments.join(" · ") || "없음"}</p><p>ModelArtifact {run.ledger.modelArtifacts.join(" · ") || "없음"} · Digest {run.ledger.artifactDigests.join(" · ") || "없음"}</p><p>역할별 최종 모델 {Object.entries(run.ledger.roleFinalModels).map(([role, value]) => `${role}:${value}`).join(" · ")} · Understanding {run.ledger.understandingModels.text}:{run.ledger.understandingModels.deploymentId}</p><p>ModelAttempt {run.attempts.map((item) => `${item.id}:${item.deploymentId}:${item.result}`).join(" · ") || "호출 전 차단 (0건)"}</p></section>
 

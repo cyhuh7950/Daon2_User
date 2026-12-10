@@ -119,6 +119,7 @@ export const VIEW_MESSAGES = {
   "expol.title": "내려받기 정책",
   "expol.help": "켜면 조직 구성원이 Studio 산출물을 내려받기 전에 비밀번호를 한 번 더 확인합니다. 조직 보안 정책이므로 한 번 켜면 되돌릴 수 없습니다.",
   "expol.field": "산출물 내려받기에 추가 인증 요구",
+  "expol.warning": "켜면 되돌릴 수 없음",
   "expol.on": "사용 중(되돌릴 수 없음)",
   "expol.save": "저장",
   "expol.saved": "내려받기 정책을 저장했습니다.",

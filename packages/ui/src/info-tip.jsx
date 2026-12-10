@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import "./info-tip.css";
 
 // ⓘ 풍선 도움말(PMO 디자인 표준 §8·§8.1). 설명문은 화면 본문에 두지 않고 여기로 옮긴다.
 // PC는 마우스를 올리거나 키보드로 초점을 주면, 터치 기기는 누르면 보인다. Esc·바깥 누름·초점 이동으로 닫힌다.

@@ -10,6 +10,7 @@ import { ProductStudioPane } from "./product-studio-pane.jsx";
 import { StudioFallbackGate } from "./studio-panel.jsx";
 import { NotebookTools } from "./notebook-menu.jsx";
 import { ModelSelectionBar } from "./model-selection-bar.jsx";
+import { InfoTip } from "./info-tip.jsx";
 import { QuestionToolsMenu } from "./question-tools-menu.jsx";
 import { NotebookOverview } from "./notebook-overview.jsx";
 import { DaonKnowledgeScopeSection } from "./daon-knowledge-scope-section.jsx";
@@ -67,7 +68,7 @@ export function OpenLawSourceForm({adapter,connector,onImported,onConnected}) {
         const value=await adapter.importOpenLaw(input,{idempotencyKey:identity.current.key,signal});if(current()){setPreview(null);identity.current=null;onImported?.(value);}
       })}>Notebook에 가져오기</button></>:null}
     {pending?<p role="status">법령 요청 처리 중입니다.</p>:null}
-    {error?<p role="alert">법령 요청을 완료하지 못했습니다. ({error}) 미리보기가 바뀌면 다시 확인하세요.</p>:null}
+    {error?<p role="alert">법령 요청을 완료하지 못했습니다. ({error})<InfoTip label="법령 요청">미리보기가 바뀌면 다시 확인하세요.</InfoTip></p>:null}
   </div>;
 }
 
@@ -106,8 +107,7 @@ export function WebsiteSourceForm({ adapter, onRegistered }) {
     }
   };
   return <div className="website-source-form">
-    <label>공개 HTTPS URL<input type="url" aria-label="공개 HTTPS URL" value={url} onChange={event=>setUrl(event.target.value)} disabled={pending} maxLength={2048} /></label>
-    <small>입력한 공개 주소만 외부 사이트로 전송합니다. Source·질문·로그인 정보는 보내지 않습니다.</small>
+    <label>공개 HTTPS URL<InfoTip label="외부 전송">입력한 공개 주소만 외부 사이트로 전송합니다. Source·질문·로그인 정보는 보내지 않습니다.</InfoTip><input type="url" aria-label="공개 HTTPS URL" value={url} onChange={event=>setUrl(event.target.value)} disabled={pending} maxLength={2048} /></label>
     <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} disabled={pending} />로그인 없이 공개된 페이지이며 수집 권한을 확인했습니다.</label>
     <button type="button" className="primary-button" disabled={pending || !confirmed || !adapter?.validWebsiteUrl?.(url)} onClick={()=>void submit()}>{pending?'웹사이트 수집 중':'웹사이트 가져오기'}</button>
     {error?<p role="alert">웹사이트를 가져오지 못했습니다. ({error})</p>:null}
@@ -204,7 +204,7 @@ function AudioOriginalSegments({ content, citation }) {
     finally{if(!controller.signal.aborted && requestRef.current===controller)setPending(false);}
   };
   return <div>
-    <div className="citation-docx-scroll"><p>음성 인식 전사입니다. 사람이 확인한 원문과 구분하여 확인하세요.</p>{content.segments.map(segment=>{
+    <div className="citation-docx-scroll"><p>음성 인식 전사<InfoTip label="음성 인식 전사">음성 인식 전사입니다. 사람이 확인한 원문과 구분하여 확인하세요.</InfoTip></p>{content.segments.map(segment=>{
       const points=Array.from(segment.text),selected=segment.segment_id===content.selected_segment_id;
       return <article key={segment.segment_id}><small>{audioTime(segment.start_ms)}–{audioTime(segment.end_ms)}</small><p>{selected?<>{points.slice(0,content.selected_start).join('')}<mark style={{color:'#241c2d',backgroundColor:'#fff0a5'}}>{points.slice(content.selected_start,content.selected_end).join('')}</mark>{points.slice(content.selected_end).join('')}</>:segment.text}</p></article>;
     })}</div>
@@ -219,7 +219,7 @@ function AudioOriginalSegments({ content, citation }) {
 }
 
 function PptxOriginalBlocks({ content }) {
-  return <div className="citation-docx-scroll"><p>읽기 전용 슬라이드 텍스트·표 원문입니다. PowerPoint 배치는 재현하지 않습니다.</p>{content.blocks.map(block => {
+  return <div className="citation-docx-scroll"><p>읽기 전용 원문<InfoTip label="원문 표시">읽기 전용 슬라이드 텍스트·표 원문입니다. PowerPoint 배치는 재현하지 않습니다.</InfoTip></p>{content.blocks.map(block => {
     const points=Array.from(block.text), selected=block.block_id===content.selected_block_id;
     return <article key={block.block_id}><small>{pptxBlockLabel(JSON.stringify({block:block.block_id,start:0,end:Math.max(1,points.length)}))}</small><p>{selected?<>{points.slice(0,content.selected_start).join("")}<mark>{points.slice(content.selected_start,content.selected_end).join("")}</mark>{points.slice(content.selected_end).join("")}</>:block.text}</p></article>;
   })}</div>;
@@ -228,14 +228,14 @@ function PptxOriginalBlocks({ content }) {
 // 오피스 글자층 근거: 그 슬라이드·부분의 블록 전부(빈 문단은 그리지 않는다). 256KiB를 넘으면 서버가 앞쪽 블록만 보낸다.
 function OfficePageBlocks({ kind, content }) {
   const pptx = kind === "pptx_slide";
-  return <div className="citation-docx-scroll"><p>{pptx ? `슬라이드 ${content.slide}의 읽기 전용 텍스트·표·노트 원문입니다. PowerPoint 배치는 재현하지 않습니다.` : `문서 부분 ${content.part}의 읽기 전용 문단·표·머리말·각주 원문입니다. Word 페이지 배치는 재현하지 않습니다.`}</p>
+  return <div className="citation-docx-scroll"><p>{pptx ? `슬라이드 ${content.slide} 원문` : `문서 부분 ${content.part} 원문`}<InfoTip label="원문 표시">{pptx ? `슬라이드 ${content.slide}의 읽기 전용 텍스트·표·노트 원문입니다. PowerPoint 배치는 재현하지 않습니다.` : `문서 부분 ${content.part}의 읽기 전용 문단·표·머리말·각주 원문입니다. Word 페이지 배치는 재현하지 않습니다.`}</InfoTip></p>
     {content.blocks.filter(block => block.text.trim()).map(block => <article key={block.block_id}><small>{officeBlockLabel(kind, block)}</small><p>{block.text}</p></article>)}
     {content.truncated ? <p role="note">원문이 길어 앞부분만 보여 줍니다.</p> : null}
   </div>;
 }
 
 function DocxOriginalBlocks({ content }) {
-  return <div className="citation-docx-scroll"><p>읽기 전용 문단·표 원문입니다. Word 페이지 배치는 재현하지 않습니다.</p>
+  return <div className="citation-docx-scroll"><p>읽기 전용 원문<InfoTip label="원문 표시">읽기 전용 문단·표 원문입니다. Word 페이지 배치는 재현하지 않습니다.</InfoTip></p>
     {content.blocks.map(block => {
       const points=Array.from(block.text), selected=block.block_id===content.selected_block_id;
       return <article key={block.block_id}><small>{block.table ? `표 ${block.table.body_index} · 행 ${block.table.row} · 열 ${block.table.column} · 문단 ${block.table.paragraph}` : `문단 ${block.block_id}`}</small>
@@ -331,7 +331,7 @@ function SafePane({ id, title, description, children }) {
       <section id={id} className="workspace-pane" aria-labelledby={`${id}-title`}>
         <div className="pane-heading">
           <h2 id={`${id}-title`}><StudioIcon name={ICON_NAMES[PANE_ICONS[id]]} size={18} className="pane-icon" />{title}</h2>
-          <button className="info-button" type="button" title={description} aria-label={`${title} 설명`}>i</button>
+          <InfoTip label={title}>{description}</InfoTip>
         </div>
         {children}
       </section>
@@ -871,7 +871,7 @@ function SheetOriginalTable({ content }) {
     rows.get(row).push({ cell, col, row });
   }
   return <><p>{content.sheet_name} · {content.selected_range} · {content.sheet_visibility === "visible" ? "표시 시트" : "숨김 시트"}</p>
-    <small>원본에 저장된 cached 값이며 재계산하지 않습니다. 수식은 실행하지 않습니다.</small>
+    <small>cached 값 · 재계산 안 함<InfoTip label="cached 값">원본에 저장된 cached 값이며 재계산하지 않습니다. 수식은 실행하지 않습니다.</InfoTip></small>
     <div className="citation-sheet-scroll" tabIndex="0" aria-label="원문 셀 표 스크롤"><table aria-label="원문 셀 표"><tbody>{[...rows].sort(([a], [b]) => a - b).map(([row, cells]) => <tr key={row}>{cells.sort((a, b) => a.col - b.col).map(({ cell, col }) => <td key={cell.address} data-address={cell.address} aria-selected={col >= selected[0] && col <= selected[2] && row >= selected[1] && row <= selected[3]}>
       <strong>{cell.address}</strong><span>{cell.display_value ?? "—"}</span>
       {cell.formula !== null ? <small>수식 {cell.formula} · cached {cell.cached_value ?? "없음"}</small> : null}
@@ -2334,14 +2334,14 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
             <nav className="source-add-tabs" aria-label="Source 유형">
               {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 연결']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
             </nav>
-            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). POTX·DOTX(문서 템플릿 전용: 질문·학습 문서에는 쓰지 않음, 매크로·외부 그림 연결 파일은 받지 않음). MP3/M4A는 미지원</small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
+            {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>PDF·TXT·MD·CSV·XLSX·PNG·JPG·PPTX·DOCX·WAV·POTX·DOTX<InfoTip label="지원 형식">질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). POTX·DOTX(문서 템플릿 전용: 질문·학습 문서에는 쓰지 않음, 매크로·외부 그림 연결 파일은 받지 않음). MP3/M4A는 미지원</InfoTip></small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
             {sourceAddMode === "text" ? <><textarea value={sourceAddText} onChange={(event) => setSourceAddText(event.target.value)} placeholder="복사한 텍스트를 붙여 넣으세요" disabled={sourceAddPending} /><button type="button" className="primary-button" onClick={() => void submitPastedText()} disabled={sourceAddPending || !sourceAddText.trim()}>{sourceAddPending ? "등록 중" : "텍스트 등록"}</button></> : null}
             {sourceAddMode === "mcp" ? (connectors.some(item=>item.connector_id==='mcp-open-law-go-kr')
               ? <OpenLawSourceForm adapter={adapter} connector={connectors.find(item=>item.connector_id==='mcp-open-law-go-kr')} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} />
-              : <div className="source-add-unavailable"><strong>국가법령정보센터 MCP</strong><small>명시 등록 후 공개 법령 검색으로 연결을 확인합니다.</small><button type="button" className="primary-button" onClick={() => void registerMcpConnector()} disabled={sourceAddPending}>{sourceAddPending ? "등록 중" : "MCP 연결 등록"}</button></div>) : null}
+              : <div className="source-add-unavailable"><strong>국가법령정보센터 MCP<InfoTip label="MCP 연결 등록">명시 등록 후 공개 법령 검색으로 연결을 확인합니다.</InfoTip></strong><button type="button" className="primary-button" onClick={() => void registerMcpConnector()} disabled={sourceAddPending}>{sourceAddPending ? "등록 중" : "MCP 연결 등록"}</button></div>) : null}
             {sourceAddMode === "website" ? <WebsiteSourceForm key={workspaceId} adapter={adapter} onRegistered={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} /> : null}
             {sourceAddMode === "drive" ? <div>
-              <label className="source-add-dropzone"><strong>로컬·Google Drive 파일 선택</strong><small>PC에 연결된 Google Drive 또는 로컬 위치에서 파일 사본을 선택하세요. Google 웹 연결·자동 동기화는 지원하지 않습니다.</small>
+              <label className="source-add-dropzone"><strong>로컬·Google Drive 파일 선택<InfoTip label="Drive 파일 선택">PC에 연결된 Google Drive 또는 로컬 위치에서 파일 사본을 선택하세요. Google 웹 연결·자동 동기화는 지원하지 않습니다.</InfoTip></strong>
                 <input ref={driveInputRef} type="file" aria-label="로컬·Google Drive 파일 선택" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" disabled={sourceAddPending}
                   onClick={resetDriveSource} onCancel={resetDriveSource}
                   onChange={(event) => { setDriveFile(event.currentTarget.files?.[0] ?? null); setSourceAddError(null); }} />
@@ -2428,16 +2428,16 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
               <option value="local_only">Local only · 로컬 조건만 재큐 허용</option>
               <option value="pinned">Pinned · 자동 재큐 금지</option>
             </select></label>
-            <span title="선택한 Mode는 새 Run에 저장합니다. 자동 재큐는 서버의 승인 범위·현재 권한·모델·비용 조건을 모두 만족해야 하며 이 선택만으로 활성화되거나 성공하지 않습니다.">ⓘ</span>
+            <InfoTip label="자동 재큐 Mode">선택한 Mode는 새 Run에 저장합니다. 자동 재큐는 서버의 승인 범위·현재 권한·모델·비용 조건을 모두 만족해야 하며 이 선택만으로 활성화되거나 성공하지 않습니다.</InfoTip>
             {sourceRetryKeysRef.current.has(`${sourceRetryTarget.sourceId}:${sourceRetryTarget.sourceVersionId}`)
-              ?<p role="status">이전 요청의 저장 여부가 불확정합니다. 같은 설정·요청 키를 유지하며 자동 재전송하지 않습니다.</p>:null}
+              ?<p role="status">저장 여부 불확정<InfoTip label="저장 여부 불확정">이전 요청의 저장 여부가 불확정합니다. 같은 설정·요청 키를 유지하며 자동 재전송하지 않습니다.</InfoTip></p>:null}
             <button type="button" disabled={sourceAddPending} onClick={()=>setSourceRetryTarget(null)}>취소</button>
             <button type="button" disabled={sourceAddPending} onClick={()=>void retrySource(sourceRetryTarget,sourceRetryMode)}>설정 확인·재처리</button>
           </section>:null}
           {sourceRetrySaved?<p role="status">{sourceRetrySaved}</p>:null}
           {viewState.selectedSource?.websiteSnapshot ? <WebsiteOriginal key={`${workspaceId}:${viewState.selectedSource.sourceVersionId}`} adapter={adapter} source={viewState.selectedSource} /> : null}
           {viewState.selectedSource?.lawSnapshot ? <OpenLawOriginal key={`${workspaceId}:${viewState.selectedSource.sourceVersionId}`} adapter={adapter} source={viewState.selectedSource} /> : null}
-          {sourceRetryError ? <div className="inline-alert compact" role="alert">재처리를 요청하지 못했습니다. 연결과 처리 상태를 확인한 뒤 다시 시도하세요.{sourceErrorHint(sourceRetryError)} ({sourceRetryError})</div> : null}
+          {sourceRetryError ? <div className="inline-alert compact" role="alert">재처리를 요청하지 못했습니다.{sourceErrorHint(sourceRetryError)} ({sourceRetryError})<InfoTip label="재처리 요청">연결과 처리 상태를 확인한 뒤 다시 시도하세요.</InfoTip></div> : null}
           <ul className="source-list" aria-label="삭제 요청 Source 목록">
             {sourceDeletionRequests.map((request) => (
               <li className="source-list-row" key={request.request_id}>
@@ -2455,9 +2455,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
             ))}
           </ul>
           </section>
-          {viewState.status === "loading" ? <div className="pane-empty" role="status"><span className="state-spinner" aria-hidden="true" /><strong>Source를 불러오고 있습니다.</strong><small>현재 Workspace의 안전한 목록을 확인하는 중입니다.</small></div> : null}
-          {viewState.status === "empty" ? <div className="pane-empty"><span aria-hidden="true">◇</span><strong>Source를 추가해 주세요.</strong><small>파일·웹사이트·Drive·복사한 텍스트를 등록하면 질문과 Studio 생성에 사용할 수 있습니다.</small></div> : null}
-          {viewState.status === "error" ? <div className="inline-alert" role="alert"><span>Source를 불러오지 못했습니다. 운영상태에서 연결을 확인해 주세요.</span><button type="button" onClick={() => { setViewState((current) => ({ ...current, status: "loading", safeError: null })); setLoadRevision((current) => current + 1); }}>다시 시도</button></div> : null}
+          {viewState.status === "loading" ? <div className="pane-empty" role="status"><span className="state-spinner" aria-hidden="true" /><strong>Source를 불러오고 있습니다.<InfoTip label="Source 불러오기">현재 Workspace의 안전한 목록을 확인하는 중입니다.</InfoTip></strong></div> : null}
+          {viewState.status === "empty" ? <div className="pane-empty"><span aria-hidden="true">◇</span><strong>Source를 추가해 주세요.<InfoTip label="Source 추가">파일·웹사이트·Drive·복사한 텍스트를 등록하면 질문과 Studio 생성에 사용할 수 있습니다.</InfoTip></strong></div> : null}
+          {viewState.status === "error" ? <div className="inline-alert" role="alert"><span>Source를 불러오지 못했습니다.<InfoTip label="Source 불러오기 실패">운영상태에서 연결을 확인해 주세요.</InfoTip></span><button type="button" onClick={() => { setViewState((current) => ({ ...current, status: "loading", safeError: null })); setLoadRevision((current) => current + 1); }}>다시 시도</button></div> : null}
           {sourceAction ? <section className="source-action-dialog" role="dialog" aria-modal="true" aria-label="Source 작업 확인">
             <strong>{sourceAction.filename ?? sourceAction.sourceId}</strong>
             {sourceAction.deletionRequest ? <p role="status">{sourceAction.deletionRequest.data.state === "purged"
@@ -2465,8 +2465,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
               : sourceAction.deletionRequest.data.state === "cancelled"
                 ? "삭제 요청이 취소되었습니다. 원본 Source는 보존됩니다."
                 : "Source 사용은 차단되었으며 정리가 완료되지 않았습니다. 추가 인증 후 같은 요청을 재시도할 수 있습니다."}</p>
-              : sourceActionKind === "unbind" ? <p>Notebook에서 제거하면 원본 Source는 보존되고 이 Notebook의 질문과 Studio에서만 제외됩니다.</p>
-                : <p>Source 삭제는 원본과 이 Notebook의 연결을 즉시 제거합니다. 삭제 후 복구할 수 없습니다.</p>}
+              : sourceActionKind === "unbind" ? <p>원본 Source 보존<InfoTip label="Notebook에서 제거">Notebook에서 제거하면 원본 Source는 보존되고 이 Notebook의 질문과 Studio에서만 제외됩니다.</InfoTip></p>
+                : <p>즉시 삭제 · 복구 불가<InfoTip label="Source 삭제">Source 삭제는 원본과 이 Notebook의 연결을 즉시 제거합니다. 삭제 후 복구할 수 없습니다.</InfoTip></p>}
             {sourceActionSafeError ? <div role="alert">{sourceActionSafeError === "SOURCE_SHARED_BINDING"
               ? "다른 Notebook에서도 사용하는 자료입니다. Notebook에서 제거를 사용하세요."
               : sourceActionSafeError === "SOURCE_RETAINED_REFERENCE"
@@ -2504,7 +2504,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
           {(() => {
             const turns = viewState.turns?.length ? viewState.turns
               : (viewState.answer ? [{ id: "legacy", question: null, answer: viewState.answer, error: null, pending: false }] : []);
-            if (!turns.length) return <div className="conversation-empty"><span className="conversation-orbit" aria-hidden="true"><StudioIcon name="sparkle" size={28} /></span><h3>{viewState.selectedSource || selectedKnowledgeId ? "Source에 대해 무엇이든 물어보세요." : "Source를 추가한 뒤 질문하세요."}</h3><p>{viewState.selectedSource || selectedKnowledgeId ? "선택한 Source의 근거와 Citation을 사용해 답합니다." : "답변은 Source가 제공한 지식으로만 만듭니다. Source가 없으면 모델을 호출하지 않습니다."}</p></div>;
+            if (!turns.length) return <div className="conversation-empty"><span className="conversation-orbit" aria-hidden="true"><StudioIcon name="sparkle" size={28} /></span><h3>{viewState.selectedSource || selectedKnowledgeId ? "Source에 대해 무엇이든 물어보세요." : "Source를 추가한 뒤 질문하세요."}<InfoTip label="질문 안내">{viewState.selectedSource || selectedKnowledgeId ? "선택한 Source의 근거와 Citation을 사용해 답합니다." : "답변은 Source가 제공한 지식으로만 만듭니다. Source가 없으면 모델을 호출하지 않습니다."}</InfoTip></h3></div>;
             // Citation을 눌렀을 때 소스 보기(원문 창)를 여는 함수. 답변 과정의 근거 항목도 같은 함수로 연다.
             const openCitation = (event, citation) => {
               if (citation.origin === "mcp_daon_rag") return;
@@ -2788,38 +2788,38 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
         <section ref={modalRef} className={`workspace-modal workspace-modal-${modalView}`} role="dialog" aria-modal="true" aria-labelledby="workspace-modal-title" onKeyDown={(event) => trapDialogFocus(event, closeModal)}>
           <header className="workspace-modal-header"><div><h2 id="workspace-modal-title">{modalView === "question-step-up" ? "외부 질문 추가 인증" : modalView === "llm" ? "LLM 설정" : modalView === "output-version" ? "출력·버전" : modalView === "sync" ? "동기화·승인" : modalView === "organization-policy" ? "조직 정책" : modalView === "license" ? "라이선스" : modalView === "manual" ? "사용자 설명서" : "운영상태"}</h2></div><button className="modal-close" type="button" disabled={modalView === "output-version" && outputRequestRef.current?.kind === "save"} onClick={() => closeModal()} aria-label="닫기">×</button></header>
           {modalView === "question-step-up" ? <div className="workspace-modal-content">
-            <p>현재 선택한 자료와 질문의 외부 전송에 추가 인증이 필요합니다.</p>
+            <p>추가 인증 필요<InfoTip label="외부 질문 추가 인증">현재 선택한 자료와 질문의 외부 전송에 추가 인증이 필요합니다.</InfoTip></p>
             <label>현재 비밀번호<input ref={questionPasswordRef} type="password" autoComplete="off" aria-label="외부 질문 추가 인증 비밀번호" disabled={questionAuthPending} /></label>
             {questionAuthError ? <div role="alert">{questionAuthError}</div> : null}
             {questionAuthPending ? <div role="status">추가 인증을 확인하고 있습니다.</div> : null}
             <button type="button" disabled={questionAuthPending} onClick={authenticateQuestion}>인증 후 질문 제출</button>
             <button type="button" onClick={() => closeModal()}>질문 인증 취소</button>
-          </div> : modalView === "llm" ? <div className="workspace-modal-content">{providerSettings ?? <div className="modal-unavailable" role="status"><strong>Provider 설정 연결이 필요합니다.</strong><p>현재 Workspace에서는 설정 상태를 불러올 수 없습니다.</p><button type="button" disabled>연결 기능 준비 중</button></div>}</div> : modalView === "output-version" ? <div className="workspace-modal-content output-version-settings">
+          </div> : modalView === "llm" ? <div className="workspace-modal-content">{providerSettings ?? <div className="modal-unavailable" role="status"><strong>Provider 설정 연결이 필요합니다.<InfoTip label="Provider 설정">현재 Workspace에서는 설정 상태를 불러올 수 없습니다.</InfoTip></strong><button type="button" disabled>연결 기능 준비 중</button></div>}</div> : modalView === "output-version" ? <div className="workspace-modal-content output-version-settings">
             {outputSettingsPending && !outputSettings ? <div className="modal-unavailable" role="status">출력 설정을 불러오고 있습니다.</div> : null}
-            {outputSettingsSafeError ? <div className="modal-unavailable" role="alert"><strong>출력 설정을 처리하지 못했습니다.</strong><p>현재 저장 상태를 확인할 수 없습니다. 다시 불러와 확인해 주세요.</p><button type="button" disabled={outputSettingsPending} onClick={() => void loadOutputVersionSettings()}>다시 불러오기</button></div> : null}
+            {outputSettingsSafeError ? <div className="modal-unavailable" role="alert"><strong>출력 설정을 처리하지 못했습니다.<InfoTip label="출력 설정 오류">현재 저장 상태를 확인할 수 없습니다. 다시 불러와 확인해 주세요.</InfoTip></strong><button type="button" disabled={outputSettingsPending} onClick={() => void loadOutputVersionSettings()}>다시 불러오기</button></div> : null}
             {outputSettings && outputDraft ? <form onSubmit={(event) => { event.preventDefault(); void saveOutputVersionSettings(); }}>
               <div className="output-format-grid">
                 {Object.entries(OUTPUT_SETTING_LABELS).map(([type, label]) => <label key={type}><span>{label}</span><select value={outputDraft[type]} disabled={outputSettingsPending} onChange={(event) => { if (outputRequestRef.current) return; setOutputDraft((current) => ({ ...current, [type]: event.target.value })); setOutputSettingsDirty(true); }}>
                   {OUTPUT_SETTING_FORMATS[type].map((format) => <option key={format} value={format}>{format.toUpperCase()}</option>)}
                 </select></label>)}
               </div>
-              <div className="version-policy-row"><div><strong>Version 저장 방식</strong><small>기존 Version은 보존하고 새 Version을 추가합니다.</small></div><span>Append-only</span></div>
+              <div className="version-policy-row"><div><strong>Version 저장 방식<InfoTip label="Version 저장 방식">기존 Version은 보존하고 새 Version을 추가합니다.</InfoTip></strong></div><span>Append-only</span></div>
               <div className="modal-form-actions"><button type="button" disabled={!outputSettingsDirty || outputSettingsPending} onClick={() => { if (outputRequestRef.current) return; setOutputDraft({ ...outputSettings.default_formats }); setOutputSettingsDirty(false); }}>변경 취소</button><button type="submit" disabled={!outputSettingsDirty || outputSettingsPending} onClick={(event) => { event.preventDefault(); void saveOutputVersionSettings(); }}>{outputSettingsPending ? "저장 중" : "저장"}</button></div>
             </form> : null}
-            {outputCloseGuard ? <div className="unsaved-settings-guard" role="alertdialog" aria-label="저장하지 않은 변경"><strong>저장하지 않은 변경이 있습니다.</strong><p>저장하거나 변경을 버린 뒤 닫아 주세요.</p><div><button type="button" disabled={outputSettingsPending} onClick={() => void saveOutputVersionSettings({ closeAfter: true })}>저장</button><button type="button" disabled={outputSettingsPending} onClick={() => { if (outputRequestRef.current?.kind === "save") return; setOutputSettingsDirty(false); closeModal(true); }}>버리기</button><button type="button" disabled={outputSettingsPending} onClick={() => { if (outputRequestRef.current?.kind !== "save") setOutputCloseGuard(false); }}>계속 편집</button></div></div> : null}
+            {outputCloseGuard ? <div className="unsaved-settings-guard" role="alertdialog" aria-label="저장하지 않은 변경"><strong>저장하지 않은 변경이 있습니다.<InfoTip label="저장하지 않은 변경">저장하거나 변경을 버린 뒤 닫아 주세요.</InfoTip></strong><div><button type="button" disabled={outputSettingsPending} onClick={() => void saveOutputVersionSettings({ closeAfter: true })}>저장</button><button type="button" disabled={outputSettingsPending} onClick={() => { if (outputRequestRef.current?.kind === "save") return; setOutputSettingsDirty(false); closeModal(true); }}>버리기</button><button type="button" disabled={outputSettingsPending} onClick={() => { if (outputRequestRef.current?.kind !== "save") setOutputCloseGuard(false); }}>계속 편집</button></div></div> : null}
           </div> : modalView === "sync" ? <div className="workspace-modal-content sync-approval-settings" aria-live="polite">
-            <div className="sync-settings-toolbar"><div><strong>동기화 Preview</strong><small>자동 전송하지 않습니다. 승인할 항목을 확인해 명시적으로 선택하세요.</small></div><button type="button" disabled={syncPending} onClick={() => void loadSyncOperations()}>새로고침</button></div>
+            <div className="sync-settings-toolbar"><div><strong>동기화 Preview<InfoTip label="동기화 Preview">자동 전송하지 않습니다. 승인할 항목을 확인해 명시적으로 선택하세요.</InfoTip></strong></div><button type="button" disabled={syncPending} onClick={() => void loadSyncOperations()}>새로고침</button></div>
             {adapter?.createSyncPreview && <fieldset disabled={syncPending}>
               <legend>Windows 로컬 파일</legend>
               <label>동기화할 파일 선택 <input type="file" accept=".txt,.md,.pdf" onChange={selectSyncSource} /></label>
-              <small>TXT, MD, PDF 한 건 · 최대 512KB · 승인 후 현재 노트북 원문 색인</small>
+              <small>TXT, MD, PDF 한 건 · 최대 512KB<InfoTip label="동기화 파일">TXT, MD, PDF 한 건 · 최대 512KB · 승인 후 현재 노트북 원문 색인</InfoTip></small>
               {syncSource && <p>{syncSource.file.name} · {syncSource.manifest.byte_size}바이트</p>}
               {syncSource && !currentSyncSourceOperation && <button type="button" onClick={() => void updateSyncSource("preview",
                 (sourceAdapter, options) => sourceAdapter.createSyncPreview(syncSource.manifest, { ...options, idempotencyKey: syncSource.key }))}>Preview 만들기</button>}
             </fieldset>}
             {syncPending && !syncOperations.length ? <div className="modal-unavailable" role="status">동기화 상태를 불러오고 있습니다.</div> : null}
-            {syncSafeError ? <div className="modal-unavailable" role="alert"><strong>동기화 설정을 처리하지 못했습니다.</strong><p>{syncFailurePhase === "approval" ? "승인 결과를 확인할 수 없습니다. 목록을 다시 불러와 확인해 주세요." : syncFailurePhase === "authorization" ? "추가 인증을 완료하지 못했습니다. 인증 정보를 확인해 주세요." : syncFailurePhase === "file" ? "지원하는 형식과 크기의 파일을 선택해 주세요." : syncFailurePhase === "preview" || syncFailurePhase === "transfer" ? "처리 결과를 확인할 수 없습니다. 목록을 다시 불러와 확인해 주세요." : "동기화 상태를 불러오지 못했습니다. 다시 확인해 주세요."}</p><p>실제 전송 상태는 승인 상태와 별도로 확인해 주세요.</p><button type="button" disabled={syncPending} onClick={() => void loadSyncOperations()}>다시 불러오기</button></div> : null}
-            {!syncPending && !syncSafeError && !syncOperations.length ? <div className="sync-empty-state"><strong>승인을 기다리는 동기화가 없습니다.</strong><small>Windows 앱에서 Preview를 만들면 이 화면에서 확인할 수 있습니다.</small></div> : null}
+            {syncSafeError ? <div className="modal-unavailable" role="alert"><strong>동기화 설정을 처리하지 못했습니다 · {syncFailurePhase === "approval" ? "승인 결과 미확인" : syncFailurePhase === "authorization" ? "추가 인증 실패" : syncFailurePhase === "file" ? "파일 형식·크기 확인" : syncFailurePhase === "preview" || syncFailurePhase === "transfer" ? "처리 결과 미확인" : "상태 조회 실패"}<InfoTip label="동기화 오류">{syncFailurePhase === "approval" ? "승인 결과를 확인할 수 없습니다. 목록을 다시 불러와 확인해 주세요." : syncFailurePhase === "authorization" ? "추가 인증을 완료하지 못했습니다. 인증 정보를 확인해 주세요." : syncFailurePhase === "file" ? "지원하는 형식과 크기의 파일을 선택해 주세요." : syncFailurePhase === "preview" || syncFailurePhase === "transfer" ? "처리 결과를 확인할 수 없습니다. 목록을 다시 불러와 확인해 주세요." : "동기화 상태를 불러오지 못했습니다. 다시 확인해 주세요."} 실제 전송 상태는 승인 상태와 별도로 확인해 주세요.</InfoTip></strong><button type="button" disabled={syncPending} onClick={() => void loadSyncOperations()}>다시 불러오기</button></div> : null}
+            {!syncPending && !syncSafeError && !syncOperations.length ? <div className="sync-empty-state"><strong>승인을 기다리는 동기화가 없습니다.<InfoTip label="동기화 승인">Windows 앱에서 Preview를 만들면 이 화면에서 확인할 수 있습니다.</InfoTip></strong></div> : null}
             <div className="sync-operation-list">
               {syncOperations.map((operation) => <article key={operation.operation_id} data-sync-state={operation.state}>
                 <header><div><strong>{operation.state === "awaiting_approval" ? "승인 대기" : operation.state === "approved" ? "승인됨" : operation.state === "conflict" ? "충돌 확인 필요" : "처리 상태"}</strong><small>항목 {operation.item_ids.length}개 · Version {operation.version}</small></div><span>{operation.state}</span></header>
@@ -2833,12 +2833,12 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                   ? "전송 완료 · 원문 색인 완료" : "전송 완료 · 인덱싱 요청됨"}</p>}
               </article>)}
             </div>
-            {syncOperations.some((operation) => operation.state === "awaiting_approval") ? <label className="sync-step-up-password"><span>현재 비밀번호</span><input ref={syncPasswordRef} type="password" autoComplete="current-password" disabled={syncPending} /><small>승인 시 Step-up 인증에만 사용하며 저장하지 않습니다.</small></label> : null}
+            {syncOperations.some((operation) => operation.state === "awaiting_approval") ? <label className="sync-step-up-password"><span>현재 비밀번호<InfoTip label="현재 비밀번호">승인 시 Step-up 인증에만 사용하며 저장하지 않습니다.</InfoTip></span><input ref={syncPasswordRef} type="password" autoComplete="current-password" disabled={syncPending} /></label> : null}
           </div> : modalView === "organization-policy" ? <div className="workspace-modal-content organization-policy-settings" aria-live="polite">
             {egressPolicyPending ? <div className="modal-unavailable" role="status">조직 정책을 불러오고 있습니다.</div> : null}
-            {!egressPolicyPending && egressPolicySafeError ? <div className="modal-unavailable" role="alert"><strong>조직 정책을 불러오지 못했습니다.</strong><p>정책은 변경되지 않았습니다.</p><button type="button" onClick={() => void loadEgressPolicy()}>다시 불러오기</button></div> : null}
+            {!egressPolicyPending && egressPolicySafeError ? <div className="modal-unavailable" role="alert"><strong>조직 정책을 불러오지 못했습니다.<InfoTip label="조직 정책 오류">정책은 변경되지 않았습니다.</InfoTip></strong><button type="button" onClick={() => void loadEgressPolicy()}>다시 불러오기</button></div> : null}
             {!egressPolicyPending && egressPolicy ? <>
-              <div className="policy-lock-banner"><span aria-hidden="true">⌾</span><div><strong>조직 강제 정책</strong><small>이 Workspace에서는 읽기 전용이며 조직 정책을 완화할 수 없습니다. 정책 변경 권한이 있으면 <a href="/settings/organization">조직 정책 설정</a>에서 바꿉니다.</small></div></div>
+              <div className="policy-lock-banner"><span aria-hidden="true">⌾</span><div><strong>조직 강제 정책<InfoTip label="조직 강제 정책">이 Workspace에서는 읽기 전용이며 조직 정책을 완화할 수 없습니다. 정책 변경 권한이 있으면 조직 정책 설정에서 바꿉니다.</InfoTip></strong><small>읽기 전용 · <a href="/settings/organization">조직 정책 설정</a></small></div></div>
               <dl className="organization-policy-grid">
                 <div><dt>정책 모드</dt><dd>{egressModeLabel(egressPolicy.organization_policy)}</dd></div>
                 <div><dt>허용 Provider 종류</dt><dd>{egressPolicy.organization_policy.allowed_provider_kinds.join(", ") || "허용 없음"}</dd></div>
@@ -2849,7 +2849,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                 <div><dt>삭제 처리</dt><dd>{egressPolicy.organization_policy.redaction_required ? "삭제 처리 필수" : "삭제 처리 선택"}</dd></div>
                 <div><dt>필수 승인자</dt><dd>{EGRESS_APPROVER_LABELS[egressPolicy.organization_policy.required_approver]}</dd></div>
               </dl>
-              <div className="workspace-policy-effective"><div><strong>Workspace 적용 결과</strong><small>{egressPolicy.parent_locked ? "조직 차단이 우선 적용됩니다." : "조직과 Workspace 정책의 교집합입니다."}</small></div><span>{EGRESS_MODE_LABELS[egressPolicy.mode]}</span></div>
+              <div className="workspace-policy-effective"><div><strong>Workspace 적용 결과<InfoTip label="Workspace 적용 결과">{egressPolicy.parent_locked ? "조직 차단이 우선 적용됩니다." : "조직과 Workspace 정책의 교집합입니다."}</InfoTip></strong></div><span>{EGRESS_MODE_LABELS[egressPolicy.mode]}</span></div>
             </> : null}
           </div> : modalView === "license" ? <div className="workspace-modal-content license-settings" aria-live="polite">
             {licensePending && !licenseView ? <div className="modal-unavailable" role="status">라이선스 정보를 확인하고 있습니다.</div> : null}
@@ -2870,8 +2870,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                 <progress max={resource.limit} value={Math.min(resource.used, resource.limit)} aria-label={`${LICENSE_RESOURCE_LABELS[resource.resource] ?? resource.resource} 사용량`} />
                 <small>잔여 {resource.remaining.toLocaleString("ko-KR")}</small>
               </article>)}</section>
-              {!licenseView.can_apply ? <p className="license-readonly-note">일반 사용자는 라이선스 정보를 읽기 전용으로 확인합니다.</p> : <form className="license-apply-form" onSubmit={(event) => { event.preventDefault(); void applyLicense(); }}>
-                <header><strong>서명 라이선스 적용</strong><button className="info-button" type="button" title="승인된 Public key로 서명·제품·조직·기간·Schema를 검증합니다. 원문은 저장하지 않습니다." aria-label="라이선스 적용 설명">i</button></header>
+              {!licenseView.can_apply ? <p className="license-readonly-note">읽기 전용<InfoTip label="라이선스 읽기 전용">일반 사용자는 라이선스 정보를 읽기 전용으로 확인합니다.</InfoTip></p> : <form className="license-apply-form" onSubmit={(event) => { event.preventDefault(); void applyLicense(); }}>
+                <header><strong>서명 라이선스 적용<InfoTip label="라이선스 적용">승인된 Public key로 서명·제품·조직·기간·Schema를 검증합니다. 원문은 저장하지 않습니다.</InfoTip></strong></header>
                 <label><span>License document</span><input ref={licenseFileRef} type="file" accept="application/json,.json" disabled={licensePending} /></label>
                 <label><span>현재 비밀번호</span><input ref={licensePasswordRef} type="password" minLength={12} maxLength={1024} autoComplete="current-password" disabled={licensePending} /></label>
                 <button type="submit" disabled={licensePending}>{licensePending ? "검증·적용 중" : "Step-up 후 검증·적용"}</button>
@@ -2880,10 +2880,10 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
           </div> : modalView === "manual" ? <ManualHubView className="workspace-modal-content" manifest={manualManifest} document={manualDocument} pending={manualPending} blocked={Boolean(manualSafeError)}
             onRead={(documentId) => void readManual(documentId)} onDownload={(documentId, format) => void downloadManual(documentId, format)}>
             {manualPending && !manualManifest ? <div className="modal-unavailable" role="status">사용자 설명서를 불러오고 있습니다.</div> : null}
-            {manualSafeError ? <div className="modal-unavailable" role="alert"><strong>사용자 설명서를 처리하지 못했습니다.</strong><p>허용된 Release 문서를 다시 확인해 주세요.</p><button type="button" disabled={manualPending} onClick={() => void loadManualHub()}>다시 불러오기</button></div> : null}
+            {manualSafeError ? <div className="modal-unavailable" role="alert"><strong>사용자 설명서를 처리하지 못했습니다.<InfoTip label="사용자 설명서 오류">허용된 Release 문서를 다시 확인해 주세요.</InfoTip></strong><button type="button" disabled={manualPending} onClick={() => void loadManualHub()}>다시 불러오기</button></div> : null}
           </ManualHubView> : <div className="operations-status-grid" aria-live="polite">
             {operationsPending ? <div className="modal-unavailable" role="status">운영상태를 확인하고 있습니다.</div> : null}
-            {!operationsPending && operationsSafeError ? <div className="modal-unavailable" role="alert"><strong>운영상태를 불러오지 못했습니다.</strong><p>잠시 후 안전하게 다시 확인해 주세요.</p><button type="button" onClick={() => void loadOperationsStatus()}>상태 새로고침</button></div> : null}
+            {!operationsPending && operationsSafeError ? <div className="modal-unavailable" role="alert"><strong>운영상태를 불러오지 못했습니다.<InfoTip label="운영상태 오류">잠시 후 안전하게 다시 확인해 주세요.</InfoTip></strong><button type="button" onClick={() => void loadOperationsStatus()}>상태 새로고침</button></div> : null}
             {!operationsPending && operationsStatus?.components?.map((item) => <article key={item.component_id} data-operation-status={item.status}>
               <span className={`status-dot status-${item.status}`} aria-hidden="true" />
               <div><strong>{OPERATIONS_LABELS[item.component_id]}</strong><small>{OPERATIONS_MESSAGES[item.safe_code] ?? "상태를 확인할 수 없습니다."}{item.pending_count ? ` · ${item.pending_count}건` : ""}</small></div>

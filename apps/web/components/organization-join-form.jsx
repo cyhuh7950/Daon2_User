@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import * as organizationApi from "../lib/organization-admin-api.js";
 import { secureUuid } from "@daon2-user/ui/secure-uuid";
 import { concealProtectedRoute, revealProtectedRoute } from "../lib/protected-route-guard.js";
+import { InfoTip } from "@daon2-user/ui/info-tip";
 
 const sameSession = (a, b) => Boolean(a && b && ["user_id", "session_id", "tenant_id", "workspace_id", "device_id"].every(key => a[key] === b[key]));
 const validSession = value => Boolean(value?.user_id && value?.session_id);
@@ -105,12 +106,12 @@ export function OrganizationJoinForm({ api: suppliedApi = organizationApi }) {
       {state === "loading" && <p role="status">본인 신청을 조회하는 중입니다.</p>}
       {message && <p role={state === "error" || state === "denied" ? "alert" : "status"}>{message}</p>}
       {state === "ready" && <>
-        {pending?.unconfirmed && <div><p role="status">결과 미확정 — 원 세션·원 코드·원 키로만 확인합니다.</p><button type="button" disabled={busy} onClick={() => { void send(pending); }}>동일 신청 결과 확인</button></div>}
+        {pending?.unconfirmed && <div><p role="status">결과 미확정<InfoTip label="결과 미확정">원 세션·원 코드·원 키로만 확인합니다.</InfoTip></p><button type="button" disabled={busy} onClick={() => { void send(pending); }}>동일 신청 결과 확인</button></div>}
         <form onSubmit={submit}>
           <label htmlFor="organization-invitation-code">초대코드</label>
           <input ref={input} id="organization-invitation-code" value={invitationCode} onChange={event => setInvitationCode(event.target.value)} maxLength={160} autoComplete="off" disabled={locked} />
           <button type="submit" disabled={locked || !invitationCode.trim()}>가입 신청</button>
-          <span title="신청만으로 접근 권한이 생기지 않습니다. 거부 후에는 유효한 초대코드로 직접 새 신청을 제출하세요. 코드는 저장하지 않습니다." aria-label="가입 신청 안내">ⓘ</span>
+          <InfoTip label="가입 신청">신청만으로 접근 권한이 생기지 않습니다. 거부 후에는 유효한 초대코드로 직접 새 신청을 제출하세요. 코드는 저장하지 않습니다.</InfoTip>
         </form>
         <h2>본인 가입 신청</h2>
         {rows.length === 0 ? <p role="status">본인 가입 신청이 없습니다.</p> : <ul>{rows.map(value => <li key={value.request_id}><strong>{labels[value.state]}</strong> · {value.tenant_id} · {value.request_id}{value.decision_reason && <small> · {value.decision_reason}</small>}</li>)}</ul>}

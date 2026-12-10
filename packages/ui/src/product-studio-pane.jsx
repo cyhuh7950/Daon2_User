@@ -7,6 +7,7 @@ import { pptxBlockLabel } from "./shared-pptx-block.js";
 import { isOfficePageKind, officePageLabel } from "./shared-office-page.js";
 import { parseAudioSegment } from "./shared-audio-segment.js";
 import { secureUuid } from "./secure-uuid.js";
+import { InfoTip } from "./info-tip.jsx";
 import {
   OUTPUT_TYPES, canConfirmGenerationSettings, canSubmitGeneration, confirmGenerationSettings, createStudioGenerationInput,
   mergeStudioVersion, selectOutputType, updateGenerationSettings,
@@ -622,14 +623,14 @@ export function ProductStudioPane({ state, adapter, onKnowledgeRegistered, initi
   return (
     <div className="product-studio" data-studio-state={view.status}>
       {knowledgeNotice ? <p role="status">{knowledgeNotice}</p> : null}
-      {approvalInfo.error ? <p role="alert">승인 기한·알림을 불러오지 못했습니다. 현재 접근과 연결을 확인해 주세요.</p> : null}
+      {approvalInfo.error ? <p role="alert">승인 기한·알림 조회 실패<InfoTip label="승인 기한·알림 오류">승인 기한·알림을 불러오지 못했습니다. 현재 접근과 연결을 확인해 주세요.</InfoTip></p> : null}
       {approvalInfo.policy ? <section aria-label="승인 기한과 알림">
         <p>조직 승인 기한 {approvalInfo.policy.ttl_days}일</p>
         <label>승인 기한 일수<input type="number" min="1" max="30" value={approvalDays}
           disabled={configurationBusy || !approvalInfo.policy.can_manage}
           onChange={event => { if (!actionRequestRef.current) setApprovalDays(event.currentTarget.value); }} /></label>
         <button type="button" disabled={configurationBusy || !approvalInfo.policy.can_manage || !/^(?:[1-9]|[12][0-9]|30)$/u.test(approvalDays)} onClick={changeApprovalPolicy}>승인 기한 변경</button>
-        <small>{approvalInfo.policy.can_manage ? "재인증 후 이후 요청에만 적용됩니다." : "조직 정책으로 잠김 · 현재 정책 변경 권한이 없습니다."}</small>
+        <small>{approvalInfo.policy.can_manage ? <>이후 요청 적용<InfoTip label="승인 기한 변경">재인증 후 이후 요청에만 적용됩니다.</InfoTip></> : <>조직 정책으로 잠김<InfoTip label="승인 기한 잠김">현재 정책 변경 권한이 없습니다.</InfoTip></>}</small>
         <p>승인 알림 · 안 읽음 {approvalInfo.unread_count}</p>
         <ul>{approvalInfo.items.map(notice => <li key={notice.notification_id}>
           {({ due_24h: "승인 기한 임박", expired: "승인 요청 만료", withdrawn: "승인 요청 회수" })[notice.event_kind]} · {notice.scheduled_at}
@@ -637,7 +638,7 @@ export function ProductStudioPane({ state, adapter, onKnowledgeRegistered, initi
         </li>)}</ul>
       </section> : null}
       {stepUp ? <section role="dialog" aria-label="Studio 추가 인증">
-        <p>선택한 Version의 민감 작업을 위해 추가 인증이 필요합니다.</p>
+        <p>추가 인증 필요<InfoTip label="추가 인증">선택한 Version의 민감 작업을 위해 추가 인증이 필요합니다.</InfoTip></p>
         {view.safeError ? <p role="alert">{safeStudioErrorMessage(view.safeError)}</p> : null}
         <label>추가 인증 비밀번호<input type="password" autoComplete="current-password" maxLength={1024} value={password} disabled={view.pending} onChange={(event) => setPassword(event.currentTarget.value)} /></label>
         <button type="button" disabled={view.pending || password.length < 12} onClick={() => void confirmStepUp()}>추가 인증 확인</button>
@@ -653,15 +654,15 @@ export function ProductStudioPane({ state, adapter, onKnowledgeRegistered, initi
           </button>)}
         </div>
         <section className="studio-library" aria-labelledby="stored-studio-outputs"><div className="studio-section-heading"><div><span className="section-kicker">LIBRARY</span><h3 id="stored-studio-outputs">저장된 산출물</h3></div><span className="library-count">{view.outputs.length}</span></div>
-          {view.outputs.length ? <ul>{view.outputs.map((output) => <li className="studio-library-row" key={output.studio_output_id}><span className={`library-type-icon tile-${TYPE_ICONS[output.output_type] ?? "document"}`} aria-hidden="true" /><span className="library-row-copy"><small className="library-output-type">{outputTypeLabel(output.output_type)}</small><button type="button" onClick={() => void openOutput(output)}>{output.title}</button><small>Source {output.source_count ?? output.source_version_ids?.length ?? 1} · Version {output.content_version ?? output.output_version_id ?? "-"}</small></span><span className={`output-status status-${output.status ?? "saved"}`}>{outputStatusLabel(output.status)}</span></li>)}</ul> : <div className="studio-empty"><span className="empty-icon" aria-hidden="true">◇</span><strong>아직 저장된 산출물이 없습니다.</strong><small>위 유형을 선택하면 근거가 결속된 산출물을 만들 수 있습니다.</small></div>}
+          {view.outputs.length ? <ul>{view.outputs.map((output) => <li className="studio-library-row" key={output.studio_output_id}><span className={`library-type-icon tile-${TYPE_ICONS[output.output_type] ?? "document"}`} aria-hidden="true" /><span className="library-row-copy"><small className="library-output-type">{outputTypeLabel(output.output_type)}</small><button type="button" onClick={() => void openOutput(output)}>{output.title}</button><small>Source {output.source_count ?? output.source_version_ids?.length ?? 1} · Version {output.content_version ?? output.output_version_id ?? "-"}</small></span><span className={`output-status status-${output.status ?? "saved"}`}>{outputStatusLabel(output.status)}</span></li>)}</ul> : <div className="studio-empty"><span className="empty-icon" aria-hidden="true">◇</span><strong>저장된 산출물 없음<InfoTip label="저장된 산출물">위 유형을 선택하면 근거가 결속된 산출물을 만들 수 있습니다.</InfoTip></strong></div>}
         </section>
       </div> : <section className="studio-config-view" data-studio-view="config" aria-labelledby="studio-config-title">
         <header className="studio-config-header"><button className="studio-back" type="button" disabled={configurationBusy} onClick={() => { if (!generationRequestRef.current && !revisionRequestRef.current && !actionRequestRef.current) setView((current) => current.pending ? current : ({ ...current, selectedOutputType: null, settingsConfirmed: false, settingsSnapshot: null })); }}>뒤로</button><div><span className="section-kicker">CREATE</span><h3 id="studio-config-title">{selected?.label} 설정</h3></div></header>
         <div className={`generation-state generation-${generationState}`} data-generation-state={generationState} role={generationState === "failed" ? "alert" : "status"}>
-          {generationState === "pending" ? <><span className="state-spinner" aria-hidden="true" /><span><strong>산출물을 생성하고 있습니다.</strong><small>현재 설정과 근거 Snapshot을 안전하게 결속하는 중입니다.</small></span></> : null}
+          {generationState === "pending" ? <><span className="state-spinner" aria-hidden="true" /><span><strong>산출물을 생성하고 있습니다.<InfoTip label="생성 중">현재 설정과 근거 Snapshot을 안전하게 결속하는 중입니다.</InfoTip></strong></span></> : null}
           {generationState === "failed" ? <span><strong>생성을 완료하지 못했습니다.</strong><small>{safeStudioErrorMessage(view.safeError)}</small></span> : null}
-          {generationState === "completed" ? <span><strong>산출물이 저장되었습니다.</strong><small>Library에서 상세와 Version 계보를 확인할 수 있습니다.</small></span> : null}
-          {generationState === "idle" ? <span><strong>설정을 확인해 주세요.</strong><small>생성 전 목적과 검토 조건을 한 번 더 확인합니다.</small></span> : null}
+          {generationState === "completed" ? <span><strong>산출물이 저장되었습니다.<InfoTip label="저장 완료">Library에서 상세와 Version 계보를 확인할 수 있습니다.</InfoTip></strong></span> : null}
+          {generationState === "idle" ? <span><strong>설정을 확인해 주세요.<InfoTip label="설정 확인">생성 전 목적과 검토 조건을 한 번 더 확인합니다.</InfoTip></strong></span> : null}
         </div>
         <form className="studio-config-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
           <fieldset className="studio-source-selection">
@@ -690,18 +691,18 @@ export function ProductStudioPane({ state, adapter, onKnowledgeRegistered, initi
             <label>출력 형식<select disabled={fieldDisabled("outputFormat")} value={view.settings.outputFormat ?? ""} onChange={(event) => setField("outputFormat", event.currentTarget.value)}><option value="">선택</option>{selected?.formats.map((format) => <option key={format} value={format}>{format.toUpperCase()}</option>)}</select></label>
             <label>검토 조건<select disabled={fieldDisabled("reviewCondition")} value={view.settings.reviewCondition ?? ""} onChange={(event) => setField("reviewCondition", event.currentTarget.value)}><option value="">선택</option><option value="review_required">검토 필수</option><option value="approval_required">승인 필수</option></select></label>
           </div>
-          <div className="studio-setting-summary"><div><span>생성 방식</span><strong>{view.grounded ? "저장된 답변·근거 구조화" : "선택 Source 구조화"}</strong><small>추가 LLM 호출 없음</small></div><div><span>정책 요약</span><strong>{view.locks.length ? `조직 정책 ${view.locks.length}개 적용` : "Workspace 정책 적용"}</strong><small>정책은 생성 시점에 다시 확인되며 이 화면에서 해제할 수 없습니다.</small>
+          <div className="studio-setting-summary"><div><span>생성 방식</span><strong>{view.grounded ? "저장된 답변·근거 구조화" : "선택 Source 구조화"}</strong><small>추가 LLM 호출 없음</small></div><div><span>정책 요약<InfoTip label="정책 요약">정책은 생성 시점에 다시 확인되며 이 화면에서 해제할 수 없습니다.</InfoTip></span><strong>{view.locks.length ? `조직 정책 ${view.locks.length}개 적용` : "Workspace 정책 적용"}</strong>
             {view.locks.length ? <ul>{view.locks.map((lock) => <li key={lock.field}>{({ reviewCondition: "검토 조건", rulesetVersionId: "RuleSet", dataArea: "데이터 영역", authorityPolicy: "권위 정책", weightProfile: "가중치", egressPolicy: "외부 전송 정책" })[lock.field] ?? lock.field}: {lock.value == null ? "미결속" : String(lock.value)} · {lock.reason}</li>)}</ul> : null}
           </div></div>
           <div className="studio-config-actions"><button className="secondary-button" type="button" onClick={() => { if (!generationRequestRef.current && !revisionRequestRef.current && !actionRequestRef.current) setView((current) => canConfirmGenerationSettings(current) ? confirmGenerationSettings(current) : current); }} disabled={configurationBusy || !canConfirmGenerationSettings(view)}>설정 확인</button><button className="primary-button" type="submit" disabled={configurationBusy || !canSubmitGeneration(view)}>생성</button></div>
         </form>
-        <div className="studio-config-library"><span className="section-kicker">LIBRARY</span><h3>저장된 산출물</h3><small>{view.outputs.length ? `${view.outputs.length}개의 산출물이 저장되어 있습니다.` : "생성 완료 후 여기에 저장됩니다."}</small></div>
+        <div className="studio-config-library"><span className="section-kicker">LIBRARY</span><h3>저장된 산출물<InfoTip label="저장된 산출물">생성 완료 후 여기에 저장됩니다.</InfoTip></h3><small>{view.outputs.length ? `${view.outputs.length}개 저장됨` : "없음"}</small></div>
       </section>}
       {selectedOutput ? <section className="studio-output-detail" aria-label="선택 산출물 상세">
         {revisionSaved ? <p role="status">새 Version이 저장되었습니다. ({savedRevision.versionId})</p> : null}
         {selectedOutput.actionReceipt?.output_version_id === selectedOutput.output_version_id ? <p role="status">요청이 접수되었습니다. ({selectedOutput.actionReceipt.record_id})</p> : null}
-        {selectedOutput.lifecyclePending ? <p role="status">현재 Version의 처리 상태를 확인하지 못했습니다. 상세를 다시 열어 확인해 주세요.</p> : null}
-        {selectedOutput.canonicalPending ? <p role="status">저장은 완료되었으나 새 Version의 정본 조회가 아직 확인되지 않았습니다.</p> : null}
+        {selectedOutput.lifecyclePending ? <p role="status">처리 상태 미확인<InfoTip label="처리 상태 미확인">현재 Version의 처리 상태를 확인하지 못했습니다. 상세를 다시 열어 확인해 주세요.</InfoTip></p> : null}
+        {selectedOutput.canonicalPending ? <p role="status">정본 조회 미확인<InfoTip label="정본 조회 미확인">저장은 완료되었으나 새 Version의 정본 조회가 아직 확인되지 않았습니다.</InfoTip></p> : null}
         <header className="studio-output-detail-header"><div><span className="section-kicker">{outputTypeLabel(selectedOutput.output_type)}</span><h3>{selectedOutput.title}</h3></div><span className={`output-status status-${selectedOutput.status ?? "saved"}`}>{selectedOutput.lifecyclePending ? "상태 미확인" : outputStatusLabel(selectedOutput.status)}</span></header>
         <StudioOutputContent output={selectedOutput} />
         {selectedOutput.approval_request_id ? <p>승인 요청 {selectedOutput.approval_request_id} · {({ pending: "대기 중", approved: "승인됨", rejected: "반려됨", withdrawn: "회수됨", expired: "만료됨" })[selectedOutput.approval_request_state] ?? "상태 미확인"} · 기한 {selectedOutput.approval_expires_at ?? "미확인"}</p> : null}
@@ -725,7 +726,7 @@ export function ProductStudioPane({ state, adapter, onKnowledgeRegistered, initi
         <button type="button" disabled={actionDisabled("withdraw") || !adapter?.withdrawStudioApprovalRequest} onClick={() => void act("withdraw", { approval_request_id: selectedOutput.approval_request_id })}>승인 요청 회수</button>
         <button type="button" disabled={configurationBusy || selectedOutput.status !== "approved" || selectedOutput.canonicalPending || selectedOutput.lifecyclePending} onClick={() => download()}>내보내기</button>
         <button type="button" disabled={actionDisabled("deliveries")} onClick={() => void act("deliveries", { approval_id: selectedOutput.approval_id, recipient: "workspace_recipient" })}>전달 기록 등록</button>
-        <small>전달 기록만 등록하며 실제 외부 송신은 없습니다.{selectedOutput.delivery_id ? " 전달 기록이 이미 등록되었습니다." : ""}</small>
+        <small>실제 외부 송신 없음<InfoTip label="전달 기록 등록">전달 기록만 등록하며 실제 외부 송신은 없습니다.</InfoTip>{selectedOutput.delivery_id ? " · 전달 기록 등록됨" : ""}</small>
         <button type="button" disabled={actionDisabled("knowledge-registrations")} onClick={() => void act("knowledge-registrations", { explicit: true })}>생산 지식 등록</button>
       </section> : null}
     </div>

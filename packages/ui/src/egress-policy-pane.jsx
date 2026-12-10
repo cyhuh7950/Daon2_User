@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useReducer, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { POLICY_CHOICE_LABELS, applyPolicyChoice, createEgressPolicyDraft, egressPolicyReducer, policyChoice } from "./egress-policy-model.js";
 
 export function EgressPolicyPane(props) {
@@ -125,14 +126,14 @@ export function EgressPolicyPaneInner({ organizationId, workspaceId, adapter }) 
   if (!state.effective && state.errorCode) return <section className="egress-policy-pane"><p role="alert">정책을 불러오지 못했습니다. ({state.errorCode})</p><button type="button" onClick={refresh}>다시 시도</button></section>;
   if (!state.effective) return <p role="status">Egress 정책을 불러오는 중입니다.</p>;
   return <section className="egress-policy-pane" aria-labelledby="egress-policy-title">
-    <header><h1 id="egress-policy-title">외부 전송 정책</h1><button type="button" className="info-button" title="조직 정책은 Workspace보다 우선하며 완화할 수 없습니다." aria-label="외부 전송 정책 설명">i</button></header>
+    <header><h1 id="egress-policy-title">외부 전송 정책<InfoTip label="외부 전송 정책">조직 정책은 Workspace보다 우선하며 완화할 수 없습니다.</InfoTip></h1></header>
     <p role="status">최종 effective 정책: {POLICY_CHOICE_LABELS[policyChoice(state.effective)]}</p>
-    {state.effective.parent_locked ? <p className="policy-lock" role="note">조직 차단 정책이 적용되어 Workspace에서 완화할 수 없습니다.</p> : null}
+    {state.effective.parent_locked ? <p className="policy-lock" role="note">조직 차단 적용<InfoTip label="조직 차단">조직 차단 정책이 적용되어 Workspace에서 완화할 수 없습니다.</InfoTip></p> : null}
     <nav aria-label="정책 적용 단계">
       <button type="button" disabled={state.status === "saving"} aria-pressed={activeScope === "organization"} onClick={() => selectScope("organization")}>1. 조직 정책</button>
       <button type="button" disabled={state.status === "saving"} aria-pressed={activeScope === "workspace"} onClick={() => selectScope("workspace")}>2. Workspace 정책</button>
+      <InfoTip label="저장 범위">{activeScope === "organization" ? "조직 정책을 별도로 저장합니다." : "Workspace 정책을 별도로 저장합니다."}</InfoTip>
     </nav>
-    <p>{activeScope === "organization" ? "조직 정책을 별도로 저장합니다." : "Workspace 정책을 별도로 저장합니다."}</p>
     <form key={JSON.stringify([context.organizationId, context.workspaceId, activeScope])} onSubmit={save}>
       <label>정책 모드<select value={policyChoice(state.draft)} onChange={(event) => dispatch({ type: "drafted", draft: applyPolicyChoice(state.draft, event.target.value) })}>
         <option value="deny_external">{POLICY_CHOICE_LABELS.deny_external}</option><option value="allow_with_step_up" disabled={state.effective.parent_locked && state.effective.editable_scope !== "organization"}>{POLICY_CHOICE_LABELS.allow_with_step_up}</option><option value="allow_without_step_up" disabled={state.effective.parent_locked && state.effective.editable_scope !== "organization"}>{POLICY_CHOICE_LABELS.allow_without_step_up}</option>

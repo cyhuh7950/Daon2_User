@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 
 // 입력창 위의 모델·추론 수준 선택. 승인된 Provider의 정확한 모델만 보이고, 지원이 확인되지 않은 추론 수준은 비활성이다.
 const LEVEL_LABELS = Object.freeze({ none: "없음", low: "낮음", medium: "보통", high: "높음" });
@@ -9,7 +10,17 @@ const ERRORS = Object.freeze({
   REASONING_LEVEL_UNSUPPORTED: "이 모델에서 지원이 확인되지 않은 추론 수준입니다.",
   MODEL_SELECTION_UNAVAILABLE: "모델 선택을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.",
 });
+// 화면에는 짧은 낱말만 보이고 자세한 안내는 ⓘ 풍선에 둔다(PMO 디자인 표준 §8.1).
+const ERROR_SHORT = Object.freeze({
+  SELECTED_MODEL_UNAVAILABLE: "모델 사용 불가",
+  REASONING_LEVEL_UNSUPPORTED: "추론 수준 확인 전",
+  MODEL_SELECTION_UNAVAILABLE: "모델 선택 저장 실패",
+});
 const SEPARATOR = "\u0001";
+
+function SelectionError({ code }) {
+  return <p className="inline-alert compact" role="alert">{ERROR_SHORT[code]}<InfoTip label={ERROR_SHORT[code]}>{ERRORS[code]}</InfoTip></p>;
+}
 
 export function ModelSelectionBar({ studio, disabled = false }) {
   const [state, setState] = useState({ data: null, error: null, saving: false });
@@ -24,7 +35,7 @@ export function ModelSelectionBar({ studio, disabled = false }) {
     return () => { mounted.current = false; controller.abort(); };
   }, [studio]);
   if (typeof studio?.saveModelSelection !== "function" || !state.data) {
-    return state.error ? <p className="inline-alert compact" role="alert">{ERRORS[state.error]}</p> : null;
+    return state.error ? <SelectionError code={state.error} /> : null;
   }
   const { available, selection, levels } = state.data;
   const current = selection ? available.find((item) => item.connection_id === selection.connection_id && item.model_id === selection.model_id) : null;
@@ -60,12 +71,11 @@ export function ModelSelectionBar({ studio, disabled = false }) {
         {available.map((item) => <option key={`${item.connection_id}${SEPARATOR}${item.model_id}`} value={`${item.connection_id}${SEPARATOR}${item.model_id}`}>{item.display_name} · {item.model_id}</option>)}
       </select></label>
     <label><span className="sr-only">추론 수준</span>
-      <select aria-label="추론 수준" value={selection?.reasoning_level ?? ""} disabled={busy || !current} onChange={onLevel}
-        title={current ? undefined : "모델을 선택하면 지원이 확인된 추론 수준을 고를 수 있습니다."}>
+      <select aria-label="추론 수준" value={selection?.reasoning_level ?? ""} disabled={busy || !current} onChange={onLevel}>
         <option value="">모델 기본</option>
         {levels.filter((level) => !current?.reasoning_checked || supported.has(level)).map((level) => <option key={level} value={level} disabled={!supported.has(level)}>{LEVEL_LABELS[level] ?? level}{supported.has(level) ? "" : " (확인 전)"}</option>)}
-      </select></label>
+      </select>{current ? null : <InfoTip label="추론 수준">모델을 선택하면 지원이 확인된 추론 수준을 고를 수 있습니다.</InfoTip>}</label>
     {state.saving ? <small role="status">모델과 추론 수준을 확인하는 중…</small> : null}
-    {state.error ? <p className="inline-alert compact" role="alert">{ERRORS[state.error]}</p> : null}
+    {state.error ? <SelectionError code={state.error} /> : null}
   </div>;
 }

@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 
 // 노트북 왼쪽 패널의 Daon 승인 지식(WO-K2). 패널에는 선택한 업무 패키지만, 제목을 누르면 팝업에 승인된 전체 목록을 보여 준다.
 
+// [화면에 보이는 짧은 낱말, ⓘ 풍선의 자세한 안내](PMO 디자인 표준 §8.1).
 const ERROR_TEXT = {
-  KNOWLEDGE_CONNECTOR_NOT_CONFIGURED: "Daon2-RAG 연결이 준비되지 않았습니다. 관리자에게 지식 연결 확인을 요청해 주세요.",
-  KNOWLEDGE_SERVER_UNAVAILABLE: "지식 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.",
-  CONNECTOR_EGRESS_DENIED: "외부 전송 정책에서 허용되지 않은 서버입니다. 관리자에게 문의해 주세요.",
-  KNOWLEDGE_SCOPE_SELECTION_INVALID: "업무 패키지는 최대 8개까지 선택할 수 있습니다.",
-  KNOWLEDGE_SCOPE_NOT_AVAILABLE: "더 이상 사용할 수 없는 업무 패키지가 있습니다. 목록을 다시 열어 주세요.",
+  KNOWLEDGE_CONNECTOR_NOT_CONFIGURED: ["Daon2-RAG 연결 없음", "Daon2-RAG 연결이 준비되지 않았습니다. 관리자에게 지식 연결 확인을 요청해 주세요."],
+  KNOWLEDGE_SERVER_UNAVAILABLE: ["지식 서버 연결 실패", "지식 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요."],
+  CONNECTOR_EGRESS_DENIED: ["외부 전송 정책 차단", "외부 전송 정책에서 허용되지 않은 서버입니다. 관리자에게 문의해 주세요."],
+  KNOWLEDGE_SCOPE_SELECTION_INVALID: ["최대 8개 선택", "업무 패키지는 최대 8개까지 선택할 수 있습니다."],
+  KNOWLEDGE_SCOPE_NOT_AVAILABLE: ["사용할 수 없는 패키지 있음", "더 이상 사용할 수 없는 업무 패키지가 있습니다. 목록을 다시 열어 주세요."],
 };
-const safeMessage = (error) => ERROR_TEXT[error?.code] ?? "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+const safeMessage = (error) => ERROR_TEXT[error?.code] ?? ["처리 실패", "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."];
+const ErrorText = ({ message: [short, detail] }) => <>{short}<InfoTip label={short}>{detail}</InfoTip></>;
 const keyOf = (projectId, workPackageId) => JSON.stringify([projectId, workPackageId]);
 
 // WO-K6: 패키지별로 쓸 수 있는 지식 종류를 한 줄로 보인다. Daon2 연결이 없으면(none) 문서만 보인다.
@@ -104,7 +107,7 @@ export function DaonKnowledgeScopeSection({ adapter, onCountChange, refreshKey =
             {knowledgeKindsText(statusByKey[keyOf(item.project_id, item.work_package_id)]) ? <small className="daon-scope-kinds">{knowledgeKindsText(statusByKey[keyOf(item.project_id, item.work_package_id)])}</small> : null}</span></div>
       </li>)}
     </ul>
-    {loadError ? <div className="inline-alert compact" role="alert">{loadError}</div> : null}
+    {loadError ? <div className="inline-alert compact" role="alert"><ErrorText message={loadError} /></div> : null}
     {dialog ? <div className="daon-scope-overlay">
       <section ref={dialogRef} tabIndex={-1} className="connector-dialog daon-scope-dialog" role="dialog" aria-modal="true" aria-label="Daon 승인 지식 선택"
         onKeyDown={(event) => { if (event.key === "Escape" && !dialog.pending) setDialog(null); }}>
@@ -120,7 +123,7 @@ export function DaonKnowledgeScopeSection({ adapter, onCountChange, refreshKey =
             })}
           </fieldset>)}
         </div>
-        {dialog.error ? <p role="alert" className="inline-alert">{dialog.error}</p> : null}
+        {dialog.error ? <p role="alert" className="inline-alert"><ErrorText message={dialog.error} /></p> : null}
         <div className="connector-dialog-actions">
           <button type="button" disabled={dialog.pending} onClick={() => setDialog(null)}>취소</button>
           <button type="button" disabled={dialog.pending || dialog.status !== "ready"} onClick={() => void apply()}>적용</button>

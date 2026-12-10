@@ -9,6 +9,7 @@ import {
   ADMIN_MEMBERSHIP_REASONS,
 } from "../lib/admin-users-api.js";
 import { concealProtectedRoute, revealProtectedRoute } from "../lib/protected-route-guard.js";
+import { InfoTip } from "@daon2-user/ui/info-tip";
 
 const SAFE_ERRORS = new Set(["ADMIN_USERS_UNAVAILABLE", "ADMIN_USERS_RESPONSE_INVALID", "FORBIDDEN"]);
 const replaceLocation = (path) => window.location.replace(path);
@@ -452,7 +453,7 @@ export function AdminUserConsole({
   const latestRoleView = rolePanel?.latest?.workspaces.find((item) => item.workspace_id === rolePanel.workspaceId);
 
   return <main className="admin-user-page">
-    <header className="admin-user-header" inert={Boolean(modal)}><div><h1>사용자·계정 관리</h1><small>일반 사용자를 등록하고 승인·수정·중지·삭제합니다.</small></div><div className="admin-user-header-actions"><button type="button" onClick={openCreate}>사용자 등록</button><a href="/notebooks">Notebook으로</a></div></header>
+    <header className="admin-user-header" inert={Boolean(modal)}><div><h1>사용자·계정 관리<InfoTip label="사용자·계정 관리">일반 사용자를 등록하고 승인·수정·중지·삭제합니다.</InfoTip></h1></div><div className="admin-user-header-actions"><button type="button" onClick={openCreate}>사용자 등록</button><a href="/notebooks">Notebook으로</a></div></header>
     {!sessionValidated && <section className="admin-user-state" role="status" aria-busy="true">사용자 목록을 불러오는 중입니다.</section>}
     <div ref={protectedRoot} hidden={!sessionValidated} inert={!sessionValidated}
       aria-hidden={!sessionValidated ? "true" : undefined} data-session-validated={sessionValidated ? "true" : "false"}>
@@ -483,21 +484,21 @@ export function AdminUserConsole({
         <h2 id="admin-user-modal-title">{modal.kind === "create" ? "사용자 등록" : "사용자 수정"}</h2>
         {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
         {modalPending && <p role="status">처리 중…</p>}
-        {modal.uncertain && <p role="alert">저장 결과 미확정 — 실제 서버 상태를 다시 조회하기 전에는 수정·승인·초기화를 요청할 수 없습니다.</p>}
-        {modal.resetUncertain && <p role="alert">초기화 메일 송신 결과 미확정 — 중복 발송을 막기 위해 이 세션에서는 새 초기화 요청을 차단합니다. 사용자 목록 조회로 메일 송신 여부를 확인할 수는 없습니다.</p>}
-        {modal.user?.protected && <p>보호된 시스템 관리자 — 이 폼은 읽기 전용입니다. 시스템 관리자 권한은 조직·Workspace 멤버십 역할과 별도입니다.</p>}
+        {modal.uncertain && <p role="alert">저장 결과 미확정<InfoTip label="저장 결과 미확정">실제 서버 상태를 다시 조회하기 전에는 수정·승인·초기화를 요청할 수 없습니다.</InfoTip></p>}
+        {modal.resetUncertain && <p role="alert">초기화 메일 송신 결과 미확정<InfoTip label="초기화 메일 송신 결과 미확정">중복 발송을 막기 위해 이 세션에서는 새 초기화 요청을 차단합니다. 사용자 목록 조회로 메일 송신 여부를 확인할 수는 없습니다.</InfoTip></p>}
+        {modal.user?.protected && <p>보호된 시스템 관리자 · 읽기 전용<InfoTip label="보호된 시스템 관리자">이 폼은 읽기 전용입니다. 시스템 관리자 권한은 조직·Workspace 멤버십 역할과 별도입니다.</InfoTip></p>}
         {modal.completed?.length > 0 && <p role="status">완료 항목: {modal.completed.join(", ")}</p>}
         {modal.kind === "edit" && <p>사용자 ID: {form.login_id} · 저장된 이메일: {modal.user.email ?? "없음"}</p>}
-        {modal.kind === "edit" && !modal.user.protected && <p>변경 항목은 이메일 → 역할 → 상태 순으로 각각 저장하며, 일부 항목만 저장될 수 있습니다.</p>}
+        {modal.kind === "edit" && !modal.user.protected && <p>부분 저장 가능<InfoTip label="저장 순서">변경 항목은 이메일 → 역할 → 상태 순으로 각각 저장하며, 일부 항목만 저장될 수 있습니다.</InfoTip></p>}
         {modal.kind === "create" && <label>사용자 ID<input required disabled={modalPending} value={form.login_id} onChange={(event) => setForm({ ...form, login_id: event.target.value })} /></label>}
         <label>이메일<input required={modal.kind === "create" || form.email !== (modal.user.email ?? "")} type="email" disabled={modalPending || Boolean(modal.user?.protected)} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
         {modal.kind === "edit" && <label>상태<select aria-label="계정 상태" disabled={modalPending || !canChangeState(modal.user) || modal.user.user_id === sessionUserId} value={form.state} onChange={(event) => setForm({ ...form, state: event.target.value })}>
           {Object.entries(stateLabel).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
         </select></label>}
-        {modal.kind === "create" && <label>초기 비밀번호<input required type="password" minLength={12} disabled={modalPending} value={form.initial_password} onChange={(event) => setForm({ ...form, initial_password: event.target.value })} /><span>12자 이상으로 입력하세요.</span></label>}
+        {modal.kind === "create" && <label>초기 비밀번호<input required type="password" minLength={12} disabled={modalPending} value={form.initial_password} onChange={(event) => setForm({ ...form, initial_password: event.target.value })} /><span>12자 이상</span></label>}
         {modal.kind === "edit" && <>
           <button type="button" disabled={modalPending || modal.uncertain || modal.resetUncertain || modal.user.protected || !modal.user.has_email || form.email !== (modal.user.email ?? "")} onClick={() => void reset(modal.user)}>비밀번호 초기화</button>
-          {form.email !== (modal.user.email ?? "") && <p>이메일 변경은 먼저 수정으로 저장하세요. 초기화 메일은 저장된 이메일로만 발송됩니다.</p>}
+          {form.email !== (modal.user.email ?? "") && <p>이메일 저장 필요<InfoTip label="비밀번호 초기화">이메일 변경은 먼저 수정으로 저장하세요. 초기화 메일은 저장된 이메일로만 발송됩니다.</InfoTip></p>}
           {canApprove(modal.user) && !modal.user.protected && <button type="button" disabled={modalPending || modal.uncertain} onClick={() => void approve(modal.user)}>승인</button>}
           {rolePanel && <section aria-label="유효 멤버십 역할">
       <p>시스템 관리자 여부 (별도 권한): {rolePanel.tenantId && rolePanel.membership && rolePanel.membershipVerified && !rolePanel.error
@@ -505,15 +506,14 @@ export function AdminUserConsole({
         ? (rolePanel.membership.target_is_system_admin ? "예" : "아니요") : "미조회"}</p>
       {rolePanel.error && <p role="alert">{rolePanel.error}</p>}
       {rolePanel.notice && <p role="status">{rolePanel.notice}</p>}
-      <label>조직 선택<select aria-label="조직 선택" value={rolePanel.tenantId}
+      <label>조직 선택<InfoTip label="조직 선택">작업공간이 있는 조직만 표시됩니다.</InfoTip><select aria-label="조직 선택" value={rolePanel.tenantId}
         onChange={(event) => void selectTenant(event.target.value)} disabled={modalPending || rolePanel.saving}>
         <option value="">조직을 선택하세요</option>
         {rolePanel.tenants.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.name}</option>)}
       </select></label>
-      <small>작업공간이 있는 조직만 표시됩니다.</small>
       {rolePanel.loading && <p role="status">유효 역할 조회 중…</p>}
       {!rolePanel.loading && !rolePanel.membership && <p>{rolePanel.error ? "선택 범위의 역할 조회 실패" : "조직을 선택하세요"}</p>}
-      {!rolePanel.loading && rolePanel.error === "RESOURCE_UNAVAILABLE" && <p role="note">선택한 조직에 이 사용자의 멤버십이 없습니다. 이 사용자가 속한 조직을 선택하세요. 조직에 넣으려면 사용자가 조직 가입을 신청하거나(설정 메뉴 → 조직 가입) 초대코드를 받은 뒤 조직 관리자가 승인합니다(설정 메뉴 → 조직 관리).</p>}
+      {!rolePanel.loading && rolePanel.error === "RESOURCE_UNAVAILABLE" && <p role="note">멤버십 없음<InfoTip label="멤버십 없음">선택한 조직에 이 사용자의 멤버십이 없습니다. 이 사용자가 속한 조직을 선택하세요. 조직에 넣으려면 사용자가 조직 가입을 신청하거나(설정 메뉴 → 조직 가입) 초대코드를 받은 뒤 조직 관리자가 승인합니다(설정 메뉴 → 조직 관리).</InfoTip></p>}
       {rolePanel.membership && <>
         <p>조직 역할 (읽기 전용): {rolePanel.membership.tenant
           ? `${rolePanel.membership.tenant.role} · ${rolePanel.membership.tenant.state} · version ${rolePanel.membership.tenant.version}`

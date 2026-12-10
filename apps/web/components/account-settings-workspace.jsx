@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { InfoTip } from "@daon2-user/ui/info-tip";
 import { changeCurrentPassword, logoutCurrentSession } from "../lib/auth-api.js";
 import { getCurrentNotebookSession } from "../lib/notebook-api.js";
 import { concealProtectedRoute, revealProtectedRoute } from "../lib/protected-route-guard.js";
@@ -137,7 +138,7 @@ function AccountProfileDevices({ session, getSettings, saveProfile, stepUp, trus
       <form aria-label="표시 이름 저장" onSubmit={submitProfile}>
         <label>표시 이름 (1~80자)<input ref={nameInput} type="text" autoComplete="nickname" value={name} disabled={Boolean(pending) || uncertain}
           onChange={(event) => { setName(event.target.value); profileRequest.current = null; }} /></label>
-        <p>로그인 ID·이메일·역할은 변경하지 않습니다. 저장 version: {bundle.profile.version}</p>
+        <p>저장 version: {bundle.profile.version}<InfoTip label="표시 이름">로그인 ID·이메일·역할은 변경하지 않습니다.</InfoTip></p>
         <button type="submit" disabled={Boolean(pending) || !name.trim()}>{uncertain && profileRequest.current ? "같은 프로필 요청 확인" : "표시 이름 저장"}</button>
       </form>
       <table><caption>현재 소속의 본인 등록 장치</caption><thead><tr><th>장치 ID</th><th>종류</th><th>상태</th><th>최근 사용 (UTC)</th><th>작업</th></tr></thead><tbody>
@@ -326,7 +327,7 @@ export function AccountSettingsWorkspace({
       </section>
       <section className="settings-card" aria-labelledby="account-password-title">
         <h2 id="account-password-title">비밀번호 변경</h2>
-        <p className="settings-warning" id="account-password-warning">제출하면 실제 계정 비밀번호가 변경되고, 현재 세션을 포함한 모든 세션이 종료됩니다. 새 비밀번호로 다시 로그인해야 합니다.</p>
+        <p className="settings-warning" id="account-password-warning">모든 세션 종료<InfoTip label="비밀번호 변경 영향">제출하면 실제 계정 비밀번호가 변경되고, 현재 세션을 포함한 모든 세션이 종료됩니다. 새 비밀번호로 다시 로그인해야 합니다.</InfoTip></p>
         <form className="license-apply" onSubmit={submit} aria-describedby="account-password-warning">
           <label>현재 비밀번호<input ref={(input) => { passwordInputs.current[0] = input; }} type="password" autoComplete="current-password" maxLength={256} required disabled={Boolean(pending)} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
           <label>새 비밀번호 (12~256자)<input ref={(input) => { passwordInputs.current[1] = input; }} type="password" autoComplete="new-password" minLength={12} maxLength={256} required disabled={Boolean(pending)} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>

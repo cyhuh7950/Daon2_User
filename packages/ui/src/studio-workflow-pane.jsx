@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MOBILE_STUDIO_ACTIONS, OUTPUT_TYPES, evaluateMobileAction, evaluateRoleAction } from "./studio-workflow-model.js";
+import { InfoTip } from "./info-tip.jsx";
 
 function Help({ id, children }) {
   const [open, setOpen] = useState(false);
@@ -65,7 +66,7 @@ export function StudioWorkflowPane({ domainState, onStudioAction, onOpenEvidence
           <button id="evidence-trigger-studio" type="button" onClick={(event) => onOpenEvidence({ id: currentVersion.evidenceReferences[0].evidenceId, sourceId: "source-daon-guidance", sourceVersionId: currentVersion.evidenceReferences[0].sourceVersionId, name: "승인 운영 지침.pdf", position: currentVersion.evidenceReferences[0].position, excerpt: "승인된 기준선과 검증 증거를 함께 보존합니다.", kind: "document-region" }, event)}>Citation · M2-03 Evidence Viewer</button>
           <label>편집 Cursor<select value={state.cursor} onChange={(event) => onStudioAction({ type: "set-cursor", cursor: event.target.value })}><option value="section-2:paragraph-3">2절 · 3문단</option><option value="section-3:table-1">3절 · 표 1</option></select></label>
           <div className="studio-actions"><button type="button" onClick={() => onStudioAction({ type: "user-edit", reason: "사용자 문구 편집" })}>사용자 편집 · 새 Version</button><button type="button" onClick={() => onStudioAction({ type: "partial-regenerate", section: contract.sections[1], reason: "부분 근거 보강" })}>부분 AI 재생성</button><button type="button" onClick={() => onStudioAction({ type: "update-setting", field: "purpose", value: `${state.settings.purpose} · 변경`, reason: "제출 후 목적 변경" })}>제출 후 설정 변경</button></div>
-          <details><summary>Version 비교</summary><p>변경 내용 · 변경 사유 · Revision 유형 · 근거 변경 여부를 비교합니다.</p>{state.versions.slice(-2).map((version) => <div className="version-compare" key={version.id}><strong>{version.id}</strong><span>{version.revisionType}</span><span>{version.changeReason}</span><span>Evidence {version.evidenceReferences.length}건</span></div>)}</details>
+          <details><summary>Version 비교</summary><p className="secondary">변경 내용 · 변경 사유 · Revision 유형 · 근거 변경 여부</p>{state.versions.slice(-2).map((version) => <div className="version-compare" key={version.id}><strong>{version.id}</strong><span>{version.revisionType}</span><span>{version.changeReason}</span><span>Evidence {version.evidenceReferences.length}건</span></div>)}</details>
         </>}
       </section>
 

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import "@daon2-user/design-tokens/tokens.css";
 import "./workspace.css";
 import { formatNotificationTime } from "./notification-time.js";
+import { InfoTip } from "./info-tip.jsx";
 
 const VIEW_STATES = Object.freeze(["loading", "empty", "forbidden", "unavailable", "error", "ready"]);
 const NOTIFICATION_FIELDS = "id workspace_id recipient_id kind severity title summary source_event_id resource_type resource_id deep_link audit_event_id trace_id delivery_state read_state created_at delivered_at read_at version".split(" ");
@@ -223,7 +224,7 @@ export function NotificationInboxWorkspace({ api, mode = "notifications" }) {
 
   return <div ref={rootRef} className="operations-shell operations-wide-dashboard" data-view-state={viewState}>
     <Header mode={mode} unreadCount={unreadCount} />
-    {readUncertain && <p className="operations-visible-warning" role="status">읽음 처리 결과 미확정 · 다시 조회해 확인해 주세요. 새 읽음 요청은 보내지 않습니다.</p>}
+    {readUncertain && <p className="operations-visible-warning" role="status">읽음 처리 결과 미확정<InfoTip label="읽음 처리 결과 미확정">다시 조회해 확인해 주세요. 새 읽음 요청은 보내지 않습니다.</InfoTip></p>}
     <div className="operations-live" role="status" aria-live="polite">{viewState} · 실제 same-origin API</div>
     {viewState !== "ready" ? <main className="operations-grid"><StatePanel state={viewState} retry={load} /></main> :
       <main className="operations-grid"><section className="operations-card operations-span-2">
