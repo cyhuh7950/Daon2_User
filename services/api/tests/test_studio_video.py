@@ -279,6 +279,14 @@ class ComposeGraphTests(unittest.TestCase):
         with self.assertRaises(Stop):
             video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=_CaptureRunner(), tick=stop)
 
+    def test_estimate_and_budget_cover_server_measurement(self):
+        # 2026-12-10 ysna(aarch64) 작업자 컨테이너 실측: 14장면 7분(420초), 전환 구간 112개 합성 249.8초
+        measured_s, duration_s, segments = 249.8, 420, 112
+        estimate = video.estimate_compose_seconds(duration_s, segments, crossfade=True)
+        self.assertGreaterEqual(estimate, measured_s * 1.2)   # 추정이 실측보다 낙관적이지 않다(여유 20% 이상)
+        self.assertLessEqual(estimate, video.compose_budget(duration_s))   # 이 길이는 전환 경로를 고른다
+        self.assertGreaterEqual(video.compose_budget(duration_s), measured_s * 1.3)   # 한도는 실측보다 30% 이상 크다
+
     def test_compose_budget_scales_with_length(self):
         self.assertEqual(video.compose_budget(60), video.FFMPEG_TIMEOUT)
         self.assertEqual(video.compose_budget(2400), round(2400 * video.BUDGET_PER_VIDEO_SECOND))

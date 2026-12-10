@@ -235,12 +235,13 @@ SIZE_TARGET_BYTES = int(MAX_VIDEO_BYTES * 0.85)   # 추정치가 이보다 작�
 # 합성 시간·크기 추정(2026-12-10 실측: Windows 개발기, imageio-ffmpeg 7.1, -threads 2, 1280x720 슬라이드+자막 띠 그림).
 #   전환 경로: 조각 하나당 약 0.17초 + 영상 1분당 약 2.84초. 이어 붙이기 경로: 영상 1분당 약 2.12초.
 #   크기: 전환 경로는 조각마다 첫 프레임(I)이 약 19.7KB + 1분당 약 120KB(영상·컨테이너), 이어 붙이기 경로는 1분당 약 250KB, 음성은 비트레이트대로.
-#   서버 속도는 아직 재지 않았으므로 시간 추정에 4배 여유를 둔다.
+#   서버 실측(2026-12-10 ysna aarch64 작업자 컨테이너, 14장면 7분·전환 구간 112개): 합성 249.8초 = 위 추정의 약 6.4배.
+#   시간 추정은 개발기 추정의 8배(실측 대비 약 25% 여유)로 본다.
 CROSS_SECONDS_PER_SEGMENT, CROSS_SECONDS_PER_MINUTE, CONCAT_SECONDS_PER_MINUTE = 0.17, 2.84, 2.12
-SERVER_MARGIN = 4.0
+SERVER_MARGIN = 8.0
 CROSS_BYTES_PER_SEGMENT, CROSS_BYTES_PER_MINUTE, CONCAT_BYTES_PER_MINUTE = 19_700, 120_000, 250_000
-# 합성 시간 한도 = max(FFMPEG_TIMEOUT, 영상 초 × 0.4). 4초마다 구간이 바뀌는 전환 영상의 추정(여유 포함) 약 0.36초/영상초보다 조금 크다.
-BUDGET_PER_VIDEO_SECOND = 0.4
+# 합성 시간 한도 = max(FFMPEG_TIMEOUT, 영상 초 × 0.8). 4초마다 구간이 바뀌는 전환 영상의 추정(여유 포함) 약 0.72초/영상초보다 조금 크다.
+BUDGET_PER_VIDEO_SECOND = 0.8
 
 
 def compose_budget(duration_s: float) -> int:
