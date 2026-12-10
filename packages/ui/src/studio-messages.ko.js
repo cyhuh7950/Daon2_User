@@ -236,6 +236,7 @@ export const STUDIO_ERRORS = Object.freeze({
   // 슬라이드에서 동영상 만들기가 400 STUDIO_INPUT_INVALID로 거부됨(화면 전용 코드)
   STUDIO_FROM_SLIDES_INVALID: "슬라이드를 다시 확인",
   STUDIO_IMAGE_MODEL_REQUIRED: "이미지 생성 모델 연결 필요",
+  ILLUSTRATION_FAILED: "그림을 만들지 못해 멈춤",
   OUTLINE_INVALID: "구성 목록이 올바르지 않습니다. 빈 제목이나 개수·글자 수 상한을 넘은 항목을 고친 뒤 다시 확정하세요.",
   OUTLINE_REVIEW_PENDING: "구성을 확정한 뒤에 내려받거나 메모로 저장할 수 있습니다. 검토 화면에서 '이대로 만들기'를 누르세요.",
   MEMO_TOO_LARGE: "내용이 너무 길어 메모로 저장할 수 없습니다. 내려받기로 파일을 받아 주세요.",

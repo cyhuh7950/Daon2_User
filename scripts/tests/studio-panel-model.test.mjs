@@ -141,6 +141,7 @@ test("이 슬라이드로 동영상 만들기: 슬라이드 카드에 늘 보이
   assert.equal(msg("studio.menu.video_from_slides"), "이 슬라이드로 동영상 만들기");
   for (const tip of ["unavailable", "generating", "outline"]) assert.equal(typeof msg(`studio.menu.video_from_slides.${tip}`), "string");
   assert.equal(studioErrorMessage("STUDIO_FROM_SLIDES_INVALID"), "슬라이드를 다시 확인");
+  assert.equal(studioErrorMessage("ILLUSTRATION_FAILED"), "그림을 만들지 못해 멈춤");
 });
 
 test("그림 수·호출 수 견적: 장 수 상한·장 구분 어림(최대 장 수의 1/3, 내림)·검사 2배", () => {

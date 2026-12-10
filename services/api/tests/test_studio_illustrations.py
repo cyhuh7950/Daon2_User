@@ -220,3 +220,88 @@ def test_rekey_bundle_records_current_slides():
     meta = _json.loads(asset["content"])["meta"]
     assert images == {0: b"C", 1: b"A"} and meta == {"style": "clean", "slide_count": 2, "headlines": {"0": "다", "1": "가"}}
     assert rekey_bundle(blob, [{"headline": "없음"}]) == ({}, None)
+
+
+def _big_png(w=2000, h=1000):
+    import io
+    from PIL import Image
+    out = io.BytesIO()
+    Image.effect_noise((w, h), 80).convert("RGB").save(out, format="PNG")
+    return out.getvalue()
+
+
+class _InspectRaises(Fake):
+    def __init__(self, exc, png=b"png:x"):
+        super().__init__()
+        self.exc, self.png = exc, png
+
+    def draw(self, prompt, *, aspect="16:9", timeout_s=120):
+        return self.png
+
+    def inspect(self, png, question, *, timeout_s=60):
+        raise self.exc
+
+
+@pytest.mark.parametrize("exc", [ImageUnavailable("EGRESS_MAX_BYTES_EXCEEDED"), ValueError("secret-key-123")])
+def test_inspect_failure_keeps_picture(exc):
+    result = draw_all(_InspectRaises(exc), [(0, "a")], inspect=True, progress=lambda k, n: None, cancel_check=_noop)
+    assert result.images == {0: b"png:x"} and result.missing == []
+
+
+def test_inspect_receives_downscaled_image_but_original_is_kept():
+    import io
+    from PIL import Image
+    big = _big_png()
+    seen = []
+
+    class C(_InspectRaises):
+        def inspect(self, png, question, *, timeout_s=60):
+            seen.append(png)
+            return None
+
+    result = draw_all(C(None, big), [(0, "a")], inspect=True, progress=lambda k, n: None, cancel_check=_noop)
+    assert result.images == {0: big}
+    assert max(Image.open(io.BytesIO(seen[0])).size) <= 768 and len(seen[0]) < len(big)
+
+
+def test_small_or_unreadable_image_sent_as_is():
+    from daon2_user_api.studio_illustrations import inspect_copy
+    assert inspect_copy(b"not an image") == b"not an image"
+    small = _big_png(100, 50)
+    assert inspect_copy(small) == small
+
+
+def test_generic_draw_exception_only_that_slide_missing(caplog):
+    class C(Fake):
+        def draw(self, prompt, *, aspect="16:9", timeout_s=120):
+            if prompt == "bad":
+                raise ValueError("secret-key-123")
+            return b"png"
+
+    with caplog.at_level("DEBUG"):
+        result = draw_all(C(), [(0, "ok"), (1, "bad"), (2, "ok")], inspect=False,
+                          progress=lambda k, n: None, cancel_check=_noop)
+    assert sorted(result.images) == [0, 2] and result.missing == [1] and result.last_error == "IMAGE_PROVIDER_ERROR"
+    assert "secret-key-123" not in caplog.text
+
+
+def test_service_client_generic_exception_returns_all_missing(caplog):
+    class Service:
+        def client(self, context):
+            raise RuntimeError("secret-key-123")
+
+    with caplog.at_level("DEBUG"):
+        result = draw_with_service(Service(), object(), [(0, "a"), (1, "b")], inspect=True,
+                                   progress=lambda k, n: None, cancel_check=_noop)
+    assert result.missing == [0, 1] and result.last_error == "IMAGE_PROVIDER_ERROR" and result.calls == 0
+    assert "secret-key-123" not in caplog.text
+
+
+def test_cancellation_still_propagates():
+    from daon2_user_api.studio_v2_generation import StudioCancelled
+
+    def cancel():
+        raise StudioCancelled()
+
+    with pytest.raises(StudioCancelled):
+        draw_all(Fake(), [(0, "a")], inspect=False, progress=lambda k, n: None, cancel_check=cancel)

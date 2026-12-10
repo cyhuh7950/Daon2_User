@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import json
+import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
@@ -18,7 +20,10 @@ from .studio_image_settings import ImageSettings
 from .studio_text_generation import StudioPrompt
 from .studio_workspace import StudioError
 
+_log = logging.getLogger(__name__)
 MAX_PARALLEL = 4
+INSPECT_MAX_SIDE = 768
+PROVIDER_ERROR = "IMAGE_PROVIDER_ERROR"
 DRAW_TIMEOUT_S = 120
 PROMPT_MAX_CHARS = 400
 STYLE_TEXT = {
@@ -106,6 +111,37 @@ def _flagged(verdict: Mapping[str, Any] | None) -> bool:
     return verdict.get("has_text") is True or verdict.get("has_numbers_or_logos") is True
 
 
+def inspect_copy(png: bytes) -> bytes:
+    """검사 요청에만 보내는 작은 사본: 긴 변 768px 이하로 줄이고 PNG·JPEG 중 작은 쪽으로 싣는다. 읽을 수 없으면 그대로.
+    조직 외부 전송 정책의 크기 상한(base64 1.33배)을 넘지 않게 하려는 것이다. 저장·표시하는 그림은 원본 그대로다."""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(png)) as image:
+            image.load()
+            if max(image.size) <= INSPECT_MAX_SIDE:
+                return png
+            small = image.convert("RGB")
+            small.thumbnail((INSPECT_MAX_SIDE, INSPECT_MAX_SIDE))
+            best = None
+            for fmt, opts in (("PNG", {"optimize": True}), ("JPEG", {"quality": 85})):
+                out = io.BytesIO()
+                small.save(out, format=fmt, **opts)
+                if best is None or out.tell() < len(best):
+                    best = out.getvalue()
+            return best or png
+    except Exception:  # noqa: BLE001 - 사본을 못 만들면 원본으로 검사한다
+        return png
+
+
+def _inspect_flagged(client: ImageClient, png: bytes) -> bool:
+    """검사 호출이 어떤 이유로든 실패하면 통과로 본다(이미 값을 치른 그림을 버리지 않는다)."""
+    try:
+        return _flagged(client.inspect(inspect_copy(png), INSPECT_QUESTION))
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("illustration inspect skipped: %s", type(exc).__name__)
+        return False
+
+
 def _draw_one(client: ImageClient, index: int, prompt: str, inspect: bool) -> tuple[int, bytes | None, int, str | None]:
     calls = 0
     error: str | None = None
@@ -116,11 +152,14 @@ def _draw_one(client: ImageClient, index: int, prompt: str, inspect: bool) -> tu
             if not inspect:
                 return index, png, calls, None
             calls += 1
-            if not _flagged(client.inspect(png, INSPECT_QUESTION)):
+            if not _inspect_flagged(client, png):
                 return index, png, calls, None
             error = "ILLUSTRATION_INSPECTION_FAILED"
     except ImageUnavailable as exc:
         error = exc.code
+    except Exception as exc:  # noqa: BLE001 - 재시도 때 전체를 다시 사지 않도록 그 장만 그림 없음으로 둔다. 메시지는 남기지 않는다
+        _log.warning("illustration draw failed: %s", type(exc).__name__)
+        error = PROVIDER_ERROR
     return index, None, calls, error
 
 
@@ -174,6 +213,9 @@ def draw_with_service(service: Any, context: Any, items: list[tuple[int, str]], 
             client = service.client(context)
         except ImageUnavailable as exc:
             code = exc.code
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("illustration client failed: %s", type(exc).__name__)
+            code = PROVIDER_ERROR
     if client is None:
         return DrawResult(missing=[index for index, _ in items], calls=0, last_error=code)
     result = draw_all(client, items, inspect=inspect, progress=progress, cancel_check=cancel_check)
