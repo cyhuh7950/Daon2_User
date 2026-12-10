@@ -219,3 +219,29 @@ def test_verified_manual_models_reject_non_custom_provider() -> None:
 def test_verified_manual_models_have_no_fixed_count_limit() -> None:
     model_ids = tuple(f"manual-{index}" for index in range(6))
     assert len(ProviderCatalog.from_verified_text_models("custom-primary", "CUSTOM", model_ids)) == 6
+
+
+def test_image_capabilities_detects_gemini_image_models() -> None:
+    from daon2_user_api.provider_catalog import image_capabilities
+
+    assert image_capabilities("models/gemini-3-pro-image") == ("image_generation",)
+    assert image_capabilities("gemini-2.5-flash-image") == ("image_generation",)
+    assert image_capabilities("gemini-3-pro-image-preview") == ("image_generation",)
+    assert image_capabilities("some-model-image-preview") == ("image_generation",)
+    assert image_capabilities("imagen-4.0-generate-001") == ("image_generation",)
+    assert image_capabilities("models/imagen-3.0-generate-002") == ("image_generation",)
+    assert image_capabilities("gemini-2.5-flash") == ()
+    assert image_capabilities("gpt-4o") == ()
+
+
+def test_openai_compatible_catalog_does_not_label_image_model_as_text() -> None:
+    models = ProviderCatalog.from_payload("gem", "CUSTOM", {"data": [
+        {"id": "gemini-3-pro-image"}, {"id": "gemini-2.5-flash"},
+    ]})
+    by_id = {item.model_id: item.reported_capabilities for item in models}
+    assert by_id == {"gemini-3-pro-image": ("image_generation",), "gemini-2.5-flash": ("text_generation",)}
+
+
+def test_verified_manual_image_model_gets_image_generation() -> None:
+    models = ProviderCatalog.from_verified_text_models("gem", "CUSTOM", ("gemini-3-pro-image", "manual-a"))
+    assert [item.reported_capabilities for item in models] == [("image_generation",), ("text_generation",)]

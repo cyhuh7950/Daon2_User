@@ -287,7 +287,7 @@ class PostgresProviderAdminMutationRepository:
                 cls._validate_safe_mapping(item)
 
 
-_ADMIN_CAPABILITIES = frozenset({"text_generation", "image_understanding", "document_parsing"})
+_ADMIN_CAPABILITIES = frozenset({"text_generation", "image_understanding", "document_parsing", "image_generation"})
 _SHORT_CODE = re.compile(r"^[A-Z]{2}$")
 
 
@@ -1435,7 +1435,7 @@ class PostgresProviderConnectionService:
                 "catalog_version=catalog_version+1,updated_at=now(),updated_by=%s "
                 "WHERE connection_id=%s AND model_id=%s AND catalog_version=%s "
                 "RETURNING model_id,reported_capabilities,effective_capabilities,override_applied,"
-                "catalog_status,catalog_version",
+                "catalog_status,catalog_version,catalog_origin",
                 (list(capabilities), context.actor_id, connection_id, model_id, command.expected_version),
             ).fetchone()
             if row is None:

@@ -27,10 +27,13 @@ from .document_understanding_adapter import DocumentUnderstandingError
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+_TEXT_PROVIDERS = frozenset({
+    "OLLAMA", "GROQ", "MISTRAL", "UPSTAGE", "OPENROUTER", "OMNIROUTE", "EOUL_GATEWAY", "CUSTOM",
+})
 _ACTIVE_PROVIDERS = {
-    "text_generation": frozenset({
-        "OLLAMA", "GROQ", "MISTRAL", "UPSTAGE", "OPENROUTER", "OMNIROUTE", "EOUL_GATEWAY", "CUSTOM",
-    }),
+    "text_generation": _TEXT_PROVIDERS,
+    # 그림 모델(Gemini 등)은 CUSTOM(openai_compatible)으로 연결되므로 글 생성과 같은 공급자 집합을 쓴다.
+    "image_generation": _TEXT_PROVIDERS,
     "image_understanding": frozenset({"UPSTAGE", "OLLAMA"}),
     "document_parsing": frozenset({"UPSTAGE"}),
     "embedding": frozenset({"SENTENCE_TRANSFORMERS"}),

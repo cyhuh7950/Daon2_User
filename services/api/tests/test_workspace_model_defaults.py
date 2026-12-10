@@ -1084,3 +1084,30 @@ def test_workspace_model_defaults_require_v2_for_personal_but_keep_system_v1() -
             model_id="solar", expected_version=0, expected_etag=current["etag"],
             idempotency_key=f"allowed-{connection_id}",
         )
+
+
+def test_image_generation_default_can_be_saved_and_resolved() -> None:
+    database = DefaultsDatabase()
+    database.models = [(
+        "gem", "CUSTOM", "Gemini", False, 0, "verified", 3,
+        "gemini-3-pro-image", ["image_generation"], "ready", 2,
+    )]
+    service = PostgresWorkspaceModelDefaultsService(DefaultsStore(database))
+    initial = service.read(defaults_context())
+    assert initial["available_models"][0]["effective_capabilities"] == ["image_generation"]
+    saved, _ = service.save(
+        defaults_context(), capability="image_generation", connection_id="gem",
+        model_id="gemini-3-pro-image", expected_version=0, expected_etag=initial["etag"],
+        idempotency_key="image-default-001",
+    )
+    assert saved["defaults"][0]["capability"] == "image_generation"
+
+    cipher = ProviderCredentialCipher(b"i" * 32, encryption_key_version=1)
+    resolver_db = Database(row(
+        cipher, connection_id="gem", provider_code="CUSTOM", capability="image_generation",
+        model_id="gemini-3-pro-image", adapter_type="openai_compatible",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+    ))
+    with PostgresWorkspaceModelResolver(Store(resolver_db), cipher).resolve(context(), "image_generation") as resolved:
+        assert (resolved.connection_id, resolved.model_id) == ("gem", "gemini-3-pro-image")
+        assert resolved.credential_text() == "client-key-v1"

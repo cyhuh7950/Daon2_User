@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Literal, Mapping, Sequence
 
 
@@ -20,6 +21,15 @@ class DiscoveredModel:
     routing_owner: RoutingOwner
     daon_fallback_allowed: bool
     catalog_origin: Literal["upstream", "logical"] = "upstream"
+
+
+_IMAGE_MODEL_PATTERNS = ("gemini-*-image*", "*-image-preview", "imagen-*")
+
+
+def image_capabilities(model_id: str) -> tuple[str, ...]:
+    """모델 이름이 그림 생성 모델(Gemini 이미지·Imagen)이면 image_generation 능력을 준다. 앞의 models/ 는 무시한다."""
+    name = model_id.strip().lower().removeprefix("models/")
+    return ("image_generation",) if any(fnmatchcase(name, pattern) for pattern in _IMAGE_MODEL_PATTERNS) else ()
 
 
 def _valid_model_id(value: object) -> str:
@@ -146,7 +156,7 @@ class ProviderCatalog:
                 connection_id=connection_id,
                 provider_code=provider_code,
                 model_id=model_id,
-                reported_capabilities=("text_generation",),
+                reported_capabilities=image_capabilities(model_id) or ("text_generation",),
                 routing_owner="provider",
                 daon_fallback_allowed=True,
             )
@@ -305,7 +315,7 @@ class ProviderCatalog:
                 connection_id=connection_id,
                 provider_code=provider_code,
                 model_id=model_id,
-                reported_capabilities=("text_generation",),
+                reported_capabilities=image_capabilities(model_id) or ("text_generation",),
                 routing_owner="provider",
                 daon_fallback_allowed=True,
             )

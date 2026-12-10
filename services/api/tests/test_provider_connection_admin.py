@@ -2485,3 +2485,29 @@ def test_omniroute_accepts_more_than_four_selected_models(monkeypatch) -> None:
     saved, _ = service.create_connection(
         context(), route_command(model_ids=("auto", "m1", "m2", "m3", "m4")), "route-five-create")
     assert sorted(saved["allowed_model_ids"]) == ["auto", "m1", "m2", "m3", "m4"]
+
+
+def test_admin_can_set_image_generation_capability() -> None:
+    from types import SimpleNamespace
+    from daon2_user_api.provider_connection_admin import ProviderCapabilityCommand
+
+    calls = []
+
+    class Conn:
+        def execute(self, sql, params=()):
+            calls.append((" ".join(sql.split()), params))
+            return SimpleNamespace(fetchone=lambda: (
+                "gemini-3-pro-image", [], ["image_generation"], True, "ready", 5, "upstream"))
+
+    class Mutations:
+        def run(self, ctx, *, operation, idempotency_key, fingerprint_payload, mutation, audit):
+            return mutation(Conn()), False
+
+    service = object.__new__(PostgresProviderConnectionService)
+    service._mutations = Mutations()
+    item, _ = service.correct_capabilities(
+        context(), "gem", "gemini-3-pro-image",
+        ProviderCapabilityCommand(effective_capabilities=("image_generation",), expected_version=4), "k-1")
+    assert item["effective_capabilities"] == ["image_generation"] and item["override_applied"] is True
+    assert "override_applied=true" in calls[0][0] and calls[0][1][0] == ["image_generation"]
+    assert "catalog_status,catalog_version,catalog_origin" in calls[0][0]  # _model_view가 catalog_origin 열을 읽는다

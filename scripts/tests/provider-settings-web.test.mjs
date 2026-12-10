@@ -1073,6 +1073,62 @@ test("ordinary user saves own Workspace text_generation default with current ETa
   }
 });
 
+test("image_generation default selector lists only image models, starts at 연결 안 함 and keeps chat selector text-only", async () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const output = await mkdtemp(path.join(root, "node_modules", ".provider-image-default-"));
+  const dom = installMinimalDom();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  let reactRoot;
+  const textModel = { connection_id: "gem", provider_code: "CUSTOM", display_name: "Gemini",
+    model_id: "gemini-2.5-flash", effective_capabilities: ["text_generation"], catalog_status: "ready", catalog_version: 1 };
+  const imageModel = { connection_id: "gem", provider_code: "CUSTOM", display_name: "Gemini",
+    model_id: "gemini-3-pro-image", effective_capabilities: ["image_generation"], catalog_status: "ready", catalog_version: 1 };
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    requests.push({ path, method: options.method ?? "GET", headers: options.headers, body: options.body });
+    if (path === "/bff/api/session") return Response.json({ data: { workspace_id: "workspace-personal", is_system_admin: false } });
+    if (path === "/bff/api/admin/provider-connections") return Response.json({ data: [] });
+    if (path === "/bff/api/provider-credentials") return Response.json({ data: { credentials: [] } });
+    if (path === "/bff/api/workspaces/workspace-personal/model-defaults" && (options.method ?? "GET") === "GET") {
+      return Response.json({ data: { workspace_id: "workspace-personal", available_models: [textModel, imageModel], defaults: [], version: 0 } },
+        { headers: { etag: '"defaults-v0"' } });
+    }
+    if (path === "/bff/api/workspaces/workspace-personal/model-defaults" && options.method === "PATCH") {
+      return Response.json({ data: { workspace_id: "workspace-personal", available_models: [textModel, imageModel],
+        defaults: [{ capability: "image_generation", connection_id: "gem", model_id: "gemini-3-pro-image", version: 1 }], version: 1 } },
+      { headers: { etag: '"defaults-v1"' } });
+    }
+    throw new Error(`UNEXPECTED_REQUEST: ${path}`);
+  };
+  try {
+    const { createElement, act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { ProviderSettingsWorkspace } = await bundleProvider(root, output, "image-default");
+    const container = dom.document.createElement("div"); dom.document.body.appendChild(container);
+    reactRoot = createRoot(container);
+    await act(async () => { reactRoot.render(createElement(ProviderSettingsWorkspace, { workspaceId: "workspace-personal", embedded: true })); await Promise.resolve(); await Promise.resolve(); });
+    const imageSelect = controlFor(container, "이미지 생성 기본 모델");
+    const optionTexts = (select) => findElements(select, (node) => node.tagName === "OPTION").map((node) => node.textContent);
+    assert.deepEqual(optionTexts(imageSelect), ["연결 안 함", "Gemini · gemini-3-pro-image"]);
+    assert.equal(imageSelect.value, "");
+    assert.deepEqual(optionTexts(controlFor(container, "텍스트 생성 기본 모델")), ["선택해 주세요", "Gemini · gemini-2.5-flash"]);
+    assert.equal(buttonByText(container, "이미지 생성 모델 저장")?.disabled, true);
+    await fill(act, imageSelect, JSON.stringify(["gem", "gemini-3-pro-image"]));
+    await click(act, buttonByText(container, "이미지 생성 모델 저장"));
+    const patch = requests.find((item) => item.method === "PATCH");
+    assert.equal(patch.headers["If-Match"], '"defaults-v0"');
+    assert.deepEqual(JSON.parse(patch.body), {
+      capability: "image_generation", connection_id: "gem", model_id: "gemini-3-pro-image", expected_version: 0,
+    });
+    assert.match(container.textContent, /이미지 생성 기본 모델을 저장했습니다/u);
+  } finally {
+    if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount()));
+    globalThis.fetch = originalFetch; dom.restore();
+    await rm(output, { recursive: true, force: true });
+  }
+});
+
 test("personal key readiness and UPSTAGE selected models stay separate from the full catalog", async () => {
   const root = path.resolve(import.meta.dirname, "../..");
   const output = await mkdtemp(path.join(root, "node_modules", ".provider-settings-personal-"));

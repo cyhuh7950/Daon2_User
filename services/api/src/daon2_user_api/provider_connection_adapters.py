@@ -9,7 +9,7 @@ from typing import Mapping, Protocol, Sequence
 import urllib.error
 import urllib.request
 
-from .provider_catalog import DiscoveredModel, ProviderCatalog, ProviderCatalogError
+from .provider_catalog import DiscoveredModel, ProviderCatalog, ProviderCatalogError, image_capabilities
 from .provider_credentials import ProviderConnection
 from .provider_settings import ProviderSettingsError, validate_provider_base_url
 from .openai_chat import openai_chat_payload
@@ -755,7 +755,7 @@ def verify_models_or_listed(
     credential: str | bytes | None,
     model_ids: Sequence[str],
 ) -> tuple[DiscoveredModel, ...]:
-    """모델마다 글 생성 요청으로 확인한다. 실패한 모델이 조회 목록에 있으면 글 생성 능력 없이 남긴다."""
+    """모델마다 글 생성 요청으로 확인한다. 실패한 모델이 조회 목록에 있으면 글 생성 능력 없이 남기되, 이름이 그림 모델이면 그림 생성 능력을 준다."""
     try:
         ProviderCatalog.from_verified_text_models(connection.connection_id, connection.provider_code, model_ids)
     except ProviderCatalogError as error:
@@ -779,6 +779,6 @@ def verify_models_or_listed(
                 raise
         models.append(DiscoveredModel(
             connection_id=connection.connection_id, provider_code=connection.provider_code, model_id=model_id,
-            reported_capabilities=(), routing_owner="provider", daon_fallback_allowed=True,
+            reported_capabilities=image_capabilities(model_id), routing_owner="provider", daon_fallback_allowed=True,
         ))
     return tuple(models)

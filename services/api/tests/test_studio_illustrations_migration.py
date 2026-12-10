@@ -1,0 +1,36 @@
+"""0093: 능력 없이 저장된 그림 모델에만 image_generation을 준다(사람이 고친 행은 그대로)."""
+import re
+from pathlib import Path
+
+VERSIONS = Path(__file__).parents[1] / "migrations" / "versions"
+UP = (VERSIONS / "0093_studio_illustrations.sql").read_text(encoding="utf-8")
+DOWN = (VERSIONS / "0093_studio_illustrations_downgrade.sql").read_text(encoding="utf-8")
+
+
+def test_0093_chains_after_0092():
+    migration = (VERSIONS / "0093_studio_illustrations.py").read_text(encoding="utf-8")
+    assert "revision = '0093'" in migration and "down_revision = '0092'" in migration
+    assert "0093_studio_illustrations_downgrade.sql" in migration
+
+
+def test_0093_updates_only_unset_non_overridden_rows_matching_image_names():
+    assert UP.count("UPDATE system_provider_models") == 1
+    assert "cardinality(effective_capabilities) = 0" in UP and "NOT override_applied" in UP
+    for pattern in ("'gemini-%-image%'", "'%-image-preview'", "'imagen-%'"):
+        assert pattern in UP and pattern in DOWN
+    assert "regexp_replace(model_id, '^models/', '')" in UP
+
+
+def _like(pattern: str, name: str) -> bool:
+    return re.fullmatch(re.escape(pattern).replace("%", ".*"), name) is not None
+
+
+def test_0093_name_rule_matches_python_rule():
+    from daon2_user_api.provider_catalog import image_capabilities
+
+    patterns = re.findall(r"LIKE '([^']+)'", UP)
+    assert len(patterns) == 3
+    for name in ("gemini-3-pro-image", "models/imagen-4.0-generate-001", "x-image-preview",
+                 "gemini-2.5-flash", "gpt-4o", "imagen"):
+        sql_match = any(_like(p, re.sub(r"^models/", "", name.lower())) for p in patterns)
+        assert sql_match == bool(image_capabilities(name)), name
