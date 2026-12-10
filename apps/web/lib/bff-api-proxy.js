@@ -424,6 +424,11 @@ function routeFor(method, segments) {
       ? { path: "/api/v1/admin/provider-health-settings", query: null }
       : { methodRejected: true };
   }
+  if (segments.length === 2 && segments[0] === "admin" && segments[1] === "studio-image-policy") {
+    return new Set(["GET", "PATCH"]).has(method)
+      ? { path: "/api/v1/admin/studio-image-policy", query: null }
+      : { methodRejected: true };
+  }
   if (
     segments.length === 3 && segments[0] === "admin" && segments[1] === "provider-connections"
     && SAFE_SEGMENT.test(segments[2])
@@ -794,6 +799,11 @@ function routeFor(method, segments) {
   if (segments.length === 2 && segments[0] === "preferences" && segments[1] === "screen") {
     return new Set(["GET", "PUT"]).has(method)
       ? { path: "/api/v1/preferences/screen", query: null }
+      : { methodRejected: true };
+  }
+  if (segments.length === 2 && segments[0] === "preferences" && segments[1] === "studio-image") {
+    return new Set(["GET", "PUT"]).has(method)
+      ? { path: "/api/v1/preferences/studio-image", query: null }
       : { methodRejected: true };
   }
   if (segments.length === 2 && segments[0] === "session" && segments[1] === "step-up") {

@@ -520,6 +520,23 @@
         "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
       }
     },
+    "/api/v1/preferences/studio-image": {
+      "get": {
+        "operationId": "getStudioImagePreferences",
+        "tags": ["Preferences"],
+        "summary": "사용자 그림 설정 조회",
+        "x-implementation-owner": "STUDIO-ILLUSTRATIONS-3",
+        "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
+      },
+      "put": {
+        "operationId": "saveStudioImagePreferences",
+        "tags": ["Preferences"],
+        "summary": "사용자 그림 설정 저장(조직 최대 초과는 STUDIO_IMAGE_LIMIT_EXCEEDED 400)",
+        "x-implementation-owner": "STUDIO-ILLUSTRATIONS-3",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["on_failure", "inspect", "max_images"], "properties": {"on_failure": {"type": "string", "enum": ["skip", "stop"]}, "inspect": {"type": "boolean"}, "max_images": {"type": "integer", "minimum": 1, "maximum": 200}}}}}},
+        "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
+      }
+    },
     "/api/v1/session/native/logout": {
       "post": {
         "operationId": "logoutCurrentNativeSession",

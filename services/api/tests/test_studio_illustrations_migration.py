@@ -38,3 +38,21 @@ def test_0093_name_rule_matches_python_rule():
                  "gemini-2.5-flash", "gpt-4o", "imagen"):
         sql_match = any(_like(p, re.sub(r"^models/", "", name.lower())) for p in patterns)
         assert sql_match == bool(image_capabilities(name)), name
+
+
+def test_0093_creates_user_preferences_and_org_policy_tables_with_checks_defaults_and_rls():
+    assert "CREATE TABLE user_studio_image_preferences" in UP and "CREATE TABLE studio_image_policy" in UP
+    user = UP[UP.index("CREATE TABLE user_studio_image_preferences"):UP.index("CREATE TABLE studio_image_policy")]
+    policy = UP[UP.index("CREATE TABLE studio_image_policy"):]
+    assert "on_failure text NOT NULL DEFAULT 'skip' CHECK (on_failure IN ('skip','stop'))" in user
+    assert "inspect boolean NOT NULL DEFAULT true" in user
+    assert "max_images int NOT NULL DEFAULT 10 CHECK (max_images BETWEEN 1 AND 200)" in user
+    assert "PRIMARY KEY (tenant_id, actor_id)" in user
+    assert "tenant_id text PRIMARY KEY" in policy and "updated_by text" in policy
+    assert "max_images int NOT NULL DEFAULT 20 CHECK (max_images BETWEEN 1 AND 200)" in policy
+    for table in ("user_studio_image_preferences", "studio_image_policy"):
+        assert f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY" in UP
+        assert f"ON {table} TO daon_app" in UP
+    # 되돌리기는 표를 거꾸로 지우고 능력 되돌림은 그대로 둔다.
+    assert DOWN.index("DROP TABLE studio_image_policy") < DOWN.index("DROP TABLE user_studio_image_preferences")
+    assert "UPDATE system_provider_models" in DOWN

@@ -1,4 +1,4 @@
-"""스튜디오 삽화(디자인 3단계). 이 판에서는 그림 모델 능력 보정만 한다. superuser로 실행한다."""
+"""스튜디오 삽화(디자인 3단계). 그림 모델 능력 보정과 사용자 그림 설정·조직 그림 상한 표를 만든다. superuser로 실행한다."""
 from pathlib import Path
 from alembic import op
 

@@ -18,6 +18,7 @@ export const REQUIRED_PATHS = Object.freeze([
   "/api/v1/organization/join-requests/{request_id}/decision",
   "/api/v1/auth/native/login",
   "/api/v1/preferences/screen",
+  "/api/v1/preferences/studio-image",
   "/api/v1/workspaces/{id}/license",
   "/api/v1/workspaces/{id}/notebooks",
   "/api/v1/workspaces/{id}/notebooks/{notebook_id}",

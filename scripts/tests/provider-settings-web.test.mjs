@@ -1218,6 +1218,7 @@ test("system admin can re-enter their own legacy personal Key without replacing 
       ["/bff/api/provider-credentials", "GET"],
       ["/bff/api/admin/provider-health-settings", "GET"],
       ["/bff/api/workspaces/workspace-001/model-defaults", "GET"],
+      ["/bff/api/admin/studio-image-policy", "GET"],
     ]);
     assert.match(container.textContent, /Key 재입력 필요/u);
     assert.equal(buttonByText(container, "시스템 키 시험 및 저장"), undefined);

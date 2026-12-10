@@ -30,7 +30,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictBool, StrictInt, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
@@ -227,6 +227,14 @@ from .screen_preferences import (
     ScreenPreferenceService,
 )
 from .screen_preferences_postgres import PostgresScreenPreferenceRepository
+from .studio_image_settings import (
+    PostgresStudioImageSettingsStore,
+    ReferenceStudioImageSettingsStore,
+    StudioImageSettingsError,
+    policy_view as studio_image_policy_view,
+    save_user as save_studio_image_user,
+    user_view as studio_image_user_view,
+)
 from .license import (
     LicenseContext, LicenseError, LicenseService, ReferenceLicenseRepository,
     RsaSha256LicenseVerifier, UnavailableLicenseVerifier, load_rsa_public_keys,
@@ -998,6 +1006,7 @@ class RuntimeDependencies:
     operations_status_service: OperationsStatusService | None = None
     output_version_settings_service: OutputVersionSettingsService | None = None
     screen_preference_service: ScreenPreferenceService | None = None
+    studio_image_settings_store: Any | None = None
     license_service: LicenseService | None = None
     notebook_service: NotebookService | None = None
     notebook_deletion_store: NotebookDeletionStore | None = None
@@ -1670,6 +1679,19 @@ class OutputVersionSettingsBody(BaseModel):
 class ScreenPreferenceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     theme: str
+
+
+class StudioImagePreferenceBody(BaseModel):
+    # 모르는 키·잘못된 형은 검증 오류(400 INVALID_REQUEST)로 거절한다. 조직 최대 초과는 서비스가 따로 거절한다.
+    model_config = ConfigDict(extra="forbid")
+    on_failure: Literal["skip", "stop"]
+    inspect: StrictBool
+    max_images: StrictInt = Field(ge=1, le=200)
+
+
+class StudioImagePolicyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_images: StrictInt = Field(ge=1, le=200)
 
 
 class LicenseApplyBody(BaseModel):
@@ -2627,6 +2649,10 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if dependencies.cloud_store is None
         else PostgresScreenPreferenceRepository(dependencies.cloud_store)
     )
+    studio_image_settings_store = dependencies.studio_image_settings_store or (
+        ReferenceStudioImageSettingsStore() if dependencies.cloud_store is None
+        else PostgresStudioImageSettingsStore(dependencies.cloud_store)
+    )
     if dependencies.license_service is not None:
         license_service = dependencies.license_service
     else:
@@ -3255,6 +3281,16 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             error.code if error.code in public_codes else "INVALID_REQUEST",
             request.state.trace_id,
             retryable=error.code == "SCREEN_PREFERENCE_UNAVAILABLE",
+        )
+
+    @app.exception_handler(StudioImageSettingsError)
+    async def studio_image_settings_error(
+        request: Request, error: StudioImageSettingsError,
+    ) -> JSONResponse:
+        public_codes = {"STUDIO_IMAGE_LIMIT_EXCEEDED", "STUDIO_IMAGE_SETTINGS_INVALID", "STUDIO_IMAGE_SETTINGS_UNAVAILABLE"}
+        return _error_response(
+            error.status, error.code if error.code in public_codes else "INVALID_REQUEST",
+            request.state.trace_id, retryable=error.code == "STUDIO_IMAGE_SETTINGS_UNAVAILABLE",
         )
 
     @app.exception_handler(LicenseError)
@@ -6428,6 +6464,29 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         )
         return {"data": preferences, "meta": {"trace_id": request.state.trace_id}}
 
+    @app.get("/api/v1/preferences/studio-image")
+    async def get_studio_image_preferences(request: Request) -> dict[str, object]:
+        _require_query_keys(request, frozenset())
+        principal = _principal(request, dependencies)
+        data = await asyncio.to_thread(
+            studio_image_user_view, studio_image_settings_store,
+            tenant_id=principal.tenant_id, actor_id=principal.user_id,
+        )
+        return {"data": data, "meta": {"trace_id": request.state.trace_id}}
+
+    @app.put("/api/v1/preferences/studio-image")
+    async def put_studio_image_preferences(
+        body: StudioImagePreferenceBody, request: Request,
+    ) -> dict[str, object]:
+        _require_query_keys(request, frozenset())
+        principal = _principal(request, dependencies)
+        data = await asyncio.to_thread(
+            save_studio_image_user, studio_image_settings_store,
+            tenant_id=principal.tenant_id, actor_id=principal.user_id,
+            on_failure=body.on_failure, inspect=body.inspect, max_images=body.max_images,
+        )
+        return {"data": data, "meta": {"trace_id": request.state.trace_id}}
+
     @app.get("/api/v1/workspaces/{id}/license")
     async def get_product_license(id: str, request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
@@ -7353,6 +7412,30 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             },
             "meta": {"trace_id": request.state.trace_id},
         })
+
+    @app.get("/api/v1/admin/studio-image-policy")
+    async def get_studio_image_policy(request: Request) -> JSONResponse:
+        _require_query_keys(request, frozenset())
+        principal, _context = _provider_admin_context(request)
+        data = await asyncio.to_thread(
+            studio_image_policy_view, studio_image_settings_store, tenant_id=principal.tenant_id,
+        )
+        return JSONResponse({"data": data, "meta": {"trace_id": request.state.trace_id}})
+
+    @app.patch("/api/v1/admin/studio-image-policy")
+    async def patch_studio_image_policy(
+        body: StudioImagePolicyBody, request: Request,
+    ) -> JSONResponse:
+        _require_query_keys(request, frozenset())
+        principal, _context = _provider_admin_context(request)
+        await asyncio.to_thread(
+            studio_image_settings_store.patch_policy, principal.tenant_id,
+            max_images=body.max_images, updated_by=principal.user_id,
+        )
+        data = await asyncio.to_thread(
+            studio_image_policy_view, studio_image_settings_store, tenant_id=principal.tenant_id,
+        )
+        return JSONResponse({"data": data, "meta": {"trace_id": request.state.trace_id}})
 
     @app.get("/api/v1/admin/provider-connections")
     async def list_provider_connections(request: Request) -> JSONResponse:
