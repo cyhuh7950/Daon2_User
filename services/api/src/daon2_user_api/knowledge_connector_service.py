@@ -125,11 +125,26 @@ _COLUMNS = ("connector_id,kind,name,endpoint_url,protocol_version,allowed_tools,
 
 class KnowledgeConnectorService:
     def __init__(self, cloud_store, cipher: ProviderCredentialCipher, *, production: bool = False, allow_private: bool = False,
+                 private_approved_knowledge_endpoint: str | None = None,
                  call_timeout_seconds: float = 25.0, clock=None, egress_gate=None) -> None:  # type: ignore[no-untyped-def]
         self._store = cloud_store
         self._cipher = cipher
         self._production = production
         self._allow_private = allow_private
+        self._private_approved_endpoint = private_approved_knowledge_endpoint
+        if private_approved_knowledge_endpoint:
+            endpoint = validate_endpoint(private_approved_knowledge_endpoint, allow_private=True)
+            parsed = urlsplit(endpoint)
+            try:
+                address = ipaddress.IPv4Address(parsed.hostname or "")
+                valid = (address.is_private and not (address.is_loopback or address.is_link_local
+                         or address.is_unspecified or address.is_reserved) and parsed.port is not None
+                         and parsed.scheme == "http" and parsed.path == "/mcp"
+                         and endpoint == f"http://{address}:{parsed.port}/mcp")
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ConnectorError("CONNECTOR_ENDPOINT_INVALID")
         self._timeout = call_timeout_seconds
         self._egress_gate = egress_gate
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -152,7 +167,10 @@ class KnowledgeConnectorService:
         virtual = bool(spec.get("virtual", False))
         if virtual and self._production:
             raise ConnectorError("VIRTUAL_CONNECTOR_FORBIDDEN_IN_PRODUCTION", 403)
-        endpoint = validate_endpoint(str(spec.get("endpoint_url", "")), allow_private=self._allow_private or virtual)
+        endpoint_url = str(spec.get("endpoint_url", ""))
+        approved_private = (kind == "daon2" and endpoint_url == self._private_approved_endpoint
+                            and bool(spec.get("token")) and not spec.get("oauth"))
+        endpoint = validate_endpoint(endpoint_url, allow_private=self._allow_private or virtual or approved_private)
         tools = list(dict.fromkeys(spec.get("allowed_tools") or default_tools(kind)))
         if not set(tools) <= KIND_TOOLS[kind]:
             raise ConnectorError("CONNECTOR_TOOL_NOT_ALLOWED")
@@ -268,9 +286,12 @@ class KnowledgeConnectorService:
                     raise
                 except Exception:
                     raise ConnectorError("CONNECTOR_CREDENTIAL_UNAVAILABLE", 503) from None
-            validate_endpoint(view["endpoint_url"], allow_private=self._allow_private or view["virtual"])
+            approved_private = (view["kind"] == "daon2" and row[18] == "bearer"
+                                and view["endpoint_url"] == self._private_approved_endpoint)
+            validate_endpoint(view["endpoint_url"], allow_private=self._allow_private or view["virtual"] or approved_private)
             limits = view["limits"]
-            transport_options = {"timeout_seconds": float(limits.get("timeout_seconds", self._timeout))}
+            transport_options = {"timeout_seconds": float(limits.get("timeout_seconds", self._timeout)),
+                                 "direct": approved_private}
             if "max_response_bytes" in limits:
                 transport_options["max_response_bytes"] = int(limits["max_response_bytes"])
             client_options = {}
@@ -365,4 +386,5 @@ def settings_from_env() -> dict[str, Any]:
         os.environ.get("DAON_MCP_ALLOW_VIRTUAL_QA", "false") != "true"
     return {"production": production,
             "allow_private": os.environ.get("DAON_MCP_ALLOW_PRIVATE_ENDPOINTS", "false") == "true",
+            "private_approved_knowledge_endpoint": os.environ.get("DAON_APPROVED_KNOWLEDGE_PRIVATE_ENDPOINT") or None,
             "call_timeout_seconds": float(os.environ.get("DAON_MCP_CALL_TIMEOUT_SECONDS", "25"))}

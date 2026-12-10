@@ -88,6 +88,35 @@ class EndpointValidationTests(unittest.TestCase):
                 self.assertEqual(validate_endpoint(private, allow_private=True), private)
 
 
+    def test_private_approved_knowledge_is_limited_to_the_bearer_mcp_destination(self):
+        endpoint = "http://192.168.40.84:8670/mcp"
+
+        class ApprovedRegistrationReached(Exception):
+            pass
+
+        class Store:
+            def _transaction(self, scope):
+                raise ApprovedRegistrationReached
+
+        service = KnowledgeConnectorService(
+            Store(), ProviderCredentialCipher(KEY, encryption_key_version=1),
+            production=True, private_approved_knowledge_endpoint=endpoint,
+        )
+        context = ConnectorContext("admin", "actor")
+        spec = {"kind": "daon2", "name": "approved", "endpoint_url": endpoint, "token": "test-token"}
+        with self.assertRaises(ApprovedRegistrationReached):
+            service.register(context, spec)
+        for change in (
+            {"endpoint_url": "http://192.168.40.85:8670/mcp"},
+            {"endpoint_url": "http://192.168.40.84:8671/mcp"},
+            {"endpoint_url": "http://192.168.40.84:8670/other"},
+            {"kind": "daon2_rag"},
+            {"token": None},
+            {"token": None, "oauth": {"token_url": endpoint}},
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
+                service.register(context, {**spec, **change})
+
 @unittest.skipUnless(DSN, "DAON_STUDIO_V2_TEST_DSN required")
 class KnowledgeConnectorServiceIntegration(unittest.TestCase):
     @classmethod
