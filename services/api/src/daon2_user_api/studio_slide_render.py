@@ -29,6 +29,17 @@ def deck_pptx(body: Mapping[str, Any]) -> tuple[bytes, list[int]]:
 
 
 def preview_strip(pptx: bytes, *, timeout_s: int = 60, width: int = 1280) -> bytes | None:
+    pages = slide_pngs(pptx, timeout_s=timeout_s, width=width)
+    if not pages:
+        return None
+    try:
+        return _stack(pages)
+    except (OSError, ValueError):
+        return None
+
+
+def slide_pngs(pptx: bytes, *, timeout_s: int = 120, width: int = 1280) -> list[bytes] | None:
+    """PPTX → (LibreOffice) PDF → (pdftoppm) 장별 PNG 목록. 도구가 없거나 실패·시간 초과·빈 결과면 None."""
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     pdftoppm = shutil.which("pdftoppm")
     if not soffice or not pdftoppm:
@@ -41,9 +52,7 @@ def preview_strip(pptx: bytes, *, timeout_s: int = 60, width: int = 1280) -> byt
                   "--convert-to", "pdf", "--outdir", str(root), str(root / "deck.pptx")], timeout_s)
             _run([pdftoppm, "-png", "-scale-to-x", str(width), "-scale-to-y", "-1", str(root / "deck.pdf"), str(root / "page")], timeout_s)
             pages = sorted(root.glob("page*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[-1]))
-            if not pages:
-                return None
-            return _stack([page.read_bytes() for page in pages])
+            return [page.read_bytes() for page in pages] or None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 

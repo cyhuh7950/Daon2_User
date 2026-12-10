@@ -22,7 +22,7 @@ recipes"에서 아이디어만 참고해 새로 썼다(코드 옮김 없음).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil
 from typing import Any, Callable
 
@@ -131,6 +131,11 @@ class _Ctx:
     body: int = BODY_PT
     dry: bool = False  # 참이면 도형을 만들지 않고 높이만 계산한다
     rank: int = 0  # 배치 선호 순위(단계·타임라인: 0 한 줄 가로, 1 두 줄 가로, 2 한 열 세로, 3 두 열 세로)
+    # 항목 등장(reveal): 블록이 항목 i를 그리는 동안 part=i. reveal이 정수면 part >= reveal인 도형은 다 그린 뒤 지운다
+    # (넘침 자르기 `_clip`이 전체 도형 기준으로 위치를 정하므로, 보이는 도형의 위치가 전체를 그린 것과 같다).
+    part: int | None = None
+    reveal: int | None = None
+    hidden: list = field(default_factory=list)
 
     # 본문 크기에 따라 정해지는 크기
     @property
@@ -206,6 +211,13 @@ def _dry_run(ctx: _Ctx, fn: Callable[[], int]) -> int:
         ctx.dry = saved
 
 
+def _tag(ctx: _Ctx, shape: Any) -> Any:
+    """지금 그리는 항목이 아직 보이지 않을 차례면 나중에 지울 도형으로 적는다."""
+    if ctx.reveal is not None and ctx.part is not None and ctx.part >= ctx.reveal:
+        ctx.hidden.append(shape)
+    return shape
+
+
 def _strip_style(shape: Any) -> None:
     """테마 도형 서식(그림자·선 등)을 쓰지 않고 채움·선을 직접 정한다."""
     style = shape._element.find(f"{{{_P}}}style")
@@ -244,14 +256,14 @@ def _write(frame: Any, text: str, pt: float, color: str, *, bold: bool = False, 
 def _text(ctx: _Ctx, x: int, y: int, w: int, h: int, text: str, pt: float, color: str, **kw: Any) -> None:
     if ctx.dry:
         return
-    box = ctx.slide.shapes.add_textbox(x, y, w, max(h, 1))
+    box = _tag(ctx, ctx.slide.shapes.add_textbox(x, y, w, max(h, 1)))
     _write(box.text_frame, text, pt, color, **kw)
 
 
 def _box(ctx: _Ctx, kind: Any, x: int, y: int, w: int, h: int, fill: str) -> Any:
     if ctx.dry:
         return None
-    shape = ctx.slide.shapes.add_shape(kind, x, y, w, h)
+    shape = _tag(ctx, ctx.slide.shapes.add_shape(kind, x, y, w, h))
     _strip_style(shape)
     shape.fill.solid()
     shape.fill.fore_color.rgb = RGBColor.from_string(fill)
@@ -277,7 +289,7 @@ def _circle(ctx: _Ctx, x: int, y: int, number: str, diameter: int | None = None,
 def _arrow(ctx: _Ctx, x1: int, y1: int, x2: int, y2: int) -> None:
     if ctx.dry:
         return
-    connector = ctx.slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, x1, y1, x2, y2)
+    connector = _tag(ctx, ctx.slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, x1, y1, x2, y2))
     _strip_style(connector)
     connector.line.color.rgb = RGBColor.from_string(ctx.color("accent1"))
     connector.line.width = Pt(2)
@@ -445,8 +457,10 @@ def _agenda(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     for index, item in enumerate(items):
         col, row = divmod(index, per)
         cx, cy = x + col * (cw + GAP), y + row * (rh + GAP)
+        ctx.part = index
         _circle(ctx, cx, cy + (rh - d) // 2, str(index + 1))
         _text(ctx, cx + d + GAP, cy, tw, rh, _label(item), ctx.body, ctx.bg_ink(), anchor=MSO_ANCHOR.MIDDLE)
+    ctx.part = None
     return per * rh + (per - 1) * GAP
 
 
@@ -467,8 +481,10 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
+        ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
         _stack(ctx, cx + PAD, cy + PAD, cw - 2 * PAD, item, title_color=ctx.accent_on(fill), text_color=ctx.ink(fill))
+    ctx.part = None
     return rows * ch + (rows - 1) * GAP
 
 
@@ -490,10 +506,12 @@ def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *
     for index, item in enumerate(items):
         col, row = divmod(index, per)
         cx, ry = x + col * (colw + GAP), y + row * (rh + GAP)
+        ctx.part = index
         _circle(ctx, cx, ry, str(start + index))
         if arrows and row:
             _arrow(ctx, cx + d // 2, ry - GAP - rh + d, cx + d // 2, ry)
         _stack(ctx, cx + d + GAP, ry + offset, tw, item, title_color=ink, text_color=ink)
+    ctx.part = None
     return per * rh + (per - 1) * GAP
 
 
@@ -521,6 +539,7 @@ def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: in
         row, col = divmod(index, per)
         cx, top = x + col * (cw + GAP), y + row * (band + GAP)
         circle_y = top + (label_h + GAP if label_h else 0)
+        ctx.part = index
         _circle(ctx, cx, circle_y, str(index + 1))
         if col:
             _arrow(ctx, cx - GAP - cw + d, circle_y + d // 2, cx, circle_y + d // 2)
@@ -532,6 +551,7 @@ def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: in
                 _text(ctx, cx, body_y, cw, text_h, item["text"], ctx.body, ink)
         else:
             _stack(ctx, cx, body_y, cw, item, title_color=ink, text_color=ink)
+    ctx.part = None
     rows_used = ceil(n / per)
     return rows_used * band + (rows_used - 1) * GAP
 
@@ -580,6 +600,7 @@ def _compare(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     ch = head_band + body_h + 2 * PAD
     for index, item in enumerate(items):
         cx = x + index * (colw + GAP)
+        ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, y, colw, ch, body_fill)
         if head_h:
             _box(ctx, MSO_SHAPE.RECTANGLE, cx, y, colw, head_band, head_fill)
@@ -587,6 +608,7 @@ def _compare(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
                   bold=True, major=True)
         text = item["text"] if head_h else _label(item)
         _text(ctx, cx + PAD, y + head_band + PAD, inner, body_h, text, ctx.body, ctx.ink(body_fill))
+    ctx.part = None
     return ch
 
 
@@ -611,6 +633,7 @@ def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
+        ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
         value_h, label_h, text_h = _kpi_heights(ctx, item, iw)
         top = cy + (ch - value_h - label_h - text_h) // 2
@@ -624,6 +647,7 @@ def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
             text = item["text"] if item["value"] else _label(item)
             _text(ctx, cx + PAD, top + value_h + label_h, iw, text_h, text, ctx.body, ctx.ink(fill),
                   align=PP_ALIGN.CENTER)
+    ctx.part = None
     return rows * ch + (rows - 1) * GAP
 
 
@@ -835,8 +859,12 @@ _BLOCKS: dict[str, Callable[..., int]] = {
     "requirements": _requirements, "text": _text_slide}
 
 
+# 항목을 하나씩 보여 줄 수 있는 유형(동영상 항목 등장). 이 밖의 유형은 reveal을 무시한다.
+REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi"})
+
+
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
-         template_title: bool = False, shrink_title: bool = False) -> bool:
+         template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
@@ -846,7 +874,11 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
     template_title(틀 있는 덱, 표지·장 구분 제외): 패턴 슬라이드와 제목 모양을 맞춘다. 고른 레이아웃에 제목 자리표시자가
     있으면 그것을 남겨 헤드라인을 넣고(위치·크기·글꼴은 틀), 없으면 틀 마스터 제목 자리표시자의 위치·크기·정렬·글자
     크기로 글 상자를 그린다. 헤드라인이 그 높이를 넘으면 위치·폭은 그대로 두고 높이만 늘린다(세 줄·슬라이드 30%까지).
-    본문 영역은 그 제목 아래부터다."""
+    본문 영역은 그 제목 아래부터다.
+
+    reveal(정수, `REVEAL_VISUALS`만): 항목 `i >= reveal`의 도형(글·상자·원·선)을 남기지 않는다. 글자 크기·배치는 항목
+    전체로 정하므로 보이는 도형은 전체를 그린 것과 위치·크기가 같다(동영상에서 장면을 겹쳐 바꿔 항목이 차례로 나타난다).
+    제목은 늘 그린다."""
     visual = str(slide_spec.get("visual") or "")
     title = _template_title(slide) if template_title and visual not in _FULL else None
     remove_placeholders(slide, (title.placeholder,) if title is not None and title.placeholder is not None else ())
@@ -899,9 +931,12 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
     else:
         _put_template_title(ctx, title, headline, title_h)
     before = len(slide.shapes)
+    ctx.reveal = reveal if visual in REVEAL_VISUALS else None
     block(ctx, slide_spec, MARGIN, top + max(0, (avail - need) // 2), width, avail)
     if not fits:
         _clip(list(slide.shapes)[before:], top, ctx.h - MARGIN)
+    for shape in ctx.hidden:  # 자르기까지 마친 뒤 지워야 보이는 도형 위치가 전체 그림과 같다
+        shape._element.getparent().remove(shape._element)
     return fits
 
 
