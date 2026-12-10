@@ -97,7 +97,8 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
     if (properties.confirm_outline && confirmOutline) { settings.confirm_outline = "yes"; settings.confirmed_outline = ""; }
     // 움직임은 늘 세 값을 다 보낸다(다시 만들기에서 지난 "off"를 다시 켤 수 있게).
     for (const key of motionKeys) settings[key] = motion[key] ? "on" : "off";
-    onSubmit({ formatId: format || undefined, settings });
+    // 슬라이드에서 만들 때는 형식이 없다(기본 형식도 보내지 않는다).
+    onSubmit({ formatId: fromSlides ? undefined : format || undefined, settings });
   };
   const countRule = properties.count;
   const pageRequestMissing = Boolean(properties.page_request) && !pageRequest.trim();

@@ -144,6 +144,8 @@ export const VIEW_MESSAGES = {
   "dialog.motion.subtitles": "자막",
   "studio.menu.video_from_slides": "이 슬라이드로 동영상 만들기",
   "studio.menu.video_from_slides.unavailable": "동영상 개요를 지금 만들 수 없습니다",
+  "studio.menu.video_from_slides.generating": "슬라이드가 완성되면 쓸 수 있습니다",
+  "studio.menu.video_from_slides.outline": "구성을 확정해 슬라이드가 완성되면 쓸 수 있습니다",
   "viewer.audio.loading": "오디오를 불러오는 중…",
   "viewer.audio.failed": "오디오를 불러오지 못했습니다. 다시 열어 보세요.",
   "viewer.audio.player": "오디오 개요 재생기",
