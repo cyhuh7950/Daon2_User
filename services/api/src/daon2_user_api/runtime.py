@@ -3454,6 +3454,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         return _error_response(
             error.status, user_provider_credential_error_code(error.code),
             request.state.trace_id,
+            details={"provider": error.details} if error.details else None,
         )
 
     @app.exception_handler(WorkspaceModelDefaultsError)

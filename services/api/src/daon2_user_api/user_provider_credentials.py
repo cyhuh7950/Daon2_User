@@ -19,9 +19,10 @@ if TYPE_CHECKING:
 
 
 class UserProviderCredentialError(RuntimeError):
-    def __init__(self, code: str, status: int = 400) -> None:
+    def __init__(self, code: str, status: int = 400, *, details: dict[str, object] | None = None) -> None:
         self.code = code
         self.status = status
+        self.details = dict(details or {})  # 어댑터의 진단 정보(실패 모델 등). 키·응답 문장은 없다.
         super().__init__(code)
 
 
@@ -146,7 +147,7 @@ class PostgresUserProviderCredentialService:
                 else:
                     AdapterRegistry().adapter(provider_code).verify(profile, credential)
             except AdapterError as error:
-                raise UserProviderCredentialError(error.code, error.status) from None
+                raise UserProviderCredentialError(error.code, error.status, details=dict(error.details)) from None
             next_version = actual + 1
             sealed = self._cipher.encrypt(
                 connection_id, provider_code, next_version, credential.encode("utf-8"),

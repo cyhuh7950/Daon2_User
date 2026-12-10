@@ -744,7 +744,8 @@ def test_manual_model_works_without_catalog(
     assert probe.body is not None
     assert probe.body["model"] == "manual-model"
     assert probe.body["messages"] == [{"role": "user", "content": "connection test"}]
-    assert probe.body["max_tokens"] == 16
+    # 생각하는 모델(Gemini 3 등)은 생각에도 출력 한도를 쓰므로 16이면 글이 비어 저장이 막힌다.
+    assert probe.body["max_tokens"] == 1024
     assert probe.body["stream"] is False
 
 
@@ -969,3 +970,22 @@ def test_urllib_transport_keeps_only_safe_error_fields_from_http_error_body() ->
         "type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter",
     }}
     assert TEST_CREDENTIAL not in repr(response.payload)
+
+
+class _EmptySecondModel(FakeTransport):
+    def request(self, method, url, headers, body, timeout_seconds, *, follow_redirects):
+        self.requests.append(RequestRecord(method, url, dict(headers), dict(body) if body else None,
+                                           timeout_seconds, follow_redirects))
+        if body and body["model"] == "second":
+            return TransportResponse(200, {"choices": [{"message": {"content": None}, "finish_reason": "length"}]})
+        return TransportResponse(200, {"choices": [{"message": {"content": "ready"}}]})
+
+
+def test_probe_without_text_reports_which_model_failed() -> None:
+    adapter = AdapterRegistry(_EmptySecondModel()).adapter("CUSTOM", "openai_compatible")
+
+    with pytest.raises(AdapterError, match="^PROVIDER_PROBE_RESPONSE_INVALID$") as captured:
+        adapter.verify_models(connection("CUSTOM", base_url="https://models.example/v1"), TEST_CREDENTIAL,
+                              ("first", "second"))
+
+    assert captured.value.details == {"model_id": "second"}

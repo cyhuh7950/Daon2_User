@@ -326,6 +326,9 @@ class OpenRouterAdapter(_BaseAdapter):
         return self._ready(connection)
 
 
+PROBE_MAX_TOKENS = 1024  # 연결 확인 호출의 출력 한도(생각하는 모델도 짧은 글을 돌려줄 수 있는 크기)
+
+
 class _CustomCompatibleAdapter(OpenRouterAdapter):
     provider_code = "CUSTOM"
 
@@ -373,16 +376,18 @@ class _CustomCompatibleAdapter(OpenRouterAdapter):
                     openai_chat_payload(url, {
                         "model": model.model_id,
                         "messages": [{"role": "user", "content": "connection test"}],
-                        "max_tokens": 16,
+                        # 생각하는 모델은 생각에도 출력 한도를 쓴다. 한도가 작으면 글이 비어 확인이 실패한다.
+                        "max_tokens": PROBE_MAX_TOKENS,
                         "stream": False,
-                    }, min_completion_tokens=1024),
+                    }),
                 )
             except AdapterError as error:
                 # 어느 모델에서 실패했는지 남긴다(모델 ID는 카탈로그 검증을 거친 값).
                 error.details = {"model_id": model.model_id, **error.details}
                 raise
             if not self._has_text(payload):
-                raise AdapterError("PROVIDER_PROBE_RESPONSE_INVALID", 503)
+                # 어느 모델이 글을 돌려주지 않았는지 화면에 보인다(그림 모델을 넣은 경우 등).
+                raise AdapterError("PROVIDER_PROBE_RESPONSE_INVALID", 503, details={"model_id": model.model_id})
         return models
 
 
