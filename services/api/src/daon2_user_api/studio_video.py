@@ -36,6 +36,7 @@ TAIL_MS = 600
 SENTENCE_LIMIT = 200
 LENGTHS = {"short": (3, 5, "약 2분"), "normal": (5, 9, "약 4분"), "long": (9, 14, "약 7분")}
 FFMPEG_TIMEOUT = 300
+TICK_SECONDS = 15   # 합성 중 작업 점유 연장·취소 확인 간격(조각 사이 tick을 이 간격으로 줄인다)
 _FFMPEG_CODES = {"VIDEO_ENCODER_UNAVAILABLE": 503, "VIDEO_ENCODE_FAILED": 502, "VIDEO_TIME_BUDGET_EXCEEDED": 502}
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？…])\s+")
 _COLORS = {"bg": "#f6f7fb", "title": "#1b2230", "body": "#2a3347", "muted": "#5b6577", "accent": "#2f55d4", "card": "#ffffff", "line": "#d5dae5"}
@@ -228,7 +229,41 @@ def chapter_metadata(chapters: Sequence[Mapping[str, Any]]) -> str:
 FADE_MS = {"scene": 400, "item": 250}   # cut은 0(바로 바뀜)
 FRAME_MS = -(-1000 // FPS)   # 영상 한 프레임(42ms). 이보다 짧은 구간은 앞 구간에 합치고, 이보다 짧은 전환은 cut으로 본다
 _VIDEO = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "30", "-pix_fmt", "yuv420p", "-threads", "2"]
-_AUDIO = ["-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1", "-movflags", "+faststart", "-shortest", "out.mp4"]
+AUDIO_KBPS = (64, 48, 32)   # 음성 비트레이트 후보(높은 것부터). 긴 영상이 자산 한도를 넘을 것 같으면 낮춘다
+MAX_VIDEO_BYTES = 32 * 1024 * 1024   # studio_v2_postgres.MAX_ASSET_BYTES와 같다
+SIZE_TARGET_BYTES = int(MAX_VIDEO_BYTES * 0.85)   # 추정치가 이보다 작도록 고른다(추정 오차 여유 15%)
+# 합성 시간·크기 추정(2026-12-10 실측: Windows 개발기, imageio-ffmpeg 7.1, -threads 2, 1280x720 슬라이드+자막 띠 그림).
+#   전환 경로: 조각 하나당 약 0.17초 + 영상 1분당 약 2.84초. 이어 붙이기 경로: 영상 1분당 약 2.12초.
+#   크기: 전환 경로는 조각마다 첫 프레임(I)이 약 19.7KB + 1분당 약 120KB(영상·컨테이너), 이어 붙이기 경로는 1분당 약 250KB, 음성은 비트레이트대로.
+#   서버 속도는 아직 재지 않았으므로 시간 추정에 4배 여유를 둔다.
+CROSS_SECONDS_PER_SEGMENT, CROSS_SECONDS_PER_MINUTE, CONCAT_SECONDS_PER_MINUTE = 0.17, 2.84, 2.12
+SERVER_MARGIN = 4.0
+CROSS_BYTES_PER_SEGMENT, CROSS_BYTES_PER_MINUTE, CONCAT_BYTES_PER_MINUTE = 19_700, 120_000, 250_000
+# 합성 시간 한도 = max(FFMPEG_TIMEOUT, 영상 초 × 0.4). 4초마다 구간이 바뀌는 전환 영상의 추정(여유 포함) 약 0.36초/영상초보다 조금 크다.
+BUDGET_PER_VIDEO_SECOND = 0.4
+
+
+def compose_budget(duration_s: float) -> int:
+    """합성 한 번(전환 경로 또는 이어 붙이기 경로 각각)의 시간 한도(초). 영상 길이에 비례하고 FFMPEG_TIMEOUT보다 작지 않다."""
+    return max(FFMPEG_TIMEOUT, round(duration_s * BUDGET_PER_VIDEO_SECOND))
+
+
+def estimate_compose_seconds(duration_s: float, segments: int, *, crossfade: bool) -> float:
+    """합성 시간 추정(서버 여유 포함)."""
+    minutes = duration_s / 60
+    raw = (segments * CROSS_SECONDS_PER_SEGMENT + minutes * CROSS_SECONDS_PER_MINUTE) if crossfade else minutes * CONCAT_SECONDS_PER_MINUTE
+    return raw * SERVER_MARGIN
+
+
+def estimate_mp4_bytes(duration_s: float, segments: int, *, crossfade: bool, audio_kbps: int) -> int:
+    """mp4 크기 추정(바이트)."""
+    minutes = duration_s / 60
+    video = segments * CROSS_BYTES_PER_SEGMENT + minutes * CROSS_BYTES_PER_MINUTE if crossfade else minutes * CONCAT_BYTES_PER_MINUTE
+    return int(video + duration_s * audio_kbps * 1000 / 8)
+
+
+def _audio(kbps: int) -> list[str]:
+    return ["-c:a", "aac", "-b:a", f"{kbps}k", "-ar", "44100", "-ac", "1", "-movflags", "+faststart", "-shortest", "out.mp4"]
 
 
 def _merge_short(frames: Sequence[Frame]) -> list[Frame]:
@@ -270,31 +305,72 @@ def _segments(frames: Sequence[Frame]) -> list[tuple[int, int, int]]:
 
 
 def compose_mp4(frames: Sequence[Frame], wav: bytes, chapters: Sequence[Mapping[str, Any]], *, ffmpeg: str | None = None,
-                timeout: int = FFMPEG_TIMEOUT, runner: Callable[..., Any] = subprocess.run, transitions: bool = True) -> bytes:
+                timeout: int | None = None, runner: Callable[..., Any] = subprocess.run, transitions: bool = True,
+                tick: Callable[[], None] | None = None, warnings: list[dict[str, Any]] | None = None,
+                max_bytes: int = MAX_VIDEO_BYTES) -> bytes:
     """정지 그림 구간(전환 포함)과 연결 음성을 H.264+AAC mp4(24fps) 한 파일로 만든다. 챕터 메타데이터 포함.
 
     전환이 있으면 구간마다 짧은 영상 조각(그림을 들고 있다가 끝에서 xfade로 다음 그림이 서서히 나타남)을 따로 만들고
     concat으로 복사해 이어 붙인 뒤 오디오를 얹는다. 한 번에 입력 두 개만 열어 구간이 수백 개여도 메모리가 늘지 않는다
     (구간마다 입력을 여는 xfade 사슬 한 번은 5분짜리 120구간에서 9GB+였다). 전환을 끄거나 전환이 하나도 없으면
     concat 한 번. 전환 합성이 시간 초과이거나 실패하면 전환 없이 한 번 다시 합성하고, 그래도 실패하면 VIDEO_ENCODE_FAILED.
-    영상 길이는 마지막 구간 끝이며 오디오와는 -shortest로 맞춘다."""
+
+    긴 영상: 시간 한도는 영상 길이에 비례하고(compose_budget, 두 경로 각각), tick은 ffmpeg 실행 사이마다 불러 작업 점유를
+    늘리고 취소를 확인한다(tick이 올린 예외는 그대로 올라간다). 크기 추정이 자산 한도 여유(SIZE_TARGET_BYTES)를 넘으면
+    음성 비트레이트를 낮추고, 전환 경로는 시간·크기 추정이 맞지 않으면 처음부터 이어 붙이기로 간다. 결과가 max_bytes를
+    넘으면 이어 붙이기·가장 낮은 비트레이트로 한 번 다시 만든다. 전환을 원했는데 빼면 warnings에
+    VIDEO_TRANSITIONS_SKIPPED를 더한다. 영상 길이는 마지막 구간 끝이며 오디오와는 -shortest로 맞춘다."""
     exe = ffmpeg or ffmpeg_path()
     if exe is None:
         raise StudioError("VIDEO_ENCODER_UNAVAILABLE", 503)
     merged = _merge_short(frames)
-    if transitions and any(fade for _, _, fade in _segments(merged)):
+    duration_s = merged[-1].end_ms / 1000 if merged else 0.0
+    budget = timeout if timeout is not None else compose_budget(duration_s)
+    segments = _segments(merged)
+    crossfade = transitions and any(fade for _, _, fade in segments)
+    kbps = _fitting_kbps(duration_s, len(segments), crossfade=True) if crossfade else None
+    if crossfade and (kbps is None or estimate_compose_seconds(duration_s, len(segments), crossfade=True) > budget):
+        crossfade = False   # 추정이 시간 한도나 크기 한도를 넘으면 처음부터 전환 없이
+        _skipped(warnings)
+    if crossfade:
         try:
-            return _encode(exe, merged, wav, chapters, timeout, runner, crossfade=True)
+            out = _encode(exe, merged, wav, chapters, budget, runner, crossfade=True, kbps=kbps or AUDIO_KBPS[0], tick=tick)
+            if len(out) <= max_bytes:
+                return out
         except subprocess.TimeoutExpired:
             pass   # 전환 없이 한 번 더
         except StudioError as error:
             if error.code != "VIDEO_ENCODE_FAILED":
                 raise
             # 전환 합성이 실패(ffmpeg 오류 종료)해도 결과 전체를 실패시키지 않고 전환 없이 한 번 더
+        _skipped(warnings)
+        if tick is not None:
+            tick()
+        kbps = None
+    if kbps is None:
+        kbps = _fitting_kbps(duration_s, len(segments), crossfade=False) or AUDIO_KBPS[-1]
     try:
-        return _encode(exe, merged, wav, chapters, timeout, runner, crossfade=False)
+        out = _encode(exe, merged, wav, chapters, budget, runner, crossfade=False, kbps=kbps, tick=tick)
+        if len(out) > max_bytes and kbps != AUDIO_KBPS[-1]:
+            if tick is not None:
+                tick()
+            out = _encode(exe, merged, wav, chapters, budget, runner, crossfade=False, kbps=AUDIO_KBPS[-1], tick=tick)
+        return out
     except subprocess.TimeoutExpired:
         raise StudioError("VIDEO_ENCODE_FAILED", 502) from None
+
+
+def _fitting_kbps(duration_s: float, segments: int, *, crossfade: bool) -> int | None:
+    """크기 추정이 SIZE_TARGET_BYTES 안에 드는 가장 높은 음성 비트레이트. 없으면 None."""
+    for kbps in AUDIO_KBPS:
+        if estimate_mp4_bytes(duration_s, segments, crossfade=crossfade, audio_kbps=kbps) <= SIZE_TARGET_BYTES:
+            return kbps
+    return None
+
+
+def _skipped(warnings: list[dict[str, Any]] | None) -> None:
+    if warnings is not None and {"code": "VIDEO_TRANSITIONS_SKIPPED", "path": "video"} not in warnings:
+        warnings.append({"code": "VIDEO_TRANSITIONS_SKIPPED", "path": "video"})
 
 
 def _segment_command(exe: str, number: int, segment: tuple[int, int, int], nxt: int) -> list[str]:
@@ -314,8 +390,8 @@ def _segment_command(exe: str, number: int, segment: tuple[int, int, int], nxt: 
 
 
 def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Mapping[str, Any]], timeout: int,
-            runner: Callable[..., Any], *, crossfade: bool) -> bytes:
-    """ffmpeg 실행(전환이면 조각마다 한 번 + 이어 붙이기 한 번). 시간 초과(전체 합)는 호출자가 다루도록 그대로 올린다."""
+            runner: Callable[..., Any], *, crossfade: bool, kbps: int = AUDIO_KBPS[0], tick: Callable[[], None] | None = None) -> bytes:
+    """ffmpeg 실행(전환이면 조각마다 한 번 + 이어 붙이기 한 번, 실행 사이마다 tick). 시간 초과(전체 합)는 호출자가 다루도록 그대로 올린다."""
     deadline = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="daon-video-") as directory:
         base = Path(directory)
@@ -340,6 +416,8 @@ def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Ma
             for number, segment in enumerate(segments):
                 nxt = segments[number + 1][0] if number + 1 < len(segments) else segment[0]
                 run(_segment_command(exe, number, segment, nxt))
+                if tick is not None:
+                    tick()
             listing = [f"file 'seg{number}.mp4'" for number in range(len(segments))]
             video = ["-map", "0:v", "-c:v", "copy"]
         else:
@@ -350,7 +428,7 @@ def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Ma
             video = ["-map", "0:v", "-vf", f"fps={FPS},format=yuv420p"] + _VIDEO
         (base / "list.txt").write_text("\n".join(listing) + "\n", encoding="utf-8")
         run([exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", "list.txt", "-i", "audio.wav",
-             "-i", "chapters.txt"] + video + ["-map", "1:a", "-map_metadata", "2", "-map_chapters", "2"] + _AUDIO)
+             "-i", "chapters.txt"] + video + ["-map", "1:a", "-map_metadata", "2", "-map_chapters", "2"] + _audio(kbps))
         output = base / "out.mp4"
         if not output.is_file() or output.stat().st_size == 0:
             raise StudioError("VIDEO_ENCODE_FAILED", 502)
@@ -503,7 +581,17 @@ class VideoOverviewGenerator(_Base):
         ctx.progress(80, "영상 합성")
         ctx.cancel_check()
         # 장면 전환을 꺼도 항목 등장(250ms)은 남는다. 장면 경계는 build_frames가 이미 cut으로 만들었으므로 합성기는 구간 전환 종류로 정한다.
-        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=True)
+        # 긴 합성은 ffmpeg 실행 사이마다 tick으로 작업 점유(900초)를 늘리고 취소를 확인한다.
+        last_tick = [time.monotonic()]
+
+        def tick() -> None:
+            if time.monotonic() - last_tick[0] >= TICK_SECONDS:
+                last_tick[0] = time.monotonic()
+                ctx.progress(80, "영상 합성")
+                ctx.cancel_check()
+        compose_warnings: list[dict[str, Any]] = []
+        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=True, tick=tick, warnings=compose_warnings)
+        warnings = [*warnings, *compose_warnings]
         duration_ms = spans[-1]["end_ms"]
         body.update({"chapters": chapters, "duration_ms": duration_ms, "engine": engine.engine_id, "voice": voice,
                      "video": {"width": WIDTH, "height": HEIGHT, "fps": FPS, "burned_subtitles": motion.subtitles,

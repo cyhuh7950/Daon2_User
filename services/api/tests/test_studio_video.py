@@ -261,6 +261,75 @@ class ComposeGraphTests(unittest.TestCase):
             video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=lambda *a, **k: Done())
         self.assertEqual(caught.exception.code, "VIDEO_ENCODE_FAILED")
 
+    def test_tick_runs_between_segment_runs_and_can_cancel(self):
+        events = []
+        runner = _CaptureRunner()
+
+        def recording(command, cwd=None, **kwargs):
+            events.append("ffmpeg")
+            return runner(command, cwd=cwd, **kwargs)
+        video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=recording, tick=lambda: events.append("tick"))
+        self.assertEqual(events, ["ffmpeg", "tick", "ffmpeg", "tick", "ffmpeg", "tick", "ffmpeg"])   # 조각 3개 사이사이, 이어 붙이기 전
+
+        class Stop(Exception):
+            pass
+
+        def stop():
+            raise Stop()
+        with self.assertRaises(Stop):
+            video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=_CaptureRunner(), tick=stop)
+
+    def test_compose_budget_scales_with_length(self):
+        self.assertEqual(video.compose_budget(60), video.FFMPEG_TIMEOUT)
+        self.assertEqual(video.compose_budget(2400), round(2400 * video.BUDGET_PER_VIDEO_SECOND))
+        self.assertGreater(video.compose_budget(2400), video.FFMPEG_TIMEOUT)
+        timeouts = []
+        runner = _CaptureRunner()
+
+        def recording(command, cwd=None, timeout=None, **kwargs):
+            timeouts.append(timeout)
+            return runner(command, cwd=cwd, **kwargs)
+        long = [Frame(b"a", 0, 1_200_000, "cut"), Frame(b"b", 1_200_000, 2_400_000, "cut")]
+        video.compose_mp4(long, b"", [], ffmpeg="ffmpeg", runner=recording)
+        self.assertGreater(timeouts[0], video.FFMPEG_TIMEOUT)
+        self.assertLessEqual(timeouts[0], video.compose_budget(2400))
+
+    def test_dense_long_video_skips_transitions_upfront_with_warning(self):
+        frames = [Frame(b"a", i * 1500, (i + 1) * 1500, "cut" if i == 0 else "item") for i in range(1600)]   # 40분, 1.5초마다
+        runner, warnings = _CaptureRunner(), []
+        video.compose_mp4(frames, b"", [], ffmpeg="ffmpeg", runner=runner, warnings=warnings)
+        self.assertEqual(len(runner.commands), 1)
+        self.assertNotIn("xfade", runner.joined()[0])
+        self.assertEqual(warnings, [{"code": "VIDEO_TRANSITIONS_SKIPPED", "path": "video"}])
+
+    def test_long_video_lowers_audio_bitrate_to_fit_asset_limit(self):
+        short_runner = _CaptureRunner()
+        video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=short_runner)
+        self.assertIn("-b:a 64k", short_runner.joined()[-1])
+        frames = [Frame(b"a", i * 4000, (i + 1) * 4000, "cut" if i == 0 else "item") for i in range(600)]   # 40분, 4초마다
+        runner, warnings = _CaptureRunner(), []
+        video.compose_mp4(frames, b"", [], ffmpeg="ffmpeg", runner=runner, warnings=warnings)
+        final = runner.joined()[-1]
+        self.assertIn("xfade", " ".join(runner.joined()))
+        self.assertNotIn("-b:a 64k", final)
+        estimate = video.estimate_mp4_bytes(40 * 60, 600, crossfade=True, audio_kbps=int(final.split("-b:a ")[1].split("k")[0]))
+        self.assertLessEqual(estimate, video.SIZE_TARGET_BYTES)
+        self.assertEqual(warnings, [])
+
+    def test_oversized_result_is_reencoded_compact_without_transitions(self):
+        runner, warnings = _CaptureRunner(), []
+        video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=runner, warnings=warnings, max_bytes=11)   # 가짜 결과는 12바이트
+        commands = runner.joined()
+        self.assertIn("xfade", " ".join(commands[:3]))
+        self.assertNotIn("xfade", commands[-1])
+        self.assertIn(f"-b:a {video.AUDIO_KBPS[-1]}k", commands[-1])
+        self.assertEqual(warnings, [{"code": "VIDEO_TRANSITIONS_SKIPPED", "path": "video"}])
+
+    def test_transition_fallback_reports_skipped_transitions(self):
+        warnings = []
+        video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=_CaptureRunner(fail_first=True), warnings=warnings)
+        self.assertEqual(warnings, [{"code": "VIDEO_TRANSITIONS_SKIPPED", "path": "video"}])
+
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg가 없다")
     def test_compose_real_ffmpeg_small(self):
         import re
@@ -584,6 +653,23 @@ class VideoGeneratorV2Tests(unittest.TestCase):
         self.assertEqual(body["video"], {"width": 1280, "height": 720, "fps": 24, "burned_subtitles": False, "transitions": False,
                                          "item_reveal": False})
         self.assertTrue(body["scenes"][1]["cues"])   # 자막 얹기를 꺼도 자막 파일(VTT)은 남는다
+
+    def test_compose_gets_a_heartbeat_tick_and_reports_warnings(self):
+        from unittest import mock
+        generator = self.make()
+
+        def composer(frames, wav, chapters, **kwargs):
+            self.events.append("compose")
+            kwargs["tick"]()
+            kwargs["warnings"].append({"code": "VIDEO_TRANSITIONS_SKIPPED", "path": "video"})
+            return b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+        generator._composer = composer
+        with mock.patch.object(video, "TICK_SECONDS", 0):
+            result = self.run_generator(generator)
+        at = self.events.index("compose")
+        self.assertIn(("progress", "영상 합성"), self.events[at + 1:])
+        self.assertIn("cancel", self.events[at + 1:])
+        self.assertIn("VIDEO_TRANSITIONS_SKIPPED", [w["code"] for w in result.warnings])
 
     def test_scene_transitions_off_keeps_item_fades(self):
         # 장면 전환만 끄면 장면 경계는 cut이지만 항목 등장(250ms)은 남아야 한다 → 합성기에는 늘 transitions=True
