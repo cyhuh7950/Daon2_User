@@ -231,7 +231,7 @@ class _Handler(BaseHTTPRequestHandler):
 def _post(mode):
     _Handler.mode = mode
     server = HTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True)
     thread.start()
     try:
         return UrlLibImageTransport().post(f"http://127.0.0.1:{server.server_port}/p", {"x-goog-api-key": KEY}, b"{}", 10)

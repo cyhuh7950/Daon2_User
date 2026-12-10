@@ -59,9 +59,11 @@ class UrlLibImageTransport:
             with opener.open(request, timeout=timeout_s) as response:
                 data = response.read(MAX_IMAGE_RESPONSE_BYTES + 1)
                 declared = response.headers.get("Content-Length")
-                if declared is not None and declared.isdigit() and len(data) < int(declared)                         and len(data) <= MAX_IMAGE_RESPONSE_BYTES:
+                if (declared is not None and declared.isdigit() and len(data) < int(declared)
+                        and len(data) <= MAX_IMAGE_RESPONSE_BYTES):
                     raise ImageUnavailable("IMAGE_PROVIDER_UNREACHABLE")  # 응답이 중간에 끊김
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as error:
+            error.close()  # 응답 소켓을 닫는다
             raise ImageUnavailable("IMAGE_PROVIDER_ERROR") from None
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
             raise ImageUnavailable("IMAGE_PROVIDER_UNREACHABLE") from None
@@ -90,7 +92,7 @@ class GeminiImageClient:
         # authorize(size_bytes) -> masked. 호출 직전 실제 요청 크기로 외부 전송을 판정한다(거부면 ImageUnavailable).
         self._authorize = authorize or (lambda size: False)
 
-    def _call(self, payload: Mapping[str, Any], timeout_s: float, *, data: bytes | None = None) -> Mapping[str, Any]:
+    def _call(self, payload: Mapping[str, Any], timeout_s: float) -> Mapping[str, Any]:
         url = f"https://{GEMINI_HOST}/v1beta/models/{self._model}:generateContent"
         headers = {"x-goog-api-key": self._key, "Content-Type": "application/json"}
         data = self._transport.post(url, headers, json.dumps(payload).encode("utf-8"), timeout_s)  # 응답 상한은 전송이 강제한다
