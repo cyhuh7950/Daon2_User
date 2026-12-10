@@ -17,16 +17,17 @@ import wave
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from . import studio_validation as V
 from .studio_audio import _EgressModel
 from .studio_egress import StudioEgressGate, mask_text
-from .studio_generators import _REFS, _Base, confirmed_list
+from .studio_generators import _Base, confirmed_list
 from .studio_infographic import _font, _width, wrap
 from .studio_v2_generation import GenerationContext, GenerationResult
-from .studio_workspace import StudioError
+from .studio_workspace import StudioContext, StudioError
 from .tts_engines import AudioResult, Spoken, TtsClient, TtsConfig, TtsEngine, TtsError, synthesize_dialogue
 from .studio_v2_types import strip_ref_labels
-from .studio_video_frames import CUT, Frame
+from .studio_video_frames import CUT, Frame, Motion, build_frames
+from .studio_video_plan import (SCHEMA_NAME as VIDEO_V2, VIDEO_PLAN_SCHEMA, plan_prompt, scenes_from_confirmed,
+                                scenes_from_slides, validate_video_plan)
 
 WIDTH, HEIGHT, FPS = 1280, 720, 24
 MARGIN = 80
@@ -275,7 +276,7 @@ def compose_mp4(frames: Sequence[Frame], wav: bytes, chapters: Sequence[Mapping[
     전환이 있으면 구간마다 짧은 영상 조각(그림을 들고 있다가 끝에서 xfade로 다음 그림이 서서히 나타남)을 따로 만들고
     concat으로 복사해 이어 붙인 뒤 오디오를 얹는다. 한 번에 입력 두 개만 열어 구간이 수백 개여도 메모리가 늘지 않는다
     (구간마다 입력을 여는 xfade 사슬 한 번은 5분짜리 120구간에서 9GB+였다). 전환을 끄거나 전환이 하나도 없으면
-    concat 한 번. 전환 합성이 시간 초과면 전환 없이 한 번 다시 합성하고, 그래도 실패하면 VIDEO_ENCODE_FAILED.
+    concat 한 번. 전환 합성이 시간 초과이거나 실패하면 전환 없이 한 번 다시 합성하고, 그래도 실패하면 VIDEO_ENCODE_FAILED.
     영상 길이는 마지막 구간 끝이며 오디오와는 -shortest로 맞춘다."""
     exe = ffmpeg or ffmpeg_path()
     if exe is None:
@@ -286,6 +287,10 @@ def compose_mp4(frames: Sequence[Frame], wav: bytes, chapters: Sequence[Mapping[
             return _encode(exe, merged, wav, chapters, timeout, runner, crossfade=True)
         except subprocess.TimeoutExpired:
             pass   # 전환 없이 한 번 더
+        except StudioError as error:
+            if error.code != "VIDEO_ENCODE_FAILED":
+                raise
+            # 전환 합성이 실패(ffmpeg 오류 종료)해도 결과 전체를 실패시키지 않고 전환 없이 한 번 더
     try:
         return _encode(exe, merged, wav, chapters, timeout, runner, crossfade=False)
     except subprocess.TimeoutExpired:
@@ -354,26 +359,21 @@ def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Ma
 
 # ------------------------------------------------------------------ 생성기
 class VideoOverviewGenerator(_Base):
+    """동영상 개요 v2(디자인 2단계): 장면 = 슬라이드 계획 한 장 + 내레이션. 장면 그림은 슬라이드 디자인 엔진으로 그리고
+    움직임 설정(장면 전환·항목 등장·자막 얹기)에 따라 그림 구간을 나눠 mp4로 합성한다.
+    장면 출처: 슬라이드에서 만들기(from_slides_output_id, LLM 없음) > 확정 장면 목록 > LLM 장면 계획."""
     type_id = "video_overview"
     max_tokens = 6000
-    SCHEMA = {"type": "object", "properties": {
-        "title": {"type": "string"},
-        "scenes": {"type": "array", "items": {"type": "object", "properties": {
-            "layout": {"type": "string", "enum": ["title", "bullets", "two_column", "table"]}, "title": {"type": "string"},
-            "bullets": {"type": "array", "items": {"type": "string"}},
-            "table": {"type": "object", "properties": {"columns": {"type": "array", "items": {"type": "string"}},
-                                                        "rows": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}},
-            "narration": {"type": "string"}, "speech": {"type": "string"}, "refs": _REFS}, "required": ["title", "narration", "refs"]}}},
-        "required": ["scenes"]}
 
     def __init__(self, reader, llm, config: "TtsConfig | Callable[[str], TtsConfig | None]", *, egress_gate: StudioEgressGate | None = None,  # type: ignore[no-untyped-def]
                  client_factory: Callable[[TtsEngine], TtsClient] = TtsClient, composer: Callable[..., bytes] = compose_mp4,
-                 context_chars: int = 24_000) -> None:
+                 context_chars: int = 24_000, slides_loader: Callable[[StudioContext, str], Mapping[str, Any] | None] | None = None) -> None:
         super().__init__(reader, llm, context_chars=context_chars)
         self._config = config
         self._gate = egress_gate
         self._client_factory = client_factory
         self._composer = composer
+        self._slides_loader = slides_loader
 
     def _config_for(self, ctx: GenerationContext) -> TtsConfig:
         config = self._config(ctx.context.tenant_id) if callable(self._config) else self._config
@@ -404,56 +404,48 @@ class VideoOverviewGenerator(_Base):
             raise StudioError(decision.reason, 409)
         return decision.masked
 
-    @staticmethod
-    def _confirmed_scenes(confirmed: Mapping[str, Any]) -> tuple[dict[str, object], list[dict[str, object]], list[str]]:
-        """확정 목록을 장면으로 바꾼다. narration_summary가 그대로 내레이션이 되고, 비어 있으면 제목+글머리로 대신한다."""
-        warnings: list[dict[str, object]] = []
-        scenes: list[dict[str, object]] = []
-        for index, item in enumerate(confirmed["scenes"]):
-            bullets = [str(b) for b in item.get("bullets", [])]
-            narration = str(item.get("narration_summary") or "")
-            if not narration:
-                narration = V.text_field(" ".join([str(item["title"]), *bullets]), 600)
-                warnings.append({"code": "NARRATION_FALLBACK", "path": f"scenes[{index}]"})
-            scenes.append({"layout": "title" if index == 0 else "bullets", "title": str(item["title"]), "bullets": bullets,
-                           "refs": [], "narration": narration})
-        body: dict[str, object] = {"title": str(confirmed.get("title") or scenes[0]["title"]), "scenes": scenes}
-        V.ensure_size(body)
-        return body, warnings, []
+    def _slides_body(self, ctx: GenerationContext, output_id: str) -> Mapping[str, Any]:
+        """같은 노트북의 v2 슬라이드 본문. 읽을 수 없으면(없음·완성 전·v1 등) STUDIO_INPUT_INVALID(400)."""
+        slides = self._slides_loader(ctx.context, output_id) if self._slides_loader is not None else None
+        if not slides:
+            raise StudioError("STUDIO_INPUT_INVALID", 400)
+        return slides
 
     def generate(self, ctx: GenerationContext) -> GenerationResult:
         if ffmpeg_path() is None:
             raise StudioError("VIDEO_ENCODER_UNAVAILABLE", 503)
         config = self._config_for(ctx)
         engine, voice = self._engine_and_voice(ctx, config)
+        motion = Motion.from_settings(ctx.settings)
+        from_slides = str(ctx.settings.get("from_slides_output_id") or "").strip()
+        slides = self._slides_body(ctx, from_slides) if from_slides else None
         pack = self._pack(ctx)
-        confirmed = confirmed_list(ctx, self.type_id)
-        if confirmed is not None:
+        confirmed = confirmed_list(ctx, self.type_id) if slides is None else None
+        if slides is not None:
+            # 슬라이드에서 만들기: 각 장의 발표자 노트를 내레이션으로 쓴다. 장면 작성(LLM)·장면 목록 확인을 하지 않는다.
+            ctx.progress(8, "슬라이드 장면 사용")
+            body, warnings, used = scenes_from_slides(slides)
+        elif confirmed is not None:
             # 사람이 확정한 장면 목록(WO-N1 NB3-F1): 장면 작성을 다시 하지 않고 그 목록으로 바로 음성·화면을 만든다.
             ctx.progress(8, "확정한 장면 사용")
-            body, warnings, used = self._confirmed_scenes(confirmed)
+            body, warnings, used = scenes_from_confirmed(confirmed)
         else:
             lo, hi, span = LENGTHS.get(str(ctx.settings.get("length", "normal")), LENGTHS["normal"])
             ctx.progress(8, "장면 작성")
-            data = self._ask(
-                ctx, f"소스의 핵심을 설명하는 동영상 개요의 장면 {lo}~{hi}개를 만드세요({span} 분량). 첫 장면은 layout=title로 주제를 소개하고 마지막 장면은 정리합니다. "
-                     "각 장면은 슬라이드 화면(title 40자 이내, bullets 최대 4개·각 60자 이내 또는 table)과 내레이션(narration, 화면 자막용 원문, 한 장면 300자 이내의 말하는 문장)과 refs를 갖습니다. "
-                     "화면에 보이는 title·bullets·narration에는 숫자와 기호를 소스 원문 그대로 씁니다(예: 1,000,000원, 90일). 소리 내어 읽는 형태(백만 원, 구십 일)는 오직 speech에만 적고, 읽는 형태가 narration과 같으면 speech를 생략합니다. 소스에 없는 사실·숫자를 만들지 마세요.",
-                self.SCHEMA, pack, tokens=self.max_tokens)
-            body, warnings, used = V.validate_video_scenes(data, pack, max_scenes=hi + 4)
+            data = self._ask(ctx, plan_prompt(lo, hi, span), VIDEO_PLAN_SCHEMA, pack, tokens=self.max_tokens)
+            body, warnings, used = validate_video_plan(data, pack, max_scenes=hi + 4)
             if ctx.settings.get("confirm_outline") == "yes":
                 # 장면 목록에서 멈춘다(보고서와 같은 outline_review 봉투). TTS·화면 그리기·MP4 합성은 확정한 뒤에만 한다.
                 # 화면에 보이는 장면 목록에서는 모델이 붙인 근거 표시([S1] 등)를 지운다(후속 A-3).
                 review = [{"title": strip_ref_labels(s["title"]), "narration_summary": strip_ref_labels(s["narration"]),
                            **({"bullets": [b for b in (strip_ref_labels(x) for x in s["bullets"]) if b]} if s.get("bullets") else {})}
-                          for s in body["scenes"]]  # type: ignore[union-attr]
-                return self._finish(ctx, pack, {"title": body["title"], "scenes": [], "outline_review": review}, [], [])
-        scenes: list[dict[str, Any]] = body["scenes"]  # type: ignore[assignment]
+                          for s in body["scenes"]]
+                return self._finish(ctx, pack, {"title": body["title"], "scenes": [], "outline_review": review}, [], [], schema=VIDEO_V2)
+        scenes: list[dict[str, Any]] = body["scenes"]
         spoken_texts = [str(s.get("speech") or s["narration"]) for s in scenes]
         sentences = [split_sentences(text) for text in spoken_texts]
         if self._authorize(ctx, engine, sum(len(t.encode("utf-8")) for t in spoken_texts)):
             sentences = [[mask_text(x) for x in group] for group in sentences]
-        import time
         started = time.monotonic()
         client = self._client_factory(engine)
         scene_audio: list[AudioResult] = []
@@ -475,24 +467,28 @@ class VideoOverviewGenerator(_Base):
             raise StudioError("TTS_AUDIO_INVALID", 502)
         rate = rates.pop()
         pcm, spans, sentence_spans = assemble_timeline(scene_audio, rate)
-        ctx.progress(72, "화면 그리기")
-        pngs: list[bytes] = []
+        cues = [build_cues(str(scene["narration"]), scene.get("speech"), sentence_spans[index], spans[index])
+                for index, scene in enumerate(scenes)]
+        # 장면 그림은 덱 하나로 한 번에 그린다(등장 단계 변형 장 포함). 그림 도구가 없으면 1단계 그림으로 대신하고 경고가 붙는다.
+        ctx.progress(72, "장면 그림")
+        ctx.cancel_check()
+        frames, frame_warnings = build_frames(scenes, spans, sentence_spans, cues, motion)
+        warnings = [*warnings, *frame_warnings]
         for index, scene in enumerate(scenes):
-            png, over = render_scene_png(scene, index + 1, len(scenes))
-            pngs.append(png)
-            for path in over:
-                warnings.append({"code": "VIDEO_TEXT_TRUNCATED", "path": f"scenes[{index}].{path}"})
             scene.update(spans[index])
-            scene["cues"] = build_cues(str(scene["narration"]), scene.get("speech"), sentence_spans[index], spans[index])  # type: ignore[arg-type]
+            scene["cues"] = cues[index]
         chapters = [{"title": str(s["title"]), "start_ms": s["start_ms"], "end_ms": s["end_ms"]} for s in scenes]
+        # 합성(최대 수 분) 직전에 진행 알림으로 작업 점유를 늘리고 취소를 확인한다.
         ctx.progress(80, "영상 합성")
         ctx.cancel_check()
-        frames = [Frame(png, int(span["start_ms"]), int(span["end_ms"]), CUT) for png, span in zip(pngs, spans)]
-        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=False)
+        video = self._composer(frames, _wav_bytes(pcm, rate), chapters, transitions=motion.transitions)
         duration_ms = spans[-1]["end_ms"]
         body.update({"chapters": chapters, "duration_ms": duration_ms, "engine": engine.engine_id, "voice": voice,
-                     "video": {"width": WIDTH, "height": HEIGHT, "fps": FPS}})
-        result = self._finish(ctx, pack, dict(body), warnings, used)
+                     "video": {"width": WIDTH, "height": HEIGHT, "fps": FPS, "burned_subtitles": motion.subtitles,
+                               "transitions": motion.transitions, "item_reveal": motion.reveal}})
+        if from_slides:
+            body["from_slides_output_id"] = from_slides
+        result = self._finish(ctx, pack, dict(body), warnings, used, schema=VIDEO_V2)
         generated_with = {**dict(result.generated_with), "tts_engine": engine.engine_id, "tts_voice": voice}
         return GenerationResult(content=result.content, warnings=result.warnings, generated_with=generated_with, sources=result.sources,
                                 evidence=result.evidence, assets=({"kind": "mp4", "content_type": "video/mp4", "content": video, "duration_ms": duration_ms},))

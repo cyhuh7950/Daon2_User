@@ -12,6 +12,10 @@ _FOCUS = {"type": "string", "maxLength": 500}
 _CONFIRM_OUTLINE = {"type": "string", "enum": ["no", "yes"]}
 # 슬라이드·동영상 확정 목록(WO-N1 NB3-F1)은 JSON 문자열이다. 장 30개·장면 20개를 담을 수 있게 보고서보다 길게 둔다.
 _CONFIRMED_LIST = {"type": "string", "maxLength": 40000, "hidden": True}
+# 동영상 움직임 설정(디자인 2단계): 장면 전환·항목 등장·자막 얹기. 없으면 켠다(studio_video_frames.Motion).
+_ON_OFF = {"type": "string", "enum": ["on", "off"]}
+# 「슬라이드에서 만들기」: 같은 노트북의 완성된 v2 슬라이드 산출물 ID. 화면 설정 창에는 보이지 않는다.
+_FROM_SLIDES = {"type": "string", "maxLength": 256, "hidden": True}
 # 심층 조사(WO-N1 NB4-F2): 보고서 설정에 둘이 함께 있으면 조사 생성기(studio_research.py)가 처리한다. 화면 설정 창에는 보이지 않는다.
 RESEARCH_SCOPES = ("knowledge", "documents")
 _RESEARCH_QUERY = {"type": "string", "maxLength": 500, "hidden": True}
@@ -65,7 +69,9 @@ STUDIO_V2_TYPES: Mapping[str, StudioV2Type] = {
         _t("video_overview", ("mp4", "vtt"), phase="4",
            schema={"engine": {"type": "string", "maxLength": 32}, "voice_a": {"type": "string", "maxLength": 40},
                    "length": {"type": "string", "enum": ["short", "normal", "long"]},
-                   "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST}),
+                   "confirm_outline": _CONFIRM_OUTLINE, "confirmed_outline": _CONFIRMED_LIST,
+                   "scene_transition": _ON_OFF, "item_reveal": _ON_OFF, "subtitles": _ON_OFF,
+                   "from_slides_output_id": _FROM_SLIDES}),
         _t("memo", ("md", "txt"), requires_llm=False),
         _t("authored_document", ("docx", "pptx"), phase="A1",  # PDF는 내려받지 않는다(신산님 2026-12-01)
            schema={"template_id": {"type": "string", "maxLength": 64}}),

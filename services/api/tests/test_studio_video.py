@@ -30,6 +30,25 @@ SCENES = {"title": "보험금 이야기", "scenes": [
      "narration": "정리하면 기한은 3일, 면책은 90일입니다.", "refs": ["S1", "S2"]}]}
 
 
+def _item(title, text):
+    return {"title": title, "text": text, "value": None}
+
+
+def _plan_scene(visual, headline, items, narration, refs, **extra):
+    return {"visual": visual, "headline": headline, "items": items, "table": None, "chart": None, "notes": "", "refs": refs,
+            "narration": narration, **extra}
+
+
+# 동영상 v2 장면 계획(슬라이드 계획 형식 + 내레이션). 생성기 LLM 응답으로 쓴다.
+PLAN = {"title": "보험금 이야기", "slides": [
+    _plan_scene("cover", "보험금 지급 안내", [], "안녕하세요. 보험금 지급 안내를 시작합니다.", ["S1"]),
+    _plan_scene("cards", "지급 기한", [_item("기한", "접수일부터 3일 이내"), _item("한도", "한도 1,000,000원")],
+                "보험금은 청구서류를 접수한 날부터 3일 이내에 지급합니다. 한도는 사고당 1,000,000원입니다.", ["S1"],
+                speech="보험금은 청구서류를 접수한 날부터 삼 일 이내에 지급합니다. 한도는 사고당 백만 원입니다."),
+    _plan_scene("cards", "면책 기간", [_item("기간", "계약일부터 90일"), _item("통지", "즉시 통지")], "면책 기간은 계약일부터 90일입니다.", ["S2"]),
+    _plan_scene("text", "요약", [_item("", "기한은 3일, 면책은 90일")], "정리하면 기한은 3일, 면책은 90일입니다.", ["S1", "S2"])]}
+
+
 def pack():
     return build_pack((source(),), budget_chars=10_000)
 
@@ -211,6 +230,23 @@ class ComposeGraphTests(unittest.TestCase):
         self.assertNotIn("xfade", second)
         self.assertIn("file 'f0.png'", runner.listings[1])
 
+    def test_compose_retries_without_transitions_on_encode_failure(self):
+        runner = _CaptureRunner()
+
+        def failing_first(command, cwd=None, **kwargs):
+            done = runner(command, cwd=cwd, **kwargs)
+            if len(runner.commands) == 1:
+                class Failed:
+                    returncode = 1
+                return Failed()
+            return done
+        mp4 = video.compose_mp4(self.FRAMES, b"", [], ffmpeg="ffmpeg", runner=failing_first)
+        self.assertEqual(mp4[4:8], b"ftyp")
+        first, second = runner.joined()
+        self.assertIn("xfade", first)
+        self.assertIn("-f concat", second)
+        self.assertNotIn("xfade", second)
+
     def test_retry_timeout_again_fails(self):
         def timeout(*a, **k):
             raise subprocess.TimeoutExpired("ffmpeg", 1)
@@ -298,7 +334,7 @@ class GeneratorTests(unittest.TestCase):
                                  wav=wav, chapters=chapters, kwargs=kwargs)
             return b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
         client = client or FakeClient(seconds=0.4)
-        generator = video.VideoOverviewGenerator(FakeReader(), ScriptedLLM(data or SCENES), config, egress_gate=gate,
+        generator = video.VideoOverviewGenerator(FakeReader(), ScriptedLLM(data or PLAN), config, egress_gate=gate,
                                                  client_factory=lambda engine: client, composer=composer or fake_composer)
         return generator, client
 
@@ -317,7 +353,7 @@ class GeneratorTests(unittest.TestCase):
         scene = body["scenes"][1]
         self.assertEqual(scene["start_ms"], body["chapters"][1]["start_ms"])
         self.assertEqual([c["text"] for c in scene["cues"]][0], "보험금은 청구서류를 접수한 날부터 3일 이내에 지급합니다.")
-        self.assertEqual(len(self.composed["pngs"]), 4)
+        self.assertGreaterEqual(len(self.composed["pngs"]), 4)   # 자막 경계로 더 나뉜다
         self.assertEqual(self.composed["spans"][-1]["end_ms"], body["duration_ms"])
         asset = result.assets[0]
         self.assertEqual((asset["kind"], asset["content_type"]), ("mp4", "video/mp4"))
@@ -333,7 +369,7 @@ class GeneratorTests(unittest.TestCase):
             generator.generate(gen_ctx("video_overview")[0])
         self.assertEqual(caught.exception.code, "EGRESS_DESTINATION_DENIED")
         self.assertEqual(client.calls, [])
-        pii = {**SCENES, "scenes": [{**s, "speech": "연락처 010-1234-5678"} if i == 0 else s for i, s in enumerate(SCENES["scenes"])]}
+        pii = {**PLAN, "slides": [{**s, "speech": "연락처 010-1234-5678"} if i == 0 else s for i, s in enumerate(PLAN["slides"])]}
         generator, client = self.make(gate=StubGate(True, masked=True), data=pii)
         generator.generate(gen_ctx("video_overview")[0])
         self.assertEqual(client.calls[0][0], "연락처 [전화번호]")
@@ -372,7 +408,7 @@ class GeneratorTests(unittest.TestCase):
 class VideoOutlineConfirmTests(unittest.TestCase):
     """생성 전 구성 확인(WO-N1 NB3-F1): 장면 목록에서 멈추면 TTS·화면 그리기·MP4 합성을 하지 않는다."""
 
-    def make(self, data=SCENES, *, llm=None):
+    def make(self, data=PLAN, *, llm=None):
         with tempfile.TemporaryDirectory() as directory:
             config = load_config(config_file(directory))
         self.factory_calls = 0
@@ -397,8 +433,8 @@ class VideoOutlineConfirmTests(unittest.TestCase):
         body = result.content["body"]
         self.assertEqual(body["scenes"], [])
         self.assertEqual([(s["title"], s["narration_summary"]) for s in body["outline_review"]],
-                         [(s["title"], s["narration"]) for s in SCENES["scenes"]])
-        self.assertEqual(body["outline_review"][1]["bullets"], ["접수일부터 3일 이내", "한도 1,000,000원"])
+                         [(s["headline"], s["narration"]) for s in PLAN["slides"]])
+        self.assertEqual(body["outline_review"][1]["bullets"], ["기한 접수일부터 3일 이내", "한도 한도 1,000,000원"])
         self.assertEqual((self.factory_calls, self.client.calls, self.composed), (0, [], []))
         self.assertEqual(result.assets, ())
         self.assertNotIn("tts_engine", result.generated_with)
@@ -420,7 +456,7 @@ class VideoOutlineConfirmTests(unittest.TestCase):
         self.assertEqual([s["title"] for s in body["scenes"]], ["시작", "고친 지급 기한", "새 정리"])
         self.assertEqual([c["title"] for c in body["chapters"]], ["시작", "고친 지급 기한", "새 정리"])
         self.assertEqual([c["title"] for c in self.composed[0]], ["시작", "고친 지급 기한", "새 정리"])
-        self.assertEqual(body["scenes"][0]["layout"], "title")
+        self.assertEqual([s["visual"] for s in body["scenes"]], ["cover", "text", "text"])
         self.assertEqual(body["scenes"][1]["bullets"], ["3일 이내"])
         self.assertEqual(body["title"], "고친 영상")
         self.assertIn("보험금은 3일 이내에 지급합니다.", [call[0] for call in self.client.calls])
@@ -450,6 +486,177 @@ class VideoOutlineConfirmTests(unittest.TestCase):
         self.assertNotIn("outline_review", result.content["body"])
         self.assertEqual(self.factory_calls, 1)
         self.assertEqual(len(self.composed), 1)
+
+
+def _fake_slide_pngs(pptx, **_kwargs):
+    """디자인 그림 도구 대신: 덱 장 수만큼 서로 다른 색 그림."""
+    from pptx import Presentation
+    count = len(Presentation(io.BytesIO(pptx)).slides)
+    return [_png((10 * (index % 25), 100, 200)) for index in range(count)]
+
+
+SLIDES_BODY = {"title": "슬라이드 발표", "slides": [
+    {**_plan_scene("cover", "발표 표지", [], "", ["S1"]), "notes": "표지 노트입니다."},
+    {**_plan_scene("cards", "핵심 두 가지", [_item("기한", "3일 이내"), _item("면책", "90일")], "", ["S2"]), "notes": "둘째 장 노트입니다."}]}
+for _slide in SLIDES_BODY["slides"]:
+    _slide.pop("narration")
+
+
+class VideoGeneratorV2Tests(unittest.TestCase):
+    """동영상 생성기 v2(디자인 2단계 작업 5): 디자인 장면·움직임 설정·슬라이드에서 만들기."""
+
+    def make(self, *, llm=None, slides_loader=None):
+        with tempfile.TemporaryDirectory() as directory:
+            config = load_config(config_file(directory))
+        self.events, self.composed = [], {}
+        self.client = FakeClient(seconds=0.4)
+
+        def composer(frames, wav, chapters, **kwargs):
+            self.events.append("compose")
+            self.composed.update(frames=list(frames), chapters=chapters, kwargs=kwargs)
+            return b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+        self.llm = llm or ScriptedLLM(PLAN)
+        return video.VideoOverviewGenerator(FakeReader(), self.llm, config, client_factory=lambda engine: self.client,
+                                            composer=composer, slides_loader=slides_loader)
+
+    def ctx(self, settings=None):
+        from daon2_user_api.studio_v2_generation import GenerationContext
+        from test_studio_v2_generation import CTX
+        return GenerationContext(CTX, "sv2-x", "video_overview", None, settings or {}, ("sv-1",), "", "ko", "create",
+                                 lambda pct, note: self.events.append(("progress", note)), lambda: self.events.append("cancel"))
+
+    def run_generator(self, generator, settings=None):
+        from unittest import mock
+        from daon2_user_api import studio_video_frames
+        with mock.patch.object(video, "ffmpeg_path", return_value="ffmpeg"), \
+                mock.patch.object(studio_video_frames, "slide_pngs", _fake_slide_pngs):
+            return generator.generate(self.ctx(settings))
+
+    def test_video_generator_v2_body_and_assets(self):
+        result = self.run_generator(self.make())
+        self.assertEqual(result.content["schema"], "studio.video.v2")
+        body = result.content["body"]
+        self.assertEqual(body["video"], {"width": 1280, "height": 720, "fps": 24, "burned_subtitles": True, "transitions": True,
+                                         "item_reveal": True})
+        self.assertEqual(len(body["scenes"]), 4)
+        for scene in body["scenes"]:
+            for key in ("visual", "headline", "title", "bullets", "cues", "start_ms", "end_ms", "narration"):
+                self.assertIn(key, scene)
+        self.assertEqual(body["scenes"][1]["visual"], "cards")
+        self.assertEqual(body["scenes"][1]["title"], "지급 기한")
+        self.assertEqual([c["title"] for c in body["chapters"]], ["보험금 지급 안내", "지급 기한", "면책 기간", "요약"])
+        self.assertEqual(body["duration_ms"], body["scenes"][-1]["end_ms"])
+        self.assertNotIn("from_slides_output_id", body)
+        self.assertNotIn("VIDEO_DESIGN_UNAVAILABLE", [w["code"] for w in result.warnings])
+        # 장면 전환·항목 등장·자막으로 장면보다 구간이 많고, 첫 구간은 바로 시작한다
+        frames = self.composed["frames"]
+        self.assertGreater(len(frames), 4)
+        self.assertEqual(frames[0].transition, "cut")
+        self.assertIn("scene", {f.transition for f in frames})
+        self.assertIn("item", {f.transition for f in frames})
+        self.assertEqual(frames[-1].end_ms, body["duration_ms"])
+        self.assertIs(self.composed["kwargs"]["transitions"], True)
+        self.assertEqual(result.assets[0]["kind"], "mp4")
+        self.assertIn("보험금은 청구서류를 접수한 날부터 3일 이내에 지급합니다.", video.render_vtt(body).decode("utf-8"))
+        # 합성 직전에 진행 알림(작업 점유 연장)과 취소 확인을 한다
+        at = self.events.index("compose")
+        self.assertEqual(self.events[at - 2:at], [("progress", "영상 합성"), "cancel"])
+        self.assertLess(self.events.index(("progress", "장면 그림")), at)
+
+    def test_video_generator_motion_off_settings(self):
+        settings = {"scene_transition": "off", "item_reveal": "off", "subtitles": "off"}
+        result = self.run_generator(self.make(), settings)
+        body = result.content["body"]
+        self.assertIs(self.composed["kwargs"]["transitions"], False)
+        frames = self.composed["frames"]
+        self.assertEqual(len(frames), len(body["scenes"]))
+        self.assertEqual({f.transition for f in frames}, {"cut"})
+        self.assertEqual([(f.start_ms, f.end_ms) for f in frames], [(s["start_ms"], s["end_ms"]) for s in body["scenes"]])
+        self.assertEqual(body["video"], {"width": 1280, "height": 720, "fps": 24, "burned_subtitles": False, "transitions": False,
+                                         "item_reveal": False})
+        self.assertTrue(body["scenes"][1]["cues"])   # 자막 얹기를 꺼도 자막 파일(VTT)은 남는다
+
+    def test_video_generator_from_slides_uses_notes_without_llm(self):
+        calls = []
+
+        def loader(context, output_id):
+            calls.append((context.notebook_id, output_id))
+            return SLIDES_BODY
+        generator = self.make(llm=ScriptedLLM(), slides_loader=loader)   # 응답이 없으므로 LLM을 부르면 실패한다
+        result = self.run_generator(generator, {"from_slides_output_id": "sv2-slides", "confirm_outline": "yes"})
+        body = result.content["body"]
+        self.assertEqual(self.llm.prompts, [])
+        self.assertEqual(calls, [("notebook-1", "sv2-slides")])
+        self.assertEqual([s["narration"] for s in body["scenes"]], ["표지 노트입니다.", "둘째 장 노트입니다."])
+        self.assertEqual([s["headline"] for s in body["scenes"]], ["발표 표지", "핵심 두 가지"])
+        self.assertEqual(body["from_slides_output_id"], "sv2-slides")
+        self.assertNotIn("outline_review", body)   # 슬라이드에서 만들 때는 장면 목록 확인을 쓰지 않는다
+        self.assertEqual([call[0] for call in self.client.calls], ["표지 노트입니다.", "둘째 장 노트입니다."])
+        self.assertEqual(result.assets[0]["kind"], "mp4")
+
+    def test_from_slides_loader_missing_is_input_invalid(self):
+        for loader in (None, lambda context, output_id: None):
+            generator = self.make(llm=ScriptedLLM(), slides_loader=loader)
+            with self.assertRaises(StudioError) as caught:
+                self.run_generator(generator, {"from_slides_output_id": "sv2-slides"})
+            self.assertEqual((caught.exception.code, caught.exception.status), ("STUDIO_INPUT_INVALID", 400))
+            self.assertEqual((self.client.calls, self.llm.prompts, self.composed), ([], [], {}))
+
+
+class VideoFromSlidesEnqueueTests(unittest.TestCase):
+    """산출물 만들기: from_slides_output_id는 같은 노트북의 완성된 v2 슬라이드여야 하고, 그 슬라이드의 소스를 그대로 쓴다."""
+    SLIDES_ID = "sv2-" + "s" * 32
+
+    def head(self, *, type_id="slides", status="completed", versions=("ver-7", "ver-8"), revision=2):
+        from datetime import datetime, timezone
+        from test_studio_v2_generation import CTX
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        return (self.SLIDES_ID, type_id, None, "슬라이드", status, None, {}, list(versions), revision, CTX.actor_id, now, now)
+
+    def enqueue(self, rows):
+        from unittest import mock
+        from test_data_aggregation_type import _repo
+        from test_studio_v2_generation import CTX
+        from daon2_user_api import studio_v2_postgres
+        repo, store = _repo([None, *rows])   # 첫 조회는 같은 요청 재전송 확인(없음)
+        request = {"type_id": "video_overview", "settings": {"from_slides_output_id": self.SLIDES_ID}, "source_version_ids": ["ver-1"]}
+
+        def call():
+            with mock.patch.object(studio_v2_postgres, "is_available", return_value=True):
+                return repo.enqueue(CTX, request, "video-from-slides-0001")
+        return repo, store, call
+
+    def test_from_slides_rejects_missing_incomplete_or_v1(self):
+        from test_data_aggregation_type import _writes
+        cases = {
+            "missing": [None],
+            "incomplete": [self.head(status="generating")],
+            "v1": [self.head(), ({"schema": "studio.slides.v1", "body": {"slides": [{"title": "가"}]}},)],
+            "not slides": [self.head(type_id="report"), ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)],
+            "outline review": [self.head(), ({"schema": "studio.slides.v2", "body": {"slides": [], "outline_review": [{"title": "가"}]}},)],
+        }
+        for name, rows in cases.items():
+            repo, store, call = self.enqueue(rows)
+            with self.assertRaises(StudioError, msg=name) as caught:
+                call()
+            self.assertEqual((caught.exception.code, caught.exception.status), ("STUDIO_INPUT_INVALID", 400), name)
+            self.assertEqual(_writes(store), [], name)
+
+    def test_from_slides_uses_the_slide_sources(self):
+        repo, store, call = self.enqueue([self.head(), ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)])
+        receipt = call()
+        self.assertEqual(receipt["status"], "queued")
+        self.assertEqual(repo.scoped, [["ver-7", "ver-8"]])   # 요청한 ver-1이 아니라 슬라이드의 소스
+
+    def test_slides_body_for_video_reads_only_complete_v2_slides(self):
+        from test_data_aggregation_type import _repo
+        from test_studio_v2_generation import CTX
+        repo, _ = _repo([self.head(), ({"schema": "studio.slides.v2", "body": SLIDES_BODY},)])
+        self.assertEqual(repo.slides_body_for_video(CTX, self.SLIDES_ID), SLIDES_BODY)
+        repo, _ = _repo([self.head(status="failed")])
+        self.assertIsNone(repo.slides_body_for_video(CTX, self.SLIDES_ID))
+        repo, _ = _repo([None])
+        self.assertIsNone(repo.slides_body_for_video(CTX, self.SLIDES_ID))
 
 
 if __name__ == "__main__":

@@ -52,6 +52,17 @@ class StudioV2TypesTests(unittest.TestCase):
                     validate_settings(*bad)
         self.assertEqual(validate_settings("report", "custom", {"custom_instruction": "표로"})[0], "custom")
 
+    def test_video_settings_schema_has_motion_toggles(self):
+        props = STUDIO_V2_TYPES["video_overview"].settings_schema["properties"]
+        for key in ("scene_transition", "item_reveal", "subtitles"):
+            self.assertEqual(props[key], {"type": "string", "enum": ["on", "off"]})
+        self.assertEqual(props["from_slides_output_id"], {"type": "string", "maxLength": 256, "hidden": True})
+        settings = {"scene_transition": "off", "item_reveal": "on", "subtitles": "off", "from_slides_output_id": "sv2-abc"}
+        self.assertEqual(validate_settings("video_overview", None, settings)[1], settings)
+        for bad in ({"subtitles": "maybe"}, {"from_slides_output_id": "x" * 257}):
+            with self.assertRaises(ValueError):
+                validate_settings("video_overview", None, bad)
+
 
 if __name__ == "__main__":
     unittest.main()
