@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { recoveryApi, parseSystemOperationsStatus } from "../../lib/recovery-api.js";
 import { secureUuid } from "@daon2-user/ui/secure-uuid";
+import { InfoTip } from "@daon2-user/ui/info-tip";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const BACKUP_STATES = new Set(["queued", "capturing", "verifying", "ready", "failed", "expired"]);
@@ -311,7 +312,7 @@ function BackupSelectionPane({ api, auth, scope, scopeRef, generation, paused, o
   if (!allowed) return null;
   if (pane.phase === "closed") return <button type="button" onClick={() => { void load(); }}>백업 자료 선택</button>;
   return <div aria-label="백업 자료 선택">
-    <p>실제 Notebook과 현재 연결된 SourceVersion 1~100개만 선택합니다. 최대 정본 합계는 512MiB이며 서버가 해석합니다. 독립 보존 준비 전에는 생성되지 않습니다.</p>
+    <p>백업 자료 선택<InfoTip label="백업 자료 선택">실제 Notebook과 현재 연결된 SourceVersion 1~100개만 선택합니다. 최대 정본 합계는 512MiB이며 서버가 해석합니다. 독립 보존 준비 전에는 생성되지 않습니다.</InfoTip></p>
     {pane.message && <p role="status">{pane.message}</p>}
     {["loading", "posting"].includes(pane.phase) && <p role="status">현재 세션과 선택 자료를 확인하고 있습니다.</p>}
     {pane.phase !== "posting" && <button type="button" onClick={() => { void load(); }}>자료 다시 조회</button>}
@@ -319,8 +320,7 @@ function BackupSelectionPane({ api, auth, scope, scopeRef, generation, paused, o
     {pane.notebooks.map(item => <button type="button" key={item.id} disabled={pane.phase !== "ready"}
       onClick={() => { void load(item.id); }}><span>{[...item.title].slice(0, 60).join("")}{[...item.title].length > 60 ? "…" : ""}</span><small> · {item.id}</small></button>)}
     {pane.selection && <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <p>Notebook {pane.selection.notebookId} · 선택 {pane.ids.length}건</p>
-      <p>파일명이 없는 자료는 SourceVersion ID로 구분합니다.</p>
+      <p>Notebook {pane.selection.notebookId} · 선택 {pane.ids.length}건<InfoTip label="자료 구분">파일명이 없는 자료는 SourceVersion ID로 구분합니다.</InfoTip></p>
       {pane.selection.sources.length === 0 && <p>현재 연결된 SourceVersion이 없습니다.</p>}
       {pane.selection.sources.map(item => <button type="button" key={item.versionId} aria-pressed={pane.ids.includes(item.versionId)}
         disabled={pane.phase !== "ready"} onClick={() => setPane(value => ({ ...value,
@@ -364,9 +364,9 @@ function WorkspaceTelemetry({status}){
     <dl>{(status.resource_samples??[]).map(r=><div key={`${r.worker_kind}:${r.metric_id}`}><dt>{kinds[r.worker_kind]} · {metrics[r.metric_id]}</dt>
       <dd>{states[r.state]??"조회 불가"} · {resourceDisplay(r)}
         {r.worker_kind==='server_host'&&serverTimestamp(r.observed_at)?` · 관측 ${displayTime(r.observed_at)}${serverTimestamp(r.received_at)?` · 수신 ${displayTime(r.received_at)}`:''}`:''}
-        {r.worker_kind==='server_host'&&<span title="WSL-server CPU·RAM 실측입니다. 30초 수집, 조회 시각 기준 60초 유효이며 첫 CPU는 미수집입니다. GPU·모델 적재 허용을 뜻하지 않습니다."> ⓘ</span>}
+        {r.worker_kind==='server_host'&&<InfoTip label="WSL-server 실측">WSL-server CPU·RAM 실측입니다. 30초 수집, 조회 시각 기준 60초 유효이며 첫 CPU는 미수집입니다. GPU·모델 적재 허용을 뜻하지 않습니다.</InfoTip>}
       </dd></div>)}</dl>
-    <h3>차단·재처리 관측 <span title="현재 접근 가능한 기록만 집계합니다. 추가 인증·접근·외부 송신 차단과 최초 억제 조건은 직전 24시간이며 역할 대기는 현재값입니다. 억제는 시도 횟수가 아닌 고유 조건의 관측 하한입니다. 부분 집계는 전체 수가 아니며 미수집·조회 실패는 0건으로 계산하지 않습니다.">ⓘ</span></h3>
+    <h3>차단·재처리 관측<InfoTip label="차단·재처리 관측">현재 접근 가능한 기록만 집계합니다. 추가 인증·접근·외부 송신 차단과 최초 억제 조건은 직전 24시간이며 역할 대기는 현재값입니다. 억제는 시도 횟수가 아닌 고유 조건의 관측 하한입니다. 부분 집계는 전체 수가 아니며 미수집·조회 실패는 0건으로 계산하지 않습니다.</InfoTip></h3>
     <dl>{Object.entries(events).map(([id,label])=>{const r=status.event_counts?.find(row=>row.metric_id===id);return <div key={id}><dt>{label}</dt>
       <dd>{states[r?.state]??"미집계"} · {value(r)===null?"값 미확인":`${r.value}건`}{serverTimestamp(r?.window_end)?` · ${r.window_start} ~ ${r.window_end}`:""}</dd></div>;})}</dl>
     <h3>비용·배포 기록</h3>
@@ -643,8 +643,7 @@ export function RecoveryOperationsWorkspace({ api = recoveryApi } = {}) {
       <section ref={targetRef} className="operations-card" hidden={!ready} inert={!ready}
         aria-label={state === "system" ? "시스템 운영 상태" : state === "home" ? "현재 운영 상태와 백업 목록" : "선택한 복구 대상"}>
         {ready && state === "system" && <>
-          <h2>시스템 운영 상태</h2>
-          <p>Workspace 자료 집계가 아닌 시스템 관측입니다. 미수집은 0이나 준비 완료가 아닙니다.</p>
+          <h2>시스템 운영 상태<InfoTip label="시스템 운영 상태">Workspace 자료 집계가 아닌 시스템 관측입니다. 미수집은 0이나 준비 완료가 아닙니다.</InfoTip></h2>
           <ul>{loaded.home.status.health.map(r=><li key={r.component_id}>
             {{api:"API",database:"DB",object_storage:"Object Storage"}[r.component_id]} · {r.state==="ready"?"준비":"조회 불가"} · {r.checked_at}
           </li>)}</ul>
@@ -653,7 +652,7 @@ export function RecoveryOperationsWorkspace({ api = recoveryApi } = {}) {
             {{document:"문서",studio:"Studio",object:"Object"}[r.worker_kind]} · {r.state==="fresh"?"최근 관측":r.state==="stale"?"지난 관측":r.state==="unavailable"?"조회 불가":"미수집"}
             {r.process_state==="processing"?" · 처리 중":r.process_state==="stopped"?" · 종료 관측":""}{r.observed_at?` · ${r.observed_at}`:""}
           </li>)}</ul>
-          <h3>프로세스·WSL 자원 관측 <span title="WSL-server CPU·RAM은 30초 수집한 실측입니다. 조회 시각 기준 60초가 지나면 지난 관측이며 GPU·모델 적재 가능량이 아닙니다.">ⓘ</span></h3>
+          <h3>프로세스·WSL 자원 관측<InfoTip label="프로세스·WSL 자원 관측">WSL-server CPU·RAM은 30초 수집한 실측입니다. 조회 시각 기준 60초가 지나면 지난 관측이며 GPU·모델 적재 가능량이 아닙니다.</InfoTip></h3>
           <ul>{loaded.home.status.resource_samples.map(r=><li key={`${r.worker_kind}:${r.metric_id}`}>
             {r.worker_kind==='server_host'?'WSL-server 실측':r.worker_kind} · {{cpu_quota_millicores:"CPU 할당",memory_limit_bytes:"메모리 한도",memory_current_bytes:"메모리 사용",runtime_available_bytes:"영속 저장 여유",...hostMetricLabels}[r.metric_id]}
             {r.value===null?` · ${r.state==="unavailable"?"조회 불가":"미수집"}`:` · ${resourceDisplay(r)} · ${r.state==="stale"?"지난 관측":"최근 관측"}`}
@@ -664,7 +663,7 @@ export function RecoveryOperationsWorkspace({ api = recoveryApi } = {}) {
           {loaded.home.status.unimplemented.length>0&&<p>미구현: {loaded.home.status.unimplemented.map(r=>({worker_observation_producer:"Worker 수집",resource_observation_producer:"자원 수집",deployment_receipt_writer:"배포 기록 수신"}[r.producer_id])).join(", ")}</p>}
         </>}
         {ready && state === "home" && <>
-          <p>백업은 자료 선택·계보 사전확인·명시 동의 후 독립 보존 준비가 된 서버에서만 생성됩니다. v3 백업의 등록 목적지 Preview와 별도 인증 Execute·Cancel은 정확 ID 상세에서 사용합니다. 독립 전체 DB 복원은 지원하지 않습니다.</p>
+          <p>백업 범위<InfoTip label="백업 범위">백업은 자료 선택·계보 사전확인·명시 동의 후 독립 보존 준비가 된 서버에서만 생성됩니다. v3 백업의 등록 목적지 Preview와 별도 인증 Execute·Cancel은 정확 ID 상세에서 사용합니다. 독립 전체 DB 복원은 지원하지 않습니다.</InfoTip></p>
           <BackupSelectionPane api={api} auth={loaded.home.actionSession} scope={scope} scopeRef={scopeRef}
             generation={generation} paused={paused} owner={loaded} actionRef={actionRef} onNavigate={navigate} invalidate={nextState => {
               ++generation.current;
@@ -679,12 +678,11 @@ export function RecoveryOperationsWorkspace({ api = recoveryApi } = {}) {
               onClick={()=>setMetricsScope("workspace_visible")}>현재 열람 가능한 Workspace 기록</button>
           </fieldset>
           {loaded.home.status ? <>
-            <p>기존 5종 상태: {STATUS_NAMES[loaded.home.status.overall_status]} · 확인 시각: {serverTimestamp(loaded.home.status.checked_at) ? displayTime(loaded.home.status.checked_at) : "미확인"}</p>
+            <p>기존 5종 상태: {STATUS_NAMES[loaded.home.status.overall_status]} · 확인 시각: {serverTimestamp(loaded.home.status.checked_at) ? displayTime(loaded.home.status.checked_at) : "미확인"}<InfoTip label="기존 5종 상태">Provider는 설정 상태이며 모델 실제 호출 결과가 아닙니다. 대기 건수는 실패 건수가 아닙니다.</InfoTip></p>
             <ul>{loaded.home.status.components.map(item => <li key={item.component_id}>
               {COMPONENT_NAMES[item.component_id]} · {STATUS_NAMES[item.status]} · 대기 {item.pending_count}건
             </li>)}</ul>
-            <p>Provider는 설정 상태이며 모델 실제 호출 결과가 아닙니다. 대기 건수는 실패 건수가 아닙니다.</p>
-            <h3>기존 기록 운영 관측 16종</h3>
+            <h3>기존 기록 운영 관측 16종<InfoTip label="기존 기록 운영 관측">자료·Token은 본인의 현재 접근 가능한 기록만 집계합니다. Queue는 기존 Workspace 운영 집계입니다. Token 누락은 0으로 계산하지 않으며 기간 전체 사용량이 아닙니다. lease와 Index 기록 수는 실제 생존이나 Build 진행률이 아닙니다. 미집계·미보고는 정상 0건이 아닙니다.</InfoTip></h3>
             <dl aria-label="기존 기록 운영 관측 16종">{Object.entries(OBSERVATION_NAMES).map(([id, label]) => {
               const row = loaded.home.status.observations?.find(item => item.metric_id === id);
               const state = row && Object.hasOwn(OBSERVATION_STATES, row.state) ? row.state : "unavailable";
@@ -692,9 +690,7 @@ export function RecoveryOperationsWorkspace({ api = recoveryApi } = {}) {
               return <div key={id} data-metric-id={id}><dt>{label}</dt><dd>{OBSERVATION_STATES[state]} · {measured ? `${row.value} ${OBSERVATION_UNITS[row.unit] ?? ""}` : "값 미확인"}
                 {measured && serverTimestamp(row.observed_at) ? ` · ${displayTime(row.observed_at)}` : ""}</dd></div>;
             })}</dl>
-            <p>자료·Token은 본인의 현재 접근 가능한 기록만 집계합니다. Queue는 기존 Workspace 운영 집계입니다. Token 누락은 0으로 계산하지 않으며 기간 전체 사용량이 아닙니다.</p>
             <WorkspaceTelemetry status={loaded.home.status}/>
-            <p>lease와 Index 기록 수는 실제 생존이나 Build 진행률이 아닙니다. 미집계·미보고는 정상 0건이 아닙니다.</p>
           </> : <p role="status">운영 상태: {MESSAGES[loaded.home.statusError]}</p>}
           <h2>백업 목록</h2>
           {loaded.home.items === null ? <p role="status">백업 목록: {MESSAGES[loaded.home.backupsError]}</p>
@@ -727,8 +723,8 @@ export function RecoveryOperationsWorkspace({ api = recoveryApi } = {}) {
             <p>Preview 버전 {loaded.target.preview.version} · 포함 {loaded.target.preview.includedCount}건 · 제외 {loaded.target.preview.excludedCount}건</p>
             <ul>{Object.entries(EXCLUSION_NAMES).map(([reason, label]) => <li key={reason}>{label}: {loaded.target.preview.counts[reason]}건</li>)}</ul>
             <p>서버 검증 기록: {loaded.target.verified ? "있음" : "없음"}</p>
-            {loaded.target.preview.kind==="selected_source_lineage"&&<p>등록 목적지 {loaded.target.preview.destination.display_name} · 버전 {loaded.target.preview.destination.version} · 만료 {loaded.target.preview.expiresAt}. 포함/제외 수는 root 기준이며 필요한 선행은 함께 검증합니다.</p>}
-            <p>completed는 서버 요청 처리 상태이며 전체 DB 복원 성공을 의미하지 않습니다. 독립 전체 DB 복원은 지원하지 않습니다.</p>
+            {loaded.target.preview.kind==="selected_source_lineage"&&<p>등록 목적지 {loaded.target.preview.destination.display_name} · 버전 {loaded.target.preview.destination.version} · 만료 {loaded.target.preview.expiresAt}<InfoTip label="포함/제외 수">포함/제외 수는 root 기준이며 필요한 선행은 함께 검증합니다.</InfoTip></p>}
+            <p>전체 DB 복원 아님<InfoTip label="전체 DB 복원 아님">completed는 서버 요청 처리 상태이며 전체 DB 복원 성공을 의미하지 않습니다. 독립 전체 DB 복원은 지원하지 않습니다.</InfoTip></p>
           </>}
           {canAct("execute") && <button type="button" disabled={busy} onClick={() => {
             if (passwordRef.current) passwordRef.current.value = "";

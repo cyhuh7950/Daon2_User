@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { msg } from "./studio-messages.ko.js";
 
 // 문서 템플릿 설정 화면(WO-N11 ③-0). api는 apps/web/app/settings/document-templates/page.jsx가 만든다.
@@ -144,17 +145,16 @@ export function DocumentTemplatesPane({ api, save = defaultSave, canEdit = true 
   };
 
   return <section className="connectors-pane" aria-labelledby="dtpl-title">
-    <header className="connectors-header"><h2 id="dtpl-title">{msg("dtpl.title")}</h2></header>
-    <p>{msg("dtpl.help")}</p>
+    <header className="connectors-header"><h2 id="dtpl-title">{msg("dtpl.title")}<InfoTip label={msg("dtpl.title")}>{msg("dtpl.help")}</InfoTip></h2></header>
     {notice ? <p role="status" className="context-selection-status">{notice}</p> : null}
     {state.status === "loading" ? <p role="status">{msg("dtpl.loading")}</p> : <>
       <section aria-labelledby="dtpl-org-title" data-section="org">
         <header className="connectors-header">
-          <h3 id="dtpl-org-title">{msg("dtpl.org")}</h3>
+          <h3 id="dtpl-org-title">{msg("dtpl.org")}{state.admin ? <InfoTip label={msg("dtpl.upload")}>{msg("dtpl.upload.help")}</InfoTip> : null}</h3>
           {state.admin ? <label className="studio-btn">{msg("dtpl.upload")}
             <input type="file" aria-label={msg("dtpl.upload")} accept=".pptx,.potx,.docx,.dotx" disabled={busy} onChange={(event) => void upload(event)} style={{ display: "none" }} /></label> : null}
         </header>
-        <p><small>{state.admin ? msg("dtpl.upload.help") : msg("dtpl.admin_only")}</small></p>
+        {state.admin ? null : <p><small>{msg("dtpl.admin_only")}</small></p>}
         {state.org.length ? <TemplateTable items={state.org} admin={state.admin} busy={busy} actions={actions} /> : <p>{msg("dtpl.org.empty")}</p>}
       </section>
       <section aria-labelledby="dtpl-workspace-title" data-section="workspace">

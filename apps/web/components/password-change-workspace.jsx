@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { InfoTip } from "@daon2-user/ui/info-tip";
 import { changeCurrentPassword } from "../lib/auth-api.js";
 import { getCurrentNotebookSession } from "../lib/notebook-api.js";
 
@@ -57,7 +58,7 @@ export function PasswordChangeWorkspace({
 
   if (!validated) return <main className="password-change-page" role="status" aria-busy="true">인증 상태를 확인하는 중입니다.</main>;
   return <main className="password-change-page"><section className="password-change-card" aria-labelledby="password-change-title">
-    <p>SECURITY REQUIRED</p><h1 id="password-change-title">새 비밀번호 설정</h1><small>다른 기능을 사용하기 전에 비밀번호를 변경해야 합니다.</small>
+    <p>SECURITY REQUIRED</p><h1 id="password-change-title">새 비밀번호 설정</h1><small>변경 필요<InfoTip label="비밀번호 변경">다른 기능을 사용하기 전에 비밀번호를 변경해야 합니다.</InfoTip></small>
     <form onSubmit={submit}>
       <label>현재 비밀번호<input autoFocus type="password" autoComplete="current-password" maxLength={256} required disabled={pending} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
       <label>새 비밀번호<input type="password" autoComplete="new-password" minLength={12} maxLength={256} required disabled={pending} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /><span>12자 이상으로 입력하세요.</span></label>

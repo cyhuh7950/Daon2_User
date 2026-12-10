@@ -1149,7 +1149,7 @@ test("M1 운영 홈은 16관측의 partial/null과 남은 미수집 범위를 �
     assert.ok(paragraphs.includes("비용: 미집계 · 확정 금액 없음"));
     assert.ok(paragraphs.includes("배포·Rollback: 확인된 기록 미수집"));
     assert.ok(paragraphs.includes("미구현 수집: Readiness 자동 재처리"));
-    assert.ok(paragraphs.includes("lease와 Index 기록 수는 실제 생존이나 Build 진행률이 아닙니다. 미집계·미보고는 정상 0건이 아닙니다."));
+    assert.match(text, /lease와 Index 기록 수는 실제 생존이나 Build 진행률이 아닙니다. 미집계·미보고는 정상 0건이 아닙니다./u);
     assert.doesNotMatch(text, /처리 중|프로세스 관측|확정 금액 0|USD 0|0 bytes|0 millicores/u);
     assert.deepEqual(p.calls, homeCalls);
     assert.deepEqual(p.writes, []);

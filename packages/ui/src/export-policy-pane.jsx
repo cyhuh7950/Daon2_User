@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { msg } from "./studio-messages.ko.js";
+import { InfoTip } from "./info-tip.jsx";
 
 // 내려받기 추가 인증 정책 화면(WO-F1B, ST-T27). api: { get(), set(requireStepUp) }. 조직 step-up 목록은 되돌릴 수 없으므로 켠 뒤에는 변경 칸을 잠근다.
 export function ExportPolicyPane({ api }) {
@@ -22,8 +23,8 @@ export function ExportPolicyPane({ api }) {
     }
   };
   return <section className="connectors-pane" aria-labelledby="expol-title">
-    <header className="connectors-header"><h2 id="expol-title">{msg("expol.title")}</h2></header>
-    <p>{msg("expol.help")}</p>
+    <header className="connectors-header"><h2 id="expol-title">{msg("expol.title")}<InfoTip label={msg("expol.title")}>{msg("expol.help")}</InfoTip></h2></header>
+    <p><strong>{msg("expol.warning")}</strong></p>
     {state.status === "loading" ? <p role="status">{msg("expol.loading")}</p> : null}
     {state.status === "forbidden" ? <p role="alert">{msg("expol.forbidden")}</p> : null}
     {state.status === "ready" ? <>

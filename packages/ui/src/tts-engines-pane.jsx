@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 
 // TTS 엔진 관리 화면(WO-F7T). api는 apps/web/lib/tts-engines-api.js 와 같은 모양을 주입한다.
 // 규칙: API 키는 화면에 남기지 않는다(등록·교체 후 입력칸 비움, 목록에는 "키 있음"만). 기본 주소·예시는 두지 않는다.
@@ -47,19 +48,18 @@ function EngineDialog({ engine, onSubmit, onCancel, pending, error }) {
       {[...new Set([...choices, form[key]])].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
     : <label>{label}<input type="text" aria-label={label} maxLength={40} value={form[key]} onChange={(event) => set({ [key]: event.target.value })} /></label>);
   return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label={editing ? "TTS 엔진 수정" : "TTS 엔진 등록"}>
-    <h3>{editing ? "TTS 엔진 수정" : "TTS 엔진 등록"}</h3>
+    <h3>{editing ? "TTS 엔진 수정" : "TTS 엔진 등록"}{editing ? null : <InfoTip label="목소리 목록">등록 후 “연결 확인”을 누르면 서버가 알려 주는 목소리 목록이 선택지에 채워집니다.</InfoTip>}</h3>
     <label>식별자<input type="text" aria-label="식별자" maxLength={32} disabled={editing} value={form.slug} onChange={(event) => set({ slug: event.target.value })} /></label>
     <label>이름<input type="text" aria-label="이름" maxLength={60} value={form.label} onChange={(event) => set({ label: event.target.value })} /></label>
     <label>서버 주소<input type="url" aria-label="서버 주소" autoComplete="off" value={form.baseUrl} onChange={(event) => set({ baseUrl: event.target.value })} /></label>
-    <label>{editing ? "API 키 교체(비워 두면 유지)" : "API 키"}<input type="password" aria-label={editing ? "API 키 교체" : "API 키"} autoComplete="new-password" maxLength={4096}
+    <label>{editing ? <>API 키 교체<InfoTip label="API 키 교체">비워 두면 기존 키를 유지합니다.</InfoTip></> : "API 키"}<input type="password" aria-label={editing ? "API 키 교체" : "API 키"} autoComplete="new-password" maxLength={4096}
       value={form.apiKey} onChange={(event) => set({ apiKey: event.target.value })} /></label>
-    <label>전송 구분<select aria-label="전송 구분" value={form.providerKind} onChange={(event) => set({ providerKind: event.target.value })}>
-      <option value="external_api">외부 API — 조직 외부 전송 정책의 허용 목적지에 서버 주소가 있어야 합니다</option>
-      <option value="server_internal">서버 내부 — 조직이 직접 운영하는 서버(정책 판정 없이 허용)</option></select></label>
+    <label>전송 구분<InfoTip label="전송 구분">외부 API는 조직 외부 전송 정책의 허용 목적지에 서버 주소가 있어야 합니다. 서버 내부는 조직이 직접 운영하는 서버로, 정책 판정 없이 허용됩니다.</InfoTip><select aria-label="전송 구분" value={form.providerKind} onChange={(event) => set({ providerKind: event.target.value })}>
+      <option value="external_api">외부 API</option>
+      <option value="server_internal">서버 내부</option></select></label>
     <label>제한 시간(초)<input type="number" aria-label="제한 시간(초)" min={5} max={600} value={form.timeoutSeconds} onChange={(event) => set({ timeoutSeconds: event.target.value })} /></label>
     {voiceField("화자 A(진행자) 기본 목소리", "voiceA")}
     {voiceField("화자 B(설명자) 기본 목소리", "voiceB")}
-    {editing ? null : <small>등록 후 “연결 확인”을 누르면 서버가 알려 주는 목소리 목록이 선택지에 채워집니다.</small>}
     {error ? <p role="alert" className="inline-alert">{error}</p> : null}
     <div className="connector-dialog-actions">
       <button type="button" onClick={onCancel} disabled={pending}>취소</button>
@@ -145,15 +145,14 @@ export function TtsEnginesPane({ api }) {
 
   return <section className="connectors-pane" aria-labelledby="tts-engines-title">
     <header className="connectors-header">
-      <h2 id="tts-engines-title">TTS 엔진</h2>
+      <h2 id="tts-engines-title">TTS 엔진<InfoTip label="TTS 엔진">오디오·동영상 개요의 음성 합성에 쓰는 서버입니다. 기본 엔진이 생성 설정의 기본값이 되고, 사용자는 생성할 때 엔진과 목소리를 고를 수 있습니다.</InfoTip></h2>
       <button type="button" onClick={() => setDialog({ type: "register", pending: false, error: null })} disabled={state.status === "forbidden"}>엔진 추가</button>
     </header>
-    <p><small>오디오·동영상 개요의 음성 합성에 쓰는 서버입니다. 기본 엔진이 생성 설정의 기본값이 되고, 사용자는 생성할 때 엔진과 목소리를 고를 수 있습니다.</small></p>
     {notice ? <p role="status" className="context-selection-status">{notice}</p> : null}
     {state.status === "loading" ? <p role="status">불러오는 중…</p> : null}
     {state.status === "forbidden" ? <p role="alert">관리자만 TTS 엔진을 관리할 수 있습니다.</p> : null}
     {state.status === "error" ? <p role="alert">{state.error}</p> : null}
-    {state.status === "empty" ? <p>등록된 TTS 엔진이 없습니다. “엔진 추가”로 음성 서버를 등록하면 오디오·동영상 개요를 만들 수 있습니다.</p> : null}
+    {state.status === "empty" ? <p>등록된 TTS 엔진 없음<InfoTip label="TTS 엔진 등록">“엔진 추가”로 음성 서버를 등록하면 오디오·동영상 개요를 만들 수 있습니다.</InfoTip></p> : null}
     {state.status === "ready" ? <table className="connectors-table">
       <thead><tr><th scope="col">이름</th><th scope="col">서버</th><th scope="col">상태</th><th scope="col">목소리 A / B</th><th scope="col">마지막 확인</th><th scope="col">작업</th></tr></thead>
       <tbody>{state.engines.map((engine) => {
@@ -161,7 +160,7 @@ export function TtsEnginesPane({ api }) {
         const label = engine.label;
         return <tr key={engine.engine_id ?? `deployment-${engine.slug}`}>
           <td>{label}{engine.is_default ? <span className="connector-badge" title="생성 설정의 기본 엔진">기본</span> : null}<br /><small>{engine.slug}</small></td>
-          <td><small>{engine.base_url}</small><br /><small>{KIND_LABEL[engine.provider_kind] ?? engine.provider_kind}{engine.has_credential ? " · 키 있음" : " · 키 없음"}</small>{policyHost(engine) ? <><br /><small title="설정 > 조직 > 외부 전송 정책 > 허용 목적지">허용 목적지 필요: {policyHost(engine)}</small></> : null}</td>
+          <td><small>{engine.base_url}</small><br /><small>{KIND_LABEL[engine.provider_kind] ?? engine.provider_kind}{engine.has_credential ? " · 키 있음" : " · 키 없음"}</small>{policyHost(engine) ? <><br /><small>허용 목적지 필요: {policyHost(engine)}<InfoTip label="허용 목적지">설정 &gt; 조직 &gt; 외부 전송 정책 &gt; 허용 목적지에 이 호스트를 넣어야 합니다.</InfoTip></small></> : null}</td>
           <td><span className={`connector-status status-${engine.status}`}>{STATUS_LABEL[engine.status] ?? engine.status}</span>{engine.error_code ? <small title={engine.error_code}> {ERROR_TEXT[engine.error_code] ?? engine.error_code}</small> : null}</td>
           <td>{engine.voices.A} / {engine.voices.B}</td>
           <td>{stamp(engine.last_checked_at)}</td>
@@ -175,7 +174,7 @@ export function TtsEnginesPane({ api }) {
               onClick={() => void quick(engine, { enabled: engine.status === "disabled" }, engine.status === "disabled" ? `${label}: 다시 사용합니다. 연결 확인을 실행해 주세요.` : `${label}: 사용을 중지했습니다.`)}>
               {engine.status === "disabled" ? "사용" : "사용 안 함"}</button>
             <button type="button" aria-label={`${label} 해제`} onClick={() => setDialog({ type: "disconnect", engine, pending: false, error: null })}>해제</button>
-          </> : <small>배포 설정(수정 불가)</small>}</td>
+          </> : <small>수정 불가<InfoTip label="배포 설정">배포 설정으로 등록된 엔진이라 이 화면에서 수정할 수 없습니다.</InfoTip></small>}</td>
         </tr>;
       })}</tbody>
     </table> : null}

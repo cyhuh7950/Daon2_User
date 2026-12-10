@@ -5,6 +5,7 @@
 // 문서를 열면 부·절 목차를 보이고, 절을 누르면 본문이 그 절로 이동한다. 문서가 하나뿐이면 바로 연다.
 // 불러오기·내려받기는 화면마다 다른 API를 쓰므로 onRead·onDownload로 받는다. children은 상태·오류 안내 자리다.
 import { useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { ManualMarkdown } from "./manual-markdown.jsx";
 import { filterManualToc, manualToc } from "./manual-toc.js";
 import "./manual-hub.css";
@@ -68,7 +69,7 @@ export function ManualHubView({ manifest, document: opened, pending = false, blo
         </nav> : null}
       </div>
       <article className="manual-reader" aria-label="선택한 설명서 본문" ref={readerRef} onScrollCapture={trackSection}>
-        {opened ? <><header><div><strong>{opened.title}</strong><small>검증된 Release Markdown 정본</small></div></header><ManualMarkdown text={opened.text} /></> : <div className="manual-reader-empty"><span aria-hidden="true">▤</span><strong>{pending ? "설명서를 여는 중입니다." : "읽을 문서를 선택해 주세요."}</strong><small>문서별 공개 범위와 로그인 후 조직 전용 절차를 구분해 제공합니다.</small></div>}
+        {opened ? <><header><div><strong>{opened.title}</strong><small>검증된 Release Markdown 정본</small></div></header><ManualMarkdown text={opened.text} /></> : <div className="manual-reader-empty"><span aria-hidden="true">▤</span><strong>{pending ? "설명서를 여는 중입니다." : <>읽을 문서를 선택해 주세요.<InfoTip label="설명서 공개 범위">문서별 공개 범위와 로그인 후 조직 전용 절차를 구분해 제공합니다.</InfoTip></>}</strong></div>}
       </article>
     </div>
   </div>;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 
 // 지식 연결(MCP Connector) 관리 화면(WO-M0 T-M0-09). api는 apps/web/lib/knowledge-connectors-api.js 와 같은 모양을 주입한다.
 // 규칙: 서버 주소·토큰은 화면에 남기지 않는다(등록 후 토큰 입력칸 비움). 기본 주소·예시는 두지 않는다.
@@ -51,10 +52,10 @@ function RegisterDialog({ onSubmit, onCancel, pending, error }) {
       <option value="token">고정 토큰</option><option value="oauth">토큰 발급(Client ID·Secret)</option></select></label>
     {oauthMode ? OAUTH_FIELDS.map(([key, label, type]) => <label key={key}>{label}<input type={type} aria-label={label} autoComplete={type === "password" ? "new-password" : "off"} value={form[key]} onChange={(event) => set({ [key]: event.target.value })} /></label>)
       : <label>인증 토큰<input type="password" aria-label="인증 토큰" autoComplete="new-password" maxLength={8192} value={form.token} onChange={(event) => set({ token: event.target.value })} /></label>}
-    {form.kind ? <fieldset><legend>허용 도구 (선택하지 않으면 연결 확인 때 서버에 있는 기본 도구만 허용)</legend>
+    {form.kind ? <fieldset><legend>허용 도구<InfoTip label="허용 도구">선택하지 않으면 연결 확인 때 서버에 있는 기본 도구만 허용합니다.</InfoTip></legend>
       {KIND_TOOLS[form.kind].map((tool) => <label key={tool} className="connector-tool"><input type="checkbox" checked={form.tools.includes(tool)} onChange={() => toggleTool(tool)} />{tool}</label>)}
     </fieldset> : null}
-    <fieldset><legend>허용 컬렉션 (프로젝트·작업 패키지)</legend>
+    <fieldset><legend>허용 컬렉션<InfoTip label="허용 컬렉션">프로젝트·작업 패키지 단위로 지정합니다.</InfoTip></legend>
       {form.scopes.map((scope, index) => <div className="connector-scope" key={index}>
         <input type="text" aria-label={`프로젝트 ${index + 1}`} value={scope.projectId} onChange={(event) => setScope(index, { projectId: event.target.value })} />
         <input type="text" aria-label={`작업 패키지 ${index + 1}`} value={scope.workPackageId} onChange={(event) => setScope(index, { workPackageId: event.target.value })} />
@@ -180,13 +181,13 @@ export function KnowledgeConnectorsPane({ api }) {
     {state.status === "loading" ? <p role="status">불러오는 중…</p> : null}
     {state.status === "forbidden" ? <p role="alert">관리자만 지식 연결을 관리할 수 있습니다.</p> : null}
     {state.status === "error" ? <p role="alert">{state.error}</p> : null}
-    {state.status === "empty" ? <p>등록된 지식 연결이 없습니다. “연결 추가”로 Daon2-RAG·Daon2 서버를 등록하세요.</p> : null}
+    {state.status === "empty" ? <p>등록된 지식 연결이 없습니다.<InfoTip label="지식 연결">“연결 추가”로 Daon2-RAG·Daon2 서버를 등록하세요.</InfoTip></p> : null}
     {state.status === "ready" ? <table className="connectors-table">
       <thead><tr><th scope="col">이름</th><th scope="col">종류</th><th scope="col">상태</th><th scope="col">마지막 확인</th><th scope="col">작업</th></tr></thead>
       <tbody>{state.connectors.map((connector) => <tr key={connector.connector_id}>
-        <td>{connector.name}{connector.virtual ? <span className="connector-badge" title="시험용 가상 서버">가상</span> : null}</td>
+        <td>{connector.name}{connector.virtual ? <span className="connector-badge">가상<InfoTip label="가상">시험용 가상 서버</InfoTip></span> : null}</td>
         <td>{KIND_LABEL[connector.kind] ?? connector.kind}</td>
-        <td><span className={`connector-status status-${connector.status}`}>{STATUS_LABEL[connector.status] ?? connector.status}</span>{connector.error_code ? <small> ({CHECK_NOTE[connector.error_code] ?? connector.error_code})</small> : null}</td>
+        <td><span className={`connector-status status-${connector.status}`}>{STATUS_LABEL[connector.status] ?? connector.status}</span>{connector.error_code ? <small> {CHECK_NOTE[connector.error_code] ? <>도구 줄어듦<InfoTip label="도구 줄어듦">{CHECK_NOTE[connector.error_code]}</InfoTip></> : connector.error_code}</small> : null}</td>
         <td>{stamp(connector.last_checked_at)}</td>
         <td>
           <button type="button" aria-label={`${connector.name} 연결 확인`} disabled={busy === connector.connector_id} onClick={() => void verify(connector)}>
@@ -199,7 +200,7 @@ export function KnowledgeConnectorsPane({ api }) {
     {dialog?.type === "register" ? <RegisterDialog pending={dialog.pending} error={dialog.error} onCancel={() => setDialog(null)} onSubmit={register} /> : null}
     {dialog?.type === "limits" ? <LimitsDialog connector={dialog.connector} pending={dialog.pending} error={dialog.error} onCancel={() => setDialog(null)} onSubmit={(limits) => void saveLimits(dialog.connector, limits)} /> : null}
     {dialog?.type === "disconnect" ? <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="지식 연결 해제">
-      <p>“{dialog.connector.name}” 연결을 해제할까요? 이 연결로 만든 산출물의 저장된 근거 스냅샷은 유지됩니다.</p>
+      <p>“{dialog.connector.name}” 연결을 해제할까요?<InfoTip label="연결 해제">이 연결로 만든 산출물의 저장된 근거 스냅샷은 유지됩니다.</InfoTip></p>
       {dialog.error ? <p role="alert" className="inline-alert">{dialog.error}</p> : null}
       <button type="button" disabled={dialog.pending} onClick={() => setDialog(null)}>취소</button>
       <button type="button" disabled={dialog.pending} onClick={() => void disconnect(dialog.connector)}>해제 확인</button>

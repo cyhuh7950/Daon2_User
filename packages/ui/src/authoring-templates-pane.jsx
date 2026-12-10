@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { msg } from "./studio-messages.ko.js";
 import { SAMPLE_TEMPLATE } from "./authoring-template-sample.js";
 
@@ -125,10 +126,9 @@ export function AuthoringTemplatesPane({ api, download = defaultDownload }) {
 
   return <section className="connectors-pane" aria-labelledby="authtpl-title">
     <header className="connectors-header">
-      <h2 id="authtpl-title">{msg("authtpl.title")}</h2>
+      <h2 id="authtpl-title">{msg("authtpl.title")}<InfoTip label={msg("authtpl.title")}>{msg("authtpl.help")}</InfoTip></h2>
       <button type="button" disabled={state.status === "forbidden"} onClick={() => setDialog({ initial: SAMPLE_TEMPLATE, pending: false, error: null })}>{msg("authtpl.new")}</button>
     </header>
-    <p>{msg("authtpl.help")}</p>
     {notice ? <p role="status" className="context-selection-status">{notice}</p> : null}
     {state.status === "loading" ? <p role="status">{msg("authtpl.loading")}</p> : null}
     {state.status === "forbidden" ? <p role="alert">{msg("authtpl.forbidden")}</p> : null}

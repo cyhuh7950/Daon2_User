@@ -11,6 +11,7 @@ import {
   projectOperationsRecoveryRoute,
   transitionOperationsRecovery
 } from "./operations-recovery-model.js";
+import { InfoTip } from "./info-tip.jsx";
 
 function Info({ label }) {
   const [open, setOpen] = useState(false);
@@ -62,7 +63,7 @@ function StatusDashboard({ state }) {
     </StatusCard>
     <StatusCard title="Backup·Restore·Update·Rollback" help="복구 목표·훈련 결과와 요청 Preview" span>
       <dl className="operations-dl"><div><dt>Backup</dt><dd>{state.backup.status} · 마지막 성공 {state.backup.lastSuccessfulAt}</dd></div><div><dt>복구 목표</dt><dd>RPO {state.backup.rpo} · RTO {state.backup.rto}</dd></div><div><dt>Restore Drill</dt><dd>{state.backup.restoreDrill} · 실제 Restore 0건</dd></div><div><dt>Update</dt><dd>{state.update.channel} · {state.update.status} · Rollback {String(state.update.rollbackAvailable)}</dd></div></dl>
-      <p className="operations-visible-warning">`prototype_fixture` 요청 Preview와 `deferred_actual`을 분리합니다. G9-DRILL/G9-DEPLOY 승인 없는 실제 Backup·Restore·Update·Rollback은 0건입니다.</p>
+      <p className="operations-visible-warning">실제 실행 0건<InfoTip label="실제 실행 0건">`prototype_fixture` 요청 Preview와 `deferred_actual`을 분리합니다. G9-DRILL/G9-DEPLOY 승인 없는 실제 Backup·Restore·Update·Rollback은 0건입니다.</InfoTip></p>
     </StatusCard>
   </>;
 }
@@ -93,7 +94,7 @@ function RecoveryApiPanel({ adapter, workspaceId, recoveryOperations, enforceAut
     setBackups(Array.isArray(result.payload.data) ? result.payload.data : []);
   });
   useEffect(() => { if (adapter && allowed("cloud_backup_list")) void refresh(); }, [adapter, workspaceId, exactProjection]);
-  if (!adapter) return <StatusCard title="Backup·Restore 실제 API" help="Web same-origin Recovery API 연결 상태" span><p className="operations-visible-warning">이 Client에는 Recovery API Adapter가 연결되지 않았습니다.</p></StatusCard>;
+  if (!adapter) return <StatusCard title="Backup·Restore 실제 API" help="Web same-origin Recovery API 연결 상태" span><p className="operations-visible-warning">Recovery API 미연결<InfoTip label="Recovery API 미연결">이 Client에는 Recovery API Adapter가 연결되지 않았습니다.</InfoTip></p></StatusCard>;
   const requestBackup = () => run(async () => {
     await invokeCloud("cloud_backup_create", () => adapter.createBackup({
       workspace_id: workspaceId, trigger: "manual", schema_revision: "0006",
@@ -138,7 +139,7 @@ function RecoveryApiPanel({ adapter, workspaceId, recoveryOperations, enforceAut
     <div className="operations-list">{backups.map((item) => <p key={item.backup_id}><button type="button" disabled={!allowed("cloud_backup_get")} onClick={() => selectBackup(item.backup_id)}>{item.backup_id}</button><span>{item.state} · Schema {item.schema_revision} · Object {item.object_count}</span></p>)}</div>
     {selected && <div className="operations-lineage"><strong>Restore Preview</strong><span>대상 {selected.backup_id} · 격리 Fixture 목적지</span><label>Preview Step-up ID<input value={previewStepUp} onChange={(event) => setPreviewStepUp(event.target.value)} /></label><button type="button" disabled={!allowed("cloud_restore_preview") || !previewStepUp} onClick={preview}>현재 권한·Retention 재검증 Preview</button></div>}
     {restore && <div className="operations-lineage"><strong>{restore.state}</strong><span>포함 {restore.preview.included_object_ids.length} · 제외 {restore.preview.excluded_object_ids.length}</span><span>{restore.preview.exclusion_reasons.map(([id, reason]) => `${id}:${reason}`).join(" · ") || "제외 없음"}</span><label>Execute용 새 Step-up ID<input value={executeStepUp} onChange={(event) => setExecuteStepUp(event.target.value)} /></label><div className="operations-actions"><button type="button" disabled={!allowed("cloud_restore_execute") || restore.state !== "preview_ready" || !executeStepUp} onClick={execute}>격리 Restore 실행</button><button type="button" disabled={!allowed("cloud_restore_get")} onClick={refreshRestore}>Restore 상태 새로고침</button><button type="button" disabled={!allowed("cloud_restore_cancel") || !restoreEtag || ["completed", "cancelled"].includes(restore.state)} onClick={cancelRestore}>Restore 취소 요청</button></div></div>}
-    <p className="operations-visible-warning">Preview와 Execute는 서로 다른 Step-up을 요구합니다. 운영 대상·제자리 덮어쓰기는 API에서 Fail-close됩니다.</p>
+    <p className="operations-visible-warning">Step-up 별도 필요<InfoTip label="Step-up 별도 필요">Preview와 Execute는 서로 다른 Step-up을 요구합니다. 운영 대상·제자리 덮어쓰기는 API에서 Fail-close됩니다.</InfoTip></p>
   </StatusCard>;
 }
 
@@ -177,7 +178,7 @@ function LocalRecoveryPanel({ adapter, workspaceId, clientType }) {
     </div>
     <p role="status" aria-live="polite">{status}{safeError ? ` · ${safeError.code} · Trace ${safeError.traceId}` : ""}</p>
     {job && <div className="operations-lineage"><strong>{job.job_id}</strong><span>{job.state} · Version {job.version} · Integrity {job.integrity}</span><span>{job.state === "manual_recovery_required" ? "자동 Repair 불가 · 수동 복구 필요" : "Repair는 repairable 상태에서만 사용자가 명시 실행"}</span></div>}
-    <p className="operations-visible-warning">Local Service 미준비 시 Cloud로 자동 전환하지 않습니다. Repair는 자동 실행하지 않습니다.</p>
+    <p className="operations-visible-warning">자동 전환·자동 Repair 없음<InfoTip label="자동 전환·자동 Repair 없음">Local Service 미준비 시 Cloud로 자동 전환하지 않습니다. Repair는 자동 실행하지 않습니다.</InfoTip></p>
   </StatusCard>;
 }
 
@@ -201,7 +202,7 @@ function RetryPanel({ state, dispatch }) {
       <button type="button" disabled={!latest?.retryOfProcessingRunId} onClick={() => dispatch({ type: "complete-retry-preview", runId: latest.id, outcome: "runtime_exhausted" })}>Runtime 재소진</button>
     </div>
     {latest?.retryOfProcessingRunId && <div className="operations-lineage"><strong>새 Run 계보</strong><span>{latest.id}</span><span>retry_of_processing_run_id: {latest.retryOfProcessingRunId}</span><span>trigger_type: {latest.triggerType}</span><span>trigger_event_id: {latest.triggerEventId ?? "manual"}</span><span>현재 ACL·영역·RoutingPolicyVersion·비용·외부 전송 Snapshot</span><span>실제 ProcessingRun 생성 {String(latest.actualRunCreated)}</span></div>}
-    <p className="operations-visible-warning">pinned·직접 선택은 Readiness Event만으로 자동 실행하지 않습니다. 활성 Run·Event ID·Idempotency Key·Backoff 중복은 새 Run 0건으로 억제합니다.</p>
+    <p className="operations-visible-warning">자동 실행 제한<InfoTip label="자동 실행 제한">pinned·직접 선택은 Readiness Event만으로 자동 실행하지 않습니다. 활성 Run·Event ID·Idempotency Key·Backoff 중복은 새 Run 0건으로 억제합니다.</InfoTip></p>
   </StatusCard>;
 }
 
@@ -251,7 +252,7 @@ function NotificationsView({ state, dispatch }) {
       const incident = state.incidents.find(({ id }) => id === item.incidentId);
       return <article key={item.id} data-read={item.read}><div><Badge tone={item.severity === "info" ? "success" : "warning"}>{item.severity}</Badge><strong>{item.kind} · {item.status}</strong></div><p>{item.message}</p><small>{item.occurredAt} · {item.target} · {item.safeCode} · {item.traceId}</small>{alert && <small>Alert Count {alert.count} · 세대 {alert.generation}</small>}{incident && <small>Incident 상태 {incident.status} · Deep Link {item.deepLink}</small>}<div className="operations-actions"><button type="button" onClick={() => dispatch({ type: "mark-notification-read", notificationId: item.id })}>{item.read ? "읽음" : "읽음 처리 Preview"}</button>{item.incidentId && <button type="button" onClick={() => { window.history.pushState({ screen: "operations" }, "", item.deepLink); dispatch({ type: "select-incident", incidentId: item.incidentId }); dispatch({ type: "navigate", screen: "operations" }); }}>Operations Incident 열기</button>}</div></article>;
     })}</div>
-    <p className="operations-visible-warning">알림 읽음은 ViewState Prototype 전이입니다. 실제 서버 Notification Write 0건입니다.</p>
+    <p className="operations-visible-warning">서버 저장 0건<InfoTip label="서버 저장 0건">알림 읽음은 ViewState Prototype 전이입니다. 실제 서버 Notification Write 0건입니다.</InfoTip></p>
   </StatusCard></main>;
 }
 

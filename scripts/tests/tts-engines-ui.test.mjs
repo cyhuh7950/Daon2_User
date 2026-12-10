@@ -55,7 +55,7 @@ test("목록: 기본 배지·상태·목소리·키 유무를 보이고 배포 �
     assert.ok(text(view).includes("2026-10-26 08:15"));
     assert.ok(text(view).includes("키 있음"));
     assert.ok(text(view).includes("배포 엔진"));
-    assert.ok(text(view).includes("배포 설정(수정 불가)"));
+    assert.ok(text(view).includes("수정 불가"));
     assert.equal(view.byLabel("배포 엔진 연결 확인"), undefined);                 // 배포 엔진에는 작업 버튼이 없다
     assert.equal(view.byLabel("Supertonic 기본으로 지정"), undefined);            // 이미 기본이면 버튼이 없다
     assert.ok(view.byLabel("Supertonic 연결 확인"));
@@ -94,7 +94,7 @@ test("등록 대화상자: 필수값이 있어야 등록되고 키·전송 구�
     register: async (input) => { calls.push(input); attempt += 1; if (attempt === 1) throw failure("TTS_ENGINE_ENDPOINT_PRIVATE_DENIED", 403); return engine(); } });
   try {
     await view.flush();
-    assert.ok(text(view).includes("등록된 TTS 엔진이 없습니다"));
+    assert.ok(text(view).includes("등록된 TTS 엔진 없음"));
     await view.click(buttonByText(view.container, "엔진 추가"));
     assert.equal(buttonByText(view.container, "등록").disabled, true);
     await view.type("식별자", "supertonic");
