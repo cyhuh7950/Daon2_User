@@ -29,6 +29,13 @@ DEFAULT_DENY_CANONICAL_TEXT = (
 DEFAULT_DENY_DIGEST = "caf695f3de7e3e05feb024b3ff4b8b14cbfad5318b885ac15d8e4da25b819d7f"
 
 
+def _pg18_not_null_rows(statement):
+    """PostgreSQL 18은 NOT NULL도 pg_constraint에 contype='n'으로 기록한다. 'n'을 걸러내지 않은 질의에는 그 행이 섞여 나온다."""
+    import re
+    if re.search(r"contype\s*(<>\s*'n'|NOT IN\s*\([^)]*'n')",statement):return []
+    return [('n',['tenant_id'],'',[],True,False,False,True,'')]
+
+
 class CloudStorageContractTests(unittest.TestCase):
     def test_cost_capacity_catalog_is_closed_read_only_and_matches_declared_sql_bodies(self):
         import hashlib,re
@@ -42,7 +49,7 @@ class CloudStorageContractTests(unittest.TestCase):
             body=re.search(r'CREATE FUNCTION public\.'+signature.split('(')[0]+r'\([^$]+?AS \$\$(.*?)\$\$;',migration,re.S)
             self.assertIsNotNone(body)
             self.assertEqual(hashlib.md5(body[1].encode()).hexdigest(),expected[0])
-        for bad in (None,'role','table','columns','constraints','checks','policy','function','trigger',
+        for bad in (None,'pg18-not-null','role','table','columns','constraints','checks','policy','function','trigger',
                     'owner','column-acl','body','execute','output-modes','extra-check','policy-extra','disabled-trigger'):
             log=[]
             class Result:
@@ -58,7 +65,10 @@ class CloudStorageContractTests(unittest.TestCase):
                         rows=list(api._COST_CAPACITY_COLUMNS[params[0]])
                         if bad=='column-acl':rows[0]=(*rows[0][:-1],False)
                         return Result(rows)
-                    if facet=='constraints':return Result(api._COST_CAPACITY_KEYS[params[0]])
+                    if facet=='constraints':
+                        rows=list(api._COST_CAPACITY_KEYS[params[0]])
+                        if bad=='pg18-not-null':rows+=_pg18_not_null_rows(sql)
+                        return Result(rows)
                     if facet=='checks':
                         rows=[(e,True,False) for e in api._COST_CAPACITY_CHECKS[params[0]]]
                         if bad=='extra-check':rows.append(('true',True,False))
@@ -80,7 +90,7 @@ class CloudStorageContractTests(unittest.TestCase):
                             if bad=='disabled-trigger' else api._COST_CAPACITY_TRIGGERS)
                     return Result([(True,)])
             with self.subTest(bad=bad):
-                self.assertEqual(PostgresCloudStore._operations_cost_capacity_storage_is_protected(Reader()),bad is None)
+                self.assertEqual(PostgresCloudStore._operations_cost_capacity_storage_is_protected(Reader()),bad in (None,'pg18-not-null'))
             self.assertTrue(all('pg_catalog' in sql and not re.match(r'\s*(INSERT|UPDATE|DELETE|ALTER|GRANT|CREATE)',sql) for sql in log))
 
     def test_readiness_0073_requires_every_existing_guard_and_exact_cost_capacity_guard(self):
@@ -174,7 +184,7 @@ class CloudStorageContractTests(unittest.TestCase):
             actual_security[signature]='SECURITY DEFINER' in header[0]
         self.assertFalse(actual_security['guard_document_readiness_immutable()'])
         self.assertTrue(all(value for signature,value in actual_security.items() if signature!='guard_document_readiness_immutable()'))
-        bad_values=(None,"native-char-concat","native-asr-check","asr-null-weakened","asr-not-removed","role","table","columns","keys","checks","policies","function","indexes","triggers","sequence",
+        bad_values=(None,"pg18-not-null","native-char-concat","native-asr-check","asr-null-weakened","asr-not-removed","role","table","columns","keys","checks","policies","function","indexes","triggers","sequence",
             "body","exec","out-name","out-type","out-mode","volatility","unknown-column","nullable","identity",
             "weakened-check","boolean-precedence","extra-key","foreign-parent","disabled-trigger","index-predicate","extra-index",
             "guard-secdef","missing-secdef")
@@ -201,6 +211,7 @@ class CloudStorageContractTests(unittest.TestCase):
                             raise AmbiguousFunction('operator is not unique: "char" || "char"')
                         rows=list(api._READINESS_KEYS[params[0]])
                         if bad=='extra-key':rows.append(api._r2_key('u','actor_id'))
+                        if bad=='pg18-not-null':rows+=_pg18_not_null_rows(statement)
                         if bad=='foreign-parent' and params[0]=='document_reprocess_receipts':
                             row=rows[1];rows[1]=(*row[:2],'public.identity_users',*row[3:])
                         return Result(rows)
@@ -243,7 +254,7 @@ class CloudStorageContractTests(unittest.TestCase):
                         if bad=='disabled-trigger':rows[0]=(*rows[0][:3],'D',*rows[0][4:])
                         return Result(rows)
                     return Result([(True,)])
-            with self.subTest(facet=bad):self.assertEqual(PostgresCloudStore._document_readiness_storage_is_protected(Reader()),bad in (None,'native-char-concat','native-asr-check'),
+            with self.subTest(facet=bad):self.assertEqual(PostgresCloudStore._document_readiness_storage_is_protected(Reader()),bad in (None,'pg18-not-null','native-char-concat','native-asr-check'),
                 log[-1][0].split('*/')[0] if log else 'no query')
             self.assertTrue(all('pg_catalog' in statement and not re.match(r'\s*(INSERT|UPDATE|DELETE|ALTER|GRANT|CREATE)',statement)
                 for statement,_ in log))

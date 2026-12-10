@@ -123,6 +123,14 @@ def test_0068_protection_probe_rejects_missing_catalog_checks_or_tampered_functi
  ELSE ((response_json)::jsonb ->> 'user_id'::text) END = target_id)))""",),
     ]
     assert organization_management_storage_is_protected(Connection([True] * 9, functions))
+    class Pg18Connection(Connection):
+        # PostgreSQL 18은 NOT NULL을 contype='n' 제약으로 기록해 outbox 제약 수가 11개를 넘는다.
+        def execute(self, sql, *_args):
+            result = super().execute(sql, *_args)
+            if "identity_org_operation_outbox" in sql and "count(*)=11" in sql and not re.search(r"contype\s*<>\s*'n'", sql):
+                return Result([([*result.rows[0][0][:7], False, *result.rows[0][0][8:]],)])
+            return result
+    assert organization_management_storage_is_protected(Pg18Connection([True] * 9, functions))
     for index in range(len(constraint_rows)):
         altered = constraint_rows[:index] + [("CHECK (true)",)] + constraint_rows[index+1:]
         assert not organization_management_storage_is_protected(Connection([True] * 9, functions, altered))

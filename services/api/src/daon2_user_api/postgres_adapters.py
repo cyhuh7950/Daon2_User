@@ -88,7 +88,7 @@ def organization_management_storage_is_protected(connection) -> bool:
         (SELECT count(*)=11 AND bool_and(convalidated) AND count(*) FILTER(WHERE contype='c')=9
           AND count(*) FILTER(WHERE contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (actor_id, operation, idempotency_key)')=1
           AND count(*) FILTER(WHERE contype='u' AND pg_get_constraintdef(oid)='UNIQUE (event_id)')=1
-          FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.identity_org_operation_outbox')),
+          FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.identity_org_operation_outbox') AND contype<>'n'),
         (SELECT count(*)=5 AND bool_and(NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a
             WHERE a.grantee NOT IN(proowner,(SELECT oid FROM pg_catalog.pg_roles WHERE rolname='daon_app'))
               OR a.grantee<>proowner AND a.is_grantable) AND

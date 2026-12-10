@@ -698,7 +698,7 @@ class PostgresCloudStore:
                     CASE WHEN c.contype='f' THEN c.confupdtype::text||c.confdeltype::text||c.confmatchtype::text ELSE '' END
                     FROM pg_catalog.pg_constraint c LEFT JOIN pg_catalog.pg_class r ON r.oid=c.confrelid
                     LEFT JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid
-                    WHERE c.conrelid=pg_catalog.to_regclass('public.'||%s) AND c.contype<>'c'""",(table,)).fetchall()
+                    WHERE c.conrelid=pg_catalog.to_regclass('public.'||%s) AND c.contype NOT IN ('c','n')""",(table,)).fetchall()
                 if sorted(map(values,rows),key=repr)!=sorted(_COST_CAPACITY_KEYS[table],key=repr):return False
                 rows=connection.execute("""/* capacity:checks */ SELECT pg_catalog.pg_get_expr(c.conbin,c.conrelid),c.convalidated,c.connoinherit
                     FROM pg_catalog.pg_constraint c WHERE c.conrelid=pg_catalog.to_regclass('public.'||%s) AND c.contype='c'""",(table,)).fetchall()
@@ -791,7 +791,7 @@ class PostgresCloudStore:
                     CASE WHEN c.contype='f' THEN c.confupdtype::text||c.confdeltype::text||c.confmatchtype::text ELSE '' END
                     FROM pg_catalog.pg_constraint c LEFT JOIN pg_catalog.pg_class r ON r.oid=c.confrelid
                     LEFT JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid
-                    WHERE c.conrelid=pg_catalog.to_regclass('public.'||%s) AND c.contype<>'c'""",(table,)).fetchall()
+                    WHERE c.conrelid=pg_catalog.to_regclass('public.'||%s) AND c.contype NOT IN ('c','n')""",(table,)).fetchall()
                 if sorted(map(values,rows),key=repr)!=sorted(_READINESS_KEYS[table],key=repr):return False
                 rows=connection.execute("""/* readiness:checks */ SELECT pg_catalog.pg_get_expr(c.conbin,c.conrelid),
                     c.convalidated AND c.conislocal AND c.coninhcount=0 AND NOT c.connoinherit
