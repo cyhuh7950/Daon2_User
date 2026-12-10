@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import shutil
 import signal
@@ -16,6 +17,7 @@ from typing import Any, Mapping
 
 from .authoring.pptx_render import render_deck
 
+logger = logging.getLogger(__name__)
 PREVIEW_KIND = "png"
 MAX_STRIP_BYTES = 32 * 1024 * 1024  # studio_v2_postgres.MAX_ASSET_BYTES와 같다
 CLOSING_NOTE = "AI 작성 초안, 전문가 검토 필요"
@@ -43,6 +45,7 @@ def slide_pngs(pptx: bytes, *, timeout_s: int = 120, width: int = 1280) -> list[
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     pdftoppm = shutil.which("pdftoppm")
     if not soffice or not pdftoppm:
+        logger.warning("slide_pngs: 그림 도구 없음(soffice=%s, pdftoppm=%s)", bool(soffice), bool(pdftoppm))
         return None
     try:
         with tempfile.TemporaryDirectory(prefix="daon-slides-") as tmp:
@@ -52,8 +55,14 @@ def slide_pngs(pptx: bytes, *, timeout_s: int = 120, width: int = 1280) -> list[
                   "--convert-to", "pdf", "--outdir", str(root), str(root / "deck.pptx")], timeout_s)
             _run([pdftoppm, "-png", "-scale-to-x", str(width), "-scale-to-y", "-1", str(root / "deck.pdf"), str(root / "page")], timeout_s)
             pages = sorted(root.glob("page*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[-1]))
+            if not pages:
+                logger.warning("slide_pngs: 변환 결과 그림이 없음")
             return [page.read_bytes() for page in pages] or None
+    except subprocess.TimeoutExpired:
+        logger.warning("slide_pngs: 변환 시간 초과(%ss)", timeout_s, exc_info=True)
+        return None
     except (OSError, subprocess.SubprocessError, ValueError):
+        logger.warning("slide_pngs: 변환 실패", exc_info=True)
         return None
 
 

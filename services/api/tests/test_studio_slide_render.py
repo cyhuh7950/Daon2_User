@@ -129,3 +129,17 @@ def test_studio_deck_shrinks_long_headlines_instead_of_overflowing() -> None:
     run = title.text_frame.paragraphs[0].runs[0]
     need = measure_height(long, font_name=run.font.name or "Malgun Gothic", size_pt=run.font.size.pt, width_emu=title.width - 2 * 91440)
     assert need <= title.height, "긴 헤드라인이 제목 상자 안에 들어간다(아래 카드와 겹치지 않음)"
+
+
+def test_slide_pngs_logs_the_cause_on_timeout(monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def raise_timeout(command, timeout_s):
+        raise subprocess.TimeoutExpired(cmd="soffice", timeout=timeout_s)
+
+    monkeypatch.setattr(R, "_run", raise_timeout)
+    with caplog.at_level(logging.WARNING, logger=R.__name__):
+        assert R.slide_pngs(b"pptx", timeout_s=7) is None
+    record = next(r for r in caplog.records if r.name == R.__name__)
+    assert record.levelno == logging.WARNING and record.exc_info is not None

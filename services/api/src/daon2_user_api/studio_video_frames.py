@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
@@ -17,7 +18,9 @@ from .studio_infographic import _font, wrap
 from .studio_slide_render import deck_pptx, slide_pngs
 from .studio_v2_types import strip_ref_labels
 
+logger = logging.getLogger(__name__)
 SCENE, ITEM, CUT = "scene", "item", "cut"
+RENDER_CHUNK = 40  # soffice 한 번에 그리는 장 수 상한(덩이마다 slide_pngs 시간 한도를 따로 쓴다). 덱 길이 제한이 아니다
 REVEAL_TAIL_MS = 500  # 마지막 항목은 장면 끝 500ms 전까지는 나타난다
 BAND_HEIGHT, BAND_ALPHA, SUBTITLE_SIZE, SUBTITLE_MARGIN = 120, 170, 32, 60
 SUBTITLE_WIDTH = 1280 - 2 * SUBTITLE_MARGIN  # 동영상 그림 폭(1280)에서 자막 글이 들어가는 폭
@@ -195,25 +198,46 @@ def _reveal_steps(scene: Mapping[str, Any], motion: Motion) -> int:
 
 
 def _draw_steps(scenes: Sequence[dict], steps: Sequence[int]) -> tuple[list[list[bytes]], list[dict]]:
-    """장면별 등장 단계 그림 목록. 덱 하나 → slide_pngs 한 번. 실패하면 장면마다 1단계 그림 한 장."""
+    """장면별 등장 단계 그림 목록. 변형 장을 RENDER_CHUNK장씩 덩이로 나눠 그린다(긴 덱 하나가 시간 한도에 걸리지 않게).
+    실패하면 ① 등장 단계 없이 장면마다 한 장으로 다시 그리고(VIDEO_REVEAL_UNAVAILABLE) ② 그것도 실패하면 장면마다
+    1단계 Pillow 그림 한 장(VIDEO_DESIGN_UNAVAILABLE). 대신할 때마다 원인을 로그에 남긴다."""
+    pictures = _render_steps(scenes, steps)
+    if pictures is not None:
+        return pictures, []
+    if any(count > 1 for count in steps):
+        single = _render_steps(scenes, [1] * len(scenes))
+        if single is not None:
+            return single, [{"code": "VIDEO_REVEAL_UNAVAILABLE", "path": "scenes"}]
+    return _fallback_pictures(scenes), [{"code": "VIDEO_DESIGN_UNAVAILABLE", "path": "scenes"}]
+
+
+def _render_steps(scenes: Sequence[dict], steps: Sequence[int]) -> list[list[bytes]] | None:
+    """장면별 단계 그림(덩이별 덱 → slide_pngs). 한 덩이라도 실패하면 None(원인은 로그)."""
     specs: list[dict] = []
     for scene, count in zip(scenes, steps):
         spec = {key: value for key, value in scene.items() if key not in _PLAN_ONLY}
         specs.extend([{**spec, "reveal": n} for n in range(1, count + 1)] if count > 1 else [spec])
-    pngs: list[bytes] | None
-    try:
-        pptx, _overflow = deck_pptx({"slides": specs, "title": ""})
-        pngs = slide_pngs(pptx)
-    except Exception:  # noqa: BLE001 — 디자인 그림을 못 만들면 1단계 그림으로 대신한다
-        pngs = None
-    if not pngs or len(pngs) != len(specs):
-        return _fallback_pictures(scenes), [{"code": "VIDEO_DESIGN_UNAVAILABLE", "path": "scenes"}]
+    pngs: list[bytes] = []
+    for offset in range(0, len(specs), RENDER_CHUNK):
+        chunk = specs[offset:offset + RENDER_CHUNK]
+        try:
+            pptx, _overflow = deck_pptx({"slides": chunk, "title": ""})
+            rendered = slide_pngs(pptx)
+        except Exception:  # noqa: BLE001 — 그림을 못 만들면 부르는 쪽이 더 단순한 그림으로 대신한다
+            logger.warning("장면 그림 실패(장 %d~%d / %d, 단계 %s)", offset + 1, offset + len(chunk), len(specs),
+                           "있음" if any(c > 1 for c in steps) else "없음", exc_info=True)
+            return None
+        if not rendered or len(rendered) != len(chunk):
+            logger.warning("장면 그림 결과가 맞지 않음(장 %d~%d / %d: 받은 그림 %s장)", offset + 1, offset + len(chunk), len(specs),
+                           len(rendered) if rendered else 0)
+            return None
+        pngs.extend(rendered)
     pictures: list[list[bytes]] = []
     position = 0
     for count in steps:
         pictures.append(list(pngs[position:position + count]))
         position += count
-    return pictures, []
+    return pictures
 
 
 def _fallback_pictures(scenes: Sequence[dict]) -> list[list[bytes]]:

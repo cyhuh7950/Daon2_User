@@ -191,3 +191,53 @@ def test_subtitle_chunks_split_one_long_sentence_at_spaces():
     pieces = F._subtitle_chunks(sentence)
     assert len(pieces) >= 2 and " ".join(pieces) == sentence
     assert all(not F.wrap(p, F.SUBTITLE_SIZE, F.SUBTITLE_WIDTH, 2)[1] for p in pieces)
+
+
+def test_long_variant_deck_is_rendered_in_chunks(monkeypatch):
+    calls: list[int] = []
+    _fake_render(monkeypatch, calls)
+    scenes = [_cover_scene()] + [_cards_scene() for _ in range(30)]  # 1 + 30×3 = 91 변형 장
+    spans = [{"start_ms": i * 9000, "end_ms": (i + 1) * 9000} for i in range(len(scenes))]
+    sentences = [[(s["start_ms"], s["start_ms"] + 2000), (s["start_ms"] + 3000, s["start_ms"] + 5000),
+                  (s["start_ms"] + 6000, s["start_ms"] + 8000)] for s in spans]
+    frames, warnings = build_frames(scenes, spans, sentences, [[] for _ in scenes], Motion(subtitles=False))
+    assert warnings == []
+    assert sum(calls) == 91 and max(calls) <= F.RENDER_CHUNK and len(calls) >= 3
+    assert len(frames) == 91
+    # 덩이를 나눠도 장 순서가 그대로다(가짜 그림은 덩이마다 색이 처음부터 다시 돈다)
+    _assert_contiguous(frames, spans[-1]["end_ms"])
+
+
+def test_render_failure_retries_one_picture_per_scene_before_pillow(monkeypatch, caplog):
+    import logging
+    calls: list[int] = []
+    good = []
+    _fake_render(monkeypatch, good)
+    fake = F.slide_pngs
+
+    def flaky(pptx: bytes, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("soffice 실패")
+        return fake(pptx, **kwargs)
+    monkeypatch.setattr(F, "slide_pngs", flaky)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    sentences = [[(0, 2500)], [(3000, 5000), (6000, 8000), (9000, 11000)]]
+    with caplog.at_level(logging.WARNING, logger=F.__name__):
+        frames, warnings = build_frames(scenes, spans, sentences, [[], []], Motion(subtitles=False))
+    assert [w["code"] for w in warnings] == ["VIDEO_REVEAL_UNAVAILABLE"]
+    assert good == [2]  # 다시 그릴 때는 장면마다 한 장
+    assert [f.transition for f in frames] == ["cut", "scene"] and [_color(f.png) for f in frames] == _COLORS[:2]
+    assert any(r.exc_info for r in caplog.records if r.name == F.__name__)
+
+
+def test_pillow_fallback_logs_the_cause(monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(F, "slide_pngs", lambda pptx, **_kwargs: None)
+    scenes = [_cover_scene(), _cards_scene()]
+    spans = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 12000}]
+    with caplog.at_level(logging.WARNING, logger=F.__name__):
+        _, warnings = build_frames(scenes, spans, [[(0, 2500)], [(3000, 11000)]], [[], []], Motion())
+    assert [w["code"] for w in warnings] == ["VIDEO_DESIGN_UNAVAILABLE"]
+    assert len([r for r in caplog.records if r.name == F.__name__]) >= 2  # 등장 단계 실패·한 장 실패 둘 다 남긴다
