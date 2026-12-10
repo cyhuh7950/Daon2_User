@@ -334,7 +334,9 @@ def validate_connection_policy(
 
 
 class PostgresProviderConnectionService:
-    def __init__(self, store: PostgresCloudStore, cipher: ProviderCredentialCipher, *, readiness_observer=None) -> None:
+    def __init__(self, store: PostgresCloudStore, cipher: ProviderCredentialCipher, *, readiness_observer=None,
+                 probe_memory=None) -> None:
+        self._probe_memory = probe_memory  # 방금 통과한 모델 확인 결과(같은 Key·주소·모델이면 다시 호출하지 않는다)
         self._store = store
         self._cipher = cipher
         self._mutations = PostgresProviderAdminMutationRepository(store)
@@ -448,6 +450,8 @@ class PostgresProviderConnectionService:
     ) -> tuple[str, ...]:
         if provider_code != "CUSTOM" or adapter_type not in {"openai_compatible", "anthropic_compatible"}:
             raise ProviderConnectionAdminError("PROVIDER_ADAPTER_UNSUPPORTED", 409)
+        if credential is None and connection_id:
+            credential = self._saved_credential_for(context, connection_id, base_url)
         try:
             normalized_url = validate_provider_base_url(provider_code, base_url)
             profile = ProviderConnection(
@@ -463,6 +467,27 @@ class PostgresProviderConnectionService:
                 retryable=bool(getattr(error, "retryable", False)),
             ) from None
 
+    def _saved_credential_for(
+        self, context: ProviderConnectionAdminContext, connection_id: str, base_url: str,
+    ) -> str | None:
+        """입력칸이 비었을 때 저장된 Key를 쓴다: 공용은 시스템 Key, 개인은 관리자 본인 Key. 주소가 바뀌었으면 쓰지 않는다."""
+        with self._store._transaction(self._cloud(context)) as connection:
+            try:
+                row = self._load(connection, connection_id)
+            except ProviderConnectionAdminError:
+                return None
+            if base_url.rstrip("/") != str(row[3]).rstrip("/"):
+                return None
+            if str(row[13]) == "personal":
+                return self._actor_personal_credential(connection, context, connection_id, str(row[1]))
+            sealed = self._sealed(row)
+            if sealed is None:
+                return None
+            try:
+                return self._cipher.decrypt(connection_id, str(row[1]), sealed.credential_version, sealed).decode("utf-8")
+            except (ProviderCredentialError, UnicodeDecodeError):
+                return None
+
     def test_connection(
         self, context: ProviderConnectionAdminContext, *, connection_id: str, provider_code: str | None,
         adapter_type: str, base_url: str | None, credential: str | None, model_ids: Sequence[str],
@@ -471,18 +496,20 @@ class PostgresProviderConnectionService:
         """연결 시험만 한다. 저장은 하지 않는다(persist는 '저장된 설정 그대로' 시험할 때 결과 표시만 갱신)."""
         row = None
         allowed: tuple[str, ...] = ()
-        try:
-            with self._store._transaction(self._cloud(context)) as connection:
-                try:
-                    row = self._load(connection, connection_id)
-                except ProviderConnectionAdminError:
-                    row = None
-                if row is not None and str(row[1]) in {"CUSTOM", "OMNIROUTE"}:
-                    allowed = tuple(str(item[0]) for item in connection.execute(
-                        "SELECT model_id FROM system_provider_allowed_models WHERE connection_id=%s ORDER BY model_id",
-                        (connection_id,)).fetchall())
-        except ProviderConnectionAdminError:
-            raise
+        own_credential: str | None = None
+        with self._store._transaction(self._cloud(context)) as connection:
+            try:
+                row = self._load(connection, connection_id)
+            except ProviderConnectionAdminError:
+                row = None
+            if row is not None and str(row[1]) in {"CUSTOM", "OMNIROUTE"}:
+                allowed = tuple(str(item[0]) for item in connection.execute(
+                    "SELECT model_id FROM system_provider_allowed_models WHERE connection_id=%s ORDER BY model_id",
+                    (connection_id,)).fetchall())
+            if (credential is None and row is not None and str(row[13]) == "personal"
+                    and (base_url is None or base_url.rstrip("/") == str(row[3]).rstrip("/"))):
+                # 입력칸이 비었으면 관리자 본인이 저장해 둔 확인된 Key로 시험한다.
+                own_credential = self._actor_personal_credential(connection, context, connection_id, str(row[1]))
         code = str(row[1]) if row is not None else (provider_code or "")
         if not code:
             raise ProviderConnectionAdminError("PROVIDER_CODE_INVALID", 409)
@@ -495,7 +522,7 @@ class PostgresProviderConnectionService:
         checked_at = datetime.now().astimezone().isoformat()
         verified_ok = False
         try:
-            secret = credential
+            secret = credential if credential is not None else own_credential
             if secret is None and sealed is not None and row is not None and str(row[13]) == "public":
                 secret = self._cipher.decrypt(connection_id, code, sealed.credential_version, sealed)
             if secret is None and requirement == "required" and code != "CUSTOM":
@@ -505,7 +532,10 @@ class PostgresProviderConnectionService:
             registry = AdapterRegistry(logical_models={connection_id: tested_models})
             adapter = registry.adapter(code, kind) if code == "CUSTOM" else registry.adapter(code)
             if code == "CUSTOM":
-                models = adapter.verify_models(profile, secret, tested_models) if tested_models else adapter.discover_models(profile, secret)
+                models = self._verify_models_remembered(
+                    adapter, profile, secret, tested_models,
+                    {"tenant_id": context.tenant_id, "user_id": context.actor_id}, kind,
+                ) if tested_models else adapter.discover_models(profile, secret)
             else:
                 adapter.verify(profile, secret)
                 models = ()
@@ -515,13 +545,32 @@ class PostgresProviderConnectionService:
             failure = admin_error_from(error)
         else:
             failure = None
-        if persist and row is not None and not overrides and str(row[13]) == "public" and code != "CUSTOM":
+        saved_as_is = row is not None and (base_url is None or base_url == str(row[3]))
+        public_saved = persist and saved_as_is and credential is None and str(row[13]) == "public"
+        # 호환(CUSTOM) 연결은 저장된 허용 모델을 실제로 확인해 통과했을 때만 기록한다(목록 조회만으로는 기록하지 않는다).
+        custom_models_ok = verified_ok and code == "CUSTOM" and bool(tested_models) and tuple(model_ids) == () and bool(models)
+        if public_saved and code != "CUSTOM":
             with self._store._transaction(self._cloud(context)) as connection:
                 connection.execute(
                     "UPDATE system_provider_connections SET verification_status=%s,verified_at=now(),updated_at=now() "
                     "WHERE connection_id=%s", ("verified" if verified_ok else "failed", connection_id))
             if verified_ok:
                 result["persisted"] = True
+        elif public_saved and custom_models_ok:
+            # 실패해도 상태를 낮추지 않는다(일시 오류로 모든 사용자에게서 빠지지 않게). 통과했을 때만 기록한다.
+            with self._store._transaction(self._cloud(context)) as connection:
+                connection.execute(
+                    "UPDATE system_provider_connections SET verification_status='verified',verified_at=now(),updated_at=now() "
+                    "WHERE connection_id=%s", (connection_id,))
+                self._replace_models(connection, context, connection_id, models, int(row[12]),
+                                     mark_missing_stale=False, preserve_existing_upstream=True)
+            result["persisted"] = True
+        elif persist and saved_as_is and custom_models_ok and str(row[13]) == "personal":
+            # 개인 연결: 저장된 허용 모델이 시험을 통과했으면 쓸 수 있는 모델로 올린다(연결 상태는 각자 Key로 정해진다).
+            with self._store._transaction(self._cloud(context)) as connection:
+                self._replace_models(connection, context, connection_id, models, int(row[12]),
+                                     mark_missing_stale=False, preserve_existing_upstream=True)
+            result["persisted"] = True
         if failure is not None:
             raise failure from None
         return result
@@ -635,6 +684,34 @@ class PostgresProviderConnectionService:
         except UnicodeDecodeError:
             raise ProviderConnectionAdminError("PROVIDER_OWN_CREDENTIAL_UNAVAILABLE", 409) from None
 
+    def _verify_models_remembered(
+        self, adapter, profile: ProviderConnection, credential: str | None, model_ids: Sequence[str],
+        memory_scope: dict[str, str] | None, adapter_type: str,
+    ) -> tuple[object, ...]:
+        """모델마다 방금 확인한 결과가 있으면 다시 호출하지 않고, 없는 모델만 확인한다."""
+        memory = self._probe_memory if memory_scope is not None else None
+        if memory is None:
+            return tuple(adapter.verify_models(profile, credential, model_ids))
+        scope = dict(memory_scope, connection_id=profile.connection_id, base_url=profile.base_url,
+                     adapter_type=adapter_type, credential=credential)
+        found: dict[str, tuple[object, ...]] = {}
+        missing: list[str] = []
+        for model_id in model_ids:
+            hit = memory.recall(model_ids=(model_id,), **scope)
+            if hit is None:
+                missing.append(model_id)
+            else:
+                found[model_id] = hit
+        if missing:
+            probed = tuple(adapter.verify_models(profile, credential, tuple(missing)))
+            for model_id in missing:
+                rows = tuple(item for item in probed if getattr(item, "model_id", None) == model_id)
+                found[model_id] = rows
+                memory.remember(models=rows, model_ids=(model_id,), **scope)
+        models = tuple(item for model_id in model_ids for item in found[model_id])
+        memory.remember(models=models, model_ids=tuple(model_ids), **scope)  # 내 계정 Key 저장이 같은 묶음을 찾는다
+        return models
+
     @staticmethod
     def _assert_short_code_available(
         connection: Connection[tuple[Any, ...]], short_code: str, connection_id: str,
@@ -655,7 +732,7 @@ class PostgresProviderConnectionService:
         adapter_type: str = "", verified_model_ids: Sequence[str] | None = None,
         auto_probe_model_id: str | None = None,
         test_credential: str | None = None, rejected_model_ids: list[str] | None = None,
-        readiness_probe_sink=None,
+        readiness_probe_sink=None, memory_scope: dict[str, str] | None = None,
     ) -> tuple[ProviderConnection, EncryptedCredential | None, tuple[object, ...]]:
         try:
             if provider_code == "CUSTOM" and adapter_type == "asr_base_native":
@@ -680,7 +757,9 @@ class PostgresProviderConnectionService:
                 probe_credential = test_credential if test_credential is not None else raw
                 if probe_credential is None and provider_code != "CUSTOM":
                     raise AdapterError("PROVIDER_CREDENTIAL_REQUIRED", 409)
-                models = adapter.verify_models(profile, probe_credential, verified_model_ids) if verified_model_ids else ()
+                models = self._verify_models_remembered(
+                    adapter, profile, probe_credential, verified_model_ids, memory_scope, adapter_type,
+                ) if verified_model_ids else ()
                 if auto_probe_model_id is not None and auto_probe_model_id not in verified_model_ids:
                     models = (*models, *adapter.verify_models(profile, probe_credential, (auto_probe_model_id,)))
             elif discover_models and provider_code == "OMNIROUTE" and rejected_model_ids is not None:
@@ -845,6 +924,12 @@ class PostgresProviderConnectionService:
         )
         if command.provider_code == "CUSTOM" and command.access_mode == "personal" and command.test_credential is None and not pending_custom:
             raise ProviderConnectionAdminError("PROVIDER_CREDENTIAL_REQUIRED", 409)
+        # 저장은 저장이다: 모델 없이 등록하는 호환 연결은 Provider를 부르지 않고 '사용 대기'로 저장한다(연결 시험은 따로).
+        save_only = (
+            command.provider_code == "CUSTOM" and command.adapter_type != "asr_base_native"
+            and not command.allowed_model_ids and not command.logical_model_ids and command.auto_model_id is None
+        )
+        verified_on_create = command.access_mode == "public" and not save_only
         auto_model_id = _router_auto_id(command.provider_code, command.adapter_type, command.auto_model_id)
         route_models = _omniroute_models(command.provider_code, command.allowed_model_ids, command.logical_model_ids)
         payload = normalized_connection_fingerprint_payload(
@@ -886,12 +971,13 @@ class PostgresProviderConnectionService:
                 display_name=command.display_name, base_url=command.base_url,
                 credential=command.credential, logical_model_ids=route_models if command.provider_code == "OMNIROUTE" else command.logical_model_ids,
                 enabled=command.enabled, version=1, discover_models=False,
-                verify_required=command.access_mode == "public",
+                verify_required=verified_on_create,
                 adapter_type=command.adapter_type,
-                verified_model_ids=command.allowed_model_ids if command.provider_code == "CUSTOM" and not pending_custom else None,
-                auto_probe_model_id=auto_model_id if command.provider_code == "CUSTOM" and not pending_custom else None,
+                verified_model_ids=command.allowed_model_ids if command.provider_code == "CUSTOM" and not pending_custom and not save_only else None,
+                auto_probe_model_id=auto_model_id if command.provider_code == "CUSTOM" and not pending_custom and not save_only else None,
                 test_credential=command.test_credential,
-                readiness_probe_sink=readiness_probes.append if command.access_mode == "public" and command.enabled else None,
+                readiness_probe_sink=readiness_probes.append if verified_on_create and command.enabled else None,
+                memory_scope={"tenant_id": context.tenant_id, "user_id": context.actor_id},
             )
             connection.execute(
                 "INSERT INTO system_provider_connections (connection_id,provider_code,display_name,base_url,"
@@ -904,8 +990,8 @@ class PostgresProviderConnectionService:
                  None if sealed is None else sealed.encryption_key_version,
                  None if sealed is None else sealed.schema_version,
                  0 if sealed is None else sealed.credential_version, command.enabled,
-                 "verified" if command.access_mode == "public" else "unverified",
-                 datetime.now().astimezone() if command.access_mode == "public" else None,
+                 "verified" if verified_on_create else "unverified",
+                 datetime.now().astimezone() if verified_on_create else None,
                  context.actor_id, context.trace_id, context.policy_version,
                  command.access_mode, command.credential_requirement, command.short_code, command.adapter_type,
                  provider_name, auto_model_id),
@@ -1025,18 +1111,33 @@ class PostgresProviderConnectionService:
                 else _omniroute_models(str(current[1]), command.allowed_model_ids, command.logical_model_ids)
             )
             route_models_changed = route and set(route_models) != set(current_allowed)
-            custom_probe = custom and (
+            custom_config_change = custom and (
                 command.base_url != str(current[3]) or credential is not None
-                or command.test_credential is not None or command.access_mode != str(current[13])
-                or set(command.allowed_model_ids) != set(current_allowed)
+                or command.access_mode != str(current[13])
                 or (command.enabled and not bool(current[9]))
                 or auto_model_id != current[18]
             )
-            if command.skip_verification and (custom_probe or route_models_changed):
-                # 직접 입력형·라우터의 새 모델은 시험으로 확인해야 카탈로그에 올라간다.
+            added_models = tuple(item for item in command.allowed_model_ids if item not in current_allowed)
+            if command.skip_verification and ((custom and added_models) or route_models_changed):
+                # 직접 입력형·라우터의 새 모델은 확인해야 카탈로그에 올라간다(설정 변경만은 시험 없이 저장한다).
                 raise ProviderConnectionAdminError("PROVIDER_VERIFICATION_REQUIRED", 409)
-            if custom_probe and command.access_mode == "personal" and command.test_credential is None:
-                raise ProviderConnectionAdminError("PROVIDER_CREDENTIAL_REQUIRED", 409)
+            # 설정을 바꿨으면 허용 모델 전체를, 모델만 추가했으면 추가한 모델만 확인한다. 모델 삭제는 확인하지 않는다.
+            probe_model_ids: tuple[str, ...] | None = (
+                None if command.skip_verification or not custom
+                else tuple(command.allowed_model_ids) if custom_config_change
+                else added_models if added_models else None
+            )
+            custom_probe = probe_model_ids is not None
+            partial_probe = custom_probe and not custom_config_change
+            probe_credential = command.test_credential
+            used_own_key = False
+            if custom_probe and command.access_mode == "personal" and probe_credential is None:
+                # 입력칸이 비었으면 관리자 본인이 저장해 둔 확인된 Key로 확인한다(주소를 바꾸면 쓰지 않는다).
+                if command.base_url.rstrip("/") == str(current[3]).rstrip("/"):
+                    probe_credential = self._actor_personal_credential(connection, context, connection_id, str(current[1]))
+                if probe_credential is None:
+                    raise ProviderConnectionAdminError("PROVIDER_CREDENTIAL_REQUIRED", 409)
+                used_own_key = True
             relevant_change = (
                 command.base_url != str(current[3]) or credential is not None
                 or str(current[13]) != command.access_mode or str(current[14]) != command.credential_requirement
@@ -1055,9 +1156,10 @@ class PostgresProviderConnectionService:
                 previous_sealed=None if command.access_mode == "personal" else self._sealed(current), discover_models=False,
                 verify_required=verify_required,
                 adapter_type=command.adapter_type,
-                verified_model_ids=command.allowed_model_ids if custom_probe else None,
-                auto_probe_model_id=auto_model_id if custom_probe else None,
-                test_credential=command.test_credential,
+                verified_model_ids=probe_model_ids,
+                auto_probe_model_id=auto_model_id if custom_probe and custom_config_change else None,
+                test_credential=probe_credential,
+                memory_scope={"tenant_id": context.tenant_id, "user_id": context.actor_id},
             )
             skipped_change = command.skip_verification and relevant_change
             verification_status = (
@@ -1091,6 +1193,7 @@ class PostgresProviderConnectionService:
                 self._replace_models(
                     connection, context, connection_id, models, int(row[0]),
                     preserve_existing_upstream=profile.base_url == str(current[3]),
+                    mark_missing_stale=not partial_probe,
                 )
             elif auto_model_id and not connection.execute(
                 "SELECT model_id FROM system_provider_models WHERE connection_id=%s AND model_id=ANY(%s)",
@@ -1107,16 +1210,25 @@ class PostgresProviderConnectionService:
                 profile.base_url != str(current[3])
                 or (route and route_models_changed)
                 or (custom and (
-                    set(command.allowed_model_ids) != set(current_allowed)
+                    bool(added_models)  # 모델을 빼기만 했으면 각자 확인한 Key는 그대로 쓸 수 있다
                     or auto_model_id != current[18]
                 ))
             ):
-                connection.execute(
-                    "UPDATE user_provider_credentials SET verification_status='unverified',"
-                    "verified_at=NULL,updated_at=now() "
-                    "WHERE connection_id=%s AND verification_status='verified'",
-                    (connection_id,),
-                )
+                if used_own_key and profile.base_url == str(current[3]):
+                    # 방금 확인에 쓴 관리자 본인 Key는 새 모델까지 확인되었으므로 그대로 둔다.
+                    connection.execute(
+                        "UPDATE user_provider_credentials SET verification_status='unverified',"
+                        "verified_at=NULL,updated_at=now() "
+                        "WHERE connection_id=%s AND verification_status='verified' AND NOT (tenant_id=%s AND user_id=%s)",
+                        (connection_id, context.tenant_id, context.actor_id),
+                    )
+                else:
+                    connection.execute(
+                        "UPDATE user_provider_credentials SET verification_status='unverified',"
+                        "verified_at=NULL,updated_at=now() "
+                        "WHERE connection_id=%s AND verification_status='verified'",
+                        (connection_id,),
+                    )
             return self._safe_by_id(connection, connection_id)
 
         return self._mutations.run(

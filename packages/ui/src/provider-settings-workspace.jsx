@@ -121,7 +121,7 @@ export function projectProviderConnection(connection, userCredential = null) {
 // 원인별 안내(원인 + 조치). 서버가 허용한 오류 코드만 문구로 바꾸고, 코드는 지원 문의용으로 덧붙인다.
 const PROVIDER_CAUSE_MESSAGES = Object.freeze({
   PROVIDER_CREDENTIAL_REQUIRED: "이 연결은 API Key가 필요합니다. Key를 입력한 뒤 시험·저장하세요.",
-  PROVIDER_VERIFICATION_REQUIRED: "새 모델은 연결 시험을 통과해야 등록됩니다. '연결 시험 및 저장'을 사용하세요.",
+  PROVIDER_VERIFICATION_REQUIRED: "새 모델은 확인을 거쳐야 등록됩니다. '모델 저장'을 사용하세요.",
   PROVIDER_VERIFICATION_FAILED: "Provider 연결 확인에 실패했습니다. Endpoint와 Key를 확인하세요.",
   PROVIDER_CREDENTIAL_INVALID: "입력한 Key 형식이 올바르지 않습니다. Key를 확인해 다시 입력하세요.",
   PROVIDER_AUTHENTICATION_FAILED: "Provider가 Key를 거부했습니다(인증 실패). Key가 맞는지, 만료되지 않았는지 확인하세요.",
@@ -470,7 +470,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
     if (saveLockRef.current) return;
     saveLockRef.current = true;
     const connectionId = draft.connection_id.trim();
-    const savedAsIs = !isNewDraftNow() && providerDraftChanges(draft, selectedConnection, credential).length === 0;
+    const compatibleNow = draft.provider_code === "CUSTOM" && Object.hasOwn(COMPATIBLE_APIS, draft.adapter_type);
+    const savedAsIs = !isNewDraftNow() && providerDraftChanges(draft, selectedConnection, compatibleNow ? "" : credential).length === 0;
     setTestResult(null);
     setStatus({ kind: "saving", message: "연결을 시험하는 중입니다. 설정은 저장하지 않습니다." });
     try {
@@ -479,7 +480,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         ...(isNewDraftNow() ? { provider_code: draft.provider_code, adapter_type: draft.adapter_type } : {}),
         ...(isNewDraftNow() || draft.base_url.trim() !== (selectedConnection?.base_url ?? "") ? { base_url: draft.base_url.trim() } : {}),
         ...(credential.trim() ? { credential: requestCredential(credential) } : {}),
-        model_ids: normalizedLogicalModels(draft.logical_model_ids).slice(0, 8),
+        // 저장된 호환 연결은 서버가 저장된 허용 모델로 시험한다(모델이 없으면 접속·목록만 확인).
+        model_ids: compatibleNow && savedAsIs ? [] : normalizedLogicalModels(draft.logical_model_ids).slice(0, 8),
         persist: savedAsIs,
       };
       const result = await api.testConnection(body);
@@ -566,23 +568,25 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         }, operationKey("provider-credential-replace"));
       } else {
         const chosenModels = normalizedLogicalModels(draft.logical_model_ids);
-        const modelIds = route && routeModelsUnchanged ? [...selectedConnection.allowed_model_ids] : chosenModels;
+        const plainCompatible = compatible && plain;
+        const modelIds = plainCompatible ? (draft.version === 0 ? [] : [...(selectedConnection?.allowed_model_ids ?? [])])
+          : route && routeModelsUnchanged ? [...selectedConnection.allowed_model_ids] : chosenModels;
         const body = {
           display_name: draft.display_name.trim(),
           provider_name: draft.provider_name.trim(),
           base_url: draft.base_url.trim(),
           logical_model_ids: nativeAsr ? [] : modelIds,
           allowed_model_ids: nativeAsr ? ['faster-whisper-base'] : modelIds,
-          auto_model_id: draft.auto_model_id.trim() || null,
+          auto_model_id: plainCompatible ? (draft.version === 0 ? null : selectedConnection?.auto_model_id ?? null) : draft.auto_model_id.trim() || null,
           short_code: draft.short_code.trim().toUpperCase(),
           access_mode: draft.credential_requirement === "none" ? "public" : draft.access_mode,
           credential_requirement: draft.credential_requirement,
           adapter_type: draft.adapter_type,
           enabled: draft.enabled,
           expected_version: draft.version,
-          ...(plain ? { skip_verification: true } : {}),
+          ...(plain && draft.version > 0 ? { skip_verification: true } : {}),
           ...(compatible && credential.trim()
-            ? draft.access_mode === "personal" ? { test_credential: requestCredential(credential) } : { credential: requestCredential(credential) }
+            ? draft.access_mode === "personal" ? (plainCompatible ? {} : { test_credential: requestCredential(credential) }) : { credential: requestCredential(credential) }
             : (includeCredential || (draft.access_mode === "public" && draft.credential_requirement === "required" && credential.trim())) ? { credential: requestCredential(credential) } : {})
         };
         result = draft.version === 0
@@ -592,16 +596,26 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       const item = result.payload.data;
       applyConnections([...connections.filter((connection) => connection.connection_id !== item.connection_id), item], item.connection_id);
       // 내 계정 Key 모드에서 설정만 저장했으면 입력한 Key는 아직 저장 전이므로 남겨 둔다.
-      // 개인 연결을 시험 Key로 저장한 관리자도 같은 Key를 다시 입력하지 않게 남겨 두고, '내 계정 키 시험 및 저장'을 눌러야 저장한다.
+      // 개인 연결을 시험 Key로 저장한 관리자도 같은 Key를 다시 입력하지 않게 남겨 두고, '내 계정 키 저장'을 눌러야 저장한다.
       // (연결 목록을 다시 고르면서 칸이 비워지므로 시험한 Key를 다시 넣는다.)
-      const keepForOwnKey = isSystemAdmin && personalProbed && item.access_mode === "personal";
+      const keepForOwnKey = isSystemAdmin && compatible && item.access_mode === "personal";
       if (keepForOwnKey) setCredential(credential);
       else if (!(adminOwnKeyMode && !compatible && item.access_mode === "personal")) setCredential("");
+      // 처음 저장할 때 골라 둔 모델은 남겨 두어, 연결 시험 뒤 '모델 저장'으로 바로 등록할 수 있게 한다.
+      if (compatible && plain && draft.version === 0) {
+        const typed = { logical_model_ids: draft.logical_model_ids, auto_model_id: draft.auto_model_id };
+        const listed = previewModelIds;
+        setDraft((current) => ({ ...current, ...typed }));
+        setPreviewModelIds(listed);
+      }
       if(nativeAsr)await load();
       setSaveResult({ kind: "done", plain });
-      setStatus({ kind: "ready", message: plain ? (item.verification_status === "verified" ? "설정을 저장했습니다. 연결 시험은 하지 않았습니다." : "설정을 저장했습니다. 연결 시험은 하지 않았습니다. '연결 시험'으로 확인해야 사용할 수 있습니다.") : nativeAsr ? "ASR ready/metadata를 확인하고 등록했습니다. 실제 전사는 WAV 처리 결과에서 확인하세요." : item.verification_status === "verified" ? "연결 시험에 성공했고 Provider 연결을 저장했습니다."
+      setStatus({ kind: "ready", message: plain && compatible ? (draft.version === 0
+          ? "Provider를 저장했습니다(사용 대기). 다음으로 '연결 시험'을 누르세요."
+          : "설정을 저장했습니다. 연결 시험은 하지 않았습니다. '연결 시험'으로 확인하세요.")
+        : plain ? (item.verification_status === "verified" ? "설정을 저장했습니다. 연결 시험은 하지 않았습니다." : "설정을 저장했습니다. 연결 시험은 하지 않았습니다. '연결 시험'으로 확인해야 사용할 수 있습니다.") : nativeAsr ? "ASR ready/metadata를 확인하고 등록했습니다. 실제 전사는 WAV 처리 결과에서 확인하세요." : item.verification_status === "verified" ? "연결 시험에 성공했고 Provider 연결을 저장했습니다."
         : personalProbed && item.access_mode === "personal" ? (isSystemAdmin
-          ? "모델 확인을 통과했고 연결을 저장했습니다. 입력한 Key는 아직 저장하지 않았습니다. 내 계정에서 쓰려면 '내 계정 키 시험 및 저장'을 누르세요."
+          ? "모델을 확인하고 저장했습니다. 입력한 Key는 아직 저장하지 않았습니다. 내 계정에서 쓰려면 '내 계정 키 저장'을 누르세요."
           : "모델 확인을 통과했고 연결을 저장했습니다. 개인 연결이라 시험 Key는 저장하지 않았습니다. 이 연결을 쓰려면 각자 개인 Key를 등록하세요.")
         : "시험은 통과하지 않았습니다. Provider 연결을 사용 대기 상태로 저장했습니다." });
     } catch (error) {
@@ -612,7 +626,7 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
   }
 
   async function previewModels() {
-    if (previewRequestRef.current || !isSystemAdmin || draft.provider_code !== "CUSTOM" || !Object.hasOwn(COMPATIBLE_APIS, draft.adapter_type) || (draft.credential_requirement === "required" && !credential.trim())) return;
+    if (previewRequestRef.current || !canPreview) return;
     const request = { scope: previewScope };
     previewRequestRef.current = request;
     const ownsPreview = () => previewRequestRef.current === request && previewScopeRef.current === request.scope;
@@ -736,17 +750,27 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       || selectedModelIds.some((modelId) => !(selectedConnection?.allowed_model_ids ?? []).includes(modelId)));
   const routeModelsUnchanged = unchangedRouteSelection(draft, selectedConnection);
   const managedModels = MANAGED_MODEL_PROVIDERS.has(selectedConnection?.provider_code);
+  // 저장된 호환 연결에서 입력칸이 비어도 쓸 수 있는 저장된 Key(공용은 시스템 Key, 개인은 내 계정 Key). 주소를 바꾸면 쓰지 않는다.
+  const savedCompatible = compatible && Number(draft.version ?? 0) > 0 && Boolean(selectedConnection);
+  const savedKeyUsable = savedCompatible && draft.base_url.trim() === selectedConnection.base_url
+    && (selectedConnection.access_mode === "public" ? selectedConnection.configured === true
+      : userCredentials[selectedConnection.connection_id]?.verification_status === "verified");
+  const canMutateBasic = isSystemAdmin === true && !busy && Boolean(draft.connection_id.trim()) && Boolean(draft.provider_name.trim()) && Boolean(draft.display_name.trim()) && Boolean(draft.base_url.trim());
+  const compatibleModelsChanged = savedCompatible && (draft.auto_model_id.trim() !== (selectedConnection.auto_model_id ?? "")
+    || selectedModelIds.length !== (selectedConnection.allowed_model_ids ?? []).length
+    || selectedModelIds.some((modelId) => !(selectedConnection.allowed_model_ids ?? []).includes(modelId)));
+  const addedModelCount = savedCompatible ? selectedModelIds.filter((modelId) => !(selectedConnection.allowed_model_ids ?? []).includes(modelId)).length : customProbeCount;
   const canMutate = isSystemAdmin === true && !busy && Boolean(draft.connection_id.trim()) && Boolean(draft.provider_name.trim()) && Boolean(draft.display_name.trim()) && Boolean(draft.base_url.trim())
     && (!draft.auto_model_id || (draft.auto_model_id.length <= 256 && /^\S+$/u.test(draft.auto_model_id)))
     && (!Object.hasOwn(FIXED_AUTO_MODELS, draft.provider_code) || routeModelsUnchanged || omniRouteSelectedModelCount(draft.logical_model_ids) <= 4)
-    && (!personalCustomProbeNeeded || Boolean(credential.trim()))
+    && (!personalCustomProbeNeeded || Boolean(credential.trim()) || savedKeyUsable)
     && (!compatible || pendingCompatible || ((selectedModelIds.length >= 1 || draft.auto_model_id.trim()) && selectedModelIds.length <= 4 && (draft.version > 0 || draft.credential_requirement === "none" || Boolean(credential.trim()))));
   const adminSystemKeyAllowed = draft.credential_requirement === "required"
     && !(draft.provider_code === "OMNIROUTE" && draft.access_mode === "personal");
   // 저장된 비공용 연결을 비공용 그대로 둔 채 관리자가 Key를 넣으면 관리자 본인 계정 Key로 저장한다(OmniRoute 개인 연결 포함). 공용 사용에 체크하면 시스템(공용) Key로 돌아간다.
   const adminOwnKeyMode = isSystemAdmin === true && Number(draft.version ?? 0) > 0 && Boolean(selectedConnection)
     && selectedConnection.access_mode === "personal" && draft.access_mode === "personal" && draft.credential_requirement === "required";
-  // 내 계정 Key 모드에서 입력한 Key는 '내 계정 키 시험 및 저장'으로만 저장한다. 설정 저장 버튼을 켜거나 설정 저장에 섞여 사라지지 않게 변경 목록에서 뺀다.
+  // 내 계정 Key 모드에서 입력한 Key는 '내 계정 키 저장'으로만 저장한다. 설정 저장 버튼을 켜거나 설정 저장에 섞여 사라지지 않게 변경 목록에서 뺀다.
   // (CUSTOM 호환 개인 연결은 같은 칸을 모델 확인용 시험 Key로도 쓰므로 그대로 둔다.)
   const draftCredential = adminOwnKeyMode && !compatible ? "" : credential;
   const draftChanges = providerDraftChanges(draft, selectedConnection, draftCredential);
@@ -766,17 +790,17 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
     : null;
   const routeProvider = draft.provider_code === "OMNIROUTE" || draft.provider_code === "OPENROUTER";
   // 저장과 연결 시험을 나눌 수 있는 연결: 이미 저장된 내장 Provider(새 모델을 시험으로 카탈로그에 올려야 하는 직접 입력형·라우터 모델 변경은 제외).
-  const separable = isSystemAdmin === true && !isNewDraft && Boolean(selectedConnection) && draft.provider_code !== "CUSTOM" && !nativeAsr && !routeProvider;
+  const separable = isSystemAdmin === true && !isNewDraft && Boolean(selectedConnection) && (draft.provider_code !== "CUSTOM" || compatible) && !nativeAsr && !routeProvider;
   const canTest = isSystemAdmin === true && !busy && Boolean(draft.connection_id.trim()) && Boolean(draft.base_url.trim())
-    && (draft.credential_requirement === "none" || Boolean(credential.trim()) || (draft.access_mode === "public" && selectedConnection?.configured === true));
+    && (draft.credential_requirement === "none" || Boolean(credential.trim()) || (draft.access_mode === "public" && selectedConnection?.configured === true) || savedKeyUsable);
   const canPreview = isSystemAdmin === true && compatible && !busy
-    && Boolean(draft.connection_id.trim()) && Boolean(draft.base_url.trim()) && (draft.credential_requirement === "none" || Boolean(credential.trim()));
+    && Boolean(draft.connection_id.trim()) && Boolean(draft.base_url.trim()) && (draft.credential_requirement === "none" || Boolean(credential.trim()) || savedKeyUsable);
   const personalCustomWithoutModels = !isSystemAdmin && selectedConnection?.provider_code === "CUSTOM"
     && selectedConnection?.access_mode === "personal" && !(selectedConnection.allowed_model_ids ?? []).length;
   const canUsePersonalCredential = !personalCustomWithoutModels
     && (isSystemAdmin || (Number(selectedConnection?.version ?? 0) > 0 && selectedConnection?.access_mode === "personal"));
   const credentialField = (isSystemAdmin ? adminSystemKeyAllowed || adminOwnKeyMode : selectedConnection?.access_mode === "personal")
-    ? <label>API Key 또는 Client Key{adminOwnKeyMode ? <small>공용이 아닌 연결이라 입력한 Key는 '내 계정 키 시험 및 저장'을 누를 때 내 계정에만 저장됩니다. 다른 사용자는 각자 Key를 등록해야 합니다. 공용 사용에 체크하고 저장하면 공용 Key가 됩니다.</small> : null}{(!isSystemAdmin || adminOwnKeyMode) && projectProviderConnection(selectedConnection, userCredentials[selectedConnection?.connection_id]).needsReentry ? <small>기존 Key는 사용할 수 없습니다. 새 Key를 다시 입력해 주세요.</small> : null}{isSystemAdmin && selectedConnection?.configured ? <small className="provider-field-status is-saved">저장됨 · 새 키를 입력하면 교체됩니다.</small> : null}{isSystemAdmin && compatible && draft.access_mode === "personal" && !adminOwnKeyMode ? <small>개인 연결의 시험 Key는 저장하지 않습니다.</small> : null}{personalCustomWithoutModels ? <small>관리자가 사용할 모델을 허용한 뒤 Key를 시험할 수 있습니다.</small> : null}<input type="password" value={credential} autoComplete="new-password" disabled={!canUsePersonalCredential} onChange={(event) => { discardPreview(); setCredential(event.target.value); }} /></label>
+    ? <label>API Key 또는 Client Key{adminOwnKeyMode ? <small>공용이 아닌 연결이라 입력한 Key는 '내 계정 키 저장'을 누를 때 내 계정에만 저장됩니다. 다른 사용자는 각자 Key를 등록해야 합니다. 공용 사용에 체크하고 저장하면 공용 Key가 됩니다.</small> : null}{(!isSystemAdmin || adminOwnKeyMode) && projectProviderConnection(selectedConnection, userCredentials[selectedConnection?.connection_id]).needsReentry ? <small>기존 Key는 사용할 수 없습니다. 새 Key를 다시 입력해 주세요.</small> : null}{isSystemAdmin && selectedConnection?.configured ? <small className="provider-field-status is-saved">저장됨 · 새 키를 입력하면 교체됩니다.</small> : null}{isSystemAdmin && compatible && draft.access_mode === "personal" && !adminOwnKeyMode ? <small>개인 연결의 시험 Key는 저장하지 않습니다.</small> : null}{personalCustomWithoutModels ? <small>관리자가 사용할 모델을 허용한 뒤 Key를 시험할 수 있습니다.</small> : null}<input type="password" value={credential} autoComplete="new-password" disabled={!canUsePersonalCredential} onChange={(event) => { discardPreview(); setCredential(event.target.value); }} /></label>
     : null;
   const Root = embedded ? "div" : "main";
 
@@ -861,18 +885,20 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
                 {probe?.state === "failed" ? <small role="alert">{probe.text}</small> : null}</div>; })}
             </section> : null}
             <div className="provider-detail-actions">
-              {isSystemAdmin && compatible ? <span className="provider-test-cost">{pendingCompatible ? "시험 없이 사용 대기 연결을 등록합니다. Provider 호출과 사용료가 없습니다." : `시험 대상 ${customProbeCount}개 모델 · 실제 시험 시 사용료가 발생할 수 있습니다.`}</span> : null}
+              {isSystemAdmin && compatible ? <span className="provider-test-cost">{isNewDraft ? "저장은 시험 없이 사용 대기로 등록합니다. Provider 호출과 사용료가 없습니다." : `모델 저장 때 확인할 모델 ${addedModelCount}개 · 실제 시험 시 사용료가 발생할 수 있습니다.`}</span> : null}
               {draft.provider_code === "OMNIROUTE" ? <span className="provider-test-cost">시험 대상 {omniRouteSelectedModelCount(draft.logical_model_ids) || 1}개 모델 · {selectedModelIds.length ? "선택한 모델을 각각 시험합니다." : "모델 미지정 기준 모델을 시험합니다."} 공용 연결은 정기 점검에서도 각각 호출되어 사용료가 발생할 수 있습니다.{selectedConnection?.provider_code === "OMNIROUTE" && (selectedConnection.allowed_model_ids ?? []).length > omniRouteSelectedModelCount(draft.logical_model_ids) ? ` 기존 허용 목록은 ${selectedConnection.allowed_model_ids.length}개 모델을 Key 재시험·정기 점검에서 각각 호출합니다.` : ""}</span> : null}
               {isSystemAdmin && saveState ? <span className={`provider-save-state is-${saveState.kind}`} role="status" aria-live="polite">{saveState.text}</span> : null}
               {promoteOwnKey ? <span className="provider-test-cost" role="status">Key를 새로 넣지 않으면 저장할 때 내 계정 Key가 공용 Key가 됩니다.</span> : null}
               {missingSystemKey ? <span className="provider-test-cost" role="alert">저장된 시스템 Key가 없어 저장할 수 없습니다. API Key를 입력하거나, 개인 사용으로 바꾸거나, 인증 유형을 Key 불필요로 바꾸세요.</span> : null}
               {isSystemAdmin && testResult ? <span className={`provider-save-state is-${testResult.kind === "ok" ? "done" : "failed"}`} role="status">{testResult.kind === "ok" ? (testResult.persisted ? "연결 시험 성공 · 확인 상태 갱신됨" : "연결 시험 성공 · 저장은 아직 하지 않음") : "연결 시험 실패 · 설정은 바뀌지 않음"}</span> : null}
-              {separable ? <span className="provider-test-cost">저장은 Provider를 호출하지 않습니다. 연결 시험은 설정을 저장하지 않습니다. 시험 시 사용료가 발생할 수 있습니다.</span> : null}
-              {separable ? <button className="primary-button" type="button" onClick={() => saveConnection(false, { plain: true })} disabled={!canMutate || !draftChanges.length || missingSystemKey || !/^[A-Z]{2}$/u.test(draft.short_code)} title="Provider를 호출하지 않고 설정만 저장합니다.">저장</button> : null}
-              {isSystemAdmin ? <button className="secondary-button" type="button" onClick={runConnectionTest} disabled={!canTest} title="입력한 값으로 Provider 연결만 시험합니다. 저장하지 않습니다.">연결 시험</button> : null}
-              {isSystemAdmin && !separable ? <button className="secondary-button" type="button" onClick={() => saveConnection(false)} disabled={!canMutate || !/^[A-Z]{2}$/u.test(draft.short_code)}>{nativeAsr ? "ASR 준비 확인 및 저장" : pendingCompatible ? "사용 대기 연결 등록" : "연결 시험 및 저장"}</button> : null}
+              {separable || (isSystemAdmin && compatible) ? <span className="provider-test-cost">{compatible ? "순서: 저장 → 연결 시험 → 모델 조회·저장 → 내 계정 키 저장. 저장은 Provider를 호출하지 않습니다." : "저장은 Provider를 호출하지 않습니다. 연결 시험은 설정을 저장하지 않습니다. 시험 시 사용료가 발생할 수 있습니다."}</span> : null}
+              {separable && !compatible ? <button className="primary-button" type="button" onClick={() => saveConnection(false, { plain: true })} disabled={!canMutate || !draftChanges.length || missingSystemKey || !/^[A-Z]{2}$/u.test(draft.short_code)} title="Provider를 호출하지 않고 설정만 저장합니다.">저장</button> : null}
+              {isSystemAdmin && compatible ? <button className="primary-button" type="button" onClick={() => saveConnection(false, { plain: true })} disabled={!canMutateBasic || (!isNewDraft && providerDraftChanges(draft, selectedConnection, draft.access_mode === "public" ? credential : "").length === 0) || (!isNewDraft && compatibleModelsChanged) || missingSystemKey || (isNewDraft && draft.access_mode === "public" && draft.credential_requirement === "required" && !credential.trim()) || !/^[A-Z]{2}$/u.test(draft.short_code)} title={compatibleModelsChanged ? "모델 변경은 '모델 저장'으로 저장합니다." : "Provider를 호출하지 않고 설정만 저장합니다."}>저장</button> : null}
+              {isSystemAdmin && !(compatible && isNewDraft) ? <button className="secondary-button" type="button" onClick={runConnectionTest} disabled={!canTest} title="입력한 값으로 Provider 연결만 시험합니다. 설정은 저장하지 않습니다.">연결 시험</button> : null}
+              {isSystemAdmin && savedCompatible ? <button className="secondary-button" type="button" onClick={() => saveConnection(false)} disabled={!canMutate || !compatibleModelsChanged} title="추가한 모델만 확인하고 저장합니다. 뺀 모델은 확인 없이 지웁니다.">모델 저장</button> : null}
+              {isSystemAdmin && !separable && !compatible ? <button className="secondary-button" type="button" onClick={() => saveConnection(false)} disabled={!canMutate || !/^[A-Z]{2}$/u.test(draft.short_code)}>{nativeAsr ? "ASR 준비 확인 및 저장" : pendingCompatible ? "사용 대기 연결 등록" : "연결 시험 및 저장"}</button> : null}
               {isSystemAdmin && !isNewDraft ? <button className="secondary-button" type="button" onClick={() => { if (selectedConnection) selectConnection(selectedConnection); setCredential(""); }} disabled={busy || !draftChanges.length}>변경 취소</button> : null}
-              {(adminOwnKeyMode || (isSystemAdmin ? adminSystemKeyAllowed && !compatible && !(separable && draft.access_mode === "public") : selectedConnection?.access_mode === "personal")) ? <button className="primary-button" type="button" onClick={() => saveConnection(true)} disabled={!canSaveCredential(selectedConnection, draft, credential, busy) || !canUsePersonalCredential}>{isSystemAdmin && !adminOwnKeyMode ? "시스템 키 시험 및 저장" : "내 계정 키 시험 및 저장"}</button> : null}
+              {(adminOwnKeyMode || (isSystemAdmin ? adminSystemKeyAllowed && !compatible && !(separable && draft.access_mode === "public") : selectedConnection?.access_mode === "personal")) ? <button className="primary-button" type="button" onClick={() => saveConnection(true)} disabled={!canSaveCredential(selectedConnection, draft, credential, busy) || !canUsePersonalCredential}>{isSystemAdmin && !adminOwnKeyMode ? "시스템 키 시험 및 저장" : "내 계정 키 저장"}</button> : null}
               {(!isSystemAdmin && selectedConnection?.access_mode === "personal") || adminOwnKeyMode ? <button className="secondary-button danger-button" type="button" onClick={deleteUserCredential} disabled={busy || !canUsePersonalCredential || !userCredentials[selectedConnection?.connection_id]}>내 계정 키 삭제</button> : null}
               {isSystemAdmin ? <button className="secondary-button danger-button" type="button" onClick={deleteCredential} disabled={busy || !selectedConnection?.configured}>키 삭제</button> : null}
               {isSystemAdmin && compatible ? <button className="secondary-button" type="button" onClick={previewModels} disabled={!canPreview} title={draft.credential_requirement === "none" ? "API Key 없이 모델 목록을 조회합니다." : "입력한 Key로 모델 목록을 조회합니다. Provider에 따라 사용료가 발생할 수 있습니다."}>모델 목록 조회</button> : null}

@@ -63,7 +63,8 @@ def _sealed(row: Sequence[Any]) -> EncryptedCredential:
 class PostgresUserProviderCredentialService:
     """Keep personal keys tenant/user scoped and never return plaintext to callers."""
 
-    def __init__(self, store: "PostgresCloudStore", cipher: ProviderCredentialCipher) -> None:
+    def __init__(self, store: "PostgresCloudStore", cipher: ProviderCredentialCipher, *, probe_memory=None) -> None:
+        self._probe_memory = probe_memory  # 방금 통과한 연결 시험 결과(같은 조합이면 다시 시험하지 않는다)
         self._store = store
         self._cipher = cipher
 
@@ -137,9 +138,15 @@ class PostgresUserProviderCredentialService:
                     if provider_code == "CUSTOM":
                         if not model_ids:
                             raise UserProviderCredentialError("PROVIDER_MODEL_IDS_INVALID", 409)
-                        AdapterRegistry().adapter(provider_code, str(provider[5])).verify_models(
-                            profile, credential, model_ids,
-                        )
+                        scope = dict(tenant_id=tenant_id, user_id=user_id, connection_id=connection_id,
+                                     base_url=str(provider[1]), adapter_type=str(provider[5]),
+                                     model_ids=model_ids, credential=credential)
+                        if self._probe_memory is None or self._probe_memory.recall(**scope) is None:
+                            models = AdapterRegistry().adapter(provider_code, str(provider[5])).verify_models(
+                                profile, credential, model_ids,
+                            )
+                            if self._probe_memory is not None:
+                                self._probe_memory.remember(models=tuple(models or ()), **scope)
                     else:
                         AdapterRegistry(logical_models={connection_id: model_ids}).adapter(
                             provider_code,
