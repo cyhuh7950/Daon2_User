@@ -321,4 +321,11 @@ select, select option, select optgroup { background-color: var(--daon-color-surf
 /* 설정 → 사용자 설명서(N1-B15): 공용 설명서 화면(manual-hub-view)에 노트북 화면과 같은 색 변수를 주고, 페이지가 아니라 칸 안에서 스크롤한다. */
 .manual-settings-page { --workspace-text: var(--daon-color-text-primary); --workspace-muted: var(--daon-color-text-secondary); --workspace-canvas: var(--daon-color-canvas); --workspace-surface: var(--daon-color-surface); --workspace-surface-soft: var(--daon-color-muted-surface); --workspace-border: var(--daon-color-border); --workspace-violet: var(--daon-color-accent); --workspace-violet-soft: color-mix(in srgb, var(--daon-color-accent) 14%, var(--daon-color-surface)); display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
 .manual-settings-page .common-settings-header { flex: none; width: 100%; margin-bottom: 12px; }
-.manual-settings-page .manual-hub { flex: 1 1 auto; width: 100%; max-width: 1240px; height: auto; min-height: 0; margin: 0 auto; }
+.manual-settings-page .manual-hub { flex: 1 1 auto; width: 100%; max-width: 1240px; height: auto; min-height: 0; margin: 0 auto; }/* ⓘ 풍선 도움말(PMO 디자인 표준 §8.1): 본문 설명문 대신 쓴다. 마우스 올림·키보드 초점·누름으로 연다. */
+.info-tip { position: relative; display: inline-flex; align-items: center; vertical-align: middle; margin-left: 4px; }
+.info-tip-button { display: inline-grid; user-select: none; place-items: center; width: 18px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--workspace-muted, var(--daon-color-text-secondary)); font: 700 13px/1 system-ui; cursor: help; }
+.info-tip-button:hover, .info-tip[data-open="true"] .info-tip-button { color: var(--workspace-violet, var(--daon-color-accent)); }
+.info-tip-button:focus-visible { outline: 2px solid var(--workspace-violet, var(--daon-color-accent)); outline-offset: 2px; }
+.info-tip-bubble { position: fixed; z-index: 50; top: 0; left: 0; width: max-content; max-width: min(320px, 80vw); padding: 7px 9px; border: 1px solid var(--workspace-border, var(--daon-color-border)); border-radius: 8px; background: var(--workspace-surface, var(--daon-color-surface)); color: var(--workspace-text, var(--daon-color-text)); box-shadow: 0 6px 18px rgb(0 0 0 / 0.25); font: 400 12px/1.5 system-ui; white-space: normal; text-align: left; visibility: hidden; opacity: 0; pointer-events: none; }
+.info-tip[data-open="true"] .info-tip-bubble { visibility: visible; opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: no-preference) { .info-tip-bubble { transition: opacity 120ms ease; } }

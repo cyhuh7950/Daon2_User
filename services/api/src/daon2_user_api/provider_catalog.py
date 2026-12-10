@@ -5,7 +5,6 @@ from typing import Literal, Mapping, Sequence
 
 
 RoutingOwner = Literal["provider", "gateway", "local_runtime"]
-MAX_COMPATIBLE_PROBE_MODELS = 4
 
 
 class ProviderCatalogError(ValueError):
@@ -133,7 +132,8 @@ class ProviderCatalog:
         provider_code: str,
         model_ids: Sequence[str],
     ) -> tuple[DiscoveredModel, ...]:
-        if provider_code != "CUSTOM" or not model_ids or len(model_ids) > MAX_COMPATIBLE_PROBE_MODELS:
+        # 허용 모델 개수는 사용자가 정한다(고정 개수 제한 없음). 요청 크기는 API 입력 모양에서만 막는다.
+        if provider_code != "CUSTOM" or not model_ids:
             raise ProviderCatalogError("PROVIDER_MODEL_IDS_INVALID")
         try:
             normalized = tuple(_valid_model_id(model_id) for model_id in model_ids)

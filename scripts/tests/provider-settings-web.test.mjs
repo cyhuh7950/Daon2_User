@@ -473,7 +473,7 @@ test("new OpenAI-compatible public connection keeps generated ID after preview f
     assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");  // 공용 Key는 저장되었다
     assert.match(container.textContent, /Provider를 저장했습니다\(사용 대기\)/u);
     await fill(act, controlFor(container, "모델 ID 직접 입력"), "m1\nm2\nm3\nm4\nm5");
-    assert.equal(buttonByText(container, "모델 저장")?.disabled, true);  // 모델은 4개까지
+    assert.equal(buttonByText(container, "모델 저장")?.disabled, false);  // 허용 모델 개수 제한 없음(5개도 저장 가능)
     await fill(act, controlFor(container, "모델 ID 직접 입력"), "manual-a");
     await click(act, buttonByText(container, "모델 저장"));
     const update = fixture.requests.find((item) => item.method === "PUT");
@@ -525,7 +525,7 @@ test("new Anthropic-compatible personal connection selects previewed model and s
     assert.deepEqual(tested.body.model_ids, ["anthropic-a"]);
     assert.equal(tested.body.credential, "fixture-once-key");
     // 모델 저장: 추가한 모델만 시험 Key로 확인한다.
-    assert.match(container.textContent, /모델 저장 때 확인할 모델 1개/u);
+    assert.match(container.textContent, /확인할 모델 1개/u);
     await click(act, buttonByText(container, "모델 저장"));
     const update = fixture.requests.find((item) => item.method === "PUT" && item.path.startsWith("/bff/api/admin/provider-connections/"));
     assert.deepEqual(update.body.allowed_model_ids, ["anthropic-a"]);
@@ -715,8 +715,7 @@ for (const [caseName, legacyAllowed] of [
     };
     const view = await mountAdminFixture(fixture, `route-legacy-${caseName.replaceAll(" ", "-")}`);
     try {
-      await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "m1\nm2\nm3\nm4\nm6");
-      assert.equal(buttonByText(view.container, "연결 시험 및 저장").disabled, true);
+      // 허용 모델 개수 제한은 없다(5개 이상도 저장 가능).
       await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), legacyAllowed.join("\n"));
       await fill(view.act, controlFor(view.container, "연결 이름"), "Renamed Route");
       const enabledCheckbox = findElements(view.container, (node) => node.tagName === "INPUT" && node.type === "checkbox" && node.parentNode?.textContent.includes("사용 후보에 포함"))[0];
@@ -1630,5 +1629,45 @@ test("내 계정 Key로 쓰는 비공용 연결에서 '모델 저장'이 성공�
     assert.ok(fixture.requests.some((item) => item.method === "PUT" && item.path === "/bff/api/admin/provider-connections/custom-personal"));
     assert.doesNotMatch(view.container.textContent, /시험은 통과하지 않았습니다/u);
     assert.match(view.container.textContent, /모델을 저장했습니다/u);
+  } finally { await view.cleanup(); }
+});
+
+test("Provider 화면은 설명문을 본문에 두지 않고 ⓘ 풍선 도움말로 둔다(누르면 열리고 Esc로 닫힘)", async () => {
+  const view = await mountAdminFixture(adminFixture(), "info-tip");
+  try {
+    const tips = findElements(view.container, (node) => node.getAttribute?.("role") === "button" && node.textContent === "ⓘ");
+    assert.ok(tips.length >= 2, "ⓘ 도움말 버튼이 있다");
+    const tip = tips[0];
+    assert.match(tip.getAttribute("aria-label"), /도움말$/u);
+    assert.equal(tip.getAttribute("aria-expanded"), "false");
+    await click(view.act, tip);
+    assert.equal(tip.getAttribute("aria-expanded"), "true");
+    await click(view.act, tip);
+    assert.equal(tip.getAttribute("aria-expanded"), "false", "다시 누르면 닫힌다");
+    const labelsWithButton = findElements(view.container, (node) => node.tagName === "LABEL"
+      && findElements(node, (child) => child.tagName === "BUTTON").length > 0);
+    assert.deepEqual(labelsWithButton.map((node) => node.textContent.slice(0, 20)), [], "라벨 안 ⓘ가 입력칸의 짝(button)을 빼앗지 않는다");
+    const bodyText = (node) => findElements(node, (child) => child.getAttribute?.("role") === "tooltip")
+      .reduce((text, bubble) => text.replace(bubble.textContent, ""), node.textContent);
+    const smalls = findElements(view.container, (node) => (node.tagName === "SMALL" || node.tagName === "P") && bodyText(node).length > 40);
+    assert.deepEqual(smalls.map(bodyText), [], "본문에 긴 설명문이 없다");
+  } finally { await view.cleanup(); }
+});
+
+test("첫 조회가 끝나기 전에는 기본 모델 영역을 먼저 그리지 않아, 목록이 들어오며 화면이 뛰지(깜박이지) 않는다", async () => {
+  const fixture = adminFixture();
+  const base = fixture.fetch;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  fixture.fetch = async (url, options = {}) => {
+    if (String(url) === "/bff/api/admin/provider-connections" && (!options.method || options.method === "GET")) await gate;
+    return base(url, options);
+  };
+  const view = await mountAdminFixture(fixture, "no-flash");
+  try {
+    assert.equal(findElements(view.container, (node) => (node.getAttribute?.("class") ?? node.className) === "workspace-model-defaults").length, 0, "조회 중에는 기본 모델 영역이 없다");
+    await view.act(async () => { release(); for (let index = 0; index < 20; index += 1) await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    assert.equal(findElements(view.container, (node) => (node.getAttribute?.("class") ?? node.className) === "workspace-model-defaults").length, 1, "조회가 끝나면 함께 그린다");
+    assert.ok(findElements(view.container, (node) => (node.getAttribute?.("class") ?? node.className) === "provider-admin-panel").length === 1);
   } finally { await view.cleanup(); }
 });

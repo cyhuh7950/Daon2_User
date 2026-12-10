@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { requestCredential } from "./provider-credential.js";
 import { providerDiagnosticText } from "./provider-diagnostic.js";
 
@@ -133,7 +134,7 @@ const PROVIDER_CAUSE_MESSAGES = Object.freeze({
   PROVIDER_PROBE_RESPONSE_INVALID: "연결 시험 응답이 예상과 달라 확인하지 못했습니다. Endpoint와 모델 ID를 확인하세요.",
   PROVIDER_RATE_LIMITED: "Provider가 요청 한도를 초과했다고 응답했습니다. 잠시 후 다시 시도하세요.",
   PROVIDER_CAPABILITY_UNSUPPORTED: "선택한 모델이 이 기능을 지원하지 않습니다. 다른 모델을 선택하세요.",
-  PROVIDER_ALLOWED_MODEL_INVALID: "사용 허용 모델 목록이 올바르지 않습니다. 모델 ID와 개수(최대 4개)를 확인하세요.",
+  PROVIDER_ALLOWED_MODEL_INVALID: "사용 허용 모델 목록이 올바르지 않습니다. 모델 ID를 확인하세요.",
   PROVIDER_ALLOWED_MODEL_UNKNOWN: "허용하려는 모델이 이 연결의 모델 목록에 없습니다. 모델 조회 후 다시 선택하세요.",
   PROVIDER_LOGICAL_MODEL_INVALID: "모델 ID 형식이 올바르지 않습니다. 공백 없이 정확한 모델 ID를 입력하세요.",
   PROVIDER_MODEL_IDS_INVALID: "모델 ID 목록이 올바르지 않습니다. 모델 ID를 확인하세요.",
@@ -241,7 +242,6 @@ export function canSaveCredential(connection, draft, credential, busy) {
   const isNewConnection = Number(draft?.version ?? 0) === 0;
   return !busy && Boolean(credential?.trim()) && Boolean(draft?.connection_id?.trim())
     && !(connection?.provider_code === "CUSTOM" && connection?.access_mode === "personal" && !(connection.allowed_model_ids ?? []).length)
-    && (draft?.provider_code !== "OMNIROUTE" || !isNewConnection || omniRouteSelectedModelCount(draft.logical_model_ids) <= 4)
     && (isNewConnection
       ? Boolean(draft?.display_name?.trim()) && Boolean(draft?.base_url?.trim())
       : Boolean(connection));
@@ -278,6 +278,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
   const [connections, setConnections] = useState([]);
   const [userCredentials, setUserCredentials] = useState({});
   const [selectedId, setSelectedId] = useState(null);
+  // 첫 조회가 끝나기 전에는 본문을 그리지 않는다. 기본 모델 영역이 먼저 그려졌다가 목록이 들어오며 아래로 밀리는 깜박임을 막는다.
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [draft, setDraft] = useState(() => emptyConnectionDraft());
   const [credential, setCredential] = useState("");
   const [previewModelIds, setPreviewModelIds] = useState([]);
@@ -380,6 +382,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       setStatus({ kind: "ready", message: systemAdmin ? "시스템 연결과 모델 목록을 조회했습니다." : "공유 Provider 연결과 개인 키 설정을 조회했습니다." });
     } catch {
       setStatus({ kind: "error", message: "Provider 설정을 불러오지 못했습니다. 다시 시도해 주세요." });
+    } finally {
+      setInitialLoaded(true);
     }
   }, [applyConnections, applyUserCredentials, workspaceId, discardPreview, api]);
 
@@ -481,7 +485,7 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         ...(isNewDraftNow() || draft.base_url.trim() !== (selectedConnection?.base_url ?? "") ? { base_url: draft.base_url.trim() } : {}),
         ...(credential.trim() ? { credential: requestCredential(credential) } : {}),
         // 저장된 호환 연결은 서버가 저장된 허용 모델로 시험한다(모델이 없으면 접속·목록만 확인).
-        model_ids: compatibleNow && savedAsIs ? [] : normalizedLogicalModels(draft.logical_model_ids).slice(0, 8),
+        model_ids: compatibleNow && savedAsIs ? [] : normalizedLogicalModels(draft.logical_model_ids),
         persist: savedAsIs,
       };
       const result = await api.testConnection(body);
@@ -537,7 +541,6 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
     const compatible = draft.provider_code === "CUSTOM" && Object.hasOwn(COMPATIBLE_APIS, draft.adapter_type);
     const route = draft.provider_code === "OMNIROUTE" || draft.provider_code === "OPENROUTER";
     const routeModelsUnchanged = unchangedRouteSelection(draft, selectedConnection);
-    if (route && !(includeCredential && draft.version > 0) && !routeModelsUnchanged && omniRouteSelectedModelCount(draft.logical_model_ids) > 4) return;
     // 공용이 아닌 연결에서는 관리자가 넣은 Key도 시스템 Key가 아니라 관리자 본인 계정 Key로 저장한다(일반 사용자와 같은 경로).
     const ownKey = !isSystemAdmin || (includeCredential && adminOwnKeyMode);
     if (!ownKey && isSystemAdmin && route && draft.access_mode === "personal" && includeCredential) return;
@@ -776,9 +779,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
   const addedModelCount = savedCompatible ? selectedModelIds.filter((modelId) => !(selectedConnection.allowed_model_ids ?? []).includes(modelId)).length : customProbeCount;
   const canMutate = isSystemAdmin === true && !busy && Boolean(draft.connection_id.trim()) && Boolean(draft.provider_name.trim()) && Boolean(draft.display_name.trim()) && Boolean(draft.base_url.trim())
     && (!draft.auto_model_id || (draft.auto_model_id.length <= 256 && /^\S+$/u.test(draft.auto_model_id)))
-    && (!Object.hasOwn(FIXED_AUTO_MODELS, draft.provider_code) || routeModelsUnchanged || omniRouteSelectedModelCount(draft.logical_model_ids) <= 4)
     && (!personalCustomProbeNeeded || Boolean(credential.trim()) || savedKeyUsable)
-    && (!compatible || pendingCompatible || ((selectedModelIds.length >= 1 || draft.auto_model_id.trim()) && selectedModelIds.length <= 4 && (draft.version > 0 || draft.credential_requirement === "none" || Boolean(credential.trim()))));
+    && (!compatible || pendingCompatible || ((selectedModelIds.length >= 1 || draft.auto_model_id.trim()) && (draft.version > 0 || draft.credential_requirement === "none" || Boolean(credential.trim()))));
   const adminSystemKeyAllowed = draft.credential_requirement === "required"
     && !(draft.provider_code === "OMNIROUTE" && draft.access_mode === "personal");
   // 저장된 비공용 연결을 비공용 그대로 둔 채 관리자가 Key를 넣으면 관리자 본인 계정 Key로 저장한다(OmniRoute 개인 연결 포함). 공용 사용에 체크하면 시스템(공용) Key로 돌아간다.
@@ -814,7 +816,7 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
   const canUsePersonalCredential = !personalCustomWithoutModels
     && (isSystemAdmin || (Number(selectedConnection?.version ?? 0) > 0 && selectedConnection?.access_mode === "personal"));
   const credentialField = (isSystemAdmin ? adminSystemKeyAllowed || adminOwnKeyMode : selectedConnection?.access_mode === "personal")
-    ? <label>API Key 또는 Client Key{adminOwnKeyMode ? <small>공용이 아닌 연결이라 입력한 Key는 '내 계정 키 저장'을 누를 때 내 계정에만 저장됩니다. 다른 사용자는 각자 Key를 등록해야 합니다. 공용 사용에 체크하고 저장하면 공용 Key가 됩니다.</small> : null}{(!isSystemAdmin || adminOwnKeyMode) && projectProviderConnection(selectedConnection, userCredentials[selectedConnection?.connection_id]).needsReentry ? <small>기존 Key는 사용할 수 없습니다. 새 Key를 다시 입력해 주세요.</small> : null}{isSystemAdmin && selectedConnection?.configured ? <small className="provider-field-status is-saved">저장됨 · 새 키를 입력하면 교체됩니다.</small> : null}{isSystemAdmin && compatible && draft.access_mode === "personal" && !adminOwnKeyMode ? <small>개인 연결의 시험 Key는 저장하지 않습니다.</small> : null}{personalCustomWithoutModels ? <small>관리자가 사용할 모델을 허용한 뒤 Key를 시험할 수 있습니다.</small> : null}<input type="password" value={credential} autoComplete="new-password" disabled={!canUsePersonalCredential} onChange={(event) => { discardPreview(); setCredential(event.target.value); }} /></label>
+    ? <label><span>API Key 또는 Client Key{adminOwnKeyMode ? <InfoTip label="API Key">공용이 아닌 연결이라 입력한 Key는 '내 계정 키 저장'을 누를 때 내 계정에만 저장됩니다. 다른 사용자는 각자 Key를 등록해야 합니다. 공용 사용에 체크하고 저장하면 공용 Key가 됩니다.</InfoTip> : null}{isSystemAdmin && compatible && draft.access_mode === "personal" && !adminOwnKeyMode ? <small className="provider-field-status">시험용 · 저장 안 함<InfoTip label="시험 Key">개인 연결의 시험 Key는 모델 확인에만 쓰고 저장하지 않습니다.</InfoTip></small> : null}{personalCustomWithoutModels ? <small className="provider-field-status" role="status">모델 허용 대기<InfoTip label="개인 Key">관리자가 사용할 모델을 허용한 뒤 Key를 시험할 수 있습니다.</InfoTip></small> : null}</span>{(!isSystemAdmin || adminOwnKeyMode) && projectProviderConnection(selectedConnection, userCredentials[selectedConnection?.connection_id]).needsReentry ? <small role="alert">다시 입력 필요<InfoTip label="Key 다시 입력">기존 Key는 사용할 수 없습니다. 새 Key를 다시 입력해 주세요.</InfoTip></small> : null}{isSystemAdmin && selectedConnection?.configured ? <small className="provider-field-status is-saved">저장됨<InfoTip label="저장된 Key">새 키를 입력하면 교체됩니다.</InfoTip></small> : null}<input type="password" value={credential} autoComplete="new-password" disabled={!canUsePersonalCredential} onChange={(event) => { discardPreview(); setCredential(event.target.value); }} /></label>
     : null;
   const Root = embedded ? "div" : "main";
 
@@ -826,8 +828,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       </header>
       <div className={`provider-status ${status.kind}`} role="status"><span className="status-dot" aria-hidden="true" />{status.message}</div>
 
-      {isSystemAdmin !== null ? <section className="provider-admin-panel" aria-labelledby="provider-admin-title">
-        <div className="studio-section-heading"><div><span className="section-kicker">{isSystemAdmin ? "SYSTEM ADMIN" : "SHARED CONNECTIONS"}</span><h2 id="provider-admin-title">시스템 Provider 연결</h2><small>{connectionUsage.label} · {connectionUsage.description}</small></div>{isSystemAdmin ? <div className="provider-heading-actions"><label>상태 확인 주기<select aria-label="상태 확인 주기" value={healthIntervalDraft} onChange={(event) => setHealthIntervalDraft(Number(event.target.value))}><option value={0}>사용 안 함 (0분)</option><option value={60}>60분</option><option value={120}>120분</option><option value={360}>360분</option><option value={720}>720분</option><option value={1440}>1440분</option></select></label><button className="secondary-button" type="button" onClick={saveHealthSettings} disabled={busy || Number(healthIntervalDraft) === Number(healthSettings.interval_minutes)}>주기 저장</button><button className="secondary-button" type="button" onClick={() => { discardPreview(); setSelectedId(null); setDraft(emptyConnectionDraft()); setCredential(""); setPreviewModelIds([]); }}>연결 추가</button></div> : <small>Endpoint·모델 설정은 시스템 관리자만 변경할 수 있습니다.</small>}</div>
+      {initialLoaded && isSystemAdmin !== null ? <section className="provider-admin-panel" aria-labelledby="provider-admin-title">
+        <div className="studio-section-heading"><div><span className="section-kicker">{isSystemAdmin ? "SYSTEM ADMIN" : "SHARED CONNECTIONS"}</span><h2 id="provider-admin-title">시스템 Provider 연결<InfoTip label="시스템 Provider 연결">{connectionUsage.label} · {connectionUsage.description}{isSystemAdmin ? "" : " Endpoint·모델 설정은 시스템 관리자만 변경할 수 있습니다."}</InfoTip></h2></div>{isSystemAdmin ? <div className="provider-heading-actions"><label>상태 확인 주기<select aria-label="상태 확인 주기" value={healthIntervalDraft} onChange={(event) => setHealthIntervalDraft(Number(event.target.value))}><option value={0}>사용 안 함 (0분)</option><option value={60}>60분</option><option value={120}>120분</option><option value={360}>360분</option><option value={720}>720분</option><option value={1440}>1440분</option></select></label><button className="secondary-button" type="button" onClick={saveHealthSettings} disabled={busy || Number(healthIntervalDraft) === Number(healthSettings.interval_minutes)}>주기 저장</button><button className="secondary-button" type="button" onClick={() => { discardPreview(); setSelectedId(null); setDraft(emptyConnectionDraft()); setCredential(""); setPreviewModelIds([]); }}>연결 추가</button></div> : null}</div>
         <div className="provider-settings-layout">
           <div className="provider-connection-list" aria-label="Provider 연결 목록">
             {connections.map((connection) => { const projected = projectProviderConnection(connection, userCredentials[connection.connection_id]); return <button className="provider-card" type="button" aria-pressed={selectedId === connection.connection_id} onClick={() => selectConnection(connection)} key={connection.connection_id}><span className="provider-monogram" aria-hidden="true">{connection.short_code ?? "??"}</span><span><strong>{connection.display_name}</strong><small>{connection.provider_name ?? connection.provider_code} · {projected.label}</small></span><span className={`provider-state-dot ${projected.verified ? "is-ready" : ""}`} aria-hidden="true" /></button>; })}
@@ -873,39 +875,37 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
                     {credentialField}
                   </div>
                   <fieldset className="provider-model-picker">
-                  <legend>사용 허용 모델</legend>
-                  <p>체크한 모델만 사용 허용 목록에 저장합니다. 모델을 지정하지 않는 호출은 Provider의 기준 모델을 사용합니다.</p>
-                  {nativeAsr ? <p>고정 모델: faster-whisper-base · QA Workspace에서만 역할 지정 가능합니다.</p> : managedModels ? <small>이 Provider가 모델을 직접 관리합니다.</small> : availableModels.length
+                  <legend>사용 허용 모델<InfoTip label="허용 모델 선택">체크한 모델만 사용 허용 목록에 저장합니다. 모델을 지정하지 않는 호출은 Provider의 기준 모델을 사용합니다.</InfoTip></legend>
+                  {nativeAsr ? <p>고정 모델: faster-whisper-base<InfoTip label="고정 모델">QA Workspace에서만 역할 지정 가능합니다.</InfoTip></p> : managedModels ? <small>Provider 관리<InfoTip label="Provider 관리">이 Provider가 모델을 직접 관리합니다.</InfoTip></small> : availableModels.length
                     ? <div className="provider-model-options">{availableModels.map((modelId) => {
                       const model = selectedConnection?.models?.find((item) => item.model_id === modelId);
                       const isAuto = modelId === draft.auto_model_id;
                       return <label key={modelId}><input type="checkbox" checked={selectedModelIds.includes(modelId)} onChange={(event) => setDraft((current) => ({ ...current, logical_model_ids: updateLogicalModelSelection(current.logical_model_ids, modelId, event.target.checked) }))} /><span>{isAuto ? `Auto · ${modelId}` : modelId}{model?.catalog_origin === "logical" ? " · 논리 모델" : ""}</span></label>;
                     })}</div>
-                    : <small>{compatible ? "모델 조회는 선택 사항입니다. 모델 ID를 직접 입력해 시험할 수 있습니다." : "조회된 모델이 없습니다. 모델 조회 후 허용할 모델을 선택하세요."}</small>}
-                  {compatible || draft.provider_code === "OMNIROUTE" ? <><label className="provider-manual-models">모델 ID 직접 입력<textarea value={draft.logical_model_ids} rows={3} onChange={(event) => setDraft((current) => ({ ...current, logical_model_ids: event.target.value }))} /></label><small>최대 4개 모델을 허용할 수 있습니다.{draft.adapter_type === "anthropic_compatible" ? " Anthropic 모델 목록은 첫 페이지만 표시될 수 있습니다." : ""}</small></> : null}
+                    : <small>{compatible ? "조회 전" : "조회된 모델 없음"}</small>}
+                  {compatible || draft.provider_code === "OMNIROUTE" ? <><label className="provider-manual-models"><span>모델 ID 직접 입력<InfoTip label="모델 ID 직접 입력">한 줄에 하나씩 입력합니다. 모델 조회는 선택 사항입니다.{draft.adapter_type === "anthropic_compatible" ? " Anthropic 모델 목록은 첫 페이지만 표시될 수 있습니다." : ""}</InfoTip></span><textarea value={draft.logical_model_ids} rows={3} onChange={(event) => setDraft((current) => ({ ...current, logical_model_ids: event.target.value }))} /></label></> : null}
                   {selectedModelIds.length && !nativeAsr ? <button type="button" className="provider-model-clear" onClick={() => setDraft((current) => ({ ...current, logical_model_ids: "" }))}>허용 목록 비우기</button> : null}
                   </fieldset>
                 </div>
-              </> : <div className="provider-field-wide"><p>연결 이름과 허용 모델은 읽기 전용입니다.</p><p>Endpoint: {selectedConnection?.base_url ?? ""}</p><p>사용 허용 모델: {(selectedConnection?.allowed_model_ids ?? []).join(", ") || "없음"}</p></div>}
+              </> : <div className="provider-field-wide"><p>Endpoint: {selectedConnection?.base_url ?? ""}</p><p>사용 허용 모델: {(selectedConnection?.allowed_model_ids ?? []).join(", ") || "없음"}</p></div>}
               {!isSystemAdmin ? credentialField : null}
             </div>
             {isSystemAdmin ? <><label className="styled-check"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} /><span>사용 후보에 포함</span></label><label className="styled-check"><input type="checkbox" checked={draft.access_mode === "public"} disabled={draft.credential_requirement === "none"} onChange={(event) => setDraft((current) => ({ ...current, access_mode: event.target.checked ? "public" : "personal" }))} /><span>공용 사용{draft.credential_requirement === "none" ? " (Key 불필요 연결은 항상 공용)" : ""}</span></label></> : null}
             {isSystemAdmin && selectedConnection && !isNewDraft && (selectedConnection.allowed_model_ids ?? []).length ? <section className="provider-reasoning-probe" aria-label="추론 수준 확인">
-              <h3>추론 수준 확인</h3>
-              <small>채팅에서 고를 수 있는 추론 수준은 여기서 실제 요청으로 확인된 것만 열립니다. 수준마다 아주 작은 요청 1회가 나가 사용료가 조금 듭니다.</small>
+              <h3>추론 수준 확인<InfoTip label="추론 수준 확인">채팅에서 고를 수 있는 추론 수준은 여기서 실제 요청으로 확인된 것만 열립니다. 수준마다 아주 작은 요청 1회가 나가 사용료가 조금 듭니다.</InfoTip></h3>
               {(selectedConnection.allowed_model_ids ?? []).map((modelId) => { const probe = reasoningProbe[modelKey(selectedConnection.connection_id, modelId)]; return <div key={modelId} className="provider-reasoning-row"><span>{modelId}</span>
                 <button type="button" className="secondary-button" disabled={busy || probe?.state === "running"} onClick={() => probeModelReasoning(modelId)}>{probe?.state === "running" ? "확인 중…" : "추론 수준 확인"}</button>
                 {probe?.state === "done" ? <small role="status">{probe.confirmed.length ? `지원 확인: ${probe.confirmed.map((level) => ({ none: "없음", low: "낮음", medium: "보통", high: "높음" })[level]).join(", ")}` : "지원하는 수준이 없습니다(모델 기본만 사용)"}{Object.entries(probe.results).filter(([, value]) => !value.accepted).length ? ` · 거부: ${Object.entries(probe.results).filter(([, value]) => !value.accepted).map(([level, value]) => `${level}(${value.code})`).join(", ")}` : ""}</small> : null}
                 {probe?.state === "failed" ? <small role="alert">{probe.text}</small> : null}</div>; })}
             </section> : null}
             <div className="provider-detail-actions">
-              {isSystemAdmin && compatible ? <span className="provider-test-cost">{isNewDraft ? "저장은 시험 없이 사용 대기로 등록합니다. Provider 호출과 사용료가 없습니다." : `모델 저장 때 확인할 모델 ${addedModelCount}개 · 실제 시험 시 사용료가 발생할 수 있습니다.`}</span> : null}
+              {isSystemAdmin && compatible ? <span className="provider-test-cost">{isNewDraft ? "" : `확인할 모델 ${addedModelCount}개`}<InfoTip label="저장과 사용료">{isNewDraft ? "저장은 시험 없이 사용 대기로 등록합니다. Provider 호출과 사용료가 없습니다." : "모델 저장은 새로 넣은 모델마다 아주 작은 요청 1회로 확인합니다. 사용료가 조금 들 수 있습니다."}</InfoTip></span> : null}
               {draft.provider_code === "OMNIROUTE" ? <span className="provider-test-cost">시험 대상 {omniRouteSelectedModelCount(draft.logical_model_ids) || 1}개 모델 · {selectedModelIds.length ? "선택한 모델을 각각 시험합니다." : "모델 미지정 기준 모델을 시험합니다."} 공용 연결은 정기 점검에서도 각각 호출되어 사용료가 발생할 수 있습니다.{selectedConnection?.provider_code === "OMNIROUTE" && (selectedConnection.allowed_model_ids ?? []).length > omniRouteSelectedModelCount(draft.logical_model_ids) ? ` 기존 허용 목록은 ${selectedConnection.allowed_model_ids.length}개 모델을 Key 재시험·정기 점검에서 각각 호출합니다.` : ""}</span> : null}
               {isSystemAdmin && saveState ? <span className={`provider-save-state is-${saveState.kind}`} role="status" aria-live="polite">{saveState.text}</span> : null}
               {promoteOwnKey ? <span className="provider-test-cost" role="status">Key를 새로 넣지 않으면 저장할 때 내 계정 Key가 공용 Key가 됩니다.</span> : null}
               {missingSystemKey ? <span className="provider-test-cost" role="alert">저장된 시스템 Key가 없어 저장할 수 없습니다. API Key를 입력하거나, 개인 사용으로 바꾸거나, 인증 유형을 Key 불필요로 바꾸세요.</span> : null}
               {isSystemAdmin && testResult ? <span className={`provider-save-state is-${testResult.kind === "ok" ? "done" : "failed"}`} role="status">{testResult.kind === "ok" ? (testResult.persisted ? "연결 시험 성공 · 확인 상태 갱신됨" : "연결 시험 성공 · 저장은 아직 하지 않음") : "연결 시험 실패 · 설정은 바뀌지 않음"}</span> : null}
-              {separable || (isSystemAdmin && compatible) ? <span className="provider-test-cost">{compatible ? "순서: 저장 → 연결 시험 → 모델 조회·저장 → 내 계정 키 저장. 저장은 Provider를 호출하지 않습니다." : "저장은 Provider를 호출하지 않습니다. 연결 시험은 설정을 저장하지 않습니다. 시험 시 사용료가 발생할 수 있습니다."}</span> : null}
+              {separable || (isSystemAdmin && compatible) ? <InfoTip label="버튼 순서">{compatible ? "순서: 저장 → 연결 시험 → 모델 조회·저장 → 내 계정 키 저장. 저장은 Provider를 호출하지 않습니다." : "저장은 Provider를 호출하지 않습니다. 연결 시험은 설정을 저장하지 않습니다. 시험 시 사용료가 발생할 수 있습니다."}</InfoTip> : null}
               {separable && !compatible ? <button className="primary-button" type="button" onClick={() => saveConnection(false, { plain: true })} disabled={!canMutate || !draftChanges.length || missingSystemKey || !/^[A-Z]{2}$/u.test(draft.short_code)} title="Provider를 호출하지 않고 설정만 저장합니다.">저장</button> : null}
               {isSystemAdmin && compatible ? <button className="primary-button" type="button" onClick={() => saveConnection(false, { plain: true })} disabled={!canMutateBasic || (!isNewDraft && providerDraftChanges(draft, selectedConnection, draft.access_mode === "public" ? credential : "").length === 0) || (!isNewDraft && compatibleModelsChanged) || missingSystemKey || (isNewDraft && draft.access_mode === "public" && draft.credential_requirement === "required" && !credential.trim()) || !/^[A-Z]{2}$/u.test(draft.short_code)} title={compatibleModelsChanged ? "모델 변경은 '모델 저장'으로 저장합니다." : "Provider를 호출하지 않고 설정만 저장합니다."}>저장</button> : null}
               {isSystemAdmin && !(compatible && isNewDraft) ? <button className="secondary-button" type="button" onClick={runConnectionTest} disabled={!canTest} title="입력한 값으로 Provider 연결만 시험합니다. 설정은 저장하지 않습니다.">연결 시험</button> : null}
@@ -924,11 +924,11 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         </div>
       </section> : null}
 
-      <section className="workspace-model-defaults" aria-labelledby="provider-models-title">
-        <div className="studio-section-heading"><div><span className="section-kicker">MODEL CATALOG</span><h2 id="provider-models-title">사용 허용 모델</h2><small>{isSystemAdmin ? "조회된 카탈로그와 사용 허용 목록을 구분해 관리합니다." : "시스템 관리자가 허용한 모델만 표시합니다."}</small></div></div>
+      {initialLoaded ? <section className="workspace-model-defaults" aria-labelledby="provider-models-title">
+        <div className="studio-section-heading"><div><span className="section-kicker">MODEL CATALOG</span><h2 id="provider-models-title">사용 허용 모델<InfoTip label="사용 허용 모델">{isSystemAdmin ? "조회된 카탈로그와 사용 허용 목록을 구분해 관리합니다. 모델을 지정하지 않는 호출은 Provider의 기준 모델을 사용합니다." : "시스템 관리자가 허용한 모델만 표시합니다."}</InfoTip></h2></div></div>
         <div className="workspace-default-controls">
           <label>텍스트 생성 기본 모델<select value={textModelChoice} onChange={(event) => setTextModelChoice(event.target.value)} disabled={!modelDefaults || savingDefault}><option value="">선택해 주세요</option>{textModelOptions.map((model) => <option key={modelKey(model.connection_id, model.model_id)} value={modelKey(model.connection_id, model.model_id)}>{model.display_name} · {model.model_id}</option>)}</select></label>
-          {modelDefaults && !textModelOptions.length ? <small role="status">선택할 수 있는 모델이 없습니다. 연결을 공용으로 두고 Key를 저장한 뒤 '연결 시험'으로 사용 가능 상태로 만들면 여기에 나타납니다.</small> : null}
+          {modelDefaults && !textModelOptions.length ? <small role="status">선택할 모델 없음<InfoTip label="기본 모델">연결을 공용으로 두고 Key를 저장한 뒤 '연결 시험'으로 사용 가능 상태로 만들면 여기에 나타납니다.</InfoTip></small> : null}
           <button type="button" className="secondary-button" onClick={saveTextModelDefault} disabled={!modelDefaults || !textModelChoice || savingDefault || textModelChoice === (savedTextModel ? modelKey(savedTextModel.connection_id, savedTextModel.model_id) : "")}>기본 모델 저장</button>
           <small role="status">{defaultStatus || (savedTextModel ? "현재 Workspace 기본 모델이 저장되어 있습니다." : "현재 Workspace 기본 모델이 없습니다.")}</small>
           {isSystemAdmin && asrModelOptions.length ? <>
@@ -942,9 +942,9 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
           {adminAvailableModels.map(({ connection, model }) => (
             <article className="provider-model-card" key={modelKey(connection.connection_id, model.model_id)}><header><div><strong>{formatModelChoice(connection, model)}</strong><small>Catalog v{model.catalog_version}</small></div><span className="connection-badge is-ready">사용 가능</span></header><div className="model-capabilities">{model.effective_capabilities.map((capability) => <span className="capability-chip is-active" key={capability}>{CAPABILITY_LABELS[capability] ?? capability}</span>)}</div></article>
           ))}
-          {isSystemAdmin === true && !adminAvailableModels.length ? <div className="provider-empty"><strong>저장된 모델 카탈로그가 없습니다.</strong><small>필요한 경우 API Key를 저장한 뒤 `모델 조회`로 확인할 수 있습니다. 모델을 지정하지 않아도 Provider 기준 모델로 사용할 수 있습니다.</small></div> : null}
+          {isSystemAdmin === true && !adminAvailableModels.length ? <div className="provider-empty"><strong>저장된 모델 카탈로그가 없습니다.<InfoTip label="모델 카탈로그">필요한 경우 API Key를 저장한 뒤 '모델 조회'로 확인할 수 있습니다. 모델을 지정하지 않아도 Provider 기준 모델로 사용할 수 있습니다.</InfoTip></strong></div> : null}
         </div>
-      </section>
+      </section> : null}
     </Root>
   );
 }

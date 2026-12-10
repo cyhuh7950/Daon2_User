@@ -1600,7 +1600,7 @@ class ProviderConnectionTestBody(BaseModel):
     adapter_type: str = Field(default="", max_length=64)
     base_url: str | None = Field(default=None, min_length=1, max_length=2048)
     credential: str | None = Field(default=None, min_length=1, max_length=16384, repr=False)
-    model_ids: list[str] = Field(default_factory=list, max_length=8)
+    model_ids: list[str] = Field(default_factory=list, max_length=256)
     persist: bool = False
 
 

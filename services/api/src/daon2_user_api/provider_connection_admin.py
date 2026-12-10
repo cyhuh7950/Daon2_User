@@ -63,11 +63,7 @@ def _router_auto_id(provider_code: str, adapter_type: str, value: str | None) ->
 
 def _omniroute_models(provider_code: str, allowed: Sequence[str], logical: Sequence[str]) -> tuple[str, ...]:
     model_ids = tuple(allowed or logical) if provider_code == "OMNIROUTE" else tuple(allowed)
-    if provider_code not in {"OMNIROUTE", "OPENROUTER"}:
-        return model_ids
-    if len(model_ids) > 4:
-        raise ProviderConnectionAdminError("PROVIDER_MODEL_IDS_INVALID", 409)
-    return model_ids
+    return model_ids  # 허용 모델 개수는 사용자가 정한다(고정 개수 제한 없음)
 
 
 def _models_with_auto(
