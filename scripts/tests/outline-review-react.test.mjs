@@ -402,3 +402,17 @@ test("서버가 문서 제목을 비워 보내면 문서 제목 칸을 첫 장 �
     assert.equal(byLabel(view.container, "문서 제목").value, "표지");
   } finally { await view.close(); }
 });
+
+test("동영상 v2 구성 확인 봉투(schema studio.video.v2, scenes 빈 목록)도 카드 '구성 확인 필요'와 검토 화면으로 보인다", async () => {
+  const studio = fakeStudio({ outputs: [item({ output_id: OID("v"), type_id: "video_overview", title: "동영상 개요" })] });
+  studio.getOutput = async (id) => ({ ...item({ output_id: id, type_id: "video_overview", title: "동영상 개요" }), settings: {}, evidence: [], assets: [],
+    revision: { content: { schema: "studio.video.v2", body: { ...VIDEO_REVIEW, scenes: [] }, warnings: [] } } });
+  const view = await mount(studio);
+  try {
+    const card = findElements(view.container, (n) => n.getAttribute?.("class") === "studio-card")[0];
+    assert.ok(card.textContent.includes("구성 확인 필요"));
+    await view.click(byLabel(view.container, "열기: 동영상 개요"));
+    assert.ok(text(view.container).includes("구성 검토 중"));
+    assert.equal(reactProps(byLabel(view.container, "2번 장면 내레이션")).value, "서류 접수 후 3일 이내 지급합니다.");
+  } finally { await view.close(); }
+});

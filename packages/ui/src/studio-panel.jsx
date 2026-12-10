@@ -8,6 +8,7 @@ import {
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { AggregationSettingsDialog, ConfirmDeleteDialog, EvidenceDialog, ExportStepUpDialog, ProvenanceDialog, SettingsDialog, ShareDialog } from "./studio-dialogs.jsx";
 import { StudioViewer } from "./studio-viewers.jsx";
+import { InfoTip } from "./info-tip.jsx";
 import { AuthoringWizard } from "./authoring-wizard.jsx";
 import { EDITABLE_TYPES, StudioEditor } from "./studio-editor.jsx";
 import { CHAT_EDIT_TYPES, StudioChatEdit } from "./studio-chat-edit.jsx";
@@ -15,17 +16,19 @@ import { ResearchSourcesPanel } from "./source-discovery.jsx";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
-const MENU_ICONS = { share: "share", rename: "edit", download: "download", provenance: "info_sparkle", regenerate: "refresh", regenerate_with_settings: "settings_sliders", save_memo: "memo", delete: "delete" };
+const MENU_ICONS = { share: "share", rename: "edit", download: "download", provenance: "info_sparkle", regenerate: "refresh", regenerate_with_settings: "settings_sliders", save_memo: "memo", video_from_slides: "video_overview", delete: "delete" };
 const label = (type) => msg(`studio.tile.${type}`);
 // 생성 전 구성 확인에서 멈출 수 있는 유형(보고서 WO-K4, 슬라이드·동영상 WO-N1 NB3-F1).
 const OUTLINE_TYPES = new Set(["report", "slides", "video_overview"]);
 const inOutlineReview = (output) => Boolean(output?.revision?.content?.body?.outline_review?.length);
+// 「이 슬라이드로 동영상 만들기」는 v2 슬라이드 본문에서만 쓸 수 있다(서버도 v1·구성 검토 중은 400).
+const isSlidesV2 = (output) => output?.revision?.content?.schema === "studio.slides.v2" && !inOutlineReview(output);
 // 심층 조사 보고서(NB4-U2): 보고서 본문에서 실제로 인용한 근거 라벨(S1…) 목록.
 const citedRefs = (content) => [...new Set((content?.body?.sections ?? []).flatMap((section) => (section?.blocks ?? []).flatMap((block) => (Array.isArray(block?.refs) ? block.refs : []))))];
 
-function CardMenu({ output, onAction, onClose }) {
+function CardMenu({ output, menuOptions, onAction, onClose }) {
   const ref = useRef(null);
-  const items = menuItems(output);
+  const items = menuItems(output, menuOptions);
   useEffect(() => {
     const first = ref.current?.querySelector?.("button:not(:disabled)");
     first?.focus();
@@ -43,16 +46,17 @@ function CardMenu({ output, onAction, onClose }) {
         buttons[(at + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus();
       }
     }}>
-    {items.map((item, index) => <div key={item.id}>
+    {items.map((item, index) => <div key={item.id} className={item.tip ? "studio-menu__row" : undefined}>
       {item.id === "delete" && <hr />}
       <button type="button" role="menuitem" disabled={item.disabled} data-danger={item.danger ? "true" : undefined} onClick={() => onAction(item.id)}>
         <StudioIcon name={MENU_ICONS[item.id]} size={20} />{msg(`studio.menu.${item.id}`)}
       </button>
+      {item.tip && <InfoTip label={msg(`studio.menu.${item.id}`)}>{msg(`studio.menu.${item.id}.${item.tip}`)}</InfoTip>}
     </div>)}
   </div>;
 }
 
-function Card({ output, now, waiting = false, outlinePending = false, confirmedOutline = false, focused = false, menuOpen, renaming, onOpen, onToggleMenu, onMenuAction, onRename, onCancelRename, onCancel, onRetry }) {
+function Card({ output, now, menuOptions, waiting = false, outlinePending = false, confirmedOutline = false, focused = false, menuOpen, renaming, onOpen, onToggleMenu, onMenuAction, onRename, onCancelRename, onCancel, onRetry }) {
   const state = cardState(output);
   const type = STUDIO_TYPE_STYLE[output.type_id] ?? STUDIO_TYPE_STYLE.report;
   const [title, setTitle] = useState(output.title);
@@ -90,7 +94,7 @@ function Card({ output, now, waiting = false, outlinePending = false, confirmedO
     {state === "failed" && <button type="button" className="studio-btn" onClick={() => onRetry(output)}>{msg("studio.card.retry")}</button>}
     <button type="button" className="studio-icon-button" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={`${msg("studio.card.more")}: ${output.title}`}
       disabled={output.optimistic} onClick={() => onToggleMenu(output.output_id)}><StudioIcon name="more_vertical" size={20} /></button>
-    {menuOpen && <CardMenu output={output} onAction={(id) => onMenuAction(id, output)} onClose={() => onToggleMenu(null)} />}
+    {menuOpen && <CardMenu output={output} menuOptions={menuOptions} onAction={(id) => onMenuAction(id, output)} onClose={() => onToggleMenu(null)} />}
   </li>;
 }
 
@@ -230,6 +234,8 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
   const outlineProbed = useRef(new Map());
   const [outlinePending, setOutlinePending] = useState(() => new Set());
   const [confirmedOutlines, setConfirmedOutlines] = useState(() => new Set());
+  // 상세를 읽어 v2로 확인한 완성 슬라이드(카드 메뉴 「이 슬라이드로 동영상 만들기」).
+  const [slidesV2, setSlidesV2] = useState(() => new Set());
 
   const reload = useCallback(async () => {
     const [types, page] = await Promise.all([studio.listTypes(), studio.listOutputs({ limit: 50 })]);
@@ -276,12 +282,14 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
   }, [focusTarget, state.outputs, state.selectedOutputId]);
 
   useEffect(() => {
-    const mark = (id, on) => setOutlinePending((current) => {
+    const toggle = (setter) => (id, on) => setter((current) => {
       if (current.has(id) === on) return current;
       const next = new Set(current);
       if (on) next.add(id); else next.delete(id);
       return next;
     });
+    const mark = toggle(setOutlinePending);
+    const markV2 = toggle(setSlidesV2);
     for (const output of state.outputs) {
       const id = output.output_id;
       if (!OUTLINE_TYPES.has(output.type_id) || output.optimistic) continue;
@@ -289,7 +297,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
       const key = `${output.current_revision}:${output.updated_at}`;
       if (outlineProbed.current.get(id) === key) continue;
       outlineProbed.current.set(id, key);
-      Promise.resolve(studio.getOutput(id)).then((detail) => mark(id, inOutlineReview(detail))).catch(() => { outlineProbed.current.delete(id); });
+      Promise.resolve(studio.getOutput(id)).then((detail) => { mark(id, inOutlineReview(detail)); markV2(id, isSlidesV2(detail)); }).catch(() => { outlineProbed.current.delete(id); });
     }
   }, [state.outputs, studio]);
 
@@ -316,7 +324,9 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
   const [regenSettings, setRegenSettings] = useState(null);
   const [regenLoading, setRegenLoading] = useState(false);
   const regenTarget = dialog?.kind === "regenerate" ? dialog.output : null;
-  const regenNeedsRequest = Boolean(regenTarget && needsSettingsDialog(typeById.get(regenTarget.type_id)));
+  // 동영상은 지난 움직임 설정(장면 전환·항목 등장·자막)을 체크에 보이려고 읽는다.
+  const regenType = regenTarget ? typeById.get(regenTarget.type_id) : null;
+  const regenNeedsRequest = Boolean(regenTarget && (needsSettingsDialog(regenType) || regenType?.settings_schema?.properties?.scene_transition));
   // 데이터 집계(WO-N9): 표 소스는 처리 완료된 XLSX·CSV만, 시트 목록은 표 정보(table-profile)에서.
   const aggregationSources = tableSources(sources);
   const profileReader = useCallback((params) => studio.getTableProfile(params), [studio]);
@@ -340,14 +350,16 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
     dispatch({ type: "OUTPUT_UPDATED", output: placeholder });
     try {
       // 데이터 집계는 설정 창에서 고른 표 소스 하나로 만든다(소스 바뀜 표시도 그 소스 기준).
-      const sourceVersionIds = typeId === "memo" ? undefined
+      // 슬라이드에서 만드는 동영상은 서버가 그 슬라이드의 소스를 쓴다(보낸 소스는 보지 않는다).
+      const sourceVersionIds = typeId === "memo" || settings?.from_slides_output_id ? undefined
         : typeId === "data_aggregation" && settings?.table_source_version_id ? [settings.table_source_version_id] : checkedSourceVersionIds;
       const receipt = await studio.createOutput({ typeId, formatId, settings, sourceVersionIds });
       dispatch({ type: "OUTPUT_REMOVED", outputId: placeholder.output_id });
       dispatch({ type: "OUTPUT_CREATED", typeId, output: { ...placeholder, output_id: receipt.output_id, status: receipt.status, optimistic: false } });
     } catch (error) {
       dispatch({ type: "OUTPUT_REMOVED", outputId: placeholder.output_id });
-      dispatch({ type: "CREATE_FAILED", typeId, code: error?.code });
+      const code = settings?.from_slides_output_id && error?.code === "STUDIO_INPUT_INVALID" ? "STUDIO_FROM_SLIDES_INVALID" : error?.code;
+      dispatch({ type: "CREATE_FAILED", typeId, code });
     }
   };
 
@@ -371,6 +383,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
       else setDialog({ kind: "regenerate", output });
     }
     else if (id === "save_memo") await saveAsMemo(output);
+    else if (id === "video_from_slides") setDialog({ kind: "from_slides", output });
   };
 
   // 메모로 저장(S1-13): 서버가 내보내기와 같은 마크다운으로 같은 제목의 메모를 만든다. 새 메모 카드가 보이게 목록을 다시 읽는다.
@@ -446,6 +459,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
         ? <p className="studio-empty">{msg("studio.empty")}</p>
         : <ul className="studio-list" ref={listRef}>{state.outputs.map((output) => <Card key={output.output_id} output={output} now={now()} waiting={waiting.has(output.output_id)}
           focused={focusedId === output.output_id}
+          menuOptions={{ slidesV2: slidesV2.has(output.output_id), videoAvailable: typeById.get("video_overview")?.available === true }}
           outlinePending={outlinePending.has(output.output_id)} confirmedOutline={confirmedOutlines.has(output.output_id)}
           menuOpen={menuFor === output.output_id} renaming={renaming === output.output_id}
           onOpen={(item) => {
@@ -474,8 +488,11 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
       onSubmit={(values) => { const target = dialog.output; setDialog(null); regenerate(target, values.settings); }} />}
     {dialog?.kind === "settings" && dialog.typeId !== "data_aggregation" && <SettingsDialog type={typeById.get(dialog.typeId)} typeLabel={label(dialog.typeId)} onCancel={() => setDialog(null)}
       onSubmit={(values) => { const typeId = dialog.typeId; setDialog(null); create(typeId, values); }} />}
-    {dialog?.kind === "regenerate" && dialog.output.type_id !== "data_aggregation" && <SettingsDialog type={typeById.get(dialog.output.type_id)} typeLabel={label(dialog.output.type_id)} initial={{ format_id: dialog.output.format_id, page_request: regenSettings?.page_request }} loading={regenLoading} onCancel={() => setDialog(null)}
+    {dialog?.kind === "regenerate" && dialog.output.type_id !== "data_aggregation" && <SettingsDialog type={typeById.get(dialog.output.type_id)} typeLabel={label(dialog.output.type_id)} initial={{ format_id: dialog.output.format_id, page_request: regenSettings?.page_request,
+        scene_transition: regenSettings?.scene_transition, item_reveal: regenSettings?.item_reveal, subtitles: regenSettings?.subtitles }} loading={regenLoading} onCancel={() => setDialog(null)}
       onSubmit={(values) => { const target = dialog.output; setDialog(null); regenerate(target, values.settings, values.formatId); }} />}
+    {dialog?.kind === "from_slides" && <SettingsDialog type={typeById.get("video_overview")} typeLabel={label("video_overview")} fromSlidesOutputId={dialog.output.output_id}
+      onCancel={() => setDialog(null)} onSubmit={(values) => { setDialog(null); create("video_overview", { settings: values.settings }); }} />}
     {dialog?.kind === "provenance" && <ProvenanceDialog load={() => studio.getProvenance(dialog.output.output_id)} onClose={() => setDialog(null)}
       onOpenEvidence={(ref) => openEvidence(dialog.output, ref)} onRegenerate={(settings) => { const target = dialog.output; setDialog(null); regenerate(target, settings); }} />}
     {dialog?.kind === "share" && <ShareDialog load={() => studio.getSharing(dialog.output.output_id)} onClose={() => setDialog(null)} />}

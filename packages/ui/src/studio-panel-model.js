@@ -134,7 +134,8 @@ const PAUSED_HIDDEN = new Set(["share", "download", "regenerate", "regenerate_wi
 // 「메모로 저장」(설계 §6.5, S1-13) 대상: 서버가 내보내기 마크다운으로 바꿀 수 있는 글 산출물. 서버 studio_v2_service.MEMO_COPY_TYPES와 같다.
 export const MEMO_COPY_TYPES = new Set(["report", "data_table", "flashcards", "quiz", "slides", "authored_document"]);
 
-export function menuItems(output) {
+// slidesV2: 완성된 슬라이드가 v2 본문인지(상세를 읽어 안다). videoAvailable: 동영상 개요 유형을 지금 쓸 수 있는지.
+export function menuItems(output, { slidesV2 = false, videoAvailable = false } = {}) {
   const state = cardState(output);
   const done = state === "ready" || state === "stale";
   const items = [
@@ -148,6 +149,8 @@ export function menuItems(output) {
     items.splice(4, 0, { id: "regenerate", disabled: state === "generating" }, { id: "regenerate_with_settings", disabled: state === "generating" });
   }
   if (MEMO_COPY_TYPES.has(output.type_id)) items.splice(items.length - 1, 0, { id: "save_memo", disabled: !done });
+  // 이 슬라이드로 동영상 만들기(동영상 디자인 2단계): 완성된 슬라이드 v2에만. 동영상 유형을 못 쓰면 보이되 회색(유형 목록을 다시 읽으면 바로 켜진다).
+  if (output.type_id === "slides" && done && slidesV2) items.splice(items.length - 1, 0, { id: "video_from_slides", disabled: !videoAvailable, tip: videoAvailable ? null : "unavailable" });
   // 멈춘 목차 작성 세션은 열어서 이어 쓰기만 한다: 공유·내려받기·다시 만들기는 숨긴다.
   if (state === "paused") return items.filter((item) => !PAUSED_HIDDEN.has(item.id));
   return items;

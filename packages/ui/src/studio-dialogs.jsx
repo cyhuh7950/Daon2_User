@@ -5,10 +5,14 @@ import { focusInitialModalControl, trapModalTab } from "./workspace-interaction.
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { evidenceExcerptView } from "./studio-evidence-view.js";
 import { tableSourceKind } from "./studio-panel-model.js";
+import { InfoTip } from "./info-tip.jsx";
 
 const FORMAT_LABELS = { summary: msg("dialog.preset.summary"), briefing: msg("dialog.preset.briefing"), blog: msg("dialog.preset.blog"), study_guide: msg("dialog.preset.study_guide"), custom: msg("dialog.preset.custom") };
 const DIFFICULTY = [["easy", msg("dialog.difficulty.easy")], ["normal", msg("dialog.difficulty.normal")], ["hard", msg("dialog.difficulty.hard")]];
 const LENGTHS = [["short", msg("dialog.length.short")], ["normal", msg("dialog.length.normal")], ["long", msg("dialog.length.long")]];
+// 동영상 움직임(동영상 디자인 2단계): 설정 키마다 "on"|"off". 값이 없으면 켠다(서버 기본과 같다).
+const MOTION_KEYS = ["scene_transition", "item_reveal", "subtitles"];
+const VOICE_AND_MOTION = new Set(["engine", "voice_a", ...MOTION_KEYS]);
 
 function Modal({ labelledBy, onClose, children }) {
   const ref = useRef(null);
@@ -49,8 +53,18 @@ export function ConfirmDeleteDialog({ onConfirm, onCancel }) {
 }
 
 // 유형별 settings_schema로 입력란을 만든다. 모두 선택 입력이며 빈 값은 보내지 않는다.
-export function SettingsDialog({ type, typeLabel, initial = {}, loading = false, onSubmit, onCancel }) {
-  const properties = type?.settings_schema?.properties ?? {};
+// fromSlidesOutputId: 「이 슬라이드로 동영상 만들기」. 내용·소스는 슬라이드에서 오므로 음성·움직임만 보이고 from_slides_output_id를 함께 보낸다.
+export function SettingsDialog({ type, typeLabel, initial = {}, loading = false, fromSlidesOutputId = null, onSubmit, onCancel }) {
+  const allProperties = type?.settings_schema?.properties ?? {};
+  const fromSlides = Boolean(fromSlidesOutputId);
+  const properties = fromSlides ? Object.fromEntries(Object.entries(allProperties).filter(([key]) => VOICE_AND_MOTION.has(key))) : allProperties;
+  const motionKeys = MOTION_KEYS.filter((key) => properties[key]);
+  const [motion, setMotion] = useState(() => Object.fromEntries(MOTION_KEYS.map((key) => [key, initial[key] !== "off"])));
+  const motionTouched = useRef(false);
+  // 다시 만들기: 출력 상세를 읽어 온 뒤 지난 움직임 설정을 한 번 채운다(직접 바꿨으면 덮어쓰지 않는다).
+  useEffect(() => {
+    if (!motionTouched.current) setMotion(Object.fromEntries(MOTION_KEYS.map((key) => [key, initial[key] !== "off"])));
+  }, [initial.scene_transition, initial.item_reveal, initial.subtitles]);
   const [focus, setFocus] = useState(String(initial.focus ?? ""));
   const [language, setLanguage] = useState(String(initial.language ?? "ko"));
   const [format, setFormat] = useState(String(initial.format_id ?? type?.default_format ?? ""));
@@ -68,9 +82,9 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
   const [voiceB, setVoiceB] = useState(String(initial.voice_b ?? ""));
   const submit = (event) => {
     event.preventDefault();
-    const settings = {};
-    if (focus.trim()) settings.focus = focus.trim();
-    if (language && language !== "ko") settings.language = language;
+    const settings = fromSlides ? { from_slides_output_id: fromSlidesOutputId } : {};
+    if (!fromSlides && focus.trim()) settings.focus = focus.trim();
+    if (!fromSlides && language && language !== "ko") settings.language = language;
     if (count !== "") settings.count = Number(count);
     if (difficulty) settings.difficulty = difficulty;
     if (length) settings.length = length;
@@ -80,7 +94,9 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
     if (properties.page_request && pageRequest.trim()) settings.page_request = pageRequest.trim();
     if (format === "custom" && custom.trim()) settings.custom_instruction = custom.trim();
     // 구성 확인을 켜면 지난 확정 목록을 지운다(빈 값 = 지움). 남아 있으면 서버가 확정 목록을 먼저 써서 다시 멈추지 않는다.
-    if (confirmOutline) { settings.confirm_outline = "yes"; settings.confirmed_outline = ""; }
+    if (properties.confirm_outline && confirmOutline) { settings.confirm_outline = "yes"; settings.confirmed_outline = ""; }
+    // 움직임은 늘 세 값을 다 보낸다(다시 만들기에서 지난 "off"를 다시 켤 수 있게).
+    for (const key of motionKeys) settings[key] = motion[key] ? "on" : "off";
     onSubmit({ formatId: format || undefined, settings });
   };
   const countRule = properties.count;
@@ -89,7 +105,7 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
     <form onSubmit={submit}>
       <h2 id="studio-settings-title">{msg("studio.dialog.settings.title", { type: typeLabel })}</h2>
       {properties.confirm_outline && <label><input type="checkbox" checked={confirmOutline} onChange={(event) => setConfirmOutline(event.target.checked)} /> {msg(type?.type_id === "report" ? "studio.dialog.settings.confirm_outline" : "studio.dialog.settings.confirm_outline_make")}</label>}
-      {(type?.presets ?? []).length > 0 && <>
+      {!fromSlides && (type?.presets ?? []).length > 0 && <>
         <label htmlFor="studio-format">{msg("studio.dialog.settings.format")}</label>
         <select id="studio-format" value={format} onChange={(event) => setFormat(event.target.value)}>
           {type.presets.map((preset) => <option key={preset} value={preset}>{FORMAT_LABELS[preset] ?? preset}</option>)}
@@ -139,13 +155,20 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
           <option value="">{msg("dialog.auto")}</option>{properties.voice_b.enum.map((value) => <option key={value} value={value}>{value}</option>)}
         </select>
       </>}
-      <label htmlFor="studio-language">{msg("studio.dialog.settings.language")}</label>
-      <select id="studio-language" value={language} onChange={(event) => setLanguage(event.target.value)}>
-        <option value="ko">{msg("dialog.language.ko")}</option><option value="en">English</option>
-      </select>
-      <label htmlFor="studio-focus">{msg("studio.dialog.settings.focus")}</label>
-      <textarea id="studio-focus" maxLength={500} value={focus} onChange={(event) => setFocus(event.target.value)} aria-describedby="studio-focus-hint" />
-      <small id="studio-focus-hint">{msg("studio.dialog.settings.focus.hint")} ({focus.length}/500)</small>
+      {motionKeys.length > 0 && <fieldset className="studio-dialog__group">
+        <legend>{msg("dialog.motion")}<InfoTip label={msg("dialog.motion")}>{msg("dialog.motion.help")}</InfoTip></legend>
+        {motionKeys.map((key) => <label key={key}><input type="checkbox" checked={motion[key]}
+          onChange={(event) => { const on = event.target.checked; motionTouched.current = true; setMotion((current) => ({ ...current, [key]: on })); }} /> {msg(`dialog.motion.${key}`)}</label>)}
+      </fieldset>}
+      {!fromSlides && <>
+        <label htmlFor="studio-language">{msg("studio.dialog.settings.language")}</label>
+        <select id="studio-language" value={language} onChange={(event) => setLanguage(event.target.value)}>
+          <option value="ko">{msg("dialog.language.ko")}</option><option value="en">English</option>
+        </select>
+        <label htmlFor="studio-focus">{msg("studio.dialog.settings.focus")}</label>
+        <textarea id="studio-focus" maxLength={500} value={focus} onChange={(event) => setFocus(event.target.value)} aria-describedby="studio-focus-hint" />
+        <small id="studio-focus-hint">{msg("studio.dialog.settings.focus.hint")} ({focus.length}/500)</small>
+      </>}
       <footer>
         <button type="button" className="studio-btn" onClick={onCancel}>{msg("studio.dialog.settings.cancel")}</button>
         <button type="submit" className="studio-btn studio-btn--primary" disabled={pageRequestMissing || loading}>{msg("studio.dialog.settings.submit")}</button>

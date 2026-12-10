@@ -123,3 +123,17 @@ test("메시지는 키로만 찾고 오류 코드는 안전한 문구로 바꾼�
   assert.equal(studioErrorMessage("select * from secrets"), STUDIO_MESSAGES["studio.error.generic"]);
   assert.equal(studioErrorMessage("UNKNOWN_CODE_X"), STUDIO_MESSAGES["studio.error.generic"]);
 });
+
+test("이 슬라이드로 동영상 만들기: 완성된 슬라이드 v2에만 있고, 동영상 유형을 쓸 수 없으면 회색", () => {
+  const slides = out({ type_id: "slides", format_id: null });
+  const ids = (items) => items.map((i) => i.id);
+  assert.deepEqual(ids(menuItems(slides, { slidesV2: true, videoAvailable: true })),
+    ["share", "rename", "download", "provenance", "regenerate", "regenerate_with_settings", "save_memo", "video_from_slides", "delete"]);
+  assert.equal(menuItems(slides, { slidesV2: true, videoAvailable: true }).find((i) => i.id === "video_from_slides").disabled, false);
+  assert.equal(menuItems(slides, { slidesV2: true, videoAvailable: false }).find((i) => i.id === "video_from_slides").disabled, true);
+  assert.equal(menuItems(slides).some((i) => i.id === "video_from_slides"), false, "v1 또는 아직 모름");
+  assert.equal(menuItems(out({ type_id: "slides", status: "generating" }), { slidesV2: true, videoAvailable: true }).some((i) => i.id === "video_from_slides"), false);
+  assert.equal(menuItems(out(), { slidesV2: true, videoAvailable: true }).some((i) => i.id === "video_from_slides"), false, "슬라이드가 아님");
+  assert.equal(msg("studio.menu.video_from_slides"), "이 슬라이드로 동영상 만들기");
+  assert.equal(studioErrorMessage("STUDIO_FROM_SLIDES_INVALID"), "슬라이드를 다시 확인");
+});
