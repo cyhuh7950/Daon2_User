@@ -197,6 +197,55 @@ test("완료 화면은 고지 문구·탭·[작성 필요] 강조·다운로드�
   } finally { await view.close(); }
 });
 
+test("내려받기 추가 인증이 켜져 있으면 비밀번호 확인 뒤 승인 토큰으로 다시 내려받는다(ST-T27)", async () => {
+  const done = { ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: DOCUMENT };
+  const studio = fakeStudio([done]);
+  const downloads = [];
+  const issued = [];
+  studio.downloadExport = async (id, format, options) => {
+    downloads.push([id, format, options?.stepUp ?? null]);
+    if (!options?.stepUp) throw Object.assign(new Error("x"), { code: "STEP_UP_REQUIRED" });
+    return { bytes: new Uint8Array([1]), contentType: "application/zip", disposition: "" };
+  };
+  studio.issueExportStepUp = async (id, password) => { issued.push([id, password]); return "grant-token"; };
+  const priorCreate = globalThis.URL.createObjectURL; const priorRevoke = globalThis.URL.revokeObjectURL;
+  globalThis.URL.createObjectURL = () => "blob:fake"; globalThis.URL.revokeObjectURL = () => {};
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "DOCX 내려받기"));
+    assert.ok(text(view).includes("내려받기 추가 인증"));
+    const password = findElements(view.container, (n) => n.tagName === "INPUT" && n.getAttribute?.("id") === "studio-stepup-password")[0];
+    password.value = "pw-for-test";
+    await view.click(buttonByText(view.container, "인증 후 내려받기"));
+    await view.flush();
+    assert.deepEqual(issued, [[OID, "pw-for-test"]]);
+    assert.deepEqual(downloads, [[OID, "docx", null], [OID, "docx", "grant-token"]]);
+    assert.ok(!text(view).includes("내려받기 추가 인증"));
+  } finally {
+    globalThis.URL.createObjectURL = priorCreate; globalThis.URL.revokeObjectURL = priorRevoke;
+    await view.close();
+  }
+});
+
+test("추가 인증에 실패하면 창을 닫지 않고 다시 입력하게 한다(ST-T27)", async () => {
+  const done = { ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: DOCUMENT };
+  const studio = fakeStudio([done]);
+  studio.downloadExport = async () => { throw Object.assign(new Error("x"), { code: "STEP_UP_REQUIRED" }); };
+  studio.issueExportStepUp = async () => { throw Object.assign(new Error("x"), { code: "STEP_UP_FAILED" }); };
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    await view.click(buttonByText(view.container, "DOCX 내려받기"));
+    const password = findElements(view.container, (n) => n.tagName === "INPUT" && n.getAttribute?.("id") === "studio-stepup-password")[0];
+    password.value = "wrong";
+    await view.click(buttonByText(view.container, "인증 후 내려받기"));
+    await view.flush();
+    assert.ok(text(view).includes("내려받기 추가 인증"));
+    assert.ok(text(view).includes("인증하지 못했습니다. 비밀번호를 확인해 주세요."));
+  } finally { await view.close(); }
+});
+
 test("점검 탭: 근거 무결성과 용어 일관성 결과를 보인다(F6-13)", async () => {
   const checks = [...DOCUMENT.checks,
     { id: "evidence_integrity", title: "근거 무결성", status: "done", summary: { verified: 3, unverified: 1 }, items: [{ section_title: "1. 사업의 이해", text: "근거 없는 문장", reason: "no_ref" }] },

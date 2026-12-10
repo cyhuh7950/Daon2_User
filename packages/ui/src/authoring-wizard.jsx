@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { StudioIcon } from "./studio-icon.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { StudioChatEdit } from "./studio-chat-edit.jsx";
+import { ExportStepUpDialog } from "./studio-dialogs.jsx";
 import { OutlineEditor, parseTarget, withRowIds, withoutRowIds } from "./authoring-outline.jsx";
 import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
 import "./studio-icon.css";
@@ -641,16 +642,29 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
   const reopen = () => act(() => authoring.control(id, { action: "reopen", expectedRevision: session.revision_no }));
   const editUnit = (key, paragraphs) => act(() => authoring.editUnit(id, key, { expectedRevision: session.revision_no, paragraphs }));
   const changeOutline = (units, apply) => act(() => authoring.outline(id, { expectedRevision: session.revision_no, units, confirm: apply }));
-  const download = async (format) => {
+  const [stepUp, setStepUp] = useState(null); // { format, pending, error } — 조직이 내보내기 추가 인증을 켠 경우(ST-T27)
+  const download = async (format, grant) => {
     try {
-      const { bytes, contentType, disposition } = await studio.downloadExport(id, format);
+      const { bytes, contentType, disposition } = grant ? await studio.downloadExport(id, format, { stepUp: grant }) : await studio.downloadExport(id, format);
+      setStepUp(null);
       const url = globalThis.URL.createObjectURL(new Blob([bytes], { type: contentType }));
       const match = /filename\*=UTF-8''([^;]+)/u.exec(disposition);
       const a = globalThis.document.createElement("a");
       a.href = url; a.download = match ? decodeURIComponent(match[1]) : `authored.${format}`;
       globalThis.document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => globalThis.URL.revokeObjectURL(url), 60_000);
-    } catch (e) { fail(e); }
+    } catch (e) {
+      if (e?.code === "STEP_UP_REQUIRED" && typeof studio.issueExportStepUp === "function") setStepUp({ format, pending: false, error: null });
+      else { setStepUp(null); fail(e); }
+    }
+  };
+  const submitStepUp = async (password) => {
+    const { format } = stepUp;
+    setStepUp({ format, pending: true, error: null });
+    let grant;
+    try { grant = await studio.issueExportStepUp(id, password); }
+    catch { setStepUp({ format, pending: false, error: msg("dialog.stepup.failed") }); return; }
+    await download(format, grant);
   };
 
   return <section className="studio-detail" aria-label={msg("authoring.title")}>
@@ -677,13 +691,14 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
         {(session.analysis_warnings ?? []).includes("TEMPLATE_UNAVAILABLE") && <p role="status">{msg("authoring.template.unavailable", { name: session.template_choice?.name ?? templateOriginLabel("none") })}</p>}
         {session.state === "review" && <Review session={session} sources={sources} busy={busy} onConfirm={confirm} />}
         {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_formats?.length ? session.output_formats : (session.output_choices ?? [])}
-          onDownload={download} onOpenEvidence={onOpenEvidence && ((ref) => onOpenEvidence(id, session.revision_no, ref))} />}
+          onDownload={(format) => void download(format)} onOpenEvidence={onOpenEvidence && ((ref) => onOpenEvidence(id, session.revision_no, ref))} />}
         {session.mode === "agent" && session.state === "completed" && typeof studio.listEditTurns === "function" && !outlineSlides(session)
           && <StudioChatEdit studio={studio} outputId={id} onApplied={async () => { await load(); onChanged?.(); }} />}
         {session.mode === "agent" && session.state === "completed" && outlineSlides(session) && <p role="note">{msg("authoring.chat.slides")}</p>}
         {(session.state === "failed" || session.job_status === "failed") && <p role="alert">{studioErrorMessage(session.error_code)}</p>}
       </>}
     </div>
+    {stepUp && <ExportStepUpDialog pending={stepUp.pending} error={stepUp.error} onSubmit={(password) => void submitStepUp(password)} onCancel={() => setStepUp(null)} />}
   </section>;
 }
 
