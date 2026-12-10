@@ -116,6 +116,15 @@ def test_gemini_inspect_sends_image_and_parses_json():
     assert transport.calls[0][2]["generationConfig"]["responseMimeType"] == "application/json"
 
 
+def test_gemini_inspect_labels_jpeg_bytes_as_jpeg():
+    """검사용으로 줄인 그림은 JPEG일 수 있다. 실제 형식과 다른 mimeType을 보내면 공급자가 거절해 검사가 조용히 꺼진다."""
+    body = json.dumps({"candidates": [{"content": {"parts": [{"text": '{"has_text": false}'}]}}]}).encode()
+    transport = Transport(body)
+    jpeg = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"0" * 32
+    _service(transport).client(CONTEXT).inspect(jpeg, "q")
+    assert transport.calls[0][2]["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "image/jpeg"
+
+
 def test_egress_denied_raises_image_unavailable_with_reason():
     gate = Gate(EgressDecision(False, "EGRESS_DESTINATION_DENIED"))
     with pytest.raises(ImageUnavailable) as raised:

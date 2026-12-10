@@ -137,7 +137,8 @@ class GeminiImageClient:
     def inspect(self, png: bytes, question: str, *, timeout_s: int = 60) -> Mapping[str, Any] | None:
         payload = {
             "contents": [{"parts": [
-                {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}},
+                {"inlineData": {"mimeType": "image/jpeg" if png[:3] == bytes([0xFF, 0xD8, 0xFF]) else "image/png",  # 검사용 축소본은 JPEG일 수 있다
+                                "data": base64.b64encode(png).decode("ascii")}},
                 {"text": question}]}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
