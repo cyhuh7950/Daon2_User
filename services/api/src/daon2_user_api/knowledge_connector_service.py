@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import socket
+import ssl
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
@@ -125,11 +126,38 @@ _COLUMNS = ("connector_id,kind,name,endpoint_url,protocol_version,allowed_tools,
 
 class KnowledgeConnectorService:
     def __init__(self, cloud_store, cipher: ProviderCredentialCipher, *, production: bool = False, allow_private: bool = False,
+                 private_approved_knowledge_endpoint: str | None = None,
+                 private_document_mcp_endpoint: str | None = None, private_document_mcp_ca_file: str | None = None,
                  call_timeout_seconds: float = 25.0, clock=None, egress_gate=None) -> None:  # type: ignore[no-untyped-def]
         self._store = cloud_store
         self._cipher = cipher
         self._production = production
         self._allow_private = allow_private
+        self._private_approved_endpoint = private_approved_knowledge_endpoint
+        if private_approved_knowledge_endpoint:
+            endpoint = validate_endpoint(private_approved_knowledge_endpoint, allow_private=True)
+            parsed = urlsplit(endpoint)
+            try:
+                address = ipaddress.IPv4Address(parsed.hostname or "")
+                valid = (address.is_private and not (address.is_loopback or address.is_link_local
+                         or address.is_unspecified or address.is_reserved) and parsed.port is not None
+                         and parsed.scheme == "http" and parsed.path == "/mcp"
+                         and endpoint == f"http://{address}:{parsed.port}/mcp")
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ConnectorError("CONNECTOR_ENDPOINT_INVALID")
+        self._private_document_endpoint = private_document_mcp_endpoint
+        self._private_document_token_url = None
+        self._private_document_tls = None
+        if private_document_mcp_endpoint:
+            endpoint = validate_endpoint(private_document_mcp_endpoint, allow_private=True)
+            parsed = urlsplit(endpoint)
+            if (parsed.scheme != "https" or parsed.path != "/rag/mcp" or parsed.port is None
+                    or endpoint != f"https://{parsed.netloc}/rag/mcp" or not private_document_mcp_ca_file):
+                raise ConnectorError("CONNECTOR_ENDPOINT_INVALID")
+            self._private_document_token_url = f"https://{parsed.netloc}/oauth/token"
+            self._private_document_tls = ssl.create_default_context(cafile=private_document_mcp_ca_file)
         self._timeout = call_timeout_seconds
         self._egress_gate = egress_gate
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -140,6 +168,11 @@ class KnowledgeConnectorService:
     def _scope(context: ConnectorContext, capability: str) -> CloudAccessContext:
         tenant_id = context.owner_tenant_id if capability == "connector.read" and context.owner_tenant_id else context.tenant_id
         return CloudAccessContext(tenant_id, "connectors", context.actor_id, capability)
+
+    def _is_private_document_oauth(self, kind: object, endpoint: str, oauth: object) -> bool:
+        return (kind == "daon2_rag" and endpoint == self._private_document_endpoint
+                and isinstance(oauth, Mapping) and oauth.get("token_url") == self._private_document_token_url
+                and oauth.get("resource") == endpoint and oauth.get("scope") == "rag.mcp.evidence.read")
 
     # ------------------------------------------------------------ 관리
     def register(self, context: ConnectorContext, spec: Mapping[str, Any]) -> dict[str, Any]:
@@ -152,7 +185,11 @@ class KnowledgeConnectorService:
         virtual = bool(spec.get("virtual", False))
         if virtual and self._production:
             raise ConnectorError("VIRTUAL_CONNECTOR_FORBIDDEN_IN_PRODUCTION", 403)
-        endpoint = validate_endpoint(str(spec.get("endpoint_url", "")), allow_private=self._allow_private or virtual)
+        endpoint_url = str(spec.get("endpoint_url", ""))
+        approved_private = (kind == "daon2" and endpoint_url == self._private_approved_endpoint
+                            and bool(spec.get("token")) and not spec.get("oauth"))
+        document_private = self._is_private_document_oauth(kind, endpoint_url, spec.get("oauth"))
+        endpoint = validate_endpoint(endpoint_url, allow_private=self._allow_private or virtual or approved_private or document_private)
         tools = list(dict.fromkeys(spec.get("allowed_tools") or default_tools(kind)))
         if not set(tools) <= KIND_TOOLS[kind]:
             raise ConnectorError("CONNECTOR_TOOL_NOT_ALLOWED")
@@ -167,7 +204,7 @@ class KnowledgeConnectorService:
         sealed = None
         auth_kind = "none"
         if oauth:
-            secret = json.dumps(self._validated_oauth(oauth, virtual), ensure_ascii=False).encode("utf-8")
+            secret = json.dumps(self._validated_oauth(oauth, virtual, document_private), ensure_ascii=False).encode("utf-8")
             sealed = self._cipher.encrypt(connector_id, _PROVIDER_CODE, 1, secret)
             auth_kind = _OAUTH_AUTH_KIND
         elif token:
@@ -185,13 +222,13 @@ class KnowledgeConnectorService:
                  Jsonb(scopes), virtual, context.actor_id)).fetchone()
         return _view(row)
 
-    def _validated_oauth(self, oauth: Any, virtual: bool) -> dict[str, str]:
+    def _validated_oauth(self, oauth: Any, virtual: bool, document_private: bool = False) -> dict[str, str]:
         if not isinstance(oauth, Mapping) or set(oauth) != set(_OAUTH_LIMITS):
             raise ConnectorError("CONNECTOR_CREDENTIAL_INVALID")
         for key, limit in _OAUTH_LIMITS.items():
             if not isinstance(oauth[key], str) or not 1 <= len(oauth[key]) <= limit:
                 raise ConnectorError("CONNECTOR_CREDENTIAL_INVALID")
-        validate_endpoint(oauth["token_url"], allow_private=self._allow_private or virtual)
+        validate_endpoint(oauth["token_url"], allow_private=self._allow_private or virtual or document_private)
         return {key: oauth[key] for key in _OAUTH_LIMITS}
 
     def list(self, context: ConnectorContext) -> list[dict[str, Any]]:
@@ -252,14 +289,17 @@ class KnowledgeConnectorService:
         client = self._clients.get(key)
         if client is None:
             token, token_provider = None, None
+            document_private = False
             if row[14] is not None:
                 sealed = EncryptedCredential(bytes(row[14]), bytes(row[15]), int(row[17]), int(row[16]), 1)
                 try:
                     credential = self._cipher.decrypt(connector_id, _PROVIDER_CODE, int(row[16]), sealed).decode("utf-8")
                     if row[18] == _OAUTH_AUTH_KIND:
                         oauth = json.loads(credential)
-                        validate_endpoint(oauth["token_url"], allow_private=self._allow_private or view["virtual"])
-                        token_source = ClientCredentialsTokenSource(**oauth)
+                        document_private = self._is_private_document_oauth(view["kind"], view["endpoint_url"], oauth)
+                        validate_endpoint(oauth["token_url"], allow_private=self._allow_private or view["virtual"] or document_private)
+                        token_source = ClientCredentialsTokenSource(
+                            **oauth, tls_context=self._private_document_tls if document_private else None)
                         token_provider = token_source.token
                         self._token_urls[key] = oauth["token_url"]
                     else:
@@ -268,9 +308,13 @@ class KnowledgeConnectorService:
                     raise
                 except Exception:
                     raise ConnectorError("CONNECTOR_CREDENTIAL_UNAVAILABLE", 503) from None
-            validate_endpoint(view["endpoint_url"], allow_private=self._allow_private or view["virtual"])
+            approved_private = (view["kind"] == "daon2" and row[18] == "bearer"
+                                and view["endpoint_url"] == self._private_approved_endpoint)
+            validate_endpoint(view["endpoint_url"], allow_private=self._allow_private or view["virtual"] or approved_private or document_private)
             limits = view["limits"]
-            transport_options = {"timeout_seconds": float(limits.get("timeout_seconds", self._timeout))}
+            transport_options = {"timeout_seconds": float(limits.get("timeout_seconds", self._timeout)),
+                                 "direct": approved_private or document_private,
+                                 "tls_context": self._private_document_tls if document_private else None}
             if "max_response_bytes" in limits:
                 transport_options["max_response_bytes"] = int(limits["max_response_bytes"])
             client_options = {}
@@ -365,4 +409,7 @@ def settings_from_env() -> dict[str, Any]:
         os.environ.get("DAON_MCP_ALLOW_VIRTUAL_QA", "false") != "true"
     return {"production": production,
             "allow_private": os.environ.get("DAON_MCP_ALLOW_PRIVATE_ENDPOINTS", "false") == "true",
+            "private_approved_knowledge_endpoint": os.environ.get("DAON_APPROVED_KNOWLEDGE_PRIVATE_ENDPOINT") or None,
+            "private_document_mcp_endpoint": os.environ.get("DAON_DOCUMENT_MCP_PRIVATE_ENDPOINT") or None,
+            "private_document_mcp_ca_file": os.environ.get("DAON_DOCUMENT_MCP_PRIVATE_CA_FILE") or None,
             "call_timeout_seconds": float(os.environ.get("DAON_MCP_CALL_TIMEOUT_SECONDS", "25"))}
