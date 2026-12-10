@@ -138,6 +138,7 @@ class _Ctx:
         return self.body + 2
 
     title_size: float | None = None  # 틀 제목 글자 크기(틀 있는 덱). 없으면 덱 단위 크기
+    title_grow: bool = False  # 최소 크기로도 줄 상한을 넘는 제목은 상자를 키운다(스튜디오 shrink_title)
 
     @property
     def title_pt(self) -> float:
@@ -285,8 +286,38 @@ def _arrow(ctx: _Ctx, x1: int, y1: int, x2: int, y2: int) -> None:
 
 def _title_height(ctx: _Ctx, text: str) -> int:
     width = ctx.w - 2 * MARGIN
+    need = ctx.measure(text, ctx.title_pt, width, major=True)
+    if ctx.title_grow:  # 글이 상자 밖으로 넘쳐 본문과 겹치지 않게 상자를 키운다(본문 영역은 그만큼 줄고, 안 들어가면 넘침 보고)
+        return min(need, int(ctx.h * 0.5))
     cap = round(ctx.title_pt * 1.32 * _TITLE_LINES * _EMU_PT) + 2 * _INSET_TB
-    return min(ctx.measure(text, ctx.title_pt, width, major=True), cap, int(ctx.h * 0.3))
+    return min(need, cap, int(ctx.h * 0.3))
+
+
+TITLE_MIN_PT = 20  # 긴 헤드라인을 줄일 수 있는 가장 작은 제목 크기
+
+
+def _fit_title_pt(ctx: _Ctx, text: str) -> float:
+    """제목이 줄 상한(_TITLE_LINES) 안에 들어가는 가장 큰 크기. 덱 단위 크기부터 2pt씩 줄인다.
+    줄 상한을 넘는 긴 헤드라인이 상자 밖으로 넘쳐 아래 카드와 겹치지 않게 한다."""
+    width = ctx.w - 2 * MARGIN
+    pt = float(ctx.title_pt)
+    while pt > TITLE_MIN_PT:
+        cap = round(pt * 1.32 * _TITLE_LINES * _EMU_PT) + 2 * _INSET_TB
+        if ctx.measure(text, pt, width, major=True) <= min(cap, int(ctx.h * 0.3)):
+            break
+        pt -= 2
+    return max(pt, TITLE_MIN_PT)
+
+
+def _statement(ctx: _Ctx, headline: str) -> None:
+    """항목 없는 핵심 메시지 장: 헤드라인을 메시지로 삼아 세로·가로 가운데에 크게 둔다."""
+    width = round((ctx.w - 2 * MARGIN) * TEXT_WIDTH)
+    pt = float(ctx.title_pt)
+    while pt > TITLE_MIN_PT and ctx.measure(headline, pt, width, major=True) > ctx.h - 2 * MARGIN:
+        pt -= 2
+    height = min(ctx.measure(headline, pt, width, major=True), ctx.h - 2 * MARGIN)
+    _text(ctx, (ctx.w - width) // 2, (ctx.h - height) // 2, width, height, headline, pt, ctx.bg_ink(),
+          bold=True, major=True, align=PP_ALIGN.CENTER)
 
 
 def deck_title_pt(width: int) -> int:
@@ -805,7 +836,7 @@ _BLOCKS: dict[str, Callable[..., int]] = {
 
 
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
-         template_title: bool = False) -> bool:
+         template_title: bool = False, shrink_title: bool = False) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
@@ -838,6 +869,13 @@ def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, siz
             if title.placeholder is not None:
                 remove_placeholders(slide)
             title, ctx.title_size = None, None
+
+    if title is None and visual == "text" and not [item for item in _items(slide_spec) if _label(item)]:
+        _statement(ctx, headline)
+        return True
+    if title is None and shrink_title:  # 스튜디오: 줄일 수 없는 긴 헤드라인은 글자를 줄여 상자 안에(문서 작성은 모델이 줄인다)
+        ctx.title_size = _fit_title_pt(ctx, headline)
+        ctx.title_grow = True
 
     def area() -> tuple[int, int]:
         top = (title.y + title_h if title is not None else MARGIN + _title_height(ctx, headline)) + GAP
