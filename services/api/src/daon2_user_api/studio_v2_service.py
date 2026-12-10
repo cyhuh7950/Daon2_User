@@ -174,6 +174,13 @@ class StudioV2Service(PostgresStudioV2Repository):
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
         return self.get_asset(context, output_id, _MEDIA_KINDS[type_id])
 
+    def get_slides_preview(self, context: StudioContext, output_id: str) -> dict[str, object]:
+        """v2 슬라이드의 화면 그림(장별 PNG를 세로로 이은 것). 현재 리비전 그림만(디자인 1단계 작업 5)."""
+        output = self.get_output(context, output_id, None)
+        if str(output["type_id"]) != "slides" or output.get("status") != "completed":
+            raise StudioError("RESOURCE_UNAVAILABLE", 404)
+        return self.get_asset(context, output_id, "png")
+
     def get_audio(self, context: StudioContext, output_id: str) -> dict[str, object]:
         return self.get_media(context, output_id, "audio_overview")
 

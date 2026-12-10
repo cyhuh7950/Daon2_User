@@ -42,6 +42,10 @@ class FakeV2:
         self._record("video", ctx, output_id)
         return {"content": bytes(range(100)), "content_type": "video/mp4", "duration_ms": 4321, "sha256": "cd" * 32, "revision_no": 1}
 
+    def get_slides_preview(self, ctx, output_id):
+        self._record("slides_preview", ctx, output_id)
+        return {"content": b"PNG0" + bytes(60), "content_type": "image/png", "duration_ms": None, "sha256": "ef" * 32, "revision_no": 2}
+
     def get_audio(self, ctx, output_id):
         self._record("audio", ctx, output_id)
         return {"content": bytes(range(200)), "content_type": "audio/mpeg", "duration_ms": 1234, "sha256": "ab" * 32, "revision_no": 1}
@@ -268,6 +272,15 @@ class StudioV2RuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((ignored.status_code, len(ignored.content)), (200, 200))
         self.assertEqual(with_query.status_code, 400)
         self.assertEqual(missing.status_code, 404)
+
+    async def test_slides_preview_route_serves_png_or_404(self):
+        with self.authenticated():
+            ok = await self.client.get(BASE + "/outputs/" + OID + "/slides-preview", cookies=self.cookies)
+            self.v2.fail = ("RESOURCE_UNAVAILABLE", 404)
+            missing = await self.client.get(BASE + "/outputs/" + OID + "/slides-preview", cookies=self.cookies)
+        self.assertEqual((ok.status_code, ok.headers["content-type"], len(ok.content)), (200, "image/png", 64))
+        self.assertIn("no-store", ok.headers["cache-control"])
+        self.assertEqual((missing.status_code, missing.json()["error"]["code"]), (404, "RESOURCE_UNAVAILABLE"))
 
     async def test_video_route_serves_mp4_and_vtt_is_an_allowed_export_format(self):
         with self.authenticated():

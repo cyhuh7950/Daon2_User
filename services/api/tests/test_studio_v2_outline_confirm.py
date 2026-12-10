@@ -161,16 +161,17 @@ class SlidesOutlineConfirmTests(unittest.TestCase):
         confirmed = {"title": "고친 발표", "slides": [{"title": "고친 표지", "points": []}, {"title": "기한 정리", "points": ["3일 이내 지급"]},
                                                      {"title": "새로 넣은 장", "points": ["즉시 통지"]}]}
         reply = {"title": "x", "slides": [
-            {"layout": "title", "title": "고친 표지", "bullets": [], "refs": []},
-            {"layout": "bullets", "title": "다르게 붙인 제목", "bullets": ["청구서류 접수일부터 3일 이내에 지급한다."], "refs": ["S1"]}]}
+            {"visual": "cover", "headline": "고친 표지", "items": [], "table": None, "chart": None, "notes": "", "refs": []},
+            {"visual": "text", "headline": "다르게 붙인 제목", "items": [{"title": "", "text": "청구서류 접수일부터 3일 이내에 지급한다.", "value": None}],
+             "table": None, "chart": None, "notes": "", "refs": ["S1"]}]}
         llm = ScriptedLLM(reply)
         settings = {"confirm_outline": "no", "confirmed_outline": json.dumps(confirmed, ensure_ascii=False)}
         result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", settings)[0])
         slides = result.content["body"]["slides"]
-        self.assertEqual([s["title"] for s in slides], ["고친 표지", "기한 정리", "새로 넣은 장"])
-        self.assertEqual(slides[0]["layout"], "title")
-        self.assertEqual(slides[1]["bullets"], ["청구서류 접수일부터 3일 이내에 지급한다."])
-        self.assertEqual(slides[2]["bullets"], ["즉시 통지"])  # 모델이 빠뜨린 장은 확정한 요지로 채운다
+        self.assertEqual([s["headline"] for s in slides], ["고친 표지", "기한 정리", "새로 넣은 장"])
+        self.assertEqual(slides[0]["visual"], "cover")
+        self.assertEqual(slides[1]["items"][0]["text"], "청구서류 접수일부터 3일 이내에 지급한다.")
+        self.assertEqual(slides[2]["items"][0]["text"], "즉시 통지")  # 모델이 빠뜨린 장은 확정한 요지로 채운다
         self.assertNotIn("outline_review", result.content["body"])
         self.assertEqual(result.content["body"]["title"], "고친 발표")
         self.assertEqual(len(llm.prompts), 1)
@@ -179,17 +180,20 @@ class SlidesOutlineConfirmTests(unittest.TestCase):
 
     def test_confirmed_list_can_go_beyond_the_default_twenty_slides(self):
         confirmed = {"slides": [{"title": f"장 {i + 1}", "points": [f"요지 {i + 1}"]} for i in range(25)]}
-        reply = {"slides": [{"layout": "bullets", "title": f"장 {i + 1}", "bullets": ["면책 기간은 계약일부터 90일이다."], "refs": ["S1"]} for i in range(25)]}
+        reply = {"slides": [{"visual": "text", "headline": f"장 {i + 1}", "items": [{"title": "", "text": "면책 기간은 계약일부터 90일이다.", "value": None}],
+                             "table": None, "chart": None, "notes": "", "refs": ["S1"]} for i in range(25)]}
         result = SlidesGenerator(FakeReader(), ScriptedLLM(reply)).generate(
             gen_ctx("slides", {"confirmed_outline": json.dumps(confirmed, ensure_ascii=False)})[0])
-        self.assertEqual([s["title"] for s in result.content["body"]["slides"]], [f"장 {i + 1}" for i in range(25)])
+        self.assertEqual([s["headline"] for s in result.content["body"]["slides"]], [f"장 {i + 1}" for i in range(25)])
 
     def test_confirmation_off_keeps_the_single_full_call(self):
-        reply = {"title": "발표", "slides": [{"layout": "title", "title": "표지", "bullets": [], "refs": []},
-                                           {"layout": "bullets", "title": "지급", "bullets": ["3일 이내"], "refs": ["S1"]}]}
+        reply = {"title": "발표", "slides": [
+            {"visual": "cover", "headline": "표지", "items": [], "table": None, "chart": None, "notes": "", "refs": []},
+            {"visual": "text", "headline": "지급", "items": [{"title": "", "text": "3일 이내", "value": None}], "table": None, "chart": None,
+             "notes": "", "refs": ["S1"]}]}
         llm = ScriptedLLM(reply)
         result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"confirm_outline": "no"})[0])
-        self.assertEqual([s["title"] for s in result.content["body"]["slides"]], ["표지", "지급"])
+        self.assertEqual([s["headline"] for s in result.content["body"]["slides"]], ["표지", "지급"])
         self.assertNotIn("outline_review", result.content["body"])
         self.assertEqual(len(llm.prompts), 1)
 

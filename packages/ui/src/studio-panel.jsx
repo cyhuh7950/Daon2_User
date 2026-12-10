@@ -111,6 +111,7 @@ function Detail({ studio, outputId, canEdit = true, onBack, onOpenEvidence, onAs
   const loadImage = useCallback(() => studio.downloadExport(outputId, "png"), [studio, outputId]);
   const loadAudio = useCallback(() => studio.getAudio(outputId), [studio, outputId]);
   const loadVideo = useCallback(() => studio.getVideo(outputId), [studio, outputId]);
+  const loadSlidesPreview = useCallback(() => studio.getSlidesPreview?.(outputId), [studio, outputId]);
   const loadCaptions = useCallback(() => studio.downloadExport(outputId, "vtt"), [studio, outputId]);
   const [stepUp, setStepUp] = useState(null); // { format, pending, error } — 조직이 내보내기 추가 인증을 켠 경우
   const download = async (format, grant) => {
@@ -193,7 +194,7 @@ function Detail({ studio, outputId, canEdit = true, onBack, onOpenEvidence, onAs
         setEditing(false);
       }} />}
       {output && !editing && <StudioViewer output={output} research={Boolean(research)} onConfirmOutline={confirmOutline} onCancelOutline={onBack} onOpenEvidence={(ref) => onOpenEvidence(output, ref)} onAskAboutNode={onAskAboutNode}
-        onLoadImage={loadImage} onLoadAudio={loadAudio} onLoadVideo={loadVideo} onLoadCaptions={loadCaptions}
+        onLoadImage={loadImage} onLoadAudio={loadAudio} onLoadVideo={loadVideo} onLoadCaptions={loadCaptions} onLoadSlidesPreview={loadSlidesPreview}
         onAttempt={(kind, payload) => studio.recordLearningAttempt?.(outputId, { revisionNo: output.current_revision, kind, payload }).catch(() => {})}
         memoSource={memoSource}
         onSaveMemo={async (content) => {

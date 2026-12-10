@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
+import threading
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -557,7 +559,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                  None if ref.get("external_ref") is None else Jsonb(ref["external_ref"])))
         for asset in assets:
             content_bytes = bytes(asset["content"])  # type: ignore[arg-type]
-            if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES or asset["kind"] not in {"mp3", "wav", "mp4"}:
+            if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES or asset["kind"] not in {"mp3", "wav", "mp4", "png"}:
                 raise StudioError("STUDIO_ASSET_INVALID", 413)
             asset_id = "sva-" + secrets.token_hex(16)
             connection.execute(
@@ -573,8 +575,12 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             self._owned_output(connection, context, output_id)
             row = connection.execute(
                 "SELECT content,content_type,duration_ms,sha256,revision_no FROM studio_v2_assets WHERE tenant_id=%s AND workspace_id=%s "
-                "AND output_id=%s AND kind=%s AND content IS NOT NULL AND cleaned_at IS NULL ORDER BY revision_no DESC LIMIT 1",
-                (context.tenant_id, context.workspace_id, output_id, kind)).fetchone()
+                "AND output_id=%s AND kind=%s AND content IS NOT NULL AND cleaned_at IS NULL "
+                + ("AND revision_no=(SELECT current_revision FROM studio_v2_outputs WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s) "
+                   if kind == "png" else "")
+                + "ORDER BY revision_no DESC LIMIT 1",
+                (context.tenant_id, context.workspace_id, output_id, kind)
+                + ((context.tenant_id, context.workspace_id, output_id) if kind == "png" else ())).fetchone()
         if row is None:
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
         return {"content": bytes(row[0]), "content_type": str(row[1]), "duration_ms": row[2], "sha256": str(row[3]), "revision_no": int(row[4])}
@@ -610,12 +616,54 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 "SELECT ref_id FROM studio_v2_evidence WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
                 (context.tenant_id, context.workspace_id, output_id, current)).fetchall()}
             previous_body = previous[0].get("body")
-            body = validate_user_edit(type_id, content.get("body"), known, previous_body if isinstance(previous_body, Mapping) else None)
+            body = validate_user_edit(type_id, content.get("body"), known, previous_body if isinstance(previous_body, Mapping) else None,
+                                      schema=previous[0].get("schema"))
             new_content = {**dict(previous[0]), "body": body}
             number = self.add_revision(context, output_id, "user_edit", new_content, warnings=[],
                                        generated_with={"edited_by": "user", "change_reason": (change_reason or "")[:200]}, connection=connection)
             self._copy_lineage(connection, context, output_id, number, current)
-            return number
+        self._attach_edit_assets_soon(context, output_id, type_id, number)
+        return number
+
+    def _attach_edit_assets_soon(self, context: StudioContext, output_id: str, type_id: str, number: int):  # type: ignore[no-untyped-def]
+        """편집 리비전의 화면 그림(v2 슬라이드)을 저장 요청과 떼어 뒤에서 그린다. 변환이 느리거나 실패해도 저장 응답은
+        기다리지 않고, 그림이 없는 동안 뷰어는 글 카드로 보인다(검토 지적: 저장 프록시 10초 제한·커밋 뒤 예외)."""
+        if type_id != "slides":
+            return None
+
+        def work() -> None:
+            try:
+                self._attach_edit_assets(context, output_id, type_id, number)
+            except Exception:  # noqa: BLE001 - 그림은 덤이다. 실패는 기록만 한다.
+                logging.getLogger(__name__).warning("slides preview after edit failed", exc_info=True)
+
+        worker = threading.Thread(target=work, name="studio-slides-preview", daemon=True)
+        worker.start()
+        return worker
+
+    def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, number: int) -> None:
+        """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4)."""
+        from .studio_user_edit import edit_assets
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
+            row = connection.execute(
+                "SELECT content_json FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
+                (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+        if row is None or not isinstance(row[0], Mapping):
+            return
+        assets = edit_assets(type_id, row[0])
+        if not assets:
+            return
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
+            for asset in assets:
+                content_bytes = bytes(asset["content"])
+                if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES:
+                    continue
+                asset_id = "sva-" + secrets.token_hex(16)
+                connection.execute(
+                    "INSERT INTO studio_v2_assets(tenant_id,workspace_id,output_id,asset_id,revision_no,kind,object_key,bytes,sha256,duration_ms,"
+                    "content_type,content) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (context.tenant_id, context.workspace_id, output_id, asset_id, number, asset["kind"], f"inline:{asset_id}",
+                     len(content_bytes), sha256_hex(content_bytes), None, asset["content_type"], content_bytes))
 
     # -- 작성(Authoring) 세션: 세션 상태는 불변 리비전으로 쌓는다 ----------------------------------
     def create_authoring_session(self, context: StudioContext, title: str, content: Mapping[str, object], idempotency_key: str) -> dict[str, object]:

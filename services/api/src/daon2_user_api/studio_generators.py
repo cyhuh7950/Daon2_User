@@ -18,8 +18,11 @@ from .studio_workspace import StudioContext, StudioError
 from .studio_text_generation import StudioPrompt, StudioTextGenerator
 from .studio_web_page import WebPageCheckFailed, finalize_html, validate_web_page, verified_body, verified_text
 from .studio_v2_generation import GenerationContext, GenerationResult, GeneratorRegistry, StudioCancelled
-from .studio_v2_types import OUTLINE_LIMITS, OutlineInvalid, parse_confirmed_outline, strip_ref_labels
+from .studio_v2_types import _TITLE_MAX, OUTLINE_LIMITS, OutlineInvalid, parse_confirmed_outline, strip_ref_labels
 from . import studio_validation as V
+from . import studio_slide_plan as SP
+from . import studio_slide_render as slide_render
+from .authoring.slide_plan import SLIDE_PLAN_SCHEMA, fit_plan
 from .aggregation_engine import AggregationTimeout, run as aggregation_run
 from .aggregation_present import build_chart, content_size_ok, summary_sentences
 from .aggregation_spec import SPEC_SCHEMA, SpecInvalid, SpecUnsupported, describe, normalize
@@ -116,7 +119,7 @@ class _Base:
         return generation.data
 
     def _finish(self, ctx: GenerationContext, pack: ContextPack, body: dict[str, object], warnings: list[dict[str, object]],
-                used: list[str]) -> GenerationResult:
+                used: list[str], *, schema: str | None = None, assets: tuple[Mapping[str, object], ...] = ()) -> GenerationResult:
         if pack.truncated:
             warnings = [*warnings, {"code": "SOURCE_TRUNCATED", "path": ""}]
         evidence = pack.evidence_rows(used)
@@ -125,9 +128,10 @@ class _Base:
         generation = getattr(self, "_last", None)
         generated_with = {"provider": getattr(generation, "provider_code", ""), "model": getattr(generation, "model_id", ""),
                           "connection": getattr(generation, "connection_short_code", ""), "prompt_version": f"{self.prompt_version}-{self.type_id}"}
-        content = {"schema": f"studio.{self.type_id}.v1", "language": ctx.language, "body": body, "warnings": warnings}
+        content = {"schema": schema or f"studio.{self.type_id}.v1", "language": ctx.language, "body": body, "warnings": warnings}
         ctx.progress(95, "검증 완료")
-        return GenerationResult(content=content, warnings=warnings, generated_with=generated_with, sources=sources, evidence=evidence)
+        return GenerationResult(content=content, warnings=warnings, generated_with=generated_with, sources=sources, evidence=evidence,
+                                assets=assets)
 
 
 class ReportGenerator(_Base):
@@ -288,11 +292,38 @@ class SlidesGenerator(_Base):
         if ctx.settings.get("confirm_outline") == "yes":
             return self._outline_review(ctx, pack, count)
         ctx.progress(15, "슬라이드 구성")
-        data = self._ask(ctx, f"발표 자료 슬라이드 {count}장을 만드세요. 첫 장은 표지(title 레이아웃)이고, 나머지는 소스의 챕터(주제) 하나당 한 장입니다. "
-                              "title은 챕터 이름, bullets는 그 챕터의 핵심 내용 2~5개(각 80자 이내)로 반드시 채우고, "
-                              "notes에 발표자 노트를 쓰고 refs를 붙입니다.", self.SCHEMA, pack, tokens=min(5000, 380 * count + 600))
-        body, warnings, used = V.validate_slides(data, pack)
-        return self._finish(ctx, pack, body, warnings, used)
+        data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SLIDE_PLAN_SCHEMA, pack,
+                         tokens=min(6000, 450 * count + 600))
+        body, warnings, used = SP.validate_v2(data, pack)
+        return self._designed(ctx, pack, body, warnings, used, split=True)
+
+    def _designed(self, ctx: GenerationContext, pack: ContextPack, body: dict[str, Any], warnings: list[dict[str, object]],
+                  used: list[str], *, split: bool, headlines: list[str] | None = None) -> GenerationResult:
+        """넘침을 한 번 줄이고(fit_plan), 디자인 엔진으로 PPTX·화면 그림을 만들어 v2로 끝낸다(디자인 1단계 작업 3)."""
+        ctx.progress(85, "슬라이드 디자인")
+
+        def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
+            # 줄이기는 덤이다: 실패하면 줄이지 않은 계획으로 그린다(문서 작성 pipeline과 같은 처리).
+            try:
+                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except StudioCancelled:
+                raise
+            except (StudioError, ValueError, KeyError, TypeError):
+                return None
+
+        slides, _ = fit_plan(list(body["slides"]), None, shorten=shorten, cancel_check=ctx.cancel_check, split=split)
+        if headlines is not None:  # 사용자가 확정한 제목은 줄이기가 바꾸지 못한다(split=False라 장 수가 같다)
+            slides = [{**slide, "headline": title} for slide, title in zip(slides, headlines)]
+        body = {**body, "slides": [{k: v for k, v in s.items() if k != "render" or v} for s in slides]}
+        pptx, _ = slide_render.deck_pptx(body)
+        ctx.progress(90, "화면 그림 만들기")
+        strip = slide_render.preview_strip(pptx)
+        assets: tuple[Mapping[str, object], ...] = ()
+        if strip is None:
+            warnings = [*warnings, {"code": "SLIDE_PREVIEW_UNAVAILABLE", "path": ""}]
+        else:
+            assets = ({"kind": slide_render.PREVIEW_KIND, "content_type": "image/png", "content": strip},)
+        return self._finish(ctx, pack, body, warnings, used, schema=SP.SCHEMA_NAME, assets=assets)
 
     def _outline_review(self, ctx: GenerationContext, pack: ContextPack, count: int) -> GenerationResult:
         """장 목록만 짧게 만들고 멈춘다(보고서와 같은 outline_review 봉투). 확정하면 confirmed_outline으로 다시 만든다."""
@@ -314,26 +345,32 @@ class SlidesGenerator(_Base):
         items: list[Mapping[str, Any]] = confirmed["slides"]
         plan = "\n".join(f"{i + 1}. {item['title']}" + (f" — 요지: {'; '.join(item['points'])}" if item["points"] else "") for i, item in enumerate(items))
         ctx.progress(15, "확정한 구성으로 슬라이드 작성")
-        data = self._ask(ctx, f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서와 title은 바꾸지 않습니다. 첫 장은 표지(title 레이아웃)입니다. "
-                              "각 장의 bullets는 요지를 바탕으로 소스에서 확인한 핵심 내용 2~5개(각 80자 이내)로 채우고, notes에 발표자 노트를 쓰고 refs를 붙입니다.\n"
-                              f"[확정한 구성 — 사용자 지시]\n{plan}", self.SCHEMA, pack, tokens=min(8000, 380 * len(items) + 600))
+        task = (f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서는 바꾸지 않고, "
+                f"각 장의 headline은 확정한 제목을 그대로 씁니다\n[확정한 구성 — 사용자 지시]\n{plan}\n")
+        data = self._ask(ctx, SP.plan_prompt(task), SLIDE_PLAN_SCHEMA, pack, tokens=min(9000, 450 * len(items) + 600))
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
-        by_title = {V.text_field(s.get("title"), 100): s for s in raw}
+        by_title = {V.text_field(s.get("headline"), 100): s for s in raw}
         merged: list[dict[str, object]] = []
         for index, item in enumerate(items):
             source = by_title.get(item["title"])
-            if source is None and index < len(raw) and V.text_field(raw[index].get("title"), 100) not in titles:
+            if source is None and index < len(raw) and V.text_field(raw[index].get("headline"), 100) not in titles:
                 source = raw[index]
             source = dict(source or {})
-            bullets = [b for b in V.as_list(source.get("bullets"), 6) if isinstance(b, str) and b.strip()] or list(item["points"])
-            layout = source.get("layout") if source.get("layout") in {"bullets", "two_column", "table"} else "bullets"
-            merged.append({**source, "title": item["title"], "bullets": bullets, "layout": "title" if index == 0 else layout})
-        body, warnings, used = V.validate_slides({"title": confirmed.get("title") or data.get("title"), "slides": merged}, pack,
-                                                 max_slides=OUTLINE_LIMITS["slides"], min_slides=1, require_points=False)
-        if [s["title"] for s in body["slides"]] != titles:  # type: ignore[index]
+            if not source.get("items") and index > 0:
+                # 모델이 빠뜨린 장, 또는 항목 없이 표·차트만 둔 장은 확정한 요지를 항목으로 둔다(차트 숫자가 빠져도 장이 남는다).
+                points = list(item["points"]) or [item["title"]]
+                filled = [{"title": "", "text": p, "value": None} for p in points[:4]]
+                if source.get("table") or source.get("chart"):
+                    source = {**source, "items": filled}
+                else:
+                    source = {**source, "visual": "text" if len(points) == 1 else "cards", "items": filled}
+            merged.append({**source, "headline": item["title"]})
+        body, warnings, used = SP.validate_v2({"title": confirmed.get("title") or data.get("title"), "slides": merged}, pack,
+                                              max_slides=OUTLINE_LIMITS["slides"], min_slides=1, headline_max=_TITLE_MAX)
+        if [s["headline"] for s in body["slides"]] != titles:
             raise StudioError("STUDIO_VALIDATION_FAILED", 502)
-        return self._finish(ctx, pack, body, warnings, used)
+        return self._designed(ctx, pack, body, warnings, used, split=False, headlines=titles)
 
 
 class InfographicGenerator(_Base):

@@ -37,7 +37,40 @@ function ReportEditor({ body, onChange }) {
   </div>;
 }
 
+// v2 슬라이드 편집(디자인 1단계): 헤드라인·항목(제목·설명·수치)·노트. 구성(visual)은 목록에서만 고른다(요구사항 대응표 없음).
+const SLIDE_VISUALS = ["cover", "section", "text", "cards", "grid", "steps", "timeline", "kpi", "compare", "table", "chart"];
+
+function DesignedSlidesEditor({ body, onChange }) {
+  const slides = body.slides ?? [];
+  const set = (index, patch) => onChange({ ...body, slides: update(slides, index, patch) });
+  const setItem = (index, itemIndex, patch) => set(index, { items: update(slides[index].items ?? [], itemIndex, patch) });
+  return <div>{slides.map((slide, index) => {
+    const n = index + 1;
+    const items = slide.items ?? [];
+    return <fieldset key={index} style={{ border: "1px solid var(--studio-border, #8883)", margin: "8px 0", padding: 8 }}>
+      <legend>{msg("editor.slides.legend", { n })}</legend>
+      <input aria-label={msg("editor.slides.headline", { n })} value={slide.headline ?? ""} maxLength={160} onChange={(event) => set(index, { headline: event.target.value })} style={{ width: "100%" }} />
+      <select aria-label={msg("editor.slides.visual", { n })} value={SLIDE_VISUALS.includes(slide.visual) ? slide.visual : "cards"} onChange={(event) => set(index, { visual: event.target.value })}>
+        {SLIDE_VISUALS.map((visual) => <option key={visual} value={visual}>{msg(`editor.slides.visual.${visual}`)}</option>)}
+      </select>
+      {items.map((item, itemIndex) => {
+        const m = itemIndex + 1;
+        return <div key={itemIndex} className="studio-row">
+          <input aria-label={msg("editor.slides.item_title", { n, m })} value={item.title ?? ""} maxLength={120} onChange={(event) => setItem(index, itemIndex, { title: event.target.value })} />
+          <input aria-label={msg("editor.slides.item_text", { n, m })} value={item.text ?? ""} maxLength={600} onChange={(event) => setItem(index, itemIndex, { text: event.target.value })} style={{ flex: 1 }} />
+          <input aria-label={msg("editor.slides.item_value", { n, m })} value={item.value ?? ""} maxLength={40} onChange={(event) => setItem(index, itemIndex, { value: event.target.value || null })} style={{ width: 96 }} />
+          <button type="button" className="studio-icon-button" aria-label={msg("editor.slides.item_delete", { n, m })} onClick={() => set(index, { items: remove(items, itemIndex) })}><StudioIcon name="delete" size={16} /></button>
+        </div>;
+      })}
+      <button type="button" className="studio-btn" disabled={items.length >= 12} onClick={() => set(index, { items: [...items, { title: "", text: "", value: null }] })}>{msg("editor.slides.item_add", { n })}</button>
+      <textarea aria-label={msg("editor.slides.notes", { n })} rows={2} value={slide.notes ?? ""} maxLength={1500} onChange={(event) => set(index, { notes: event.target.value })} style={{ width: "100%" }} />
+      <button type="button" className="studio-icon-button" aria-label={msg("editor.slides.delete", { n })} disabled={slides.length <= 1} onClick={() => onChange({ ...body, slides: remove(slides, index) })}><StudioIcon name="delete" size={16} /></button>
+    </fieldset>;
+  })}</div>;
+}
+
 function SlidesEditor({ body, onChange }) {
+  if ((body.slides ?? []).some((slide) => slide && "headline" in slide)) return <DesignedSlidesEditor body={body} onChange={onChange} />;
   const slides = body.slides ?? [];
   const set = (index, patch) => onChange({ ...body, slides: update(slides, index, patch) });
   return <div>{slides.map((slide, index) => <fieldset key={index} style={{ border: "1px solid var(--studio-border, #8883)", margin: "8px 0", padding: 8 }}>

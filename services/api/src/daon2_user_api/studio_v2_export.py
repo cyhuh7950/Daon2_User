@@ -16,6 +16,7 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 from .studio_v2_ooxml import build_docx, build_pptx
+from .studio_slide_plan import is_v2
 from .studio_workspace import StudioError
 
 _FONT_PATH = Path(__file__).parent / "assets" / "NanumGothic-Regular.ttf"
@@ -122,6 +123,17 @@ def to_elements(output: Mapping[str, Any]) -> list[tuple]:
             answer = q.get("answer_index")
             letter = "①②③④"[answer] if isinstance(answer, int) and 0 <= answer < 4 else "?"
             els.append(("p", f"정답: {letter} — {q.get('explanation', '')}", _refs(q.get("refs"))))
+    elif type_id == "slides" and is_v2(_content(output)):
+        for slide in body.get("slides", []):
+            els.append(("h1", str(slide.get("headline", ""))))
+            lines = [" — ".join(x for x in (str(i.get("value") or ""), str(i.get("title") or ""), str(i.get("text") or "")) if x)
+                     for i in slide.get("items", [])]
+            if lines:
+                els.append(("bullets", lines, _refs(slide.get("refs"))))
+            if slide.get("table"):
+                els.append(("table", [slide["table"].get("columns", []), *slide["table"].get("rows", [])]))
+            if slide.get("notes"):
+                els.append(("p", "발표자 노트: " + str(slide["notes"]), []))
     elif type_id == "slides":
         for slide in body.get("slides", []):
             els.append(("h1", str(slide.get("title", ""))))
@@ -668,6 +680,9 @@ def _authored_docx_renderer(stem, output, template_bytes=None, template_info=Non
 
 def _slides_pptx_renderer(stem, output):  # type: ignore[no-untyped-def]
     body = _content(output).get("body") or {}
+    if is_v2(_content(output)):  # 디자인 v2: 문서 작성 디자인 엔진(디자인 1단계 작업 4)
+        from .studio_slide_render import deck_pptx
+        return _bundle(stem, "pptx", deck_pptx(body)[0])
     return _bundle(stem, "pptx", build_pptx(body.get("slides", []), str(body.get("title") or output.get("title", ""))))
 
 

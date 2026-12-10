@@ -141,6 +141,11 @@ def piece_text(content: Mapping[str, Any]) -> str:
         return ""
     if "blocks" in content:
         return "\n".join([str(content.get("heading", "")), *(piece_text(block) for block in content["blocks"])])
+    if "headline" in content:  # 디자인 v2 슬라이드: 헤드라인·항목(수치·제목·설명)·표·노트
+        items = [" ".join(str(i.get(k) or "") for k in ("value", "title", "text")).strip() if isinstance(i, Mapping) else str(i)
+                 for i in content.get("items") or []]
+        rows = [" | ".join(str(cell) for cell in row) for row in (content.get("table") or {}).get("rows", [])]
+        return "\n".join(line for line in (str(content.get("headline", "")), *items, *rows, str(content.get("notes") or "")) if line)
     if "items" in content:
         return "\n".join(str(item) for item in content["items"])
     if "front" in content:
@@ -339,7 +344,7 @@ def apply_changes(type_id: str, content: Mapping[str, Any], changes: Sequence[Ma
         if type_id == WEB_PAGE_TYPE:
             cleaned = clean_edited_body(merged, known_refs)
         else:
-            cleaned = validate_user_edit(type_id, merged, known_refs, _body(content))
+            cleaned = validate_user_edit(type_id, merged, known_refs, _body(content), schema=content.get("schema"))
     except StudioError as error:
         raise ChatEditInvalid("자료 저장 규칙에 맞지 않습니다.") from error
     if _SIZE[type_id](cleaned) != _SIZE[type_id](merged):

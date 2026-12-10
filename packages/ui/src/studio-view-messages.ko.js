@@ -104,6 +104,7 @@ export const VIEW_MESSAGES = {
   "viewer.slides.none": "슬라이드가 없습니다.",
   "viewer.slides.notes_toggle": "발표자 노트",
   "viewer.slides.no_notes": "노트가 없습니다.",
+  "viewer.slides.picture": "슬라이드 그림",
   "viewer.memo.label": "메모 내용",
   "viewer.memo.saved": "저장됨",
   "viewer.memo.pending": "저장 중…",

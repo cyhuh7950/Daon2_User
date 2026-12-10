@@ -266,3 +266,15 @@ test("작성 확인 요청은 바꾼 쓸 템플릿 선택지를 template_id로 �
   await reviewAuthoringSession("ws-1", OID, { notebookId: "nb-1", expectedRevision: 3, outputFormats: ["pptx"], fetchImpl });
   assert.equal("template_id" in JSON.parse(calls[1].init.body), false);
 });
+
+test("슬라이드 화면 그림은 GET으로 받고 PNG만 받아들인다", async () => {
+  const { getStudioSlidesPreview } = await import("../../packages/ui/src/studio-v2-api.js");
+  const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+  const ok = recorder(() => new Response(png, { status: 200, headers: { "Content-Type": "image/png" } }));
+  const result = await getStudioSlidesPreview("ws-1", OID, { notebookId: "nb-1", fetchImpl: ok.fetchImpl });
+  assert.equal(ok.calls[0].url, `${BASE}/outputs/${OID}/slides-preview`);
+  assert.equal(ok.calls[0].init.method, "GET");
+  assert.deepEqual([...result.bytes], [...png]);
+  const wrong = recorder(() => new Response("x", { status: 200, headers: { "Content-Type": "text/html" } }));
+  await assert.rejects(getStudioSlidesPreview("ws-1", OID, { notebookId: "nb-1", fetchImpl: wrong.fetchImpl }), { code: "STUDIO_RESPONSE_INVALID" });
+});
