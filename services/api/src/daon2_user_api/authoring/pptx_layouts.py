@@ -50,6 +50,9 @@ TITLE_43, TITLE_169 = 36, 40  # 덱 단위 제목 크기(4:3·16:9, 그 사이 �
 TEXT_PT = 28  # text(핵심 메시지) 예외 크기
 TEXT_WIDTH = 0.8  # text 줄바꿈 폭(본문 영역 폭 비율)
 COVER_PT, SECTION_PT = 44, 40
+# 삽화(디자인 3단계): 표지·장 구분은 글을 왼쪽 55% 폭에, 그림을 오른쪽 40% 폭에 둔다. 그 밖의 장은 옅은 전체 배경(불투명도 12%).
+ILLUSTRATION_TEXT, ILLUSTRATION_SIDE = 0.55, 0.40
+ILLUSTRATION_ALPHA = 12000  # a:alphaModFix amt(1/1000 %)
 TABLE_MIN_CHARS = 3  # 표 열 최소 폭(본문 한글 글자 수)
 TABLE_MIN_RATIO = 0.12  # 표 열 최소 폭(표 폭 비율)
 _BALANCE_STEP = 200  # 열 폭 재배분 폭 단위(표 폭의 1/200)
@@ -401,12 +404,29 @@ def _paint_background(ctx: _Ctx, fill: str) -> None:
     background.fore_color.rgb = RGBColor.from_string(fill)
 
 
+def _side_picture(ctx: _Ctx, png: bytes) -> None:
+    """표지·장 구분 삽화: 오른쪽 `ILLUSTRATION_SIDE` 폭, 슬라이드 높이 전체에 비율을 지켜 채운다(넘치면 자른다)."""
+    if ctx.dry:
+        return
+    width = int(ctx.w * ILLUSTRATION_SIDE)
+    _cropped_picture(ctx.slide, png, ctx.w - width, 0, width, ctx.h)
+
+
+def _text_width(ctx: _Ctx, spec: dict, x: int) -> int:
+    """표지·장 구분 글 폭. 삽화가 있으면 왼쪽 `ILLUSTRATION_TEXT` 폭까지만 쓴다(넘침도 이 폭으로 잰다)."""
+    if isinstance(spec.get("illustration"), bytes):
+        return MARGIN + int(ctx.w * ILLUSTRATION_TEXT) - x
+    return ctx.w - MARGIN - x
+
+
 def _cover(ctx: _Ctx, spec: dict) -> None:
-    """dk2 슬라이드 배경 + 흰 큰 제목 + 작성 주체·날짜."""
+    """dk2 슬라이드 배경 + 흰 큰 제목 + 작성 주체·날짜. 삽화가 있으면 오른쪽에 둔다."""
     fill = ctx.color("dk2")
     _paint_background(ctx, fill)
+    if isinstance(spec.get("illustration"), bytes):
+        _side_picture(ctx, spec["illustration"])
     ink = ctx.ink(fill)
-    width = ctx.w - 2 * MARGIN
+    width = _text_width(ctx, spec, MARGIN)
     headline = str(spec.get("headline") or "")
     title_h = min(ctx.measure(headline, COVER_PT, width, major=True), int(ctx.h * 0.4))
     top = max(MARGIN, int(ctx.h * 0.36) - title_h // 2)
@@ -419,9 +439,11 @@ def _cover(ctx: _Ctx, spec: dict) -> None:
 
 
 def _section(ctx: _Ctx, spec: dict) -> None:
-    """dk2 슬라이드 배경 + 강조색 번호 원(장 번호) + 흰 장 제목."""
+    """dk2 슬라이드 배경 + 강조색 번호 원(장 번호) + 흰 장 제목. 삽화가 있으면 오른쪽에 둔다."""
     fill = ctx.color("dk2")
     _paint_background(ctx, fill)
+    if isinstance(spec.get("illustration"), bytes):
+        _side_picture(ctx, spec["illustration"])
     ink = ctx.ink(fill)
     diameter = 2 * CIRCLE
     number = str(spec.get("number") or "").strip()
@@ -429,7 +451,7 @@ def _section(ctx: _Ctx, spec: dict) -> None:
     if number:
         _circle(ctx, MARGIN, (ctx.h - diameter) // 2, number, diameter, SECTION_PT)
         x = MARGIN + diameter + GAP
-    width = ctx.w - MARGIN - x
+    width = _text_width(ctx, spec, x)
     headline = str(spec.get("headline") or "")
     title_h = min(ctx.measure(headline, SECTION_PT, width, major=True), int(ctx.h * 0.4))
     items = _items(spec)
@@ -865,6 +887,49 @@ REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline",
 
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
+    """`_draw`로 그린 뒤, 표지·장 구분이 아닌 장에 삽화(선택 키 `illustration`, PNG 바이트)가 있으면 옅은 전체 배경으로 맨 뒤에 깐다.
+    표지·장 구분의 삽화는 `_cover`·`_section`이 오른쪽에 넣는다."""
+    fits = _draw(slide, slide_spec, theme=theme, dark=dark, size=size, template_title=template_title,
+                 shrink_title=shrink_title, reveal=reveal)
+    png = slide_spec.get("illustration")
+    if isinstance(png, bytes) and str(slide_spec.get("visual") or "") not in _FULL:
+        faded_background(slide, png, size)
+    return fits
+
+
+def _cropped_picture(slide: Any, png: bytes, x: int, y: int, w: int, h: int) -> Any:
+    """그림을 (x, y, w, h)에 비율을 지켜 꽉 채운다. 넘치는 쪽은 양끝을 같게 잘라 낸다."""
+    import io
+
+    from PIL import Image
+    with Image.open(io.BytesIO(png)) as image:
+        pw, ph = image.size
+    picture = slide.shapes.add_picture(io.BytesIO(png), x, y, w, h)
+    if pw and ph and w and h:
+        box, pic = w / h, pw / ph
+        if pic > box:  # 그림이 더 넓다: 좌우를 자른다
+            cut = (1 - box / pic) / 2
+            picture.crop_left = picture.crop_right = cut
+        elif pic < box:  # 그림이 더 높다: 위아래를 자른다
+            cut = (1 - pic / box) / 2
+            picture.crop_top = picture.crop_bottom = cut
+    return picture
+
+
+def faded_background(slide: Any, png: bytes, size: tuple[int, int]) -> None:
+    """삽화를 슬라이드 전체 배경 그림으로 맨 뒤에 넣고 `a:alphaModFix`로 옅게 한다.
+    변환기가 alphaModFix를 무시하면 여기서 그림 자체를 옅게 만든 뒤 넣도록 바꾼다(이 함수 하나만 고치면 된다)."""
+    picture = _cropped_picture(slide, png, 0, 0, int(size[0]), int(size[1]))
+    blip = picture._element.find(f".//{{{_A}}}blip")
+    if blip is not None:
+        etree.SubElement(blip, f"{{{_A}}}alphaModFix", amt=str(ILLUSTRATION_ALPHA))
+    tree = slide.shapes._spTree
+    tree.remove(picture._element)
+    tree.insert(2, picture._element)  # nvGrpSpPr·grpSpPr 다음 = 맨 뒤
+
+
+def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
+          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰

@@ -606,3 +606,56 @@ def test_render_deck_passes_internal_reveal_key_to_draw() -> None:
     deck = Presentation(io.BytesIO(result.content))
     full, part = (_boxes(slide) for slide in deck.slides)
     assert part < full and result.overflow == []
+
+
+# ---------------------------------------------------------------- 삽화(디자인 3단계 작업 6)
+
+def _png(size: tuple[int, int] = (1376, 768)) -> bytes:
+    import io as _io
+
+    from PIL import Image
+    buffer = _io.BytesIO()
+    Image.new("RGB", size, (40, 120, 200)).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _text_shape(slide, text: str):  # type: ignore[no-untyped-def]
+    return next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == text)
+
+
+def test_cover_with_illustration_has_picture_and_narrower_title() -> None:
+    prs, slide = blank_slide(WIDE)
+    draw(slide, {**spec("cover"), "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    pictures = [shape for shape in slide.shapes if _local(shape._element) == "pic"]
+    assert len(pictures) == 1
+    picture = pictures[0]
+    assert picture.left >= int(WIDE[0] * 0.55) and picture.left + picture.width <= WIDE[0]
+    title = _text_shape(slide, SPECS["cover"]["headline"])
+    assert title.left + title.width <= MARGIN + int(WIDE[0] * 0.55)
+    assert title.width <= int(WIDE[0] * 0.55)
+
+
+def test_section_with_illustration_keeps_text_left_of_picture() -> None:
+    prs, slide = blank_slide(WIDE)
+    draw(slide, {**spec("section"), "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    pictures = [shape for shape in slide.shapes if _local(shape._element) == "pic"]
+    assert len(pictures) == 1
+    title = _text_shape(slide, SPECS["section"]["headline"])
+    assert title.left + title.width <= MARGIN + int(WIDE[0] * 0.55)
+
+
+def test_content_slide_illustration_is_faded_background() -> None:
+    prs, slide = blank_slide(WIDE)
+    fits = draw(slide, {**spec("cards"), "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    assert fits
+    back = list(slide.shapes)[0]
+    assert _local(back._element) == "pic"
+    assert _full_bleed(back, WIDE)
+    fade = back._element.find(f".//{{{_A}}}blip/{{{_A}}}alphaModFix")
+    assert fade is not None and fade.get("amt") == "12000"
+    assert sum(1 for shape in slide.shapes if _local(shape._element) == "pic") == 1
+
+
+def test_no_illustration_draws_no_picture() -> None:
+    for visual in ("cover", "section", "cards"):
+        assert not [shape for shape in drawn(visual).shapes if _local(shape._element) == "pic"]
