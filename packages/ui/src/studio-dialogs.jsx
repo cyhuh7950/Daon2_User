@@ -337,6 +337,12 @@ export function AggregationSettingsDialog({ typeLabel, sources = [], initial = {
   </Modal>;
 }
 
+// 그림 공급자·모델·화풍(generated_with.illustration). 그림 설명 원문은 보이지 않는다.
+export function IllustrationProvenance({ illustration }) {
+  const text = illustration ? [illustration.provider, illustration.model, illustration.style].filter((v) => typeof v === "string" && v).join(" · ") : "";
+  return text ? <><dt>{msg("studio.dialog.provenance.illustration")}</dt><dd>{text}</dd></> : null;
+}
+
 export function ProvenanceDialog({ load, onOpenEvidence, onRegenerate, onClose }) {
   const [state, setState] = useState({ status: "loading", data: null, error: null });
   useEffect(() => {
@@ -355,6 +361,7 @@ export function ProvenanceDialog({ load, onOpenEvidence, onRegenerate, onClose }
       <dt>{msg("studio.dialog.provenance.instruction")}</dt>
       <dd>{data.instruction?.focus ? msg("dialog.prov.focus", { focus: data.instruction.focus }) : msg("dialog.prov.no_focus")}{data.instruction?.customization_applied ? ` · ${msg("dialog.prov.customization")}` : ""}</dd>
       <dt>{msg("dialog.prov.settings")}</dt><dd>{Object.keys(data.settings ?? {}).length ? JSON.stringify(data.settings) : msg("dialog.prov.default_settings")}</dd>
+      <IllustrationProvenance illustration={data.generated_with?.illustration} />
       <dt>{msg("studio.dialog.provenance.sources")}</dt>
       <dd>{data.sources.length === 0 ? msg("dialog.none") : <ul>{data.sources.map((source) => <li key={source.source_version_id}>
         {source.name ?? source.source_version_id}{source.changed && <span className="studio-warning">{msg("studio.dialog.provenance.changed")}</span>}</li>)}</ul>}</dd>

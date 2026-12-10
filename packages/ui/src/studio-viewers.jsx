@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
+import { InfoTip } from "./info-tip.jsx";
 import { MemoSourceAction } from "./memo-source.jsx";
 import { OUTLINE_REVIEW_TYPES, OutlineReviewEditor } from "./outline-review.jsx";
 import { WebPageViewer } from "./studio-web-page-viewer.jsx";
@@ -32,6 +33,26 @@ const unsupportedText = (block) => {
 
 const Unverified = ({ warnings, path }) => warnings?.some((w) => w.code === "UNVERIFIED_CLAIM" && w.path === path)
   ? <span className="studio-warning">{msg("studio.evidence.unverified")}</span> : null;
+
+// 삽화를 그리지 못한 장 수(ILLUSTRATIONS_MISSING 경고). 원인 코드는 짧은 이유로만 바꿔 보인다.
+export function illustrationMissing(warnings) {
+  const warning = Array.isArray(warnings) ? warnings.find((w) => w?.code === "ILLUSTRATIONS_MISSING") : null;
+  const n = Number(warning?.count);
+  if (!warning || !Number.isInteger(n) || n < 1) return null;
+  const code = typeof warning.reason === "string" ? warning.reason : "";
+  const reason = !code ? "" : code.startsWith("EGRESS_") ? msg("studio.illustration.reason.egress")
+    : code === "ILLUSTRATION_INSPECTION_FAILED" ? msg("studio.illustration.reason.inspection") : msg("studio.illustration.reason.error");
+  return { n, reason };
+}
+
+/** 결과 머리의 짧은 상태 「그림 없음 n장」. 설명은 ⓘ 풍선에만 둔다. */
+export function IllustrationNotice({ warnings }) {
+  const missing = illustrationMissing(warnings);
+  if (!missing) return null;
+  return <span className="studio-warning">{msg("studio.illustration.missing", { n: missing.n })}
+    <InfoTip label={msg("studio.illustration.missing", { n: missing.n })}>{missing.reason
+      ? msg("studio.illustration.missing.tip_reason", { n: missing.n, reason: missing.reason }) : msg("studio.illustration.missing.tip", { n: missing.n })}</InfoTip></span>;
+}
 
 /** 보고서 구성을 사람이 확인하고 고친 뒤 본문 작성을 요청한다(WO-K4 §4.5). */
 function OutlineReview({ body, onConfirm }) {

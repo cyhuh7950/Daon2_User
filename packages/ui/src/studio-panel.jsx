@@ -7,7 +7,7 @@ import {
 } from "./studio-panel-model.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { AggregationSettingsDialog, ConfirmDeleteDialog, EvidenceDialog, ExportStepUpDialog, ProvenanceDialog, SettingsDialog, ShareDialog } from "./studio-dialogs.jsx";
-import { StudioViewer } from "./studio-viewers.jsx";
+import { IllustrationNotice, StudioViewer } from "./studio-viewers.jsx";
 import { InfoTip } from "./info-tip.jsx";
 import { AuthoringWizard } from "./authoring-wizard.jsx";
 import { EDITABLE_TYPES, StudioEditor } from "./studio-editor.jsx";
@@ -174,6 +174,7 @@ function Detail({ studio, outputId, canEdit = true, onBack, onOpenEvidence, onAs
     <div className="studio-detail__bar">
       <button type="button" className="studio-icon-button" aria-label={msg("studio.back")} onClick={onBack}><StudioIcon name="chevron_right" size={20} className="studio-flip" style={{ transform: "rotate(180deg)" }} /></button>
       <h2 className="studio-detail__title">{output?.title ?? ""}</h2>
+      {output && !editing && <IllustrationNotice warnings={output.revision?.content?.warnings} />}
       {output && EDITABLE_TYPES.includes(output.type_id) && output.status === "completed" && !editing && !reviewing && output.revision?.content
         && <button type="button" className="studio-btn" onClick={() => setEditing(true)}>{msg("studio.edit")}</button>}
       {exportFormats.length > 0 && !reviewing && <span style={{ position: "relative" }}>
