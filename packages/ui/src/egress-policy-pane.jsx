@@ -84,6 +84,8 @@ export function EgressPolicyPaneInner({ organizationId, workspaceId, adapter }) 
   }
   function selectScope(scope) {
     if (state.status === "saving") return;
+    // 이미 선택된 탭을 다시 누르면 아무것도 하지 않는다(입력 중인 값 유지).
+    if (scope === scopeRef.current) return;
     if (passwordRef.current) passwordRef.current.value = "";
     setPasswordPresent(false);
     beginOperation();
