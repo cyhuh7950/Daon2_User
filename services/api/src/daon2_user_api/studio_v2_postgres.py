@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
+import threading
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -614,18 +616,41 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 "SELECT ref_id FROM studio_v2_evidence WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
                 (context.tenant_id, context.workspace_id, output_id, current)).fetchall()}
             previous_body = previous[0].get("body")
-            body = validate_user_edit(type_id, content.get("body"), known, previous_body if isinstance(previous_body, Mapping) else None)
+            body = validate_user_edit(type_id, content.get("body"), known, previous_body if isinstance(previous_body, Mapping) else None,
+                                      schema=previous[0].get("schema"))
             new_content = {**dict(previous[0]), "body": body}
             number = self.add_revision(context, output_id, "user_edit", new_content, warnings=[],
                                        generated_with={"edited_by": "user", "change_reason": (change_reason or "")[:200]}, connection=connection)
             self._copy_lineage(connection, context, output_id, number, current)
-        self._attach_edit_assets(context, output_id, type_id, new_content, number)
+        self._attach_edit_assets_soon(context, output_id, type_id, number)
         return number
 
-    def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, content: Mapping[str, object], number: int) -> None:
-        """편집 리비전의 화면 그림(v2 슬라이드)을 잠금 밖에서 그려 따로 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4)."""
+    def _attach_edit_assets_soon(self, context: StudioContext, output_id: str, type_id: str, number: int):  # type: ignore[no-untyped-def]
+        """편집 리비전의 화면 그림(v2 슬라이드)을 저장 요청과 떼어 뒤에서 그린다. 변환이 느리거나 실패해도 저장 응답은
+        기다리지 않고, 그림이 없는 동안 뷰어는 글 카드로 보인다(검토 지적: 저장 프록시 10초 제한·커밋 뒤 예외)."""
+        if type_id != "slides":
+            return None
+
+        def work() -> None:
+            try:
+                self._attach_edit_assets(context, output_id, type_id, number)
+            except Exception:  # noqa: BLE001 - 그림은 덤이다. 실패는 기록만 한다.
+                logging.getLogger(__name__).warning("slides preview after edit failed", exc_info=True)
+
+        worker = threading.Thread(target=work, name="studio-slides-preview", daemon=True)
+        worker.start()
+        return worker
+
+    def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, number: int) -> None:
+        """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4)."""
         from .studio_user_edit import edit_assets
-        assets = edit_assets(type_id, content)
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
+            row = connection.execute(
+                "SELECT content_json FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
+                (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+        if row is None or not isinstance(row[0], Mapping):
+            return
+        assets = edit_assets(type_id, row[0])
         if not assets:
             return
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:

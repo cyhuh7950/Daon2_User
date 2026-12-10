@@ -1429,6 +1429,82 @@
         }
       }
     },
+    "/api/v1/workspaces/{id}/notebooks/{notebook_id}/studio/outputs/{output_id}/slides-preview": {
+      "get": {
+        "operationId": "getStudioV2SlidesPreview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/WorkspaceId"
+          },
+          {
+            "$ref": "#/components/parameters/NotebookId"
+          },
+          {
+            "$ref": "#/components/parameters/OutputId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Slides preview PNG (all slides stacked vertically, current revision)",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioV2Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioV2Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioV2Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudioV2Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workspaces/{id}/notebooks/{notebook_id}/studio/outputs/{output_id}/sharing": {
       "get": {
         "operationId": "getStudioV2Sharing",

@@ -18,7 +18,7 @@ from .studio_workspace import StudioContext, StudioError
 from .studio_text_generation import StudioPrompt, StudioTextGenerator
 from .studio_web_page import WebPageCheckFailed, finalize_html, validate_web_page, verified_body, verified_text
 from .studio_v2_generation import GenerationContext, GenerationResult, GeneratorRegistry, StudioCancelled
-from .studio_v2_types import OUTLINE_LIMITS, OutlineInvalid, parse_confirmed_outline, strip_ref_labels
+from .studio_v2_types import _TITLE_MAX, OUTLINE_LIMITS, OutlineInvalid, parse_confirmed_outline, strip_ref_labels
 from . import studio_validation as V
 from . import studio_slide_plan as SP
 from . import studio_slide_render as slide_render
@@ -298,14 +298,22 @@ class SlidesGenerator(_Base):
         return self._designed(ctx, pack, body, warnings, used, split=True)
 
     def _designed(self, ctx: GenerationContext, pack: ContextPack, body: dict[str, Any], warnings: list[dict[str, object]],
-                  used: list[str], *, split: bool) -> GenerationResult:
+                  used: list[str], *, split: bool, headlines: list[str] | None = None) -> GenerationResult:
         """넘침을 한 번 줄이고(fit_plan), 디자인 엔진으로 PPTX·화면 그림을 만들어 v2로 끝낸다(디자인 1단계 작업 3)."""
         ctx.progress(85, "슬라이드 디자인")
 
         def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
-            return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            # 줄이기는 덤이다: 실패하면 줄이지 않은 계획으로 그린다(문서 작성 pipeline과 같은 처리).
+            try:
+                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except StudioCancelled:
+                raise
+            except (StudioError, ValueError, KeyError, TypeError):
+                return None
 
         slides, _ = fit_plan(list(body["slides"]), None, shorten=shorten, cancel_check=ctx.cancel_check, split=split)
+        if headlines is not None:  # 사용자가 확정한 제목은 줄이기가 바꾸지 못한다(split=False라 장 수가 같다)
+            slides = [{**slide, "headline": title} for slide, title in zip(slides, headlines)]
         body = {**body, "slides": [{k: v for k, v in s.items() if k != "render" or v} for s in slides]}
         pptx, _ = slide_render.deck_pptx(body)
         ctx.progress(90, "화면 그림 만들기")
@@ -349,16 +357,20 @@ class SlidesGenerator(_Base):
             if source is None and index < len(raw) and V.text_field(raw[index].get("headline"), 100) not in titles:
                 source = raw[index]
             source = dict(source or {})
-            if not source.get("items") and not source.get("table") and not source.get("chart") and index > 0:
-                points = list(item["points"]) or [item["title"]]  # 모델이 빠뜨린 장은 확정한 요지로 채운다
-                source = {**source, "visual": "text" if len(points) == 1 else "cards",
-                          "items": [{"title": "", "text": p, "value": None} for p in points[:4]]}
+            if not source.get("items") and index > 0:
+                # 모델이 빠뜨린 장, 또는 항목 없이 표·차트만 둔 장은 확정한 요지를 항목으로 둔다(차트 숫자가 빠져도 장이 남는다).
+                points = list(item["points"]) or [item["title"]]
+                filled = [{"title": "", "text": p, "value": None} for p in points[:4]]
+                if source.get("table") or source.get("chart"):
+                    source = {**source, "items": filled}
+                else:
+                    source = {**source, "visual": "text" if len(points) == 1 else "cards", "items": filled}
             merged.append({**source, "headline": item["title"]})
         body, warnings, used = SP.validate_v2({"title": confirmed.get("title") or data.get("title"), "slides": merged}, pack,
-                                              max_slides=OUTLINE_LIMITS["slides"], min_slides=1)
+                                              max_slides=OUTLINE_LIMITS["slides"], min_slides=1, headline_max=_TITLE_MAX)
         if [s["headline"] for s in body["slides"]] != titles:
             raise StudioError("STUDIO_VALIDATION_FAILED", 502)
-        return self._designed(ctx, pack, body, warnings, used, split=False)
+        return self._designed(ctx, pack, body, warnings, used, split=False, headlines=titles)
 
 
 class InfographicGenerator(_Base):

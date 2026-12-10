@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -35,17 +37,36 @@ def preview_strip(pptx: bytes, *, timeout_s: int = 60, width: int = 1280) -> byt
         with tempfile.TemporaryDirectory(prefix="daon-slides-") as tmp:
             root = Path(tmp)
             (root / "deck.pptx").write_bytes(pptx)
-            subprocess.run([soffice, f"-env:UserInstallation={(root / 'lo').as_uri()}", "--headless", "--norestore",
-                            "--convert-to", "pdf", "--outdir", str(root), str(root / "deck.pptx")],
-                           check=True, timeout=timeout_s, capture_output=True)
-            subprocess.run([pdftoppm, "-png", "-scale-to-x", str(width), "-scale-to-y", "-1", str(root / "deck.pdf"), str(root / "page")],
-                           check=True, timeout=timeout_s, capture_output=True)
+            _run([soffice, f"-env:UserInstallation={(root / 'lo').as_uri()}", "--headless", "--norestore",
+                  "--convert-to", "pdf", "--outdir", str(root), str(root / "deck.pptx")], timeout_s)
+            _run([pdftoppm, "-png", "-scale-to-x", str(width), "-scale-to-y", "-1", str(root / "deck.pdf"), str(root / "page")], timeout_s)
             pages = sorted(root.glob("page*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[-1]))
             if not pages:
                 return None
             return _stack([page.read_bytes() for page in pages])
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def _run(command: list[str], timeout_s: int) -> None:
+    """자식 프로세스를 새 세션으로 띄우고, 시간을 넘기면 세션 전체를 끈다.
+    soffice는 oosplash → soffice.bin으로 이어지므로 앞 프로세스만 끄면 soffice.bin이 남는다."""
+    posix = hasattr(os, "setsid")
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix)
+    try:
+        process.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        try:
+            if posix:
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except OSError:
+            pass
+        process.communicate()
+        raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
 
 
 def _stack(pngs: list[bytes]) -> bytes | None:

@@ -65,3 +65,26 @@ def test_그림_종류는_png():
 def test_실제_변환은_장_수만큼_높이를_가진다():
     image = Image.open(io.BytesIO(preview_strip(deck_pptx(BODY_3)[0])))
     assert image.width == 1280 and image.height == 720 * 3
+
+
+def test_시간이_넘으면_프로세스_묶음을_통째로_끈다(monkeypatch):
+    import os
+    killed = []
+
+    class FakeProcess:
+        pid = 4321
+        returncode = None
+
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(cmd="soffice", timeout=timeout)
+            return b"", b""
+
+        def kill(self):
+            killed.append("kill")
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: killed.append(("killpg", pid)), raising=False)
+    with pytest.raises(subprocess.TimeoutExpired):
+        R._run(["soffice"], 1)
+    assert ("killpg", 4321) in killed or (not hasattr(os, "setsid") and "kill" in killed)

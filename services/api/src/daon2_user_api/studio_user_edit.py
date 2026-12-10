@@ -130,8 +130,10 @@ def edit_assets(type_id: str, content: Mapping[str, Any]) -> tuple[dict[str, Any
     return () if strip is None else ({"kind": render.PREVIEW_KIND, "content_type": "image/png", "content": strip},)
 
 
-def _slides(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
-    if _is_v2_body(body):
+def _slides(body: Mapping[str, Any], known: set[str], schema: str | None = None) -> dict[str, Any]:
+    # 저장된 형식(schema)이 있으면 그것을 따른다. 모양이 다른 본문은 각 규칙에서 거부된다(v2에 title만, v1에 headline만).
+    v2 = schema == "studio.slides.v2" if schema else _is_v2_body(body)
+    if v2:
         return _slides_v2(body, known)
     slides = []
     for slide in as_list(body.get("slides"), 40):
@@ -159,7 +161,8 @@ def _slides(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
 _VALIDATORS = {"report": _report, "flashcards": _flashcards, "quiz": _quiz, "slides": _slides}
 
 
-def validate_user_edit(type_id: str, body: object, known_refs: set[str], previous_body: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def validate_user_edit(type_id: str, body: object, known_refs: set[str], previous_body: Mapping[str, Any] | None = None, *,
+                       schema: str | None = None) -> dict[str, Any]:
     """편집된 body를 정리해 돌려준다. 지원하지 않는 유형이면 STUDIO_INPUT_INVALID."""
     if not isinstance(body, Mapping):
         raise _invalid()
@@ -171,6 +174,6 @@ def validate_user_edit(type_id: str, body: object, known_refs: set[str], previou
     validator = _VALIDATORS.get(type_id)
     if validator is None:
         raise _invalid()
-    cleaned = validator(body, known_refs)
+    cleaned = _slides(body, known_refs, schema) if type_id == "slides" else validator(body, known_refs)
     ensure_size(cleaned)
     return cleaned

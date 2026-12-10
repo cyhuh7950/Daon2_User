@@ -66,7 +66,7 @@ def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w:
 
 
 def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int = 2,
-                max_slides: int = 20) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+                max_slides: int = 20, headline_max: int = P.HEADLINE_MAX * 2) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     """(body, warnings, used_refs). body = {title, slides:[{visual, headline, items, table, chart, notes, refs}]}."""
     w = Warnings()
     raw = data.get("slides") if isinstance(data, Mapping) else None
@@ -79,7 +79,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
             slide = {**slide, "visual": "cover", "table": None, "chart": None}
         elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":
             slide = {**slide, "visual": "cards"}
-        slide["headline"] = text_field(slide["headline"], P.HEADLINE_MAX * 2)
+        slide["headline"] = text_field(slide["headline"], headline_max)
         if not slide["headline"]:
             continue
         refs = clean_refs(slide["refs"], pack, w, path, required=index != 0)

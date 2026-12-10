@@ -67,3 +67,54 @@ def test_구성_검토는_예전처럼_outline_review를_낸다():
     reply = {"title": "보험 안내", "slides": [{"title": "보험 안내", "points": []}, {"title": "지급 기한", "points": ["3일"]}]}
     result = SlidesGenerator(FakeReader(), ScriptedLLM(reply)).generate(gen_ctx("slides", {"confirm_outline": "yes"})[0])
     assert result.content["body"]["slides"] == [] and len(result.content["body"]["outline_review"]) == 2
+
+
+def _confirmed(slides):
+    return {"confirm_outline": "no", "confirmed_outline": json.dumps({"title": "확정", "slides": slides}, ensure_ascii=False)}
+
+
+def test_확정한_긴_제목은_자르지_않는다(strip):
+    long_title = "가" * 90
+    confirmed = [{"title": "표지", "points": []}, {"title": long_title, "points": ["3일 이내 지급"]}]
+    reply = {"slides": [PLAN_3["slides"][0], {**PLAN_3["slides"][1], "headline": long_title}]}
+    result = SlidesGenerator(FakeReader(), ScriptedLLM(reply, {})).generate(gen_ctx("slides", _confirmed(confirmed))[0])  # 둘째 응답: 줄이기
+    assert result.content["body"]["slides"][1]["headline"] == long_title
+
+
+def test_확정한_장의_차트가_빠져도_제목과_요지가_남는다(strip):
+    confirmed = [{"title": "표지", "points": []}, {"title": "지급 추이", "points": ["3일 이내 지급"]}]
+    chart = {"kind": "bar", "categories": ["a"], "series": [{"name": "x", "values": [777]}]}
+    reply = {"slides": [PLAN_3["slides"][0], {"visual": "chart", "headline": "지급 추이", "items": [], "table": None, "chart": chart, "notes": "", "refs": ["S1"]}]}
+    result = SlidesGenerator(FakeReader(), ScriptedLLM(reply)).generate(gen_ctx("slides", _confirmed(confirmed))[0])
+    slide = result.content["body"]["slides"][1]
+    assert slide["headline"] == "지급 추이" and slide["chart"] is None and slide["items"][0]["text"] == "3일 이내 지급"
+
+
+def test_줄이기가_확정한_제목을_바꿔도_되돌린다(strip, monkeypatch):
+    import daon2_user_api.studio_generators as G
+
+    def rewrite(slides, template, **kw):
+        return [{**s, "headline": "모델이 바꾼 제목"} for s in slides], []
+    monkeypatch.setattr(G, "fit_plan", rewrite)
+    confirmed = [{"title": "고친 표지", "points": []}, {"title": "기한 정리", "points": ["3일 이내 지급"]}]
+    reply = {"slides": [PLAN_3["slides"][0], {**PLAN_3["slides"][1], "headline": "기한 정리"}]}
+    result = SlidesGenerator(FakeReader(), ScriptedLLM(reply)).generate(gen_ctx("slides", _confirmed(confirmed))[0])
+    assert [s["headline"] for s in result.content["body"]["slides"]] == ["고친 표지", "기한 정리"]
+
+
+def test_줄이기_호출이_실패해도_생성은_성공한다(strip, monkeypatch):
+    import daon2_user_api.studio_generators as G
+    from daon2_user_api.studio_workspace import StudioError
+
+    def call_shorten(slides, template, *, shorten, **kw):
+        assert shorten(object()) is None
+        return slides, []
+    monkeypatch.setattr(G, "fit_plan", call_shorten)
+
+    class FailingSecond(ScriptedLLM):
+        def generate(self, context, prompt, cancel_check=None):
+            if self.prompts:
+                raise StudioError("STUDIO_MODEL_UNAVAILABLE", 503)
+            return super().generate(context, prompt, cancel_check)
+    result = SlidesGenerator(FakeReader(), FailingSecond(PLAN_3)).generate(gen_ctx("slides", {"length": "short"})[0])
+    assert result.content["schema"] == "studio.slides.v2"

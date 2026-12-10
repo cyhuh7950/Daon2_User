@@ -82,3 +82,32 @@ def test_그림_조회는_완료된_슬라이드만():
         with pytest.raises(StudioError) as caught:
             _service(output).get_slides_preview(None, "sv2-x")
         assert caught.value.code == "RESOURCE_UNAVAILABLE"
+
+
+def test_편집_규칙은_본문이_아니라_저장된_형식을_따른다():
+    with pytest.raises(StudioError):  # v2 결과물에 v1 모양 본문
+        validate_user_edit("slides", V1_BODY, {"S1"}, V2_BODY, schema="studio.slides.v2")
+    with pytest.raises(StudioError):  # v1 결과물에 v2 모양 본문
+        validate_user_edit("slides", V2_BODY, {"S1"}, V1_BODY, schema="studio.slides.v1")
+
+
+def test_편집_그림은_요청을_기다리지_않고_실패해도_조용하다(monkeypatch):
+    import threading
+    from daon2_user_api.studio_v2_postgres import PostgresStudioV2Repository
+    repo = PostgresStudioV2Repository.__new__(PostgresStudioV2Repository)
+    started = threading.Event()
+
+    def boom(*args):
+        started.set()
+        raise RuntimeError("render failed")
+    repo._attach_edit_assets = boom
+    worker = repo._attach_edit_assets_soon(None, "sv2-x", "slides", 2)
+    worker.join(5)
+    assert started.is_set() and not worker.is_alive() and worker.daemon
+    assert repo._attach_edit_assets_soon(None, "sv2-x", "report", 2) is None
+
+
+def test_대화_수정_비교글은_v2_헤드라인과_항목을_보인다():
+    from daon2_user_api.studio_chat_edit import piece_text
+    text = piece_text(V2_BODY["slides"][1])
+    assert "접수 3일 안에 지급합니다" in text and "기한" in text and "접수일부터 3일" in text and "{" not in text

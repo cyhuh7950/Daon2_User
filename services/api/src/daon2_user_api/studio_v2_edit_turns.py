@@ -121,6 +121,10 @@ class StudioV2EditTurnsMixin:
     def fail_edit_turn(self, context: StudioContext, turn_id: str, code: str) -> None:
         self._update_active_turn(context, turn_id, "state='failed',error_code=%s", (code,))
 
+    def _attach_edit_assets_soon(self, context: StudioContext, output_id: str, type_id: str, number: int):  # type: ignore[no-untyped-def]
+        """편집 뒤 화면 그림 다시 그리기. 실제 구현은 PostgresStudioV2Repository에 있고, 여기는 그림이 없는 저장소의 기본값."""
+        return None
+
     def apply_edit_turn(self, context: StudioContext, output_id: str, turn_id: str) -> int:
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:  # type: ignore[attr-defined]
             row = self._owned_output(connection, context, output_id, lock=True)  # type: ignore[attr-defined]
@@ -142,7 +146,9 @@ class StudioV2EditTurnsMixin:
                 number = self._apply_turn_content(connection, context, output_id, str(row[1]), current, turn)
             connection.execute("UPDATE studio_v2_edit_turns SET state='applied',applied_revision=%s,updated_at=now() WHERE tenant_id=%s AND workspace_id=%s AND turn_id=%s",
                                (number, context.tenant_id, context.workspace_id, turn_id))
-            return number
+            type_id = str(row[1])
+        self._attach_edit_assets_soon(context, output_id, type_id, number)  # type: ignore[attr-defined]  # 커밋 뒤: v2 슬라이드 그림 다시 그리기
+        return number
 
     def _apply_authored_turn(self, connection, context: StudioContext, output_id: str, current: int, versions: list[str], turn: Mapping[str, Any]) -> int:  # type: ignore[no-untyped-def]
         """문서는 세션에 반영한 뒤 기존 재개 경로로 근거·용어 점검을 다시 돌린다(WO-K5 §6)."""
