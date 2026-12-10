@@ -417,8 +417,9 @@ class CompatibleConnection(Connection):
                 "encrypted_credential", "credential_nonce", "encryption_key_version",
                 "credential_schema_version", "credential_version")))
         if normalized.startswith("UPDATE user_provider_credentials SET verification_status='unverified'"):
+            skip = tuple(params[1:3]) if len(params) == 3 else None  # 확인에 쓴 관리자 본인 Key는 남긴다
             for item in self.database.user_credentials:
-                if item["connection_id"] == params[0] and item["verification_status"] == "verified":
+                if item["connection_id"] == params[0] and item["verification_status"] == "verified"                         and (item.get("tenant_id"), item.get("user_id")) != skip:
                     item["verification_status"] = "unverified"
             return Cursor()
         return super().execute(sql, params)
@@ -1991,7 +1992,7 @@ def test_failed_update_preserves_connection(monkeypatch) -> None:
         service.update_connection(context(), "custom-1", update, "custom-update-001")
 
     assert durable_state(database) == before
-    assert [item[3]["model"] for item in transport.requests] == ["manual-model", "second-model"]
+    assert [item[3]["model"] for item in transport.requests] == ["second-model"]  # 추가한 모델만 확인한다
 
 
 def test_manual_catalog_refresh_failure_preserves_allowlist(monkeypatch) -> None:
@@ -2204,7 +2205,7 @@ def test_custom_model_change_probes_then_updates_catalog_and_allowlist(monkeypat
     assert replayed is False
     assert saved["allowed_model_ids"] == ["manual-model", "second-model"]
     assert {item["model_id"] for item in saved["models"]} == {"manual-model", "second-model"}
-    assert [item[3]["model"] for item in transport.requests] == ["manual-model", "second-model"]
+    assert [item[3]["model"] for item in transport.requests] == ["second-model"]  # 추가한 모델만 확인한다
     assert database.system_connection["credential_version"] == 1
 
 
@@ -2329,3 +2330,179 @@ def test_admin_error_from_adapter_error_keeps_provider_details() -> None:
     assert converted.status == 503
     assert converted.details == {"model_id": "gpt-x", "upstream_status": 404, "upstream_code": "model_not_found"}
     assert admin_error_from(ValueError("PROVIDER_X")).details == {}
+
+
+# ---- 저장 → 연결 시험 → 모델 조회·등록·삭제 → 내 계정 키 저장 ----
+_CHAT = "https://models.example/v1/chat/completions"
+_READY = {"choices": [{"message": {"content": "ready"}}]}
+
+
+def _update(models, *, access_mode="public", test_credential=None, expected_version=1, skip=False):
+    return ProviderConnectionUpdateCommand(
+        display_name="Custom primary", base_url="https://models.example/v1", credential=None,
+        logical_model_ids=tuple(models), enabled=True, expected_version=expected_version,
+        access_mode=access_mode, credential_requirement="required", short_code="CU",
+        adapter_type="openai_compatible", allowed_model_ids=tuple(models), provider_name="Example AI",
+        test_credential=test_credential, skip_verification=skip,
+    )
+
+
+def test_saving_new_compatible_connection_without_models_does_not_call_provider(monkeypatch) -> None:
+    transport = FixtureTransport()
+    service, database = compatible_service(monkeypatch, transport)
+    saved, _ = service.create_connection(context(), custom_command(allowed_model_ids=()), "save-only-001")
+    assert transport.requests == []
+    assert saved["verification_status"] == "unverified"
+    assert database.system_connection["encrypted_credential"] is not None  # 공용 Key는 저장은 된다
+
+
+def test_adding_a_model_tests_only_the_added_model(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(), "add-seed")
+    transport.requests.clear()
+    saved, _ = service.update_connection(context(), "custom-1", _update(("manual-model", "second-model")), "add-001")
+    assert [item[3]["model"] for item in transport.requests] == ["second-model"]
+    assert sorted(saved["allowed_model_ids"]) == ["manual-model", "second-model"]
+
+
+def test_removing_a_model_does_not_call_provider(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(allowed_model_ids=("manual-model", "second-model")), "rm-seed")
+    transport.requests.clear()
+    saved, _ = service.update_connection(context(), "custom-1", _update(("manual-model",)), "rm-001")
+    assert transport.requests == []
+    assert saved["allowed_model_ids"] == ["manual-model"]
+
+
+def test_plain_save_of_connection_settings_does_not_call_provider(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(access_mode="personal", credential=None, allowed_model_ids=()), "plain-seed")
+    command = _update((), access_mode="personal", skip=True)
+    command = ProviderConnectionUpdateCommand(**{**{f: getattr(command, f) for f in command.__slots__},
+                                                 "base_url": "https://models.example/v2"})
+    saved, _ = service.update_connection(context(), "custom-1", command, "plain-001")
+    assert transport.requests == []
+    assert saved["base_url"] == "https://models.example/v2"
+
+
+def test_connection_test_of_saved_custom_records_models_and_is_remembered(monkeypatch) -> None:
+    from daon2_user_api.provider_probe_memory import ProbeMemory
+
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    monkeypatch.setattr(provider_connection_admin_module, "AdapterRegistry",
+                        lambda **kwargs: AdapterRegistry(transport, **kwargs))
+    database = CompatibleDatabase()
+    memory = ProbeMemory()
+    service = PostgresProviderConnectionService(
+        CompatibleStore(database), ProviderCredentialCipher(b"t" * 32, encryption_key_version=1), probe_memory=memory,
+    )
+    service.create_connection(context(), custom_command(access_mode="personal", credential=None, allowed_model_ids=()), "t-seed")
+    service.update_connection(context(), "custom-1", _update(("manual-model",), access_mode="personal",
+                                                             test_credential="typed-key"), "t-add")
+    transport.requests.clear()
+    # 방금 모델 등록에서 확인한 Key·모델이면 연결 시험도 다시 호출하지 않는다.
+    result = service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
+                                     base_url=None, credential="typed-key", model_ids=(), persist=True)
+    assert result["ok"] is True
+    assert transport.requests == []
+    assert memory.recall(tenant_id="tenant-001", user_id="system-admin", connection_id="custom-1",
+                         base_url="https://models.example/v1", adapter_type="openai_compatible",
+                         model_ids=("manual-model",), credential="typed-key") is not None
+    # 다른 Key면 실제로 시험한다.
+    service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
+                            base_url=None, credential="other-key", model_ids=(), persist=True)
+    assert [item[3]["model"] for item in transport.requests] == ["manual-model"]
+
+
+def test_model_lookup_uses_saved_system_key_when_field_is_empty(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses["https://models.example/v1/models"] = TransportResponse(200, {"data": [{"id": "listed-a"}]})
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(allowed_model_ids=()), "lookup-seed")
+    model_ids = service.preview_models(context(), connection_id="custom-1", provider_code="CUSTOM",
+                                       adapter_type="openai_compatible", base_url="https://models.example/v1",
+                                       credential=None)
+    assert model_ids == ("listed-a",)
+    assert transport.requests[0][2].get("authorization") == "Bearer fixture-public-key"
+
+
+def _custom_key_row(service, *, user_id: str, plaintext: bytes) -> dict[str, object]:
+    sealed = service._cipher.encrypt("custom-1", "CUSTOM", 1, plaintext, tenant_id="tenant-001", user_id=user_id)
+    return {
+        "connection_id": "custom-1", "tenant_id": "tenant-001", "user_id": user_id, "verification_status": "verified",
+        "encrypted_credential": sealed.ciphertext, "credential_nonce": sealed.nonce,
+        "encryption_key_version": sealed.encryption_key_version,
+        "credential_schema_version": sealed.schema_version, "credential_version": sealed.credential_version,
+    }
+
+
+def test_public_connection_test_with_a_different_typed_key_records_nothing(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(allowed_model_ids=()), "pub-seed")
+    database.allowed_model_ids.append("manual-model")
+    before = durable_state(database)
+    result = service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
+                                     base_url=None, credential="someone-elses-key", model_ids=(), persist=True)
+    assert result["ok"] is True and result["persisted"] is False
+    assert durable_state(database) == before
+
+
+def test_failed_custom_connection_test_does_not_downgrade_the_connection(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(), "fail-seed")
+    assert database.system_connection["verification_status"] == "verified"
+    transport.responses[_CHAT] = TransportResponse(503, {"error": "busy"})
+    with pytest.raises(ProviderConnectionAdminError):
+        service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
+                                base_url=None, credential=None, model_ids=(), persist=True)
+    assert database.system_connection["verification_status"] == "verified"
+
+
+def test_connection_test_without_allowed_models_does_not_fill_catalog(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses["https://models.example/v1/models"] = TransportResponse(200, {"data": [{"id": "listed-a"}]})
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(allowed_model_ids=()), "nomodel-seed")
+    before = durable_state(database)
+    result = service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
+                                     base_url=None, credential=None, model_ids=(), persist=True)
+    assert result["ok"] is True
+    assert durable_state(database) == before
+    assert database.system_connection["verification_status"] == "unverified"
+
+
+def test_adding_models_with_admins_saved_key_keeps_that_key_verified(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses[_CHAT] = TransportResponse(200, _READY)
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(access_mode="personal", credential=None, allowed_model_ids=()), "own-seed")
+    database.user_credentials = [
+        _custom_key_row(service, user_id="system-admin", plaintext=b"admin-own-key"),
+        _custom_key_row(service, user_id="other-user", plaintext=b"other-key"),
+    ]
+    service.update_connection(context(), "custom-1", _update(("manual-model",), access_mode="personal"), "own-add")
+    assert transport.requests[0][2]["authorization"] == "Bearer admin-own-key"
+    status = {item["user_id"]: item["verification_status"] for item in database.user_credentials}
+    assert status == {"system-admin": "verified", "other-user": "unverified"}
+
+
+def test_saved_own_key_is_not_sent_to_a_changed_address(monkeypatch) -> None:
+    transport = FixtureTransport()
+    transport.responses["https://elsewhere.example/v1/models"] = TransportResponse(200, {"data": []})
+    service, database = compatible_service(monkeypatch, transport)
+    service.create_connection(context(), custom_command(access_mode="personal", credential=None, allowed_model_ids=()), "addr-seed")
+    database.user_credentials = [_custom_key_row(service, user_id="system-admin", plaintext=b"admin-own-key")]
+    service.test_connection(context(), connection_id="custom-1", provider_code=None, adapter_type="",
+                            base_url="https://elsewhere.example/v1", credential=None, model_ids=(), persist=False)
+    assert all("admin-own-key" not in str(item[2]) for item in transport.requests)

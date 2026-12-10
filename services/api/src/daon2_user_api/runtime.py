@@ -187,6 +187,7 @@ from .provider_health_settings import (
     ProviderHealthSettingsError,
 )
 from .provider_health_monitor import ProviderHealthConnection, ProviderHealthMonitor
+from .provider_probe_memory import ProbeMemory
 from .provider_connection_admin import (
     ProviderCapabilityCommand,
     ProviderConnectionAdminContext,
@@ -2590,6 +2591,8 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         except OSError:
             raise ValueError("PROVIDER_CREDENTIAL_KEY_REFERENCE_UNAVAILABLE") from None
         provider_cipher = ProviderCredentialCipher(provider_key, encryption_key_version=1)
+    # 연결 시험·모델 등록·내 계정 Key 저장이 같은 시험 결과를 10분 동안 함께 쓴다.
+    provider_probe_memory = ProbeMemory()
     if (
         provider_connection_service is None
         and dependencies.cloud_store is not None
@@ -2598,10 +2601,11 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         provider_connection_service = PostgresProviderConnectionService(
             dependencies.cloud_store, provider_cipher,
             readiness_observer=_document_readiness_observer(dependencies.document_readiness_repository),
+            probe_memory=provider_probe_memory,
         )
     if dependencies.cloud_store is not None and provider_cipher is not None:
         user_provider_credential_service = PostgresUserProviderCredentialService(
-            dependencies.cloud_store, provider_cipher,
+            dependencies.cloud_store, provider_cipher, probe_memory=provider_probe_memory,
         )
     workspace_model_defaults_service = dependencies.workspace_model_defaults_service
     if workspace_model_defaults_service is None and dependencies.cloud_store is not None:

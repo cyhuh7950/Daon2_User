@@ -550,3 +550,64 @@ def test_omniroute_personal_key_without_allowed_models_omits_model(monkeypatch) 
     assert len(calls) == 1
     assert calls[0][0:2] == ("POST", "https://omniroute.example/v1/responses")
     assert "model" not in calls[0][2]
+
+
+def test_personal_key_save_reuses_recent_connection_test(monkeypatch) -> None:
+    """방금 연결 시험에 통과한 Key·주소·모델이면 내 계정 Key 저장에서 다시 시험하지 않는다."""
+    from daon2_user_api.provider_probe_memory import ProbeMemory
+
+    calls = []
+
+    class Cursor:
+        def __init__(self, row=None, rows=()):
+            self.row, self.rows = row, rows
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def execute(self, sql, params=()):
+            calls.append(sql)
+            if sql.startswith("SELECT provider_code"):
+                return Cursor(("CUSTOM", "https://models.example.com/v1", "personal", "required", True, "openai_compatible"))
+            if sql.startswith("SELECT credential_version"):
+                return Cursor(None)
+            if sql.startswith("SELECT model_id FROM system_provider_allowed_models"):
+                return Cursor(rows=(("manual-a",), ("manual-b",)))
+            return Cursor()
+
+    class Store:
+        @contextmanager
+        def _transaction(self, _context):
+            yield Connection()
+
+    probes = []
+
+    class Adapter:
+        def verify_models(self, _profile, credential, model_ids):
+            probes.append((credential, tuple(model_ids)))
+            return ()
+
+    class Registry:
+        def adapter(self, _code, _kind=""):
+            return Adapter()
+
+    monkeypatch.setattr(module, "AdapterRegistry", Registry)
+    memory = ProbeMemory()
+    service = module.PostgresUserProviderCredentialService(
+        Store(), ProviderCredentialCipher(bytes(range(32)), encryption_key_version=1), probe_memory=memory,
+    )
+    memory.remember(tenant_id="tenant-1", user_id="user-1", connection_id="custom-1",
+                    base_url="https://models.example.com/v1", adapter_type="openai_compatible",
+                    model_ids=("manual-b", "manual-a"), credential="tested-key", models=())
+    result = service.replace_credential(tenant_id="tenant-1", user_id="user-1", connection_id="custom-1",
+                                        credential="tested-key", expected_version=0)
+    assert result.verification_status == "verified"
+    assert probes == []
+    # 다른 Key면 다시 시험한다.
+    service.replace_credential(tenant_id="tenant-1", user_id="user-1", connection_id="custom-1",
+                               credential="other-key", expected_version=0)
+    assert probes == [("other-key", ("manual-a", "manual-b"))]

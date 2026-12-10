@@ -55,7 +55,7 @@ async function click(act, button) {
   await act(async () => { button.dispatchEvent(new MinimalEvent("click")); await Promise.resolve(); });
 }
 
-function adminFixture({ previewModels = [], previewFails = false, saveFailures = 0, existingConnections = [], refreshResult = null, userCredentials = [] } = {}) {
+function adminFixture({ previewModels = [], previewFails = false, saveFailures = 0, existingConnections = [], refreshResult = null, userCredentials = [], acceptNewOwnKey = false } = {}) {
   const requests = [];
   let connections = existingConnections;
   let pendingSaveFailures = saveFailures;
@@ -72,6 +72,10 @@ function adminFixture({ previewModels = [], previewFails = false, saveFailures =
       if (path === "/bff/api/provider-credentials" && method === "GET") return Response.json({ data: { credentials: userCredentials } });
       if (path.startsWith("/bff/api/provider-credentials/") && method === "PUT") {
         const credential = userCredentials.find((item) => path.endsWith(encodeURIComponent(item.connection_id)));
+        if (!credential && acceptNewOwnKey) {
+          const connection_id = decodeURIComponent(path.slice("/bff/api/provider-credentials/".length));
+          return Response.json({ data: { connection_id, provider_code: "CUSTOM", configured: true, credential_version: body.expected_version + 1, verification_status: "verified" } });
+        }
         if (!credential) return Response.json({ error: { code: "PROVIDER_CONNECTION_NOT_FOUND" } }, { status: 404 });
         return Response.json({ data: { ...credential, configured: true, credential_version: body.expected_version + 1, verification_status: "verified" } });
       }
@@ -94,6 +98,16 @@ function adminFixture({ previewModels = [], previewFails = false, saveFailures =
       if (refreshResult && path === `/bff/api/admin/provider-catalog/${refreshResult.connection_id}/refresh` && method === "POST") {
         connections = [refreshResult];
         return Response.json({ data: refreshResult });
+      }
+      if (path.startsWith("/bff/api/admin/provider-connections/") && method === "PUT" && !path.endsWith("/credential")) {
+        const id = decodeURIComponent(path.slice("/bff/api/admin/provider-connections/".length));
+        const current = connections.find((item) => item.connection_id === id);
+        if (!current) throw new Error(`UNEXPECTED_REQUEST: ${path}`);
+        const item = { ...current, ...body, version: current.version + 1,
+          models: body.allowed_model_ids.map((model_id) => ({ model_id, catalog_status: "ready", catalog_version: 1, effective_capabilities: ["text_generation"] })) };
+        delete item.credential; delete item.test_credential; delete item.skip_verification; delete item.expected_version;
+        connections = connections.map((entry) => entry.connection_id === id ? item : entry);
+        return Response.json({ data: item });
       }
       if (path === "/bff/api/admin/provider-connections" && method === "POST") {
         if (pendingSaveFailures > 0) {
@@ -256,13 +270,20 @@ test("new compatible connection can use no API Key", async () => {
     const preview = fixture.requests.find((item) => item.path.endsWith("/model-preview"));
     assert.equal(Object.hasOwn(preview.body, "credential"), false);
     await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "local-model");
-    assert.equal(buttonByText(view.container, "연결 시험 및 저장").disabled, false);
-    await click(view.act, buttonByText(view.container, "연결 시험 및 저장"));
+    // 저장 → (연결 시험) → 모델 저장
+    assert.equal(buttonByText(view.container, "저장").disabled, false);
+    await click(view.act, buttonByText(view.container, "저장"));
     const create = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-connections" && item.method === "POST");
     assert.equal(create.body.provider_code, "CUSTOM");
     assert.equal(create.body.credential_requirement, "none");
     assert.equal(Object.hasOwn(create.body, "credential"), false);
-    assert.deepEqual(create.body.allowed_model_ids, ["local-model"]);
+    assert.deepEqual(create.body.allowed_model_ids, []);
+    assert.equal(controlFor(view.container, "모델 ID 직접 입력").value, "local-model");
+    assert.equal(buttonByText(view.container, "모델 저장").disabled, false);
+    await click(view.act, buttonByText(view.container, "모델 저장"));
+    const update = fixture.requests.find((item) => item.method === "PUT" && item.path === `/bff/api/admin/provider-connections/${encodeURIComponent(create.body.connection_id)}`);
+    assert.deepEqual(update.body.allowed_model_ids, ["local-model"]);
+    assert.equal(Object.hasOwn(update.body, "skip_verification"), false);
     assert.equal(buttonByText(view.container, "모델 조회").disabled, false);
   } finally { await view.cleanup(); }
 });
@@ -313,10 +334,14 @@ test("custom router Auto is offered only after an admin enables it and saves its
     await fill(view.act, controlFor(view.container, "인증 유형"), "none");
     const autoCheckbox = findElements(view.container, (node) => node.tagName === "INPUT" && node.parentNode?.textContent.includes("Auto · auto"))[0];
     await setChecked(view.act, autoCheckbox, true);
-    await click(view.act, buttonByText(view.container, "연결 시험 및 저장"));
+    await click(view.act, buttonByText(view.container, "저장"));
     const create = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-connections" && item.method === "POST");
-    assert.equal(create.body.auto_model_id, "auto");
-    assert.deepEqual(create.body.allowed_model_ids, ["auto"]);
+    assert.equal(create.body.auto_model_id, null);
+    assert.deepEqual(create.body.allowed_model_ids, []);
+    await click(view.act, buttonByText(view.container, "모델 저장"));
+    const update = fixture.requests.find((item) => item.method === "PUT");
+    assert.equal(update.body.auto_model_id, "auto");
+    assert.deepEqual(update.body.allowed_model_ids, ["auto"]);
   } finally { await view.cleanup(); }
 });
 
@@ -340,8 +365,8 @@ test("system admin can save a compatible connection without a second password", 
     await fill(view.act, controlFor(view.container, "Endpoint"), "https://gateway.example/v1");
     await fill(view.act, controlFor(view.container, "인증 유형"), "none");
     await fill(view.act, controlFor(view.container, "모델 ID 직접 입력"), "model-a");
-    assert.equal(buttonByText(view.container, "연결 시험 및 저장").disabled, false);
-    await click(view.act, buttonByText(view.container, "연결 시험 및 저장"));
+    assert.equal(buttonByText(view.container, "저장").disabled, false);
+    await click(view.act, buttonByText(view.container, "저장"));
     assert.equal(fixture.requests.filter((item) => item.path === "/bff/api/session/step-up").length, 0);
     const created = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-connections" && item.method === "POST");
     assert.ok(created);
@@ -406,7 +431,8 @@ test("new OpenAI-compatible public connection keeps generated ID after preview f
   const { container, act } = view;
   try {
     assert.equal(findElements(container, (node) => node.tagName === "LABEL" && node.textContent.startsWith("Connection ID")).length, 0);
-    assert.equal(buttonByText(container, "연결 시험 및 저장")?.disabled, true);
+    assert.equal(buttonByText(container, "저장")?.disabled, true);
+    assert.equal(buttonByText(container, "연결 시험"), undefined);  // 저장 전에는 연결 시험이 없다
     await fill(act, controlFor(container, "호환 방식"), "openai_compatible");
     assert.equal(controlFor(container, "API 유형").value, "Chat Completions");
     assert.doesNotMatch(container.textContent, /Responses API|임베딩 API/u);
@@ -427,15 +453,13 @@ test("new OpenAI-compatible public connection keeps generated ID after preview f
       base_url: "https://models.example/v1", credential: "fixture-key",
     });
 
-    await fill(act, controlFor(container, "모델 ID 직접 입력"), "m1\nm2\nm3\nm4\nm5");
-    assert.equal(buttonByText(container, "연결 시험 및 저장")?.disabled, true);
     await fill(act, controlFor(container, "모델 ID 직접 입력"), "manual-a");
-    assert.match(container.textContent, /시험 대상 1개 모델.*사용료/u);
-    assert.equal(buttonByText(container, "연결 시험 및 저장")?.disabled, false);
-    await click(act, buttonByText(container, "연결 시험 및 저장"));
+    assert.match(container.textContent, /시험 없이 사용 대기/u);
+    assert.equal(buttonByText(container, "저장")?.disabled, false);
+    await click(act, buttonByText(container, "저장"));
     assert.match(container.textContent, /저장하지 못했습니다/u);
     assert.equal(controlFor(container, "API Key 또는 Client Key").value, "fixture-key");
-    await click(act, buttonByText(container, "연결 시험 및 저장"));
+    await click(act, buttonByText(container, "저장"));
     const creates = fixture.requests.filter((item) => item.path === "/bff/api/admin/provider-connections" && item.method === "POST");
     assert.equal(creates.length, 2);
     assert.equal(creates[0].body.connection_id, generatedId);
@@ -443,11 +467,18 @@ test("new OpenAI-compatible public connection keeps generated ID after preview f
     assert.equal(creates[1].body.provider_code, "CUSTOM");
     assert.equal(creates[1].body.adapter_type, "openai_compatible");
     assert.equal(creates[1].body.provider_name, "자유 Provider");
-    assert.deepEqual(creates[1].body.allowed_model_ids, ["manual-a"]);
+    assert.deepEqual(creates[1].body.allowed_model_ids, []);
     assert.equal(creates[1].body.credential, "fixture-key");
     assert.equal(creates[1].body.test_credential, undefined);
-    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");
-    assert.match(container.textContent, /연결 시험에 성공/u);
+    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");  // 공용 Key는 저장되었다
+    assert.match(container.textContent, /Provider를 저장했습니다\(사용 대기\)/u);
+    await fill(act, controlFor(container, "모델 ID 직접 입력"), "m1\nm2\nm3\nm4\nm5");
+    assert.equal(buttonByText(container, "모델 저장")?.disabled, true);  // 모델은 4개까지
+    await fill(act, controlFor(container, "모델 ID 직접 입력"), "manual-a");
+    await click(act, buttonByText(container, "모델 저장"));
+    const update = fixture.requests.find((item) => item.method === "PUT");
+    assert.deepEqual(update.body.allowed_model_ids, ["manual-a"]);
+    assert.equal(Object.hasOwn(update.body, "credential"), false);
     await click(act, buttonByText(container, "새로고침"));
     assert.equal(findElements(container, (node) => node.tagName === "LABEL" && node.textContent.startsWith("Connection ID")).length, 0);
     assert.equal(controlFor(container, "호환 방식").value, "OpenAI 호환");
@@ -457,7 +488,7 @@ test("new OpenAI-compatible public connection keeps generated ID after preview f
 });
 
 test("new Anthropic-compatible personal connection selects previewed model and sends ephemeral test Key", async () => {
-  const fixture = adminFixture({ previewModels: ["anthropic-a", "anthropic-b"] });
+  const fixture = adminFixture({ previewModels: ["anthropic-a", "anthropic-b"], acceptNewOwnKey: true });
   const view = await mountAdminFixture(fixture, "custom-anthropic");
   const { container, act } = view;
   try {
@@ -478,17 +509,39 @@ test("new Anthropic-compatible personal connection selects previewed model and s
     const modelCheckbox = findElements(container, (node) => node.tagName === "INPUT" && (node.type === "checkbox" || node.getAttribute("type") === "checkbox") && node.parentNode?.textContent.includes("anthropic-a"))[0];
     assert.ok(modelCheckbox);
     await setChecked(act, modelCheckbox, true);
-    assert.match(container.textContent, /시험 대상 1개 모델.*사용료/u);
-    await click(act, buttonByText(container, "연결 시험 및 저장"));
+    await click(act, buttonByText(container, "저장"));
     const create = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-connections" && item.method === "POST");
     assert.match(create.body.connection_id, /^provider-[A-Za-z0-9._:-]+$/u);
     assert.equal(create.body.adapter_type, "anthropic_compatible");
     assert.equal(create.body.access_mode, "personal");
-    assert.deepEqual(create.body.allowed_model_ids, ["anthropic-a"]);
-    assert.equal(create.body.test_credential, "fixture-once-key");
+    assert.deepEqual(create.body.allowed_model_ids, []);
+    assert.equal(create.body.test_credential, undefined);
     assert.equal(create.body.credential, undefined);
-    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");
+    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "fixture-once-key");
+    // 연결 시험: 골라 둔(아직 저장 전) 모델을 입력한 Key로 시험한다. 서버가 결과를 기억해 '모델 저장'에서 다시 시험하지 않는다.
+    await click(act, buttonByText(container, "연결 시험"));
+    const tested = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-connections/test");
+    assert.equal(tested.body.persist, false);
+    assert.deepEqual(tested.body.model_ids, ["anthropic-a"]);
+    assert.equal(tested.body.credential, "fixture-once-key");
+    // 모델 저장: 추가한 모델만 시험 Key로 확인한다.
+    assert.match(container.textContent, /모델 저장 때 확인할 모델 1개/u);
+    await click(act, buttonByText(container, "모델 저장"));
+    const update = fixture.requests.find((item) => item.method === "PUT" && item.path.startsWith("/bff/api/admin/provider-connections/"));
+    assert.deepEqual(update.body.allowed_model_ids, ["anthropic-a"]);
+    assert.equal(update.body.test_credential, "fixture-once-key");
+    // 시험을 통과한 Key는 칸에 남겨 두고, '내 계정 키 저장'을 눌렀을 때만 내 계정에 저장한다(다시 입력하지 않게).
+    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "fixture-once-key");
     assert.doesNotMatch(container.textContent, /fixture-once-key/u);
+    const ownPath = `/bff/api/provider-credentials/${encodeURIComponent(create.body.connection_id)}`;
+    assert.equal(fixture.requests.some((item) => item.method === "PUT" && item.path === ownPath), false);
+    assert.match(container.textContent, /내 계정 키 저장/u);
+    assert.equal(buttonByText(container, "내 계정 키 저장")?.disabled, false);
+    await click(act, buttonByText(container, "내 계정 키 저장"));
+    const own = fixture.requests.find((item) => item.method === "PUT" && item.path === ownPath);
+    assert.ok(own, "personal Key was not saved to the admin account");
+    assert.equal(own.body.credential, "fixture-once-key");
+    assert.equal(controlFor(container, "API Key 또는 Client Key").value, "");
   } finally { await view.cleanup(); }
 });
 
@@ -506,9 +559,9 @@ test("new personal compatible connection registers pending without models, Key, 
     await setChecked(act, publicCheckbox, false);
 
     assert.equal(buttonByText(container, "연결 시험 및 저장"), undefined);
-    assert.equal(buttonByText(container, "사용 대기 연결 등록")?.disabled, false);
+    assert.equal(buttonByText(container, "저장")?.disabled, false);
     assert.match(container.textContent, /시험 없이 사용 대기/u);
-    await click(act, buttonByText(container, "사용 대기 연결 등록"));
+    await click(act, buttonByText(container, "저장"));
 
     const create = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-connections" && item.method === "POST");
     assert.ok(create);
@@ -519,7 +572,7 @@ test("new personal compatible connection registers pending without models, Key, 
     assert.equal(Object.hasOwn(create.body, "credential"), false);
     assert.equal(Object.hasOwn(create.body, "test_credential"), false);
     assert.equal(fixture.requests.some((item) => item.path.endsWith("/model-preview")), false);
-    assert.match(container.textContent, /사용 대기 상태로 저장/u);
+    assert.match(container.textContent, /Provider를 저장했습니다\(사용 대기\)/u);
   } finally { await view.cleanup(); }
 });
 
@@ -535,9 +588,9 @@ test("saved personal CUSTOM needs a one-time test Key when enabling router Auto"
   try {
     const routerToggle = findElements(view.container, (node) => node.tagName === "INPUT" && node.parentNode?.textContent.includes("라우터 Auto 사용"))[0];
     await setChecked(view.act, routerToggle, true);
-    assert.equal(buttonByText(view.container, "연결 시험 및 저장").disabled, true);
+    assert.equal(buttonByText(view.container, "모델 저장").disabled, true);
     await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "fixture-one-time-key");
-    assert.equal(buttonByText(view.container, "연결 시험 및 저장").disabled, false);
+    assert.equal(buttonByText(view.container, "모델 저장").disabled, false);
   } finally { await view.cleanup(); }
 });
 
@@ -575,7 +628,7 @@ test("saved public compatible CUSTOM refreshes with stored Key without replacing
   try {
     assert.ok(buttonByText(view.container, "모델 조회"), "stored-Key catalog refresh action is missing");
     assert.ok(buttonByText(view.container, "모델 목록 조회"), "input-Key preview remains separate");
-    assert.equal(buttonByText(view.container, "모델 목록 조회").disabled, true);
+    assert.equal(buttonByText(view.container, "모델 목록 조회").disabled, false);  // 저장된 Key로 조회한다
     await click(view.act, buttonByText(view.container, "모델 조회"));
     const refresh = fixture.requests.find((item) => item.path === "/bff/api/admin/provider-catalog/custom-public/refresh");
     assert.deepEqual(refresh?.body, { expected_version: 2 });
@@ -826,7 +879,7 @@ test("ordinary personal CUSTOM user sees only admin-allowed models and no admin 
     const container = dom.document.createElement("div"); dom.document.body.appendChild(container);
     reactRoot = createRoot(container);
     await act(async () => { reactRoot.render(createElement(ProviderSettingsWorkspace, { workspaceId: "workspace-001", embedded: true })); await Promise.resolve(); await Promise.resolve(); });
-    assert.match(container.textContent, /allowed-a|내 계정 키 시험 및 저장/u);
+    assert.match(container.textContent, /allowed-a|내 계정 키 저장/u);
     assert.doesNotMatch(container.textContent, /catalog-only-b|연결 시험 및 저장|모델 목록 조회|관리자 재인증/u);
   } finally {
     if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount()));
@@ -863,7 +916,7 @@ test("ordinary user cannot save a Key for pending personal CUSTOM without allowe
     reactRoot = createRoot(container);
     await act(async () => { reactRoot.render(createElement(ProviderSettingsWorkspace, { workspaceId: "workspace-001", embedded: true })); await Promise.resolve(); await Promise.resolve(); });
     assert.equal(controlFor(container, "API Key 또는 Client Key").disabled, true);
-    assert.equal(buttonByText(container, "내 계정 키 시험 및 저장").disabled, true);
+    assert.equal(buttonByText(container, "내 계정 키 저장").disabled, true);
     assert.match(container.textContent, /관리자가 사용할 모델을 허용한 뒤 Key를 시험/u);
     assert.equal(buttonByText(container, "연결 시험 및 저장"), undefined);
     assert.equal(requests.some((item) => item.method === "POST"), false);
@@ -1049,7 +1102,7 @@ test("personal key readiness and UPSTAGE selected models stay separate from the 
     reactRoot = createRoot(container);
     await act(async () => { reactRoot.render(createElement(ProviderSettingsWorkspace, { workspaceId: "workspace-001", embedded: true })); await Promise.resolve(); await Promise.resolve(); });
     assert.match(container.textContent, /비공용 · 개인 Key 필요 · 사용 가능/u);
-    assert.match(container.textContent, /내 계정 키 시험 및 저장|내 계정 키 삭제/u);
+    assert.match(container.textContent, /내 계정 키 저장|내 계정 키 삭제/u);
     assert.match(container.textContent, /solar-pro4/u);
     assert.doesNotMatch(container.textContent, /other-model/u);
   } finally {
@@ -1099,7 +1152,7 @@ test("system admin can re-enter their own legacy personal Key without replacing 
     assert.match(container.textContent, /Key 재입력 필요/u);
     assert.equal(buttonByText(container, "시스템 키 시험 및 저장"), undefined);
     await fill(act, controlFor(container, "API Key 또는 Client Key"), "owner-personal-key");
-    await click(act, buttonByText(container, "내 계정 키 시험 및 저장"));
+    await click(act, buttonByText(container, "내 계정 키 저장"));
 
     assert.deepEqual(fixture.requests.filter((item) => item.method === "PUT"), [{
       path: "/bff/api/provider-credentials/upstage-admin-personal",
@@ -1140,7 +1193,7 @@ test("공용이 아닌 연결에 관리자가 넣은 Key는 처음이어도 관�
     assert.match(view.container.textContent, /내 계정에만 저장/u);
     assert.equal(buttonByText(view.container, "시스템 키 시험 및 저장"), undefined);
     await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "admin-own-key");
-    await click(view.act, buttonByText(view.container, "내 계정 키 시험 및 저장"));
+    await click(view.act, buttonByText(view.container, "내 계정 키 저장"));
     assert.deepEqual(fixture.requests.filter((item) => item.method !== "GET"), [{
       path: "/bff/api/provider-credentials/anthropic-admin-personal", method: "PUT",
       body: { credential: "admin-own-key", expected_version: 0 },
@@ -1159,7 +1212,7 @@ test("공용이 아닌 연결에서 관리자가 Key만 입력하면 설정 저�
     assert.doesNotMatch(view.container.textContent, /미저장 변경:[^\n]*Key/u);
     const plainSave = buttonByText(view.container, "저장");
     if (plainSave) assert.equal(plainSave.disabled, true);
-    assert.ok(buttonByText(view.container, "내 계정 키 시험 및 저장"));
+    assert.ok(buttonByText(view.container, "내 계정 키 저장"));
   } finally { await view.cleanup(); }
 });
 
@@ -1184,7 +1237,7 @@ test("OmniRoute 개인 연결에서도 관리자는 내 계정 Key를 입력·�
   try {
     assert.equal(buttonByText(view.container, "시스템 키 시험 및 저장"), undefined);
     await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "route-own-key");
-    await click(view.act, buttonByText(view.container, "내 계정 키 시험 및 저장"));
+    await click(view.act, buttonByText(view.container, "내 계정 키 저장"));
     assert.deepEqual(fixture.requests.filter((item) => item.method !== "GET"), [{
       path: "/bff/api/provider-credentials/route-personal", method: "PUT",
       body: { credential: "route-own-key", expected_version: 0 },
@@ -1200,7 +1253,7 @@ test("관리자가 공용 사용으로 바꾸면 Key 칸은 다시 시스템 Key
     const shared = findElements(view.container, (node) => node.tagName === "INPUT" && node.parentNode?.textContent.startsWith("공용 사용"))[0];
     await setChecked(view.act, shared, true);
     assert.doesNotMatch(view.container.textContent, /내 계정에만 저장/u);
-    assert.equal(buttonByText(view.container, "내 계정 키 시험 및 저장"), undefined);
+    assert.equal(buttonByText(view.container, "내 계정 키 저장"), undefined);
   } finally { await view.cleanup(); }
 });
 
@@ -1427,5 +1480,41 @@ test("개인 연결을 공용으로 바꾸며 Key를 저장하면 연결 수정 
     assert.equal(update.body.skip_verification, true);
     assert.match(view.container.textContent, /저장했습니다|저장 완료|사용 대기/u);
     assert.doesNotMatch(view.container.textContent, /저장하지 못했습니다/u);
+  } finally { await view.cleanup(); }
+});
+
+test("saved public compatible connection can replace only its system Key with 저장, then 연결 시험", async () => {
+  const connection = {
+    connection_id: "custom-public", provider_code: "CUSTOM", adapter_type: "openai_compatible", provider_name: "공용 공급자", display_name: "공용 연결",
+    base_url: "https://models.example/v1", short_code: "CP", access_mode: "public", credential_requirement: "required",
+    allowed_model_ids: ["manual-a"], enabled: true, configured: true, verification_status: "verified", version: 2,
+    catalog_status: "ready", catalog_version: 2,
+    models: [{ model_id: "manual-a", catalog_status: "ready", catalog_version: 2, effective_capabilities: ["text_generation"] }],
+  };
+  const fixture = adminFixture({ existingConnections: [connection] });
+  const view = await mountAdminFixture(fixture, "public-key-only");
+  try {
+    assert.equal(buttonByText(view.container, "저장").disabled, true);
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "new-system-key");
+    assert.equal(buttonByText(view.container, "저장").disabled, false);
+    await click(view.act, buttonByText(view.container, "저장"));
+    const update = fixture.requests.find((item) => item.method === "PUT" && item.path === "/bff/api/admin/provider-connections/custom-public");
+    assert.equal(update.body.credential, "new-system-key");
+    assert.equal(update.body.skip_verification, true);
+    assert.deepEqual(update.body.allowed_model_ids, ["manual-a"]);
+  } finally { await view.cleanup(); }
+});
+
+test("new public compatible connection needs a Key before 저장", async () => {
+  const view = await mountAdminFixture(adminFixture(), "public-new-needs-key");
+  try {
+    await fill(view.act, controlFor(view.container, "호환 방식"), "openai_compatible");
+    await fill(view.act, controlFor(view.container, "Provider 표시 이름"), "공용");
+    await fill(view.act, controlFor(view.container, "연결 이름"), "공용 연결");
+    await fill(view.act, controlFor(view.container, "두 글자 약어"), "PB");
+    await fill(view.act, controlFor(view.container, "Endpoint"), "https://models.example/v1");
+    assert.equal(buttonByText(view.container, "저장").disabled, true);
+    await fill(view.act, controlFor(view.container, "API Key 또는 Client Key"), "k");
+    assert.equal(buttonByText(view.container, "저장").disabled, false);
   } finally { await view.cleanup(); }
 });
