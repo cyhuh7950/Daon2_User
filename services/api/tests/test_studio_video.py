@@ -891,11 +891,11 @@ class VideoIllustrationTests(_VideoHarness, unittest.TestCase):
         return mock.patch.object(studio_video_frames, "deck_pptx", deck)
 
     def test_video_from_slides_reuses_bundle_no_draw(self):
-        from daon2_user_api.studio_illustrations import pack_illustrations
+        from daon2_user_api.studio_illustrations import bundle_meta, pack_illustrations
         from test_pptx_layouts import _png
         from test_studio_v2_generation import FakeImageService, FakeSettingsStore
         png = _png()
-        stored = {**SLIDES_STORED, "illustrations": pack_illustrations({0: png, 9: png}, {"style": "clean"})}
+        stored = {**SLIDES_STORED, "illustrations": pack_illustrations({0: png, 9: png}, bundle_meta(SLIDES_BODY["slides"]))}
         generator = self.make(llm=ScriptedLLM(), slides_loader=lambda context, output_id, revision: stored)
         service = FakeImageService()
         generator.set_images(service, FakeSettingsStore())

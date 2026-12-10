@@ -659,3 +659,23 @@ def test_content_slide_illustration_is_faded_background() -> None:
 def test_no_illustration_draws_no_picture() -> None:
     for visual in ("cover", "section", "cards"):
         assert not [shape for shape in drawn(visual).shapes if _local(shape._element) == "pic"]
+
+
+def test_long_cover_title_with_illustration_fits_box_height() -> None:
+    from daon2_user_api.authoring.pptx_layouts import COVER_PT, SECTION_PT
+    long = "다온 행정 정보 시스템 고도화와 통합 운영 체계 구축을 위한 단계별 추진 전략 및 세부 이행 계획 제안"
+    for visual, base in (("cover", COVER_PT), ("section", SECTION_PT)):
+        prs, slide = blank_slide(WIDE)
+        draw(slide, {**spec(visual), "headline": long, "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+        title = _text_shape(slide, long)
+        sizes = _sizes(title._element)
+        assert sizes and max(sizes) < base  # 좁은 폭에 맞춰 줄였다
+        assert title.height <= int(WIDE[1] * 0.4)
+        from daon2_user_api.authoring.text_fit import measure_height
+        inner = title.width - 2 * 91440
+        need = measure_height(long, font_name="맑은 고딕", size_pt=max(sizes), width_emu=inner) + 2 * 45720
+        assert need <= int(WIDE[1] * 0.4) + 2 * 45720
+        # 그림이 없으면 원래 크기 그대로
+        prs, plain = blank_slide(WIDE)
+        draw(plain, {**spec(visual), "headline": long}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+        assert max(_sizes(_text_shape(plain, long)._element)) == base

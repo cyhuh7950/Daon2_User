@@ -176,3 +176,24 @@ def test_bundle_over_32mib_trimmed_with_warning():
 def test_bundle_without_images_has_no_asset():
     from daon2_user_api.studio_illustrations import bundle_asset
     assert bundle_asset({}, {}, []) == ({}, None, [])
+
+
+def test_illustrations_for_maps_by_position_or_headline():
+    from daon2_user_api.studio_illustrations import bundle_meta, illustrations_for, pack_illustrations
+    old = [{"headline": "가"}, {"headline": "나"}, {"headline": "다"}]
+    blob = pack_illustrations({0: b"A", 2: b"C"}, bundle_meta(old))
+    assert illustrations_for(blob, [{"headline": "가"}, {"headline": "바뀐 나"}, {"headline": "바뀐 다"}]) == {0: b"A", 2: b"C"}
+    assert illustrations_for(blob, [{"headline": "다"}, {"headline": "가"}]) == {0: b"C", 1: b"A"}
+    assert illustrations_for(blob, [{"headline": "없음"}, {"headline": "가"}, {"headline": "가"}, {"headline": "x"}]) == {1: b"A"}
+    legacy = pack_illustrations({0: b"A"}, {"style": "clean"})  # 장 수·헤드라인 기록이 없는 묶음
+    assert illustrations_for(legacy, old) == {} and illustrations_for(None, old) == {}
+
+
+def test_generator_bundle_meta_records_count_and_headlines():
+    import json as _json
+
+    from daon2_user_api.studio_generators import _Base
+    _, (asset,), _ = _Base._bundle({1: b"x"}, {"provider": "FAKE", "model": "m", "style": "clean"}, [],
+                                    [{"headline": "표지"}, {"headline": "둘째"}])
+    meta = _json.loads(asset["content"])["meta"]
+    assert meta["slide_count"] == 2 and meta["headlines"] == {"0": "표지", "1": "둘째"} and meta["provider"] == "FAKE"

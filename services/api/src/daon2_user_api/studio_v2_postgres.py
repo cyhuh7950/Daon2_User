@@ -728,7 +728,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
     def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, number: int) -> None:
         """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4).
         삽화 그림 묶음은 편집 저장 때 _copy_lineage가 이 리비전으로 옮겨 두었다: 그 그림을 넣어 미리보기를 다시 그린다."""
-        from .studio_illustrations import unpack_illustrations
+        from .studio_illustrations import illustrations_for
         from .studio_user_edit import edit_assets
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             row = connection.execute(
@@ -738,8 +738,8 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         if row is None or not isinstance(row[0], Mapping):
             return
         body = row[0].get("body")
-        count = len(body.get("slides") or []) if isinstance(body, Mapping) else 0
-        assets = edit_assets(type_id, row[0], unpack_illustrations(bundle, count))
+        slides = (body.get("slides") or []) if isinstance(body, Mapping) else []
+        assets = edit_assets(type_id, row[0], illustrations_for(bundle, slides))  # 장 구성이 바뀌었으면 헤드라인으로 옮긴다
         if not assets:
             return
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:

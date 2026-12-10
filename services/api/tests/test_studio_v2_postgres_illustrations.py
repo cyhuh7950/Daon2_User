@@ -5,7 +5,7 @@ import contextlib
 from datetime import datetime, timezone
 
 from daon2_user_api import studio_user_edit
-from daon2_user_api.studio_illustrations import pack_illustrations
+from daon2_user_api.studio_illustrations import bundle_meta, pack_illustrations
 from daon2_user_api.studio_v2_postgres import PostgresStudioV2Repository
 from test_studio_slides_v2_compat import V2_BODY
 from test_studio_v2_generation import CTX
@@ -13,7 +13,7 @@ from test_studio_v2_generation import CTX
 OID = "sv2-" + "a" * 32
 NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
 CONTENT = {"schema": "studio.slides.v2", "language": "ko", "body": V2_BODY, "warnings": []}
-BUNDLE = pack_illustrations({0: b"\x89PNG-cover"}, {"style": "clean"})
+BUNDLE = pack_illustrations({0: b"\x89PNG-cover"}, bundle_meta(V2_BODY["slides"], style="clean"))
 
 
 class _Rows:
@@ -118,3 +118,62 @@ def test_export_pptx_fills_pictures_from_the_revision_bundle(monkeypatch):
     monkeypatch.setattr(studio_slide_render, "deck_pptx", lambda body, illustrations=None: seen.append(illustrations) or original(body))
     service.export(CTX, OID, "pptx", 4)
     assert asked == [4] and seen == [{0: b"\x89PNG-cover"}]
+
+
+# ---------------------------------------------------------------- 장 구성이 바뀐 편집(검토 1차 지적 1)
+
+def _cards(headline):
+    return {"visual": "cards", "headline": headline, "items": [{"title": "가", "text": "하나", "value": None},
+                                                               {"title": "나", "text": "둘", "value": None}],
+            "table": None, "chart": None, "notes": "", "refs": ["S1"]}
+
+
+FIVE = {"schema": "studio.slides.v2", "language": "ko", "warnings": [], "body": {"title": "발표", "slides": [
+    {**V2_BODY["slides"][0], "headline": "표지"}, _cards("둘째"), _cards("셋째"), _cards("넷째"), _cards("다섯째")]}}
+FIVE_BUNDLE = pack_illustrations({0: b"P0", 2: b"P2", 3: b"P3", 4: b"P4"}, bundle_meta(FIVE["body"]["slides"]))
+
+
+def _preview_pictures(monkeypatch, content):
+    connection = FakeConnection(current=3)
+    connection.assets = [{"revision_no": 3, "kind": "json", "content": FIVE_BUNDLE}]
+    original = connection.execute
+
+    def execute(sql, params=()):
+        if sql.startswith("SELECT content_json FROM studio_v2_revisions"):
+            connection.calls.append((sql, tuple(params)))
+            return _Rows((content,))
+        return original(sql, params)
+    connection.execute = execute
+    seen = []
+    monkeypatch.setattr(studio_user_edit, "edit_assets",
+                        lambda type_id, c, illustrations=None: seen.append(illustrations) or ())
+    PostgresStudioV2Repository(FakeStore(connection))._attach_edit_assets(CTX, OID, "slides", 3)
+    return seen[0]
+
+
+def test_chat_edit_delete_moves_pictures_with_their_slides(monkeypatch):
+    from daon2_user_api.studio_chat_edit import apply_changes
+    edited = apply_changes("slides", FIVE, [{"op": "delete", "id": "s3"}], {"S1"})
+    assert [s["headline"] for s in edited["body"]["slides"]] == ["표지", "둘째", "넷째", "다섯째"]
+    assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 2: b"P3", 3: b"P4"}  # 옛 4·5번 그림이 새 3·4번으로
+
+
+def test_chat_edit_insert_keeps_pictures_on_their_headlines(monkeypatch):
+    from daon2_user_api.studio_chat_edit import apply_changes
+    edited = apply_changes("slides", FIVE, [{"op": "insert_after", "id": "s1", "content": _cards("새 장")}], {"S1"})
+    assert [s["headline"] for s in edited["body"]["slides"]] == ["표지", "새 장", "둘째", "셋째", "넷째", "다섯째"]
+    assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 3: b"P2", 4: b"P3", 5: b"P4"}
+
+
+def test_user_edit_reworded_headline_with_same_count_keeps_picture(monkeypatch):
+    slides = [dict(s) for s in FIVE["body"]["slides"]]
+    slides[2]["headline"] = "셋째를 고친 제목"
+    edited = {**FIVE, "body": {**FIVE["body"], "slides": slides}}
+    assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 2: b"P2", 3: b"P3", 4: b"P4"}
+
+
+def test_unmatched_pictures_are_dropped_when_the_count_changes(monkeypatch):
+    slides = [dict(s) for s in FIVE["body"]["slides"]][:4]
+    slides[2]["headline"] = "다른 제목"  # 셋째 그림의 짝이 없다
+    edited = {**FIVE, "body": {**FIVE["body"], "slides": slides}}
+    assert _preview_pictures(monkeypatch, edited) == {0: b"P0", 3: b"P3"}

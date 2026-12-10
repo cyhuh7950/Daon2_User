@@ -20,7 +20,7 @@ from typing import Any, Callable, Mapping, Sequence
 from .studio_audio import _EgressModel
 from .studio_egress import StudioEgressGate, mask_text
 from .studio_generators import _Base, confirmed_list
-from .studio_illustrations import unpack_illustrations
+from .studio_illustrations import illustrations_for
 from .studio_infographic import _font, _width, wrap
 from .studio_v2_generation import GenerationContext, GenerationResult
 from .studio_workspace import StudioContext, StudioError
@@ -561,7 +561,7 @@ class VideoOverviewGenerator(_Base):
         illustration: dict[str, object] | None = None
         bundle: tuple[Mapping[str, object], ...] = ()
         if slides is not None:
-            images = unpack_illustrations(slides.get("illustrations"), len(scenes))  # 장면 = 슬라이드 장(같은 순서)
+            images = illustrations_for(slides.get("illustrations"), slides["body"].get("slides") or [])  # 장면 = 슬라이드 장(같은 순서)
         elif plan is not None:
             indexes, wanted = self._illustration_indexes(plan, scenes, confirmed, "scenes")
             if indexes is None:
@@ -569,7 +569,7 @@ class VideoOverviewGenerator(_Base):
                 return self._choice_pause(ctx, pack, str(body.get("title") or ""), "scenes", review, plan, wanted, schema=VIDEO_V2)
             # 내레이션 합성 전에 그린다: 실패 정책이 stop이면 음성 합성 비용을 쓰기 전에 끝난다.
             images, warnings, illustration = self._draw_illustrations(ctx, plan, scenes, indexes, warnings, span=(9, 14))
-            images, bundle, warnings = self._bundle(images, illustration, warnings)
+            images, bundle, warnings = self._bundle(images, illustration, warnings, scenes)
         spoken_texts = [str(s.get("speech") or s["narration"]) for s in scenes]
         sentences = [split_sentences(text) for text in spoken_texts]
         if self._authorize(ctx, engine, sum(len(t.encode("utf-8")) for t in spoken_texts)):

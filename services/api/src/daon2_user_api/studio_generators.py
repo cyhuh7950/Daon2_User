@@ -181,10 +181,11 @@ class _Base:
         return dict(result.images), warnings, info
 
     @staticmethod
-    def _bundle(images: dict[int, bytes], info: Mapping[str, object] | None, warnings: list[dict[str, object]]
-                ) -> tuple[dict[int, bytes], tuple[Mapping[str, object], ...], list[dict[str, object]]]:
-        """그림 묶음 자산. 상한을 넘으면 뒤 장부터 빼고 경고에 더한다. 남긴 그림으로 렌더해야 내보내기와 같다."""
-        meta = {key: (info or {}).get(key, "") for key in ("provider", "model", "style")}
+    def _bundle(images: dict[int, bytes], info: Mapping[str, object] | None, warnings: list[dict[str, object]],
+                slides: list[Mapping[str, Any]]) -> tuple[dict[int, bytes], tuple[Mapping[str, object], ...], list[dict[str, object]]]:
+        """그림 묶음 자산. 상한을 넘으면 뒤 장부터 빼고 경고에 더한다. 남긴 그림으로 렌더해야 내보내기와 같다.
+        meta에 장 수·장마다 헤드라인을 남겨 편집으로 장 구성이 바뀌어도 그림이 제 장을 찾게 한다."""
+        meta = IL.bundle_meta(slides, **{key: (info or {}).get(key, "") for key in ("provider", "model", "style")})
         kept, asset, warnings = IL.bundle_asset(images, meta, warnings)
         return kept, ((asset,) if asset is not None else ()), warnings
 
@@ -448,7 +449,7 @@ class SlidesGenerator(_Base):
                 review = ([dict(item) for item in confirmed["slides"]] if confirmed is not None else self._plan_review(body["slides"]))
                 return self._choice_pause(ctx, pack, str(body.get("title") or ""), "slides", review, plan, wanted)
             images, warnings, illustration = self._draw_illustrations(ctx, plan, body["slides"], indexes, warnings)
-        images, bundle, warnings = self._bundle(images, illustration, warnings)
+        images, bundle, warnings = self._bundle(images, illustration, warnings, body["slides"])
         pptx, _ = slide_render.deck_pptx(body, images)
         ctx.progress(90, "화면 그림 만들기")
         strip = slide_render.preview_strip(pptx)

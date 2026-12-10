@@ -419,6 +419,15 @@ def _text_width(ctx: _Ctx, spec: dict, x: int) -> int:
     return ctx.w - MARGIN - x
 
 
+def _side_title_pt(ctx: _Ctx, spec: dict, text: str, pt: float, width: int) -> float:
+    """삽화가 있는 표지·장 구분 제목 크기: 좁아진 글 폭에서 슬라이드 높이 40% 안에 들 때까지 2pt씩 줄인다(TITLE_MIN_PT까지)."""
+    if not isinstance(spec.get("illustration"), bytes):
+        return pt
+    while pt > TITLE_MIN_PT and ctx.measure(text, pt, width, major=True) > int(ctx.h * 0.4):
+        pt -= 2
+    return max(pt, TITLE_MIN_PT)
+
+
 def _cover(ctx: _Ctx, spec: dict) -> None:
     """dk2 슬라이드 배경 + 흰 큰 제목 + 작성 주체·날짜. 삽화가 있으면 오른쪽에 둔다."""
     fill = ctx.color("dk2")
@@ -428,9 +437,10 @@ def _cover(ctx: _Ctx, spec: dict) -> None:
     ink = ctx.ink(fill)
     width = _text_width(ctx, spec, MARGIN)
     headline = str(spec.get("headline") or "")
-    title_h = min(ctx.measure(headline, COVER_PT, width, major=True), int(ctx.h * 0.4))
+    pt = _side_title_pt(ctx, spec, headline, COVER_PT, width)
+    title_h = min(ctx.measure(headline, pt, width, major=True), int(ctx.h * 0.4))
     top = max(MARGIN, int(ctx.h * 0.36) - title_h // 2)
-    _text(ctx, MARGIN, top, width, title_h, headline, COVER_PT, ink, bold=True, major=True)
+    _text(ctx, MARGIN, top, width, title_h, headline, pt, ink, bold=True, major=True)
     items = _items(spec)
     subtitle = items[0]["text"] or items[0]["title"] if items else ""
     if subtitle:
@@ -453,12 +463,13 @@ def _section(ctx: _Ctx, spec: dict) -> None:
         x = MARGIN + diameter + GAP
     width = _text_width(ctx, spec, x)
     headline = str(spec.get("headline") or "")
-    title_h = min(ctx.measure(headline, SECTION_PT, width, major=True), int(ctx.h * 0.4))
+    pt = _side_title_pt(ctx, spec, headline, SECTION_PT, width)
+    title_h = min(ctx.measure(headline, pt, width, major=True), int(ctx.h * 0.4))
     items = _items(spec)
     sub = items[0]["text"] or items[0]["title"] if items else ""
     sub_h = ctx.measure(sub, ctx.item, width) if sub else 0
     top = max(MARGIN, (ctx.h - title_h - (sub_h + GAP if sub else 0)) // 2)
-    _text(ctx, x, top, width, title_h, headline, SECTION_PT, ink, bold=True, major=True)
+    _text(ctx, x, top, width, title_h, headline, pt, ink, bold=True, major=True)
     if sub:
         _text(ctx, x, top + title_h + GAP, width, min(sub_h, ctx.h - MARGIN - top - title_h - GAP), sub,
               ctx.item, ink)

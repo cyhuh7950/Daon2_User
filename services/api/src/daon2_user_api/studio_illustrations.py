@@ -213,19 +213,19 @@ def pack_illustrations(images: Mapping[int, bytes], meta: Mapping[str, Any]) -> 
                       separators=(",", ":")).encode("utf-8")
 
 
-def unpack_illustrations(blob: bytes | None, slide_count: int) -> dict[int, bytes]:
-    """그림 묶음을 {장 번호: PNG}로. 모양이 다르거나 읽을 수 없으면 빈 묶음, 장 수 범위 밖 번호는 버린다."""
+def _load(blob: bytes | None) -> tuple[dict[int, bytes], dict[str, Any]]:
+    """(그림 {묶음 때 장 번호: PNG}, meta). 모양이 다르거나 읽을 수 없으면 빈 묶음."""
     if not blob:
-        return {}
+        return {}, {}
     try:
         data = json.loads(bytes(blob))
     except (ValueError, TypeError):
-        return {}
+        return {}, {}
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("images"), dict):
-        return {}
+        return {}, {}
     images: dict[int, bytes] = {}
     for key, value in data["images"].items():
-        if not (isinstance(key, str) and key.isdigit() and isinstance(value, str)) or not 0 <= int(key) < slide_count:
+        if not (isinstance(key, str) and key.isdigit() and isinstance(value, str)):
             continue
         try:
             png = base64.b64decode(value, validate=True)
@@ -233,7 +233,46 @@ def unpack_illustrations(blob: bytes | None, slide_count: int) -> dict[int, byte
             continue
         if png:
             images[int(key)] = png
-    return images
+    meta = data.get("meta")
+    return images, meta if isinstance(meta, dict) else {}
+
+
+def unpack_illustrations(blob: bytes | None, slide_count: int) -> dict[int, bytes]:
+    """그림 묶음을 {장 번호: PNG}로(묶을 때 번호 그대로). 장 수 범위 밖 번호는 버린다."""
+    images, _ = _load(blob)
+    return {index: png for index, png in images.items() if index < slide_count}
+
+
+def bundle_meta(slides: Sequence[Mapping[str, Any]], **extra: Any) -> dict[str, Any]:
+    """묶음 meta: 묶을 때 장 수와 장마다 헤드라인. 편집으로 장 구성이 바뀌면 헤드라인으로 그림을 옮긴다."""
+    return {**extra, "slide_count": len(slides),
+            "headlines": {str(index): str(slide.get("headline") or "") for index, slide in enumerate(slides)}}
+
+
+def illustrations_for(blob: bytes | None, slides: Sequence[Mapping[str, Any]]) -> dict[int, bytes]:
+    """그림 묶음을 지금 장 목록에 맞춘다(묶음 → 장 사양을 잇는 유일한 곳: 편집 미리보기·내보내기·슬라이드에서 만든 동영상).
+    장 수가 묶을 때와 같으면 자리 그대로(제목만 고친 장도 그림을 지킨다). 다르면 헤드라인이 똑같은 장(아직 안 쓴 첫 장)으로
+    옮기고 짝이 없는 그림은 버린다. 장 수나 헤드라인 기록이 없는 묶음은 장 수가 같다고 확인될 때만 자리로 잇는다(그 밖은 버림)."""
+    images, meta = _load(blob)
+    if not images:
+        return {}
+    if meta.get("slide_count") == len(slides):
+        return {index: png for index, png in images.items() if index < len(slides)}
+    headlines = meta.get("headlines")
+    if not isinstance(headlines, dict):
+        return {}
+    used: set[int] = set()
+    placed: dict[int, bytes] = {}
+    for index in sorted(images):
+        headline = headlines.get(str(index))
+        if not isinstance(headline, str) or not headline:
+            continue
+        for target, slide in enumerate(slides):
+            if target not in used and str(slide.get("headline") or "") == headline:
+                placed[target] = images[index]
+                used.add(target)
+                break
+    return placed
 
 
 def bundle_asset(images: Mapping[int, bytes], meta: Mapping[str, Any], warnings: Sequence[Mapping[str, Any]]

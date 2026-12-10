@@ -128,10 +128,10 @@ class StudioV2Service(PostgresStudioV2Repository):
             return export_asset(stem, format_name, asset["content"])  # type: ignore[arg-type]
         if type_id == "slides" and format_name == "pptx" and isinstance(body, dict):
             # 편집형 슬라이드: 그 리비전의 삽화 그림 묶음을 읽어 장 사양에 채워 그린다(생성 때와 같은 그림).
-            from .studio_illustrations import unpack_illustrations
+            from .studio_illustrations import illustrations_for
             blob = self.illustration_bundle(context, output_id, int(output["revision"]["revision_no"]))  # type: ignore[index]
             if blob:
-                output = {**output, "illustrations": unpack_illustrations(blob, len(body.get("slides") or []))}
+                output = {**output, "illustrations": illustrations_for(blob, body.get("slides") or [])}
         template_bytes = None
         template_info = None
         document = content.get("document") if isinstance(content.get("document"), dict) else {}
