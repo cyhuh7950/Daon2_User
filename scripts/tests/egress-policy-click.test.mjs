@@ -119,3 +119,26 @@ test("정책 React는 context 변경으로 abort된 이전 save의 write와 pass
     assert.match(findElements(container, (node) => node.getAttribute?.("role") === "status")[0].textContent, /외부 전송 차단/u);
   } finally { if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount())); dom.restore(); await rm(output, { recursive: true, force: true }); }
 });
+
+test("정책 React는 이미 선택된 scope 탭을 다시 눌러도 입력 중인 값을 지우지 않는다", async () => {
+  const rootPath = path.resolve(import.meta.dirname, "../..");
+  const output = await mkdtemp(path.join(rootPath, ".egress-policy-reclick-react-"));
+  const dom = installMinimalDom(); let reactRoot;
+  try {
+    const { build } = await import("vite"); const { createElement, act } = await import("react"); const { createRoot } = await import("react-dom/client");
+    await build({ configFile: false, logLevel: "silent", root: rootPath, build: { outDir: output, emptyOutDir: false, lib: { entry: path.join(rootPath, "packages/ui/src/egress-policy-pane.jsx"), formats: ["es"], fileName: "egress-policy" }, rollupOptions: { external: ["react", "react-dom", "react-dom/client"] } } });
+    const entry = (await readdir(output)).find((name) => name.startsWith("egress-policy") && /\.m?js$/u.test(name)); const { EgressPolicyPane } = await import(`${pathToFileURL(path.join(output, entry)).href}?reclick=${Date.now()}`);
+    const adapter = { load: async () => view("allow_approved_external", "1"), saveOrganization: async () => {}, saveWorkspace: async () => {} };
+    const container = dom.document.createElement("div"); dom.document.body.appendChild(container); reactRoot = createRoot(container);
+    await act(async () => { reactRoot.render(createElement(EgressPolicyPane, { organizationId: "org-1", workspaceId: "workspace-1", adapter })); await Promise.resolve(); await Promise.resolve(); });
+    const destinations = () => findElements(container, (node) => node.tagName === "INPUT" && node.parentNode?.tagName === "LABEL" && /^허용 목적지/u.test(node.parentNode.textContent))[0];
+    for (const tab of ["2. Workspace 정책", "1. 조직 정책"]) {
+      await act(async () => { buttonByText(container, tab).dispatchEvent(new MinimalEvent("click")); await Promise.resolve(); });
+      const input = destinations(); input.value = "api.upstage.ai,generativelanguage.googleapis.com";
+      await act(async () => input.dispatchEvent(new MinimalEvent("input")));
+      assert.equal(destinations().value, "api.upstage.ai,generativelanguage.googleapis.com");
+      await act(async () => { buttonByText(container, tab).dispatchEvent(new MinimalEvent("click")); await Promise.resolve(); });
+      assert.equal(destinations().value, "api.upstage.ai,generativelanguage.googleapis.com", `${tab} 탭을 다시 눌러도 입력값 유지`);
+    }
+  } finally { if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount())); dom.restore(); await rm(output, { recursive: true, force: true }); }
+});
