@@ -24,7 +24,7 @@ from .studio_workspace import StudioContext, StudioError
 STUDIO_V2_PUBLIC_CODES = frozenset({
     "AUTHORING_STATE_INVALID", "AUTHORING_INPUT_INVALID", "AUTHORING_TEMPLATE_UNKNOWN", "AUTHORING_KNOWLEDGE_UNAVAILABLE", "AUTHORING_PLAN_REQUIRED",
     "AUTHORING_REFERENCE_UNAVAILABLE", "AUTHORING_SOURCE_ROLE_CONFLICT", "AUTHORING_TERMS_REVIEW_REQUIRED", "AUTHORING_FORMAT_REQUIRED",
-    "STUDIO_NO_READY_SOURCE", "STUDIO_TYPE_UNAVAILABLE", "STUDIO_VERSION_CONFLICT", "STUDIO_VALIDATION_FAILED",
+    "STUDIO_NO_READY_SOURCE", "STUDIO_TYPE_UNAVAILABLE", "STUDIO_IMAGE_MODEL_REQUIRED", "STUDIO_VERSION_CONFLICT", "STUDIO_VALIDATION_FAILED",
     "STUDIO_GENERATION_FAILED", "STUDIO_CANCELLED", "STUDIO_EXTERNAL_PROVIDER_UNSUPPORTED", "STUDIO_REVISION_TOO_LARGE",
     "STUDIO_SOURCE_TOO_LARGE", "NOTEBOOK_SCOPE_REQUIRED", "NOTEBOOK_SCOPE_MISMATCH",
     "CHAT_EDIT_UNSUPPORTED", "CHAT_EDIT_BUSY", "CHAT_EDIT_STALE", "CHAT_EDIT_INVALID", "CHAT_EDIT_TOO_LARGE", "CHAT_EDIT_STATE_INVALID",
@@ -115,7 +115,7 @@ def _parse_range(header: str | None, size: int) -> tuple[int, int] | None:
 
 
 def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, license_check: Any = None, authoring: Any = None, tts_resolver: Any = None,
-                              memo_sources: Any = None) -> None:
+                              memo_sources: Any = None, image_service: Any = None, image_settings: Any = None) -> None:
     from .tts_engines import configured_from_env
     file_tts = configured_from_env()
     """`service`는 PostgresStudioV2Repository + export(context, output_id, format, revision)를 가진 객체."""
@@ -167,6 +167,33 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
     async def run(fn, *args, **kwargs):  # type: ignore[no-untyped-def]
         return await asyncio.to_thread(fn, *args, **kwargs)
 
+    def _image_ability(ctx: StudioContext) -> tuple[bool, bool]:
+        if image_service is None:
+            return False, False
+        return image_service.available(ctx)
+
+    def _illustration(ctx: StudioContext) -> dict[str, object]:
+        """삽화 가능 여부. inspect_available은 모델이 검사까지 되고 사용자 설정의 그림 검사도 켜진 경우다(창이 그대로 견적에 쓴다)."""
+        from .studio_image_settings import DEFAULT_ORG_MAX, DEFAULT_USER_MAX, StudioImageSettingsError, effective
+        draw_ok, inspect_ok = _image_ability(ctx)
+        max_images, inspect_on = min(DEFAULT_USER_MAX, DEFAULT_ORG_MAX), True
+        if image_settings is not None:
+            try:
+                prefs = effective(image_settings, tenant_id=ctx.tenant_id, actor_id=ctx.actor_id)
+                max_images, inspect_on = prefs.max_images, prefs.inspect
+            except StudioImageSettingsError:
+                pass  # 설정을 못 읽어도 창은 기본값으로 연다
+        return {"available": draw_ok, "inspect_available": draw_ok and inspect_ok and inspect_on, "max_images": max_images}
+
+    def _require_image_model(ctx: StudioContext, type_id: str | None, settings: Mapping[str, object] | None) -> None:
+        """편집형(삽화)인데 이미지 모델을 쓸 수 없으면 접수하지 않는다. 슬라이드에서 만드는 동영상은 그림을 다시 그리지 않으므로 제외."""
+        if not isinstance(settings, Mapping) or settings.get("expression") != "editable":
+            return
+        if type_id == "video_overview" and settings.get("from_slides_output_id"):
+            return
+        if not _image_ability(ctx)[0]:
+            raise StudioError("STUDIO_IMAGE_MODEL_REQUIRED", 409)
+
     @app.get(base + "/types")
     async def studio_v2_types(id: str, notebook_id: str, request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
@@ -174,8 +201,10 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
         tts = await run(tts_resolver.for_tenant, ctx.tenant_id) if tts_resolver is not None else file_tts
         # 사용자별 동시 생성 한도(워커와 같은 환경 변수). 화면이 "대기 중"과 "생성 중"을 구분하는 데 쓴다.
         limits = {"user_concurrency": max(1, int(os.environ.get("DAON_STUDIO_V2_USER_CONCURRENCY", "2")))}
+        illustration = await run(_illustration, ctx)
         return JSONResponse({"data": {"types": available_types(authoring_enabled=authoring is not None, tts_enabled=tts is not None,
-                                                                                 tts_settings=tts.settings_overlay() if tts else None), "limits": limits}, "meta": _meta(request, id)})
+                                                                                 tts_settings=tts.settings_overlay() if tts else None), "limits": limits,
+                                      "illustration": illustration}, "meta": _meta(request, id)})
 
     @app.get(base + "/table-profile")
     async def studio_v2_table_profile(id: str, notebook_id: str, request: Request) -> JSONResponse:
@@ -201,6 +230,7 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         if license_check is not None:
             await run(license_check, _principal(request, dependencies), id, request)
+        await run(_require_image_model, ctx, body.type_id, body.settings)
         result = await run(service.enqueue, ctx, body.model_dump(exclude_none=True), idempotency_key)
         if not result["replayed"]:
             _audit(ctx, "studio_v2.output.create", str(result["output_id"]),
@@ -284,6 +314,7 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
         _require_query_keys(request, frozenset())
         _studio_idempotency_key(idempotency_key)
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
+        await run(_require_image_model, ctx, None, body.settings)
         result = await run(service.regenerate, ctx, _output_id(output_id), body.settings, idempotency_key, format_id=body.format_id)
         return JSONResponse({"data": {k: result[k] for k in ("output_id", "job_id", "status")},
                              "meta": {**_meta(request, id), "replayed": result["replayed"]}}, status_code=202)

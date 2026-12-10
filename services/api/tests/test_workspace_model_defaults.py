@@ -963,6 +963,9 @@ class DefaultsConnection:
             self.database.defaults = [row for row in self.database.defaults if row[0] != capability]
             self.database.defaults.append((capability, connection_id, model_id, version))
             return Cursor(None)
+        if normalized.startswith("DELETE FROM workspace_model_defaults"):
+            self.database.defaults = [row for row in self.database.defaults if row[0] != params[2]]
+            return Cursor(None)
         if normalized.startswith("INSERT INTO idempotency_records"):
             key = tuple(params[:5])
             self.database.idempotency[key] = (params[5], getattr(params[6], "obj", params[6]))
@@ -1084,3 +1087,71 @@ def test_workspace_model_defaults_require_v2_for_personal_but_keep_system_v1() -
             model_id="solar", expected_version=0, expected_etag=current["etag"],
             idempotency_key=f"allowed-{connection_id}",
         )
+
+
+def test_image_generation_default_can_be_saved_and_resolved() -> None:
+    database = DefaultsDatabase()
+    database.models = [(
+        "gem", "CUSTOM", "Gemini", False, 0, "verified", 3,
+        "gemini-3-pro-image", ["image_generation"], "ready", 2,
+    )]
+    service = PostgresWorkspaceModelDefaultsService(DefaultsStore(database))
+    initial = service.read(defaults_context())
+    assert initial["available_models"][0]["effective_capabilities"] == ["image_generation"]
+    saved, _ = service.save(
+        defaults_context(), capability="image_generation", connection_id="gem",
+        model_id="gemini-3-pro-image", expected_version=0, expected_etag=initial["etag"],
+        idempotency_key="image-default-001",
+    )
+    assert saved["defaults"][0]["capability"] == "image_generation"
+
+    cipher = ProviderCredentialCipher(b"i" * 32, encryption_key_version=1)
+    resolver_db = Database(row(
+        cipher, connection_id="gem", provider_code="CUSTOM", capability="image_generation",
+        model_id="gemini-3-pro-image", adapter_type="openai_compatible",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+    ))
+    with PostgresWorkspaceModelResolver(Store(resolver_db), cipher).resolve(context(), "image_generation") as resolved:
+        assert (resolved.connection_id, resolved.model_id) == ("gem", "gemini-3-pro-image")
+        assert resolved.credential_text() == "client-key-v1"
+
+
+def test_image_generation_default_can_be_cleared_with_null_model() -> None:
+    database = DefaultsDatabase()
+    database.models = [(
+        "gem", "CUSTOM", "Gemini", False, 0, "verified", 3,
+        "gemini-3-pro-image", ["image_generation"], "ready", 2,
+    )]
+    service = PostgresWorkspaceModelDefaultsService(DefaultsStore(database))
+    initial = service.read(defaults_context())
+    saved, _ = service.save(
+        defaults_context(), capability="image_generation", connection_id="gem",
+        model_id="gemini-3-pro-image", expected_version=0, expected_etag=initial["etag"],
+        idempotency_key="image-default-set",
+    )
+    assert saved["defaults"][0]["version"] == 1
+    # 오래된 버전으로는 지울 수 없다
+    with pytest.raises(WorkspaceModelDefaultsError, match="^VERSION_CONFLICT$"):
+        service.save(defaults_context(), capability="image_generation", connection_id=None, model_id=None,
+                     expected_version=0, expected_etag=saved["etag"], idempotency_key="image-default-stale")
+    cleared, replayed = service.save(
+        defaults_context(), capability="image_generation", connection_id=None, model_id=None,
+        expected_version=1, expected_etag=saved["etag"], idempotency_key="image-default-clear",
+    )
+    assert replayed is False and cleared["defaults"] == []
+    again, was_replayed = service.save(
+        defaults_context(), capability="image_generation", connection_id=None, model_id=None,
+        expected_version=1, expected_etag=saved["etag"], idempotency_key="image-default-clear",
+    )
+    assert was_replayed is True and again == cleared
+    # 한쪽만 비면 거절
+    with pytest.raises(WorkspaceModelDefaultsError, match="^WORKSPACE_MODEL_DEFAULT_UNAVAILABLE$"):
+        service.save(defaults_context(), capability="image_generation", connection_id="gem", model_id=None,
+                     expected_version=0, expected_etag=cleared["etag"], idempotency_key="image-default-half")
+    # 지운 뒤 다시 저장할 수 있다(버전은 0부터)
+    resaved, _ = service.save(
+        defaults_context(), capability="image_generation", connection_id="gem",
+        model_id="gemini-3-pro-image", expected_version=0, expected_etag=cleared["etag"],
+        idempotency_key="image-default-reset",
+    )
+    assert resaved["defaults"][0]["model_id"] == "gemini-3-pro-image"

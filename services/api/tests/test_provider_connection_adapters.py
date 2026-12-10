@@ -1089,3 +1089,21 @@ def test_rejected_key_on_text_probe_is_never_hidden_by_listing() -> None:
     with pytest.raises(AdapterError, match="^PROVIDER_AUTHENTICATION_FAILED$"):
         verify_models_or_listed(adapter, connection("CUSTOM", base_url="https://models.example/v1"),
                                 TEST_CREDENTIAL, ("text-a", "image-x"))
+
+
+def test_listed_unprobed_image_model_saved_with_image_generation() -> None:
+    from daon2_user_api.provider_connection_adapters import verify_models_or_listed
+
+    class Transport(_ImageModelTransport):
+        def request(self, method, url, headers, body, timeout_seconds, *, follow_redirects):
+            if body and body["model"] == "gemini-3-pro-image":
+                return TransportResponse(200, {"unexpected": "shape"})  # 챗 응답 모양이 아님
+            return super().request(method, url, headers, body, timeout_seconds, follow_redirects=follow_redirects)
+
+    transport = Transport(listed=("text-a", "gemini-3-pro-image", "image-x"))
+    adapter = AdapterRegistry(transport).adapter("CUSTOM", "openai_compatible")
+    models = verify_models_or_listed(adapter, connection("CUSTOM", base_url="https://models.example/v1"),
+                                     TEST_CREDENTIAL, ("text-a", "gemini-3-pro-image", "image-x"))
+    assert [(item.model_id, item.reported_capabilities) for item in models] == [
+        ("text-a", ("text_generation",)), ("gemini-3-pro-image", ("image_generation",)), ("image-x", ()),
+    ]

@@ -108,10 +108,11 @@ def overlay_subtitle(png: bytes, text: str) -> bytes:
 
 def build_frames(scenes: Sequence[dict], scene_spans: Sequence[Mapping[str, int]],
                  sentence_spans: Sequence[Sequence[tuple[int, int]]], cues_by_scene: Sequence[Sequence[Mapping[str, Any]]],
-                 motion: Motion) -> tuple[list[Frame], list[dict]]:
-    """(구간 목록, 경고). 구간은 0부터 마지막 장면 끝까지 빈틈없이 이어진다."""
+                 motion: Motion, illustrations: Mapping[int, bytes] | None = None) -> tuple[list[Frame], list[dict]]:
+    """(구간 목록, 경고). 구간은 0부터 마지막 장면 끝까지 빈틈없이 이어진다.
+    illustrations는 {장면 번호(0부터): PNG} 삽화 묶음이다. 장면 사양에 채워 슬라이드와 같은 방식으로 그린다."""
     steps = [_reveal_steps(scene, motion) for scene in scenes]
-    pictures, warnings = _draw_steps(scenes, steps)
+    pictures, warnings = _draw_steps(scenes, steps, illustrations)
     frames: list[Frame] = []
     for index, scene_steps in enumerate(steps):
         span = scene_spans[index]
@@ -197,25 +198,29 @@ def _reveal_steps(scene: Mapping[str, Any], motion: Motion) -> int:
     return 1
 
 
-def _draw_steps(scenes: Sequence[dict], steps: Sequence[int]) -> tuple[list[list[bytes]], list[dict]]:
+def _draw_steps(scenes: Sequence[dict], steps: Sequence[int],
+                illustrations: Mapping[int, bytes] | None = None) -> tuple[list[list[bytes]], list[dict]]:
     """장면별 등장 단계 그림 목록. 변형 장을 RENDER_CHUNK장씩 덩이로 나눠 그린다(긴 덱 하나가 시간 한도에 걸리지 않게).
     실패하면 ① 등장 단계 없이 장면마다 한 장으로 다시 그리고(VIDEO_REVEAL_UNAVAILABLE) ② 그것도 실패하면 장면마다
     1단계 Pillow 그림 한 장(VIDEO_DESIGN_UNAVAILABLE). 대신할 때마다 원인을 로그에 남긴다."""
-    pictures = _render_steps(scenes, steps)
+    pictures = _render_steps(scenes, steps, illustrations)
     if pictures is not None:
         return pictures, []
     if any(count > 1 for count in steps):
-        single = _render_steps(scenes, [1] * len(scenes))
+        single = _render_steps(scenes, [1] * len(scenes), illustrations)
         if single is not None:
             return single, [{"code": "VIDEO_REVEAL_UNAVAILABLE", "path": "scenes"}]
     return _fallback_pictures(scenes), [{"code": "VIDEO_DESIGN_UNAVAILABLE", "path": "scenes"}]
 
 
-def _render_steps(scenes: Sequence[dict], steps: Sequence[int]) -> list[list[bytes]] | None:
+def _render_steps(scenes: Sequence[dict], steps: Sequence[int],
+                  illustrations: Mapping[int, bytes] | None = None) -> list[list[bytes]] | None:
     """장면별 단계 그림(덩이별 덱 → slide_pngs). 한 덩이라도 실패하면 None(원인은 로그)."""
     specs: list[dict] = []
-    for scene, count in zip(scenes, steps):
+    for index, (scene, count) in enumerate(zip(scenes, steps)):
         spec = {key: value for key, value in scene.items() if key not in _PLAN_ONLY}
+        if (illustrations or {}).get(index):
+            spec["illustration"] = illustrations[index]  # type: ignore[index]
         specs.extend([{**spec, "reveal": n} for n in range(1, count + 1)] if count > 1 else [spec])
     pngs: list[bytes] = []
     for offset in range(0, len(specs), RENDER_CHUNK):

@@ -25,6 +25,8 @@ export const ERROR_CODES = [
   "AGGREGATION_TOO_LARGE", "AGGREGATION_TOO_MANY_GROUPS",
   // WO-N11 ③-0 문서 템플릿 저장소를 읽지 못함(확인 단계 확정 503).
   "TEMPLATE_UNAVAILABLE",
+  // 삽화(3단계): 편집형 표현인데 이미지 생성 모델을 쓸 수 없음(접수 거부 409).
+  "STUDIO_IMAGE_MODEL_REQUIRED",
 ];
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
 const exact = (properties, required = Object.keys(properties)) => ({ type: "object", additionalProperties: false, required, properties });
@@ -43,7 +45,9 @@ const schemas = {
     default_format: nullable({ type: "string" }), available: { type: "boolean" },
     reason: { type: "string", enum: ["STUDIO_TYPE_UNAVAILABLE"] }, settings_schema: { type: "object" },
   }, ["type_id", "formats", "presets", "export_formats", "default_format", "available", "settings_schema"]),
-  StudioV2Types: exact({ types: { type: "array", items: ref("StudioV2Type") }, limits: { type: "object", additionalProperties: false, required: ["user_concurrency"], properties: { user_concurrency: { type: "integer", minimum: 1 } } } }),
+  StudioV2Types: exact({ types: { type: "array", items: ref("StudioV2Type") }, limits: { type: "object", additionalProperties: false, required: ["user_concurrency"], properties: { user_concurrency: { type: "integer", minimum: 1 } } },
+    // 삽화(3단계): 이미지 생성 모델 사용 가능 여부·검사 가능 여부(모델 능력과 사용자 설정을 합친 값)·사용자 그림 상한. 이전 서버 응답(키 없음)도 받는다.
+    illustration: exact({ available: { type: "boolean" }, inspect_available: { type: "boolean" }, max_images: { type: "integer", minimum: 1 } }) }, ["types", "limits"]),
   StudioV2CreateRequest: exact({
     type_id: { type: "string", enum: TYPE_IDS }, format_id: { type: "string", maxLength: 64 },
     settings: { type: "object" }, source_version_ids: { type: "array", maxItems: 64, items: id },

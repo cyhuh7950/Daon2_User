@@ -211,3 +211,24 @@ export function progressPercent(output) {
   const pct = output?.progress?.pct ?? output?.progress_pct;
   return Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 20;
 }
+
+// 삽화 견적(3단계). LENGTH_SLIDES는 서버 SlidesGenerator.LENGTHS의 최대 장 수와 같은 값이다.
+export const LENGTH_SLIDES = Object.freeze({ short: 6, normal: 10, long: 16 });
+
+/** 그림 수·호출 수 어림. 장 구분은 최대 장 수의 1/3(내림)로 어림하고, 길이를 고르지 않으면 보통으로 본다. 검사를 켜면 그림마다 호출이 하나 더 든다. */
+export function illustrationEstimate({ illustrate, length, maxImages, inspect }) {
+  const slides = LENGTH_SLIDES[length] ?? LENGTH_SLIDES.normal;
+  const sectionGuess = Math.floor(slides / 3);
+  const images = Math.min(maxImages, illustrate === "all" || illustrate === "pick" ? slides : 1 + sectionGuess);
+  return { images, calls: images * (inspect ? 2 : 1) };
+}
+
+/** 같은 유형의 가장 최근 산출물(만들기 창이 지난 선택을 채우는 데 쓴다). 낙관적 항목은 뺀다. 없으면 null. */
+export function latestOutputOfType(outputs, typeId) {
+  let latest = null;
+  for (const output of outputs ?? []) {
+    if (output?.type_id !== typeId || output.optimistic) continue;
+    if (!latest || Date.parse(output.created_at) > Date.parse(latest.created_at)) latest = output;
+  }
+  return latest;
+}

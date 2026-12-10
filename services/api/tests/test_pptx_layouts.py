@@ -606,3 +606,76 @@ def test_render_deck_passes_internal_reveal_key_to_draw() -> None:
     deck = Presentation(io.BytesIO(result.content))
     full, part = (_boxes(slide) for slide in deck.slides)
     assert part < full and result.overflow == []
+
+
+# ---------------------------------------------------------------- 삽화(디자인 3단계 작업 6)
+
+def _png(size: tuple[int, int] = (1376, 768)) -> bytes:
+    import io as _io
+
+    from PIL import Image
+    buffer = _io.BytesIO()
+    Image.new("RGB", size, (40, 120, 200)).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _text_shape(slide, text: str):  # type: ignore[no-untyped-def]
+    return next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == text)
+
+
+def test_cover_with_illustration_has_picture_and_narrower_title() -> None:
+    prs, slide = blank_slide(WIDE)
+    draw(slide, {**spec("cover"), "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    pictures = [shape for shape in slide.shapes if _local(shape._element) == "pic"]
+    assert len(pictures) == 1
+    picture = pictures[0]
+    assert picture.left >= int(WIDE[0] * 0.55) and picture.left + picture.width <= WIDE[0]
+    title = _text_shape(slide, SPECS["cover"]["headline"])
+    assert title.left + title.width <= MARGIN + int(WIDE[0] * 0.55)
+    assert title.width <= int(WIDE[0] * 0.55)
+
+
+def test_section_with_illustration_keeps_text_left_of_picture() -> None:
+    prs, slide = blank_slide(WIDE)
+    draw(slide, {**spec("section"), "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    pictures = [shape for shape in slide.shapes if _local(shape._element) == "pic"]
+    assert len(pictures) == 1
+    title = _text_shape(slide, SPECS["section"]["headline"])
+    assert title.left + title.width <= MARGIN + int(WIDE[0] * 0.55)
+
+
+def test_content_slide_illustration_is_faded_background() -> None:
+    prs, slide = blank_slide(WIDE)
+    fits = draw(slide, {**spec("cards"), "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+    assert fits
+    back = list(slide.shapes)[0]
+    assert _local(back._element) == "pic"
+    assert _full_bleed(back, WIDE)
+    fade = back._element.find(f".//{{{_A}}}blip/{{{_A}}}alphaModFix")
+    assert fade is not None and fade.get("amt") == "12000"
+    assert sum(1 for shape in slide.shapes if _local(shape._element) == "pic") == 1
+
+
+def test_no_illustration_draws_no_picture() -> None:
+    for visual in ("cover", "section", "cards"):
+        assert not [shape for shape in drawn(visual).shapes if _local(shape._element) == "pic"]
+
+
+def test_long_cover_title_with_illustration_fits_box_height() -> None:
+    from daon2_user_api.authoring.pptx_layouts import COVER_PT, SECTION_PT
+    long = "다온 행정 정보 시스템 고도화와 통합 운영 체계 구축을 위한 단계별 추진 전략 및 세부 이행 계획 제안"
+    for visual, base in (("cover", COVER_PT), ("section", SECTION_PT)):
+        prs, slide = blank_slide(WIDE)
+        draw(slide, {**spec(visual), "headline": long, "illustration": _png()}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+        title = _text_shape(slide, long)
+        sizes = _sizes(title._element)
+        assert sizes and max(sizes) < base  # 좁은 폭에 맞춰 줄였다
+        assert title.height <= int(WIDE[1] * 0.4)
+        from daon2_user_api.authoring.text_fit import measure_height
+        inner = title.width - 2 * 91440
+        need = measure_height(long, font_name="맑은 고딕", size_pt=max(sizes), width_emu=inner) + 2 * 45720
+        assert need <= int(WIDE[1] * 0.4) + 2 * 45720
+        # 그림이 없으면 원래 크기 그대로
+        prs, plain = blank_slide(WIDE)
+        draw(plain, {**spec(visual), "headline": long}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
+        assert max(_sizes(_text_shape(plain, long)._element)) == base

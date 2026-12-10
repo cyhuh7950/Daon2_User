@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InfoTip } from "./info-tip.jsx";
+import { StudioImagePolicyControl } from "./studio-image-policy-control.jsx";
 import { requestCredential } from "./provider-credential.js";
 import { providerDiagnosticText } from "./provider-diagnostic.js";
 
@@ -290,6 +291,7 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
   const [modelDefaults, setModelDefaults] = useState(null);
   const [textModelChoice, setTextModelChoice] = useState("");
   const [asrModelChoice, setAsrModelChoice] = useState("");
+  const [imageModelChoice, setImageModelChoice] = useState("");
   const [defaultStatus, setDefaultStatus] = useState("");
   const [savingDefault, setSavingDefault] = useState(false);
   const [saveResult, setSaveResult] = useState(null);
@@ -372,11 +374,14 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
         setTextModelChoice(currentText ? modelKey(currentText.connection_id, currentText.model_id) : "");
         const currentAsr=snapshot.defaults?.find(item=>item.capability==='speech_to_text');
         setAsrModelChoice(currentAsr ? modelKey(currentAsr.connection_id,currentAsr.model_id) : '');
+        const currentImage = snapshot.defaults?.find((item) => item.capability === "image_generation");
+        setImageModelChoice(currentImage ? modelKey(currentImage.connection_id, currentImage.model_id) : "");
         setDefaultStatus("");
       } catch {
         setModelDefaults(null);
         setTextModelChoice("");
         setAsrModelChoice("");
+        setImageModelChoice("");
         setDefaultStatus("기본 모델을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.");
       }
       setStatus({ kind: "ready", message: systemAdmin ? "시스템 연결과 모델 목록을 조회했습니다." : "공유 Provider 연결과 개인 키 설정을 조회했습니다." });
@@ -402,6 +407,10 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
     (model) => model.catalog_status === "ready" && model.effective_capabilities?.includes("text_generation"),
   ), [modelDefaults]);
   const savedTextModel = modelDefaults?.defaults?.find((item) => item.capability === "text_generation") ?? null;
+  const imageModelOptions = useMemo(() => (modelDefaults?.available_models ?? []).filter(
+    (model) => model.catalog_status === "ready" && model.effective_capabilities?.includes("image_generation"),
+  ), [modelDefaults]);
+  const savedImageModel = modelDefaults?.defaults?.find((item) => item.capability === "image_generation") ?? null;
   const asrModelOptions=(modelDefaults?.available_models??[]).filter(model=>model.catalog_status==='ready'
     && model.model_id==='faster-whisper-base' && model.effective_capabilities?.includes('speech_to_text'));
   const savedAsrModel=modelDefaults?.defaults?.find(item=>item.capability==='speech_to_text')??null;
@@ -435,6 +444,32 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       setDefaultStatus(error?.code === "VERSION_CONFLICT" || error?.code === "PRECONDITION_FAILED"
         ? "기본 모델 설정이 다른 변경과 충돌했습니다. 새로고침 후 다시 선택해 주세요."
         : "기본 모델을 저장하지 못했습니다. 연결과 권한을 확인한 뒤 다시 시도해 주세요.");
+    } finally {
+      setSavingDefault(false);
+    }
+  }
+
+  async function saveImageModelDefault() {
+    if (!resolvedWorkspaceId || !modelDefaults?.etag || savingDefault) return;
+    // 「연결 안 함」(빈 선택)은 저장된 기본값을 지우는 요청이다(connection_id·model_id를 null로 보낸다).
+    const clearing = !imageModelChoice;
+    const selected = clearing ? null : imageModelOptions.find((item) => modelKey(item.connection_id, item.model_id) === imageModelChoice);
+    if (!clearing && !selected) return;
+    setSavingDefault(true);
+    setDefaultStatus("이미지 생성 기본 모델을 저장하는 중입니다.");
+    try {
+      const result = await api.saveModelDefault(resolvedWorkspaceId, {
+        capability: "image_generation", connection_id: selected?.connection_id ?? null,
+        model_id: selected?.model_id ?? null, expected_version: savedImageModel?.version ?? 0,
+      }, modelDefaults.etag, operationKey("image-model-default"));
+      if (!result.payload?.data || !result.etag) throw new Error("MODEL_DEFAULTS_INVALID");
+      setModelDefaults({ ...result.payload.data, etag: result.etag });
+      setImageModelChoice(clearing ? "" : imageModelChoice);
+      setDefaultStatus(clearing ? "이미지 생성 기본 모델 연결을 해제했습니다." : "이미지 생성 기본 모델을 저장했습니다.");
+    } catch (error) {
+      setDefaultStatus(error?.code === "VERSION_CONFLICT" || error?.code === "PRECONDITION_FAILED"
+        ? "기본 모델 설정이 다른 변경과 충돌했습니다. 새로고침 후 다시 선택해 주세요."
+        : "이미지 생성 기본 모델을 저장하지 못했습니다. 연결과 권한을 확인한 뒤 다시 시도해 주세요.");
     } finally {
       setSavingDefault(false);
     }
@@ -829,7 +864,7 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
       <div className={`provider-status ${status.kind}`} role="status"><span className="status-dot" aria-hidden="true" />{status.message}</div>
 
       {initialLoaded && isSystemAdmin !== null ? <section className="provider-admin-panel" aria-labelledby="provider-admin-title">
-        <div className="studio-section-heading"><div><span className="section-kicker">{isSystemAdmin ? "SYSTEM ADMIN" : "SHARED CONNECTIONS"}</span><h2 id="provider-admin-title">시스템 Provider 연결<InfoTip label="시스템 Provider 연결">{connectionUsage.label} · {connectionUsage.description}{isSystemAdmin ? "" : " Endpoint·모델 설정은 시스템 관리자만 변경할 수 있습니다."}</InfoTip></h2></div>{isSystemAdmin ? <div className="provider-heading-actions"><label>상태 확인 주기<select aria-label="상태 확인 주기" value={healthIntervalDraft} onChange={(event) => setHealthIntervalDraft(Number(event.target.value))}><option value={0}>사용 안 함 (0분)</option><option value={60}>60분</option><option value={120}>120분</option><option value={360}>360분</option><option value={720}>720분</option><option value={1440}>1440분</option></select></label><button className="secondary-button" type="button" onClick={saveHealthSettings} disabled={busy || Number(healthIntervalDraft) === Number(healthSettings.interval_minutes)}>주기 저장</button><button className="secondary-button" type="button" onClick={() => { discardPreview(); setSelectedId(null); setDraft(emptyConnectionDraft()); setCredential(""); setPreviewModelIds([]); }}>연결 추가</button></div> : null}</div>
+        <div className="studio-section-heading"><div><span className="section-kicker">{isSystemAdmin ? "SYSTEM ADMIN" : "SHARED CONNECTIONS"}</span><h2 id="provider-admin-title">시스템 Provider 연결<InfoTip label="시스템 Provider 연결">{connectionUsage.label} · {connectionUsage.description}{isSystemAdmin ? "" : " Endpoint·모델 설정은 시스템 관리자만 변경할 수 있습니다."}</InfoTip></h2></div>{isSystemAdmin ? <div className="provider-heading-actions"><label>상태 확인 주기<select aria-label="상태 확인 주기" value={healthIntervalDraft} onChange={(event) => setHealthIntervalDraft(Number(event.target.value))}><option value={0}>사용 안 함 (0분)</option><option value={60}>60분</option><option value={120}>120분</option><option value={360}>360분</option><option value={720}>720분</option><option value={1440}>1440분</option></select></label><button className="secondary-button" type="button" onClick={saveHealthSettings} disabled={busy || Number(healthIntervalDraft) === Number(healthSettings.interval_minutes)}>주기 저장</button><StudioImagePolicyControl /><button className="secondary-button" type="button" onClick={() => { discardPreview(); setSelectedId(null); setDraft(emptyConnectionDraft()); setCredential(""); setPreviewModelIds([]); }}>연결 추가</button></div> : null}</div>
         <div className="provider-settings-layout">
           <div className="provider-connection-list" aria-label="Provider 연결 목록">
             {connections.map((connection) => { const projected = projectProviderConnection(connection, userCredentials[connection.connection_id]); return <button className="provider-card" type="button" aria-pressed={selectedId === connection.connection_id} onClick={() => selectConnection(connection)} key={connection.connection_id}><span className="provider-monogram" aria-hidden="true">{connection.short_code ?? "??"}</span><span><strong>{connection.display_name}</strong><small>{connection.provider_name ?? connection.provider_code} · {projected.label}</small></span><span className={`provider-state-dot ${projected.verified ? "is-ready" : ""}`} aria-hidden="true" /></button>; })}
@@ -930,6 +965,8 @@ export function ProviderSettingsWorkspace({ workspaceId, embedded = false, showN
           <label>텍스트 생성 기본 모델<select value={textModelChoice} onChange={(event) => setTextModelChoice(event.target.value)} disabled={!modelDefaults || savingDefault}><option value="">선택해 주세요</option>{textModelOptions.map((model) => <option key={modelKey(model.connection_id, model.model_id)} value={modelKey(model.connection_id, model.model_id)}>{model.display_name} · {model.model_id}</option>)}</select></label>
           {modelDefaults && !textModelOptions.length ? <small role="status">선택할 모델 없음<InfoTip label="기본 모델">연결을 공용으로 두고 Key를 저장한 뒤 '연결 시험'으로 사용 가능 상태로 만들면 여기에 나타납니다.</InfoTip></small> : null}
           <button type="button" className="secondary-button" onClick={saveTextModelDefault} disabled={!modelDefaults || !textModelChoice || savingDefault || textModelChoice === (savedTextModel ? modelKey(savedTextModel.connection_id, savedTextModel.model_id) : "")}>기본 모델 저장</button>
+          <label>이미지 생성 기본 모델<select value={imageModelChoice} onChange={(event) => setImageModelChoice(event.target.value)} disabled={!modelDefaults || savingDefault}><option value="">연결 안 함</option>{imageModelOptions.map((model) => <option key={modelKey(model.connection_id, model.model_id)} value={modelKey(model.connection_id, model.model_id)}>{model.display_name} · {model.model_id}</option>)}</select></label>
+          <button type="button" className="secondary-button" onClick={saveImageModelDefault} disabled={!modelDefaults || savingDefault || imageModelChoice === (savedImageModel ? modelKey(savedImageModel.connection_id, savedImageModel.model_id) : "")}>이미지 생성 모델 저장</button>
           <small role="status">{defaultStatus || (savedTextModel ? "현재 Workspace 기본 모델이 저장되어 있습니다." : "현재 Workspace 기본 모델이 없습니다.")}</small>
           {isSystemAdmin && asrModelOptions.length ? <>
             <label>QA 음성 인식 기본 모델<select value={asrModelChoice} onChange={event=>setAsrModelChoice(event.target.value)} disabled={savingDefault}>

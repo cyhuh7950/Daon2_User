@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  TILE_ORDER, cardState, cardSubtitle, createStudioPanelState, formatRelativeTime, hasActiveJob, menuItems, optimisticOutput, pollInterval, reduce, tileState,
+  TILE_ORDER, LENGTH_SLIDES, cardState, cardSubtitle, createStudioPanelState, formatRelativeTime, hasActiveJob, illustrationEstimate, latestOutputOfType, menuItems, optimisticOutput, pollInterval, reduce, tileState,
 } from "../../packages/ui/src/studio-panel-model.js";
 import { STUDIO_MESSAGES, msg, studioErrorMessage } from "../../packages/ui/src/studio-messages.ko.js";
 
@@ -141,4 +141,25 @@ test("이 슬라이드로 동영상 만들기: 슬라이드 카드에 늘 보이
   assert.equal(msg("studio.menu.video_from_slides"), "이 슬라이드로 동영상 만들기");
   for (const tip of ["unavailable", "generating", "outline"]) assert.equal(typeof msg(`studio.menu.video_from_slides.${tip}`), "string");
   assert.equal(studioErrorMessage("STUDIO_FROM_SLIDES_INVALID"), "슬라이드를 다시 확인");
+  assert.equal(studioErrorMessage("ILLUSTRATION_FAILED"), "그림을 만들지 못해 멈춤");
+});
+
+test("그림 수·호출 수 견적: 장 수 상한·장 구분 어림(최대 장 수의 1/3, 내림)·검사 2배", () => {
+  assert.deepEqual(LENGTH_SLIDES, { short: 6, normal: 10, long: 16 });
+  assert.deepEqual(illustrationEstimate({ illustrate: "all", length: "long", maxImages: 10, inspect: true }), { images: 10, calls: 20 });
+  assert.deepEqual(illustrationEstimate({ illustrate: "pick", length: "long", maxImages: 30, inspect: false }), { images: 16, calls: 16 });
+  // 표지 1 + 장 구분 floor(16/3)=5
+  assert.deepEqual(illustrationEstimate({ illustrate: "cover_section", length: "long", maxImages: 30, inspect: true }), { images: 6, calls: 12 });
+  assert.deepEqual(illustrationEstimate({ illustrate: "cover_section", length: "short", maxImages: 30, inspect: false }), { images: 3, calls: 3 });
+  assert.deepEqual(illustrationEstimate({ illustrate: "cover_section", length: "normal", maxImages: 2, inspect: false }), { images: 2, calls: 2 });
+  // 길이를 고르지 않으면(자동) 보통으로 어림한다.
+  assert.deepEqual(illustrationEstimate({ illustrate: "all", length: "", maxImages: 30, inspect: false }), { images: 10, calls: 10 });
+});
+
+test("같은 유형의 가장 최근 산출물을 고른다(낙관적 항목 제외)", () => {
+  const outputs = [out({ output_id: "pending-slides-1", type_id: "slides", optimistic: true, created_at: "2026-09-01T00:00:00Z" }),
+    out({ output_id: "sv2-old", type_id: "slides", created_at: "2026-07-01T00:00:00Z" }),
+    out({ output_id: "sv2-new", type_id: "slides", created_at: "2026-08-01T00:00:00Z" }), out({ output_id: "sv2-r", type_id: "report", created_at: "2026-09-02T00:00:00Z" })];
+  assert.equal(latestOutputOfType(outputs, "slides").output_id, "sv2-new");
+  assert.equal(latestOutputOfType(outputs, "quiz"), null);
 });

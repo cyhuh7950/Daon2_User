@@ -23,9 +23,18 @@ MAX_STRIP_BYTES = 32 * 1024 * 1024  # studio_v2_postgres.MAX_ASSET_BYTES와 같�
 CLOSING_NOTE = "AI 작성 초안, 전문가 검토 필요"
 
 
-def deck_pptx(body: Mapping[str, Any]) -> tuple[bytes, list[int]]:
-    """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터)."""
-    slides = [dict(slide) for slide in body.get("slides", [])]
+def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[dict[str, Any]]:
+    """장 사양 사본에 삽화(선택 키 `illustration`)를 채운다. 저장 본문에는 넣지 않고 렌더 직전에만 쓴다."""
+    out = [dict(slide) for slide in slides or []]
+    for index, png in (images or {}).items():
+        if 0 <= index < len(out) and png:
+            out[index]["illustration"] = png
+    return out
+
+
+def deck_pptx(body: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None) -> tuple[bytes, list[int]]:
+    """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터). illustrations는 {장 번호(0부터): PNG} 그림 묶음."""
+    slides = with_illustrations(body.get("slides", []), illustrations)
     result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True)
     return result.content, list(result.overflow)
 

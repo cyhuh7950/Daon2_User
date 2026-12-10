@@ -222,4 +222,8 @@ class OutlineRefLabelTests(unittest.TestCase):
     def test_video_outline_review_uses_the_same_cleanup(self):
         import inspect
         from daon2_user_api import studio_video
-        self.assertIn("strip_ref_labels", inspect.getsource(studio_video.VideoOverviewGenerator.generate))
+        # 장면 목록 확인 항목은 _scene_review가 만든다(삽화 상한 초과 멈춤도 같은 함수를 쓴다).
+        self.assertIn("_scene_review(", inspect.getsource(studio_video.VideoOverviewGenerator.generate))
+        self.assertIn("strip_ref_labels", inspect.getsource(studio_video._scene_review))
+        review = studio_video._scene_review([{"title": "제목 [S1]", "narration": "요지 [S2]", "bullets": ["점 [S3]", "[S4]"]}])
+        self.assertEqual(review, [{"title": "제목", "narration_summary": "요지", "bullets": ["점"]}])

@@ -78,8 +78,9 @@ class Repo(StudioV2EditTurnsMixin):
     def require_scope(self, connection, context, versions):  # type: ignore[no-untyped-def]
         return None
 
-    def _copy_lineage(self, connection, context, output_id, number, current):  # type: ignore[no-untyped-def]
+    def _copy_lineage(self, connection, context, output_id, number, current, content=None):  # type: ignore[no-untyped-def]
         self.lineage.append((number, current))
+        self.lineage_content = content  # 삽화 묶음을 새 장으로 다시 묶을 새 리비전 내용
 
     def updates(self, needle: str) -> list:
         return [s for s in self.sql if s[0].startswith("UPDATE studio_v2_edit_turns") and needle in s[0]]
@@ -173,6 +174,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(repo.apply_edit_turn(CTX, OID, "svt-1"), 4)
         self.assertEqual(repo.revisions[0][1]["body"]["sections"][0]["blocks"][0]["text"], "고침")
         self.assertEqual(repo.lineage, [(4, 3)])
+        self.assertIs(repo.lineage_content, repo.revisions[0][1])  # 대화 편집도 새 내용으로 삽화 묶음을 다시 묶는다
         self.assertTrue(repo.updates("state='applied'"))
 
     def test_apply_records_origin(self):

@@ -168,6 +168,15 @@ SOURCE_VERSION_DIGESTS_SQL = (
     "AND d.source_id=sv.source_id AND d.source_active=false)")
 
 
+def illustration_provenance(generated_with: object) -> dict[str, str] | None:
+    """provenance에 내보내는 삽화 정보: 공급자·모델·화풍만. 연결 이름·그림 설명(prompts)은 내보내지 않는다."""
+    raw = generated_with.get("illustration") if isinstance(generated_with, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    picked = {key: raw[key] for key in ("provider", "model", "style") if isinstance(raw.get(key), str) and raw[key]}
+    return picked or None
+
+
 class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
     def __init__(self, cloud_store, *, clock=None, object_storage=None) -> None:  # type: ignore[no-untyped-def]
         self._cloud_store = cloud_store
@@ -337,7 +346,8 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
 
     def slides_for_video(self, context: StudioContext, output_id: str, revision: int | None) -> dict[str, object] | None:
         """작업자의 slides_loader: 산출물 읽기와 같은 권한 경로(studio.v2.read·같은 노트북)로 고정한 리비전의 v2 슬라이드를 읽는다.
-        {"body", "revision_no", "sources", "evidence"} — 근거·소스는 그 슬라이드 리비전에 저장된 행 그대로다. 쓸 수 없으면 None."""
+        {"body", "revision_no", "illustrations", "sources", "evidence"} — 근거·소스는 그 슬라이드 리비전에 저장된 행 그대로다.
+        illustrations는 그 리비전의 그림 묶음(json 자산 바이트, 없으면 None)이다. 쓸 수 없으면 None."""
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             try:
                 body, _, number = self._slides_for_video(connection, context, output_id, revision)
@@ -350,7 +360,8 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             evidence = connection.execute(
                 "SELECT ref_id,source_version_id,evidence_span_id,locator_kind,locator_value,quote_sha256,origin,external_ref "
                 "FROM studio_v2_evidence WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ORDER BY ref_id", params).fetchall()
-        return {"body": body, "revision_no": number,
+            bundle = self._revision_bundle(connection, context, output_id, number)
+        return {"body": body, "revision_no": number, "illustrations": bundle,
                 "sources": [{"source_version_id": r[0], "source_id": r[1], "content_digest_sha256": r[2]} for r in sources],
                 "evidence": [{"ref_id": r[0], "source_version_id": r[1], "evidence_span_id": r[2], "locator_kind": r[3], "locator_value": r[4],
                               "quote_sha256": r[5], "origin": r[6], "external_ref": r[7]} for r in evidence]}
@@ -618,7 +629,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                  None if ref.get("external_ref") is None else Jsonb(ref["external_ref"])))
         for asset in assets:
             content_bytes = bytes(asset["content"])  # type: ignore[arg-type]
-            if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES or asset["kind"] not in {"mp3", "wav", "mp4", "png"}:
+            if not content_bytes or len(content_bytes) > MAX_ASSET_BYTES or asset["kind"] not in {"mp3", "wav", "mp4", "png", "json"}:
                 raise StudioError("STUDIO_ASSET_INVALID", 413)
             asset_id = "sva-" + secrets.token_hex(16)
             connection.execute(
@@ -644,8 +655,9 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
         return {"content": bytes(row[0]), "content_type": str(row[1]), "duration_ms": row[2], "sha256": str(row[3]), "revision_no": int(row[4])}
 
-    def _copy_lineage(self, connection, context: StudioContext, output_id: str, number: int, current: int) -> None:
-        """직전 리비전의 근거·소스 연결을 새 리비전으로 잇는다."""
+    def _copy_lineage(self, connection, context: StudioContext, output_id: str, number: int, current: int,  # type: ignore[no-untyped-def]
+                      content: Mapping[str, Any] | None = None) -> None:
+        """직전 리비전의 근거·소스 연결을 새 리비전으로 잇는다. content(새 리비전 내용)로 삽화 묶음을 다시 묶어 옮긴다."""
         params = (context.tenant_id, context.workspace_id, output_id, number, context.tenant_id, context.workspace_id, output_id, current)
         connection.execute(
             "INSERT INTO studio_v2_evidence(tenant_id,workspace_id,output_id,revision_no,ref_id,source_version_id,evidence_span_id,locator_kind,locator_value,"
@@ -655,6 +667,46 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             "INSERT INTO studio_v2_sources(tenant_id,workspace_id,output_id,revision_no,source_version_id,source_id,content_digest_sha256) "
             "SELECT %s,%s,%s,%s,source_version_id,source_id,content_digest_sha256 FROM studio_v2_sources "
             "WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ON CONFLICT DO NOTHING", params)
+        self._carry_bundle(connection, context, output_id, number, current, content)
+
+    def _carry_bundle(self, connection, context: StudioContext, output_id: str, number: int, current: int,  # type: ignore[no-untyped-def]
+                      content: Mapping[str, Any] | None) -> None:
+        """삽화 그림 묶음(json)을 편집 리비전으로 옮긴다. 저장 트랜잭션 안에서 지금 저장하는 본문의 장 수·헤드라인으로 다시 묶어
+        한 번만 넣는다(여러 번 편집해도 meta가 원본에 머물지 않고, 다음 편집이 앞 편집의 다시 묶기를 기다리지 않는다).
+        남는 그림이 없으면 넣지 않는다. DELETE·UPDATE는 쓰지 않는다(daon_app 권한: SELECT·INSERT·UPDATE)."""
+        from .studio_illustrations import rekey_bundle
+        bundle = self._revision_bundle(connection, context, output_id, current)
+        if not bundle:
+            return
+        body = content.get("body") if isinstance(content, Mapping) else None
+        slides = (body.get("slides") or []) if isinstance(body, Mapping) else []
+        _, asset = rekey_bundle(bundle, slides)
+        if asset is None:
+            return
+        blob = bytes(asset["content"])
+        if len(blob) > MAX_ASSET_BYTES:
+            return
+        asset_id = "sva-" + secrets.token_hex(16)
+        connection.execute(
+            "INSERT INTO studio_v2_assets(tenant_id,workspace_id,output_id,asset_id,revision_no,kind,object_key,bytes,sha256,duration_ms,"
+            "content_type,content) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            (context.tenant_id, context.workspace_id, output_id, asset_id, number, asset["kind"], f"inline:{asset_id}",
+             len(blob), sha256_hex(blob), None, asset["content_type"], blob))
+
+    @staticmethod
+    def _revision_bundle(connection, context: StudioContext, output_id: str, number: int) -> bytes | None:
+        """그 리비전의 삽화 그림 묶음(json 자산) 바이트. 없으면 None."""
+        row = connection.execute(
+            "SELECT content FROM studio_v2_assets WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s "
+            "AND kind='json' AND content IS NOT NULL AND cleaned_at IS NULL LIMIT 1",
+            (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+        return bytes(row[0]) if row is not None and row[0] else None
+
+    def illustration_bundle(self, context: StudioContext, output_id: str, number: int) -> bytes | None:
+        """내보내기용: 소유자 범위에서 그 리비전의 그림 묶음을 읽는다."""
+        with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
+            self._owned_output(connection, context, output_id)
+            return self._revision_bundle(connection, context, output_id, number)
 
     def save_user_edit(self, context: StudioContext, output_id: str, content: Mapping[str, object], change_reason: str | None = None) -> int:
         """사용자 편집을 새 리비전으로 저장한다. 본문은 유형별 규칙으로 정리하고, 근거(evidence)·소스 연결은 직전 리비전에서 이어 받는다."""
@@ -680,7 +732,7 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             new_content = {**dict(previous[0]), "body": body}
             number = self.add_revision(context, output_id, "user_edit", new_content, warnings=[],
                                        generated_with={"edited_by": "user", "change_reason": (change_reason or "")[:200]}, connection=connection)
-            self._copy_lineage(connection, context, output_id, number, current)
+            self._copy_lineage(connection, context, output_id, number, current, new_content)
         self._attach_edit_assets_soon(context, output_id, type_id, number)
         return number
 
@@ -701,15 +753,20 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         return worker
 
     def _attach_edit_assets(self, context: StudioContext, output_id: str, type_id: str, number: int) -> None:
-        """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4)."""
+        """그 리비전 본문을 읽어 그림을 그리고 붙인다. 그리지 못하면 붙이지 않는다(디자인 1단계 작업 4).
+        삽화 그림 묶음은 편집 저장 트랜잭션에서 _copy_lineage가 이 리비전의 장으로 다시 묶어 넣어 두었다: 그 그림으로 미리보기만 다시 그린다."""
+        from .studio_illustrations import illustrations_for
         from .studio_user_edit import edit_assets
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             row = connection.execute(
                 "SELECT content_json FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
                 (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+            bundle = self._revision_bundle(connection, context, output_id, number) if row is not None else None
         if row is None or not isinstance(row[0], Mapping):
             return
-        assets = edit_assets(type_id, row[0])
+        body = row[0].get("body")
+        slides = (body.get("slides") or []) if isinstance(body, Mapping) else []
+        assets = edit_assets(type_id, row[0], illustrations_for(bundle, slides))
         if not assets:
             return
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.write")) as connection:
@@ -808,14 +865,15 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
         return int(row[8]), str(row[4]), content
 
     def provenance(self, context: StudioContext, output_id: str, revision: int | None = None) -> dict[str, object]:
-        """설계서 §6.5.2. 시스템 프롬프트 원문과 generated_with는 포함하지 않는다."""
+        """설계서 §6.5.2. 시스템 프롬프트 원문과 generated_with는 포함하지 않는다(삽화 공급자·모델·화풍만 illustration으로 낸다)."""
         with self._cloud_store._transaction(self._cloud(context, "studio.v2.read")) as connection:
             head = self._owned_output(connection, context, output_id)
             number = int(head[8]) if revision is None else revision
             if number <= 0:
                 raise StudioError("RESOURCE_UNAVAILABLE", 404)
-            if connection.execute("SELECT 1 FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
-                                  (context.tenant_id, context.workspace_id, output_id, number)).fetchone() is None:
+            revision_row = connection.execute("SELECT generated_with FROM studio_v2_revisions WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s",
+                                              (context.tenant_id, context.workspace_id, output_id, number)).fetchone()
+            if revision_row is None:
                 raise StudioError("RESOURCE_UNAVAILABLE", 404)
             customization = connection.execute(
                 "SELECT length(instruction)>0 FROM workspace_studio_v2_customization WHERE tenant_id=%s AND workspace_id=%s AND notebook_id=%s",
@@ -832,7 +890,9 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
                 "FROM studio_v2_evidence WHERE tenant_id=%s AND workspace_id=%s AND output_id=%s AND revision_no=%s ORDER BY ref_id",
                 (context.tenant_id, context.workspace_id, output_id, number)).fetchall()
         settings = dict(head[6] or {})
+        illustration = illustration_provenance(revision_row[0])
         return {
+            **({"illustration": illustration} if illustration else {}),
             "output_id": output_id, "revision_no": number, "type_id": head[1], "format_id": head[2],
             "instruction": {"focus": settings.get("focus"), "customization_applied": bool(customization and customization[0])},
             "settings": settings,

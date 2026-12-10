@@ -588,8 +588,8 @@ SLIDES_STORED = {"body": SLIDES_BODY, "revision_no": 3,
                               {**_EVIDENCE_ROW, "ref_id": "S3", "source_version_id": "ver-9"}]}
 
 
-class VideoGeneratorV2Tests(unittest.TestCase):
-    """동영상 생성기 v2(디자인 2단계 작업 5): 디자인 장면·움직임 설정·슬라이드에서 만들기."""
+class _VideoHarness:
+    """동영상 생성기 시험 도구(시험 없음): 가짜 TTS·합성기·그림 도구."""
 
     def make(self, *, llm=None, slides_loader=None):
         with tempfile.TemporaryDirectory() as directory:
@@ -617,6 +617,10 @@ class VideoGeneratorV2Tests(unittest.TestCase):
         with mock.patch.object(video, "ffmpeg_path", return_value="ffmpeg"), \
                 mock.patch.object(studio_video_frames, "slide_pngs", _fake_slide_pngs):
             return generator.generate(self.ctx(settings))
+
+
+class VideoGeneratorV2Tests(_VideoHarness, unittest.TestCase):
+    """동영상 생성기 v2(디자인 2단계 작업 5): 디자인 장면·움직임 설정·슬라이드에서 만들기."""
 
     def test_video_generator_v2_body_and_assets(self):
         result = self.run_generator(self.make())
@@ -830,12 +834,13 @@ class VideoFromSlidesEnqueueTests(unittest.TestCase):
         source_rows = [(r["source_version_id"], r["source_id"], r["content_digest_sha256"]) for r in SLIDES_STORED["sources"]]
         evidence_rows = [(r["ref_id"], r["source_version_id"], r["evidence_span_id"], r["locator_kind"], r["locator_value"],
                           r["quote_sha256"], r["origin"], r["external_ref"]) for r in SLIDES_STORED["evidence"]]
-        repo, store = self.repo([self.head(revision=4), self.V2, source_rows, evidence_rows])
+        repo, store = self.repo([self.head(revision=4), self.V2, source_rows, evidence_rows, (b'{"version":1}',)])
         loaded = repo.slides_for_video(CTX, self.SLIDES_ID, 3)
-        self.assertEqual(loaded, {"body": SLIDES_BODY, "revision_no": 3, "sources": SLIDES_STORED["sources"],
-                                  "evidence": SLIDES_STORED["evidence"]})
-        # 리비전 본문·소스·근거 모두 고정한 3번을 읽는다
-        self.assertEqual([params[-1] for sql, params in store.connection.calls[1:]], [3, 3, 3])
+        self.assertEqual(loaded, {"body": SLIDES_BODY, "revision_no": 3, "illustrations": b'{"version":1}',
+                                  "sources": SLIDES_STORED["sources"], "evidence": SLIDES_STORED["evidence"]})
+        # 리비전 본문·소스·근거·그림 묶음 모두 고정한 3번을 읽는다
+        self.assertEqual([params[-1] for sql, params in store.connection.calls[1:]], [3, 3, 3, 3])
+        self.assertIn("kind='json'", store.connection.calls[-1][0])
         for rows, revision in (([self.head(status="failed")], None), ([None], None), ([self.head(revision=2)], 3)):
             repo, _ = self.repo(rows)
             self.assertIsNone(repo.slides_for_video(CTX, self.SLIDES_ID, revision))   # 실패·없음·아직 없는 리비전
@@ -869,3 +874,67 @@ class VideoFromSlidesEnqueueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VideoIllustrationTests(_VideoHarness, unittest.TestCase):
+    """삽화(디자인 3단계 작업 6): 슬라이드에서 만든 동영상은 그림 묶음을 다시 쓰고, 단독 편집형은 장면에 그린다."""
+
+    def capture_decks(self):
+        from unittest import mock
+        from daon2_user_api import studio_video_frames
+        self.decks = []
+        original = studio_video_frames.deck_pptx
+
+        def deck(body, illustrations=None):
+            self.decks.append([dict(slide) for slide in body["slides"]])
+            return original(body, illustrations)
+        return mock.patch.object(studio_video_frames, "deck_pptx", deck)
+
+    def test_video_from_slides_reuses_bundle_no_draw(self):
+        from daon2_user_api.studio_illustrations import bundle_meta, pack_illustrations
+        from test_pptx_layouts import _png
+        from test_studio_v2_generation import FakeImageService, FakeSettingsStore
+        png = _png()
+        stored = {**SLIDES_STORED, "illustrations": pack_illustrations({0: png, 9: png}, bundle_meta(SLIDES_BODY["slides"]))}
+        generator = self.make(llm=ScriptedLLM(), slides_loader=lambda context, output_id, revision: stored)
+        service = FakeImageService()
+        generator.set_images(service, FakeSettingsStore())
+        with self.capture_decks():
+            result = self.run_generator(generator, {"from_slides_output_id": "sv2-slides", "from_slides_revision": 3})
+        self.assertEqual((service.client_calls, service.client_obj.draws), (0, 0))
+        specs = [spec for deck in self.decks for spec in deck]
+        self.assertTrue(any(spec.get("illustration") == png and spec["headline"] == "발표 표지" for spec in specs))
+        self.assertFalse(any("illustration" in spec for spec in specs if spec["headline"] != "발표 표지"))
+        self.assertEqual([a["kind"] for a in result.assets], ["mp4"])
+        self.assertNotIn("illustration", result.generated_with)
+        self.assertFalse(any("illustration" in scene for scene in result.content["body"]["scenes"]))
+
+    def test_standalone_editable_video_draws_scenes_and_stores_bundle(self):
+        from daon2_user_api.studio_illustrations import unpack_illustrations
+        from test_studio_v2_generation import FakeImageService, FakeSettingsStore
+        prompts = {"illustrations": [{"index": i, "prompt": f"scene {i}"} for i in range(4)]}
+        generator = self.make(llm=ScriptedLLM(PLAN, prompts))
+        service = FakeImageService()
+        generator.set_images(service, FakeSettingsStore())
+        with self.capture_decks():
+            result = self.run_generator(generator, {"expression": "editable", "illustrate": "all", "art_style": "clean"})
+        self.assertEqual(service.client_obj.draws, 4)
+        self.assertEqual([a["kind"] for a in result.assets], ["mp4", "json"])
+        self.assertEqual(sorted(unpack_illustrations(result.assets[1]["content"], 4)), [0, 1, 2, 3])
+        self.assertEqual(result.generated_with["illustration"]["prompts"], ["scene 0", "scene 1", "scene 2", "scene 3"])
+        self.assertTrue(all("illustration" in spec for deck in self.decks for spec in deck))
+        self.assertFalse(any("illustration" in scene for scene in result.content["body"]["scenes"]))
+        # 그림은 내레이션 합성 전에 그린다
+        notes = [event[1] for event in self.events if isinstance(event, tuple)]
+        self.assertLess(notes.index("그림 4/4"), next(i for i, n in enumerate(notes) if n.startswith("내레이션 합성")))
+
+    def test_standalone_video_over_cap_pauses_with_choice(self):
+        from test_studio_v2_generation import FakeImageService, FakeSettingsStore
+        generator = self.make()
+        service = FakeImageService()
+        generator.set_images(service, FakeSettingsStore(max_images=2, org_max=3))
+        result = self.run_generator(generator, {"expression": "editable", "illustrate": "all"})
+        body = result.content["body"]
+        self.assertEqual(body["illustration_choice"], {"wanted": 4, "max": 2, "org_max": 3})
+        self.assertEqual((len(body["outline_review"]), body["scenes"]), (4, []))
+        self.assertEqual((service.client_obj.draws, self.client.calls, self.composed), (0, [], {}))

@@ -477,3 +477,230 @@ class TextGenerationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- 삽화(디자인 3단계 작업 6)
+
+import pytest  # noqa: E402
+
+from daon2_user_api import studio_slide_render as slide_render  # noqa: E402
+from daon2_user_api.studio_image_generation import FakeImageClient, ImageUnavailable  # noqa: E402
+from daon2_user_api.studio_image_settings import UserImagePreference  # noqa: E402
+from daon2_user_api.studio_illustrations import unpack_illustrations  # noqa: E402
+
+
+def _slide(visual, headline, *texts, refs=("S1",)):
+    return {"visual": visual, "headline": headline, "items": [{"title": "", "text": t, "value": None} for t in texts],
+            "table": None, "chart": None, "notes": "노트", "refs": list(refs)}
+
+
+ILLUSTRATED_PLAN = {"title": "보험 안내", "slides": [
+    _slide("cover", "보험 안내", refs=()),
+    _slide("section", "지급", "지급 기준"),
+    _slide("cards", "접수 3일 안에 지급합니다", "청구서류 접수일부터 3일 이내 지급", "지급 한도 1,000,000원"),
+    _slide("section", "면책", "면책 기준"),
+    _slide("text", "면책 기간은 90일입니다", "계약일부터 90일 면책"),
+]}
+
+
+class RoutedLLM:
+    """스키마 이름으로 답한다: 그림 설명 요청·계획·그 밖(줄이기)은 빈 답."""
+
+    def __init__(self, plan, prompts=None):
+        self.plan = plan
+        self.prompts = prompts
+        self.calls = []
+
+    def generate(self, context, prompt, cancel_check=None):
+        self.calls.append(prompt.schema_name)
+        if prompt.schema_name == "studio_illustrations":
+            if self.prompts is None:
+                lines = [line for line in prompt.user.splitlines() if line.startswith("[")]
+                data = {"illustrations": [{"index": int(line[1:line.index("]")]), "prompt": f"scene {line} " + "x" * 500}
+                                          for line in lines]}
+            else:
+                data = self.prompts
+        elif "slides" in json.dumps(prompt.json_schema):
+            data = self.plan
+        else:
+            data = {}
+        return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
+
+
+class CountingClient(FakeImageClient):
+    def __init__(self, fail=None):
+        self.draws = 0
+        self.fail = fail
+
+    def draw(self, prompt, *, aspect="16:9", timeout_s=120):
+        self.draws += 1
+        if self.fail:
+            raise ImageUnavailable(self.fail)
+        return super().draw(prompt, aspect=aspect, timeout_s=timeout_s)
+
+
+class FakeImageService:
+    def __init__(self, client=None):
+        self.client_obj = client or CountingClient()
+        self.client_calls = 0
+
+    def available(self, context):
+        return True, True
+
+    def client(self, context):
+        self.client_calls += 1
+        return self.client_obj
+
+
+class FakeSettingsStore:
+    def __init__(self, max_images=10, org_max=20, on_failure="skip", inspect=False):
+        self.user = UserImagePreference(on_failure, inspect, max_images)
+        self.org_max = org_max
+
+    def get_user(self, tenant_id, actor_id):
+        return self.user
+
+    def get_policy(self, tenant_id):
+        return self.org_max
+
+
+def _slides_gen(llm, service=None, store=None):
+    generator = SlidesGenerator(FakeReader(), llm)
+    generator.set_images(service, store if store is not None else FakeSettingsStore())
+    return generator
+
+
+@pytest.fixture
+def no_preview(monkeypatch):
+    monkeypatch.setattr(slide_render, "preview_strip", lambda pptx, **kw: b"\x89PNG-strip")
+
+
+EDITABLE = {"length": "short", "expression": "editable", "art_style": "watercolor", "illustrate": "cover_section"}
+
+
+def test_slides_editable_draws_selected_and_stores_bundle(no_preview):
+    service = FakeImageService()
+    llm = RoutedLLM(ILLUSTRATED_PLAN)
+    ctx, progress = gen_ctx("slides", EDITABLE)
+    result = _slides_gen(llm, service).generate(ctx)
+    slides = result.content["body"]["slides"]
+    wanted = [i for i, s in enumerate(slides) if s["visual"] in ("cover", "section")]
+    assert service.client_obj.draws == len(wanted) == 3
+    bundles = [a for a in result.assets if a["kind"] == "json"]
+    assert len(bundles) == 1 and bundles[0]["content_type"] == "application/json"
+    assert sorted(unpack_illustrations(bundles[0]["content"], len(slides))) == wanted
+    assert all("illustration" not in s for s in slides)  # 저장 본문에는 그림을 넣지 않는다
+    info = result.generated_with["illustration"]
+    assert info["provider"] == "FAKE" and info["model"] == "fake-image" and info["style"] == "watercolor"
+    assert len(info["prompts"]) == 3 and all(len(p) <= 400 for p in info["prompts"])
+    assert [p for p, note in progress if note.startswith("그림 ")] and all(86 <= p <= 89 for p, note in progress if note.startswith("그림 "))
+    assert ("그림 3/3" in [note for _, note in progress])
+    assert not [w for w in result.warnings if w["code"] == "ILLUSTRATIONS_MISSING"]
+
+
+def test_slides_bundle_pictures_go_into_pptx(no_preview, monkeypatch):
+    seen = []
+    original = slide_render.deck_pptx
+    monkeypatch.setattr(slide_render, "deck_pptx", lambda body, illustrations=None: seen.append(illustrations) or original(body, illustrations))
+    _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), FakeImageService()).generate(gen_ctx("slides", EDITABLE)[0])
+    assert seen and sorted(seen[-1]) == [0, 1, 3]
+
+
+def test_slides_basic_makes_no_image_calls(no_preview):
+    service = FakeImageService()
+    llm = RoutedLLM(ILLUSTRATED_PLAN)
+    result = _slides_gen(llm, service).generate(gen_ctx("slides", {**EDITABLE, "expression": "basic"})[0])
+    assert service.client_calls == 0 and service.client_obj.draws == 0
+    assert "studio_illustrations" not in llm.calls
+    assert not [a for a in result.assets if a["kind"] == "json"] and "illustration" not in result.generated_with
+
+
+def _confirmed_settings(count, *, choice=None, illustrate="pick", flagged=None):
+    slides = [{"title": "표지" if i == 0 else f"장 {i}", "points": [] if i == 0 else [f"요지 {i}"],
+               **({"illustrate": True} if flagged is None or i in flagged else {})} for i in range(count)]
+    outline = {"title": "확정", "slides": slides, **({"illustration_choice": choice} if choice else {})}
+    return {**EDITABLE, "illustrate": illustrate, "confirm_outline": "yes", "confirmed_outline": json.dumps(outline, ensure_ascii=False)}
+
+
+def _confirmed_plan(count):
+    return {"title": "확정", "slides": [_slide("cover" if i == 0 else "text", "표지" if i == 0 else f"장 {i}",
+                                              *([] if i == 0 else [f"요지 {i}"]), refs=() if i == 0 else ("S1",))
+                                       for i in range(count)]}
+
+
+def test_over_cap_pauses_for_outline_review_with_choice(no_preview):
+    service = FakeImageService()
+    llm = RoutedLLM(_confirmed_plan(12))
+    result = _slides_gen(llm, service, FakeSettingsStore(max_images=10, org_max=20)).generate(
+        gen_ctx("slides", _confirmed_settings(12))[0])
+    body = result.content["body"]
+    assert body["illustration_choice"] == {"wanted": 12, "max": 10, "org_max": 20}
+    assert body["slides"] == [] and len(body["outline_review"]) == 12
+    assert all(item.get("illustrate") is True for item in body["outline_review"])
+    assert llm.calls == [] and service.client_obj.draws == 0  # 계획·그림 호출 전에 멈춘다
+
+
+def test_over_cap_choice_first_n_draws_only_the_cap(no_preview):
+    service = FakeImageService()
+    result = _slides_gen(RoutedLLM(_confirmed_plan(12)), service, FakeSettingsStore(max_images=10, org_max=20)).generate(
+        gen_ctx("slides", _confirmed_settings(12, choice="first_n"))[0])
+    assert service.client_obj.draws == 10
+    bundle = next(a for a in result.assets if a["kind"] == "json")
+    assert sorted(unpack_illustrations(bundle["content"], 12)) == list(range(10))
+
+
+def test_over_cap_choice_pick_uses_checked_slides(no_preview):
+    service = FakeImageService()
+    result = _slides_gen(RoutedLLM(_confirmed_plan(12)), service, FakeSettingsStore(max_images=10, org_max=20)).generate(
+        gen_ctx("slides", _confirmed_settings(12, choice="pick", illustrate="all", flagged={2, 5}))[0])
+    bundle = next(a for a in result.assets if a["kind"] == "json")
+    assert sorted(unpack_illustrations(bundle["content"], 12)) == [2, 5] and service.client_obj.draws == 2
+
+
+def test_all_over_cap_pauses_before_planning(no_preview):
+    reply = {"title": "보험 안내", "slides": [{"title": f"장 {i}", "points": []} for i in range(6)]}
+    llm = ScriptedLLM(reply)
+    generator = SlidesGenerator(FakeReader(), llm)
+    generator.set_images(FakeImageService(), FakeSettingsStore(max_images=3, org_max=20))
+    result = generator.generate(gen_ctx("slides", {**EDITABLE, "illustrate": "all"})[0])
+    assert result.content["body"]["illustration_choice"] == {"wanted": 6, "max": 3, "org_max": 20}
+    assert len(llm.prompts) == 1 and llm.prompts[0].schema_name != "studio_illustrations"  # 구성 목록 호출 한 번뿐
+
+
+def test_cover_section_over_cap_pauses_with_plan_headlines(no_preview):
+    service = FakeImageService()
+    llm = RoutedLLM(ILLUSTRATED_PLAN)
+    result = _slides_gen(llm, service, FakeSettingsStore(max_images=2, org_max=20)).generate(gen_ctx("slides", EDITABLE)[0])
+    body = result.content["body"]
+    assert body["illustration_choice"] == {"wanted": 3, "max": 2, "org_max": 20}
+    assert [item["title"] for item in body["outline_review"]][:2] == ["보험 안내", "지급"]
+    assert service.client_obj.draws == 0 and "studio_illustrations" not in llm.calls
+
+
+def test_missing_illustrations_warns_and_still_completes(no_preview):
+    service = FakeImageService(CountingClient(fail="IMAGE_PROVIDER_ERROR"))
+    result = _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), service).generate(gen_ctx("slides", EDITABLE)[0])
+    assert result.content["body"]["slides"]
+    missing = [w for w in result.warnings if w["code"] == "ILLUSTRATIONS_MISSING"]
+    assert len(missing) == 1 and missing[0]["count"] == 3 and missing[0]["reason"] == "IMAGE_PROVIDER_ERROR"
+    assert not [a for a in result.assets if a["kind"] == "json"]
+
+
+def test_editable_without_image_service_follows_failure_policy(no_preview):
+    result = _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), None).generate(gen_ctx("slides", EDITABLE)[0])
+    missing = [w for w in result.warnings if w["code"] == "ILLUSTRATIONS_MISSING"]
+    assert missing[0]["count"] == 3 and missing[0]["reason"] == "IMAGE_MODEL_UNAVAILABLE"
+    with pytest.raises(StudioError) as caught:
+        _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), None, FakeSettingsStore(on_failure="stop")).generate(gen_ctx("slides", EDITABLE)[0])
+    assert (caught.value.code, caught.value.status) == ("ILLUSTRATION_FAILED", 502)
+
+
+def test_prompt_failure_still_draws_with_fallback_prompts(no_preview):
+    class FailingPrompts(RoutedLLM):
+        def generate(self, context, prompt, cancel_check=None):
+            if prompt.schema_name == "studio_illustrations":
+                raise StudioError("PROVIDER_UNAVAILABLE", 503)
+            return super().generate(context, prompt, cancel_check)
+    service = FakeImageService()
+    result = _slides_gen(FailingPrompts(ILLUSTRATED_PLAN), service).generate(gen_ctx("slides", EDITABLE)[0])
+    assert service.client_obj.draws == 3 and any(a["kind"] == "json" for a in result.assets)

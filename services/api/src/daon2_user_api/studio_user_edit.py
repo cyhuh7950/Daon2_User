@@ -119,13 +119,13 @@ def _is_v2_body(body: Mapping[str, Any]) -> bool:
     return isinstance(slides, list) and any(isinstance(s, Mapping) and "headline" in s for s in slides)
 
 
-def edit_assets(type_id: str, content: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
-    """편집 저장 뒤 붙일 자산. v2 슬라이드면 화면 그림을 다시 그린다(실패하면 없음)."""
+def edit_assets(type_id: str, content: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None) -> tuple[dict[str, Any], ...]:
+    """편집 저장 뒤 붙일 자산. v2 슬라이드면 화면 그림을 다시 그린다(실패하면 없음). illustrations는 이어 받은 삽화 묶음."""
     from . import studio_slide_render as render
     from .studio_slide_plan import is_v2
     if type_id != "slides" or not is_v2(content):
         return ()
-    pptx, _ = render.deck_pptx(content.get("body") or {})
+    pptx, _ = render.deck_pptx(content.get("body") or {}, illustrations)
     strip = render.preview_strip(pptx)
     return () if strip is None else ({"kind": render.PREVIEW_KIND, "content_type": "image/png", "content": strip},)
 

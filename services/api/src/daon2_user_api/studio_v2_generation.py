@@ -74,6 +74,13 @@ class GeneratorRegistry:
             if callable(attach):
                 attach(knowledge)
 
+    def attach_images(self, service: object, settings_store: object) -> None:
+        """삽화 이미지 서비스·그림 설정 저장소(디자인 3단계)를 받을 수 있는 생성기(슬라이드·동영상)에 넘긴다."""
+        for generator in self._generators.values():
+            attach = getattr(generator, "set_images", None)
+            if callable(attach):
+                attach(service, settings_store)
+
     def attach_chat_editor(self, editor: object) -> None:
         self._chat_editor = editor
 

@@ -3837,7 +3837,8 @@
                   "AGGREGATION_UNSUPPORTED",
                   "AGGREGATION_TOO_LARGE",
                   "AGGREGATION_TOO_MANY_GROUPS",
-                  "TEMPLATE_UNAVAILABLE"
+                  "TEMPLATE_UNAVAILABLE",
+                  "STUDIO_IMAGE_MODEL_REQUIRED"
                 ]
               },
               "trace_id": {
@@ -3955,6 +3956,27 @@
             ],
             "properties": {
               "user_concurrency": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "illustration": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "available",
+              "inspect_available",
+              "max_images"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "inspect_available": {
+                "type": "boolean"
+              },
+              "max_images": {
                 "type": "integer",
                 "minimum": 1
               }
@@ -4927,6 +4949,21 @@
               },
               "customization_applied": {
                 "type": "boolean"
+              }
+            }
+          },
+          "illustration": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "style": {
+                "type": "string"
               }
             }
           },

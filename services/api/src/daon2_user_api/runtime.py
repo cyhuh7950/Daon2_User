@@ -30,7 +30,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictBool, StrictInt, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
@@ -227,6 +227,14 @@ from .screen_preferences import (
     ScreenPreferenceService,
 )
 from .screen_preferences_postgres import PostgresScreenPreferenceRepository
+from .studio_image_settings import (
+    PostgresStudioImageSettingsStore,
+    ReferenceStudioImageSettingsStore,
+    StudioImageSettingsError,
+    policy_view as studio_image_policy_view,
+    save_user as save_studio_image_user,
+    user_view as studio_image_user_view,
+)
 from .license import (
     LicenseContext, LicenseError, LicenseService, ReferenceLicenseRepository,
     RsaSha256LicenseVerifier, UnavailableLicenseVerifier, load_rsa_public_keys,
@@ -565,7 +573,7 @@ def _build_run_cost_sessions(store,settings):
     if not policies:return None
     if store is None:raise ValueError('RUN_COST_STORAGE_REQUIRED')
     ready=store.readiness()
-    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092'}:
+    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092','0093'}:
         raise ValueError('RUN_COST_PROTECTED_STORAGE_REQUIRED')
     return RunCostSessionFactory(OperationsRunCostRepository(store),policies=policies,evidence=evidence,
         clock=lambda:datetime.now(timezone.utc))
@@ -575,7 +583,7 @@ def _build_host_capacity_collector(store,settings):
     if settings.operations_host_capacity_enabled is not True:return None
     if store is None:raise ValueError('HOST_CAPACITY_STORAGE_REQUIRED')
     ready=store.readiness()
-    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092'}:
+    if ready.ready is not True or ready.schema_revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092','0093'}:
         raise ValueError('HOST_CAPACITY_PROTECTED_STORAGE_REQUIRED')
     from .operations_host_capacity import HostCapacityCollector
     from .operations_telemetry_postgres import PostgresHostCapacityRepository
@@ -915,7 +923,7 @@ def _build_document_readiness_runtime(cloud_store, settings):
     if cloud_store is None or not configured.scopes:
         return None
     status = cloud_store.readiness()
-    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091","0092"}:
+    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091","0092","0093"}:
         raise ValueError("DOCUMENT_READINESS_SCHEMA_REQUIRED")
     from .document_readiness_postgres import PostgresDocumentReadinessRepository
     from .workspace_model_defaults import read_document_readiness_policy
@@ -998,6 +1006,7 @@ class RuntimeDependencies:
     operations_status_service: OperationsStatusService | None = None
     output_version_settings_service: OutputVersionSettingsService | None = None
     screen_preference_service: ScreenPreferenceService | None = None
+    studio_image_settings_store: Any | None = None
     license_service: LicenseService | None = None
     notebook_service: NotebookService | None = None
     notebook_deletion_store: NotebookDeletionStore | None = None
@@ -1655,8 +1664,9 @@ class ModelPolicyBody(BaseModel):
 class WorkspaceModelDefaultBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     capability: str
-    connection_id: str = Field(min_length=1, max_length=256)
-    model_id: str = Field(min_length=1, max_length=256)
+    # 둘 다 null이면 그 능력의 기본 모델을 지운다(「연결 안 함」). 한쪽만 null이면 서비스가 거절한다.
+    connection_id: str | None = Field(default=None, min_length=1, max_length=256)
+    model_id: str | None = Field(default=None, min_length=1, max_length=256)
     expected_version: int = Field(ge=0)
 
 
@@ -1669,6 +1679,19 @@ class OutputVersionSettingsBody(BaseModel):
 class ScreenPreferenceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     theme: str
+
+
+class StudioImagePreferenceBody(BaseModel):
+    # 모르는 키·잘못된 형은 검증 오류(400 INVALID_REQUEST)로 거절한다. 조직 최대 초과는 서비스가 따로 거절한다.
+    model_config = ConfigDict(extra="forbid")
+    on_failure: Literal["skip", "stop"]
+    inspect: StrictBool
+    max_images: StrictInt = Field(ge=1, le=200)
+
+
+class StudioImagePolicyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_images: StrictInt = Field(ge=1, le=200)
 
 
 class LicenseApplyBody(BaseModel):
@@ -1751,7 +1774,7 @@ def _notification_dispatch_tick(
     if cloud is None or getattr(cloud, '_notification_inbox_enabled', False) is not True:
         return after
     ready = cloud.readiness()  # 정확히 지원하는 revision과 모든 기존 보호를 함께 검사한다.
-    if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092'}:
+    if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092','0093'}:
         raise NotificationError('DATABASE_UNAVAILABLE', 503)
     if stop.is_set():
         return after
@@ -2493,7 +2516,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if cloud is None or not getattr(cloud, '_notification_inbox_enabled', False):
             raise NotificationError('DATABASE_UNAVAILABLE', 503)
         ready = cloud.readiness()
-        if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092'}:
+        if ready.ready is not True or ready.schema_revision not in {'0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092','0093'}:
             raise NotificationError('DATABASE_UNAVAILABLE', 503)
         try:
             workspaces = dependencies.identity_service.notification_workspace_ids(
@@ -2625,6 +2648,10 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         ReferenceScreenPreferenceRepository()
         if dependencies.cloud_store is None
         else PostgresScreenPreferenceRepository(dependencies.cloud_store)
+    )
+    studio_image_settings_store = dependencies.studio_image_settings_store or (
+        ReferenceStudioImageSettingsStore() if dependencies.cloud_store is None
+        else PostgresStudioImageSettingsStore(dependencies.cloud_store)
     )
     if dependencies.license_service is not None:
         license_service = dependencies.license_service
@@ -3254,6 +3281,16 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             error.code if error.code in public_codes else "INVALID_REQUEST",
             request.state.trace_id,
             retryable=error.code == "SCREEN_PREFERENCE_UNAVAILABLE",
+        )
+
+    @app.exception_handler(StudioImageSettingsError)
+    async def studio_image_settings_error(
+        request: Request, error: StudioImageSettingsError,
+    ) -> JSONResponse:
+        public_codes = {"STUDIO_IMAGE_LIMIT_EXCEEDED", "STUDIO_IMAGE_SETTINGS_INVALID", "STUDIO_IMAGE_SETTINGS_UNAVAILABLE"}
+        return _error_response(
+            error.status, error.code if error.code in public_codes else "INVALID_REQUEST",
+            request.state.trace_id, retryable=error.code == "STUDIO_IMAGE_SETTINGS_UNAVAILABLE",
         )
 
     @app.exception_handler(LicenseError)
@@ -5368,8 +5405,16 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                                                   allow_private=_tts_connector_env()["allow_private"])
             studio_v2_service.tts_resolver = tts_engine_service
             register_tts_engine_routes(app, dependencies, tts_engine_service)
+        # 삽화(3단계): 이미지 모델 해석기가 있을 때만 그림을 그릴 수 있다. 없으면 /types가 available=false로 알린다.
+        from .studio_image_wiring import build_studio_image
+        studio_image_service, studio_image_settings = build_studio_image(
+            dependencies.cloud_store,
+            PostgresWorkspaceModelResolver(dependencies.cloud_store, provider_cipher, user_provider_credential_service)
+            if dependencies.cloud_store is not None and provider_cipher is not None else None,
+            egress_policy_service)
         register_studio_v2_routes(app, dependencies, studio_v2_service, _studio_v2_license_check, authoring=authoring_service,
-                                  tts_resolver=tts_engine_service, memo_sources=memo_source_service)
+                                  tts_resolver=tts_engine_service, memo_sources=memo_source_service,
+                                  image_service=studio_image_service, image_settings=studio_image_settings)
         if authoring_service is not None:
             register_authoring_routes(app, dependencies, authoring_service, _studio_v2_license_check)
         # 노트북 개요·추천 질문(NB2-F2): 생성은 studio_v2_worker가 하므로 스튜디오 v2가 켜진 경우에만 연다.
@@ -6427,6 +6472,29 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         )
         return {"data": preferences, "meta": {"trace_id": request.state.trace_id}}
 
+    @app.get("/api/v1/preferences/studio-image")
+    async def get_studio_image_preferences(request: Request) -> dict[str, object]:
+        _require_query_keys(request, frozenset())
+        principal = _principal(request, dependencies)
+        data = await asyncio.to_thread(
+            studio_image_user_view, studio_image_settings_store,
+            tenant_id=principal.tenant_id, actor_id=principal.user_id,
+        )
+        return {"data": data, "meta": {"trace_id": request.state.trace_id}}
+
+    @app.put("/api/v1/preferences/studio-image")
+    async def put_studio_image_preferences(
+        body: StudioImagePreferenceBody, request: Request,
+    ) -> dict[str, object]:
+        _require_query_keys(request, frozenset())
+        principal = _principal(request, dependencies)
+        data = await asyncio.to_thread(
+            save_studio_image_user, studio_image_settings_store,
+            tenant_id=principal.tenant_id, actor_id=principal.user_id,
+            on_failure=body.on_failure, inspect=body.inspect, max_images=body.max_images,
+        )
+        return {"data": data, "meta": {"trace_id": request.state.trace_id}}
+
     @app.get("/api/v1/workspaces/{id}/license")
     async def get_product_license(id: str, request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
@@ -7352,6 +7420,30 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             },
             "meta": {"trace_id": request.state.trace_id},
         })
+
+    @app.get("/api/v1/admin/studio-image-policy")
+    async def get_studio_image_policy(request: Request) -> JSONResponse:
+        _require_query_keys(request, frozenset())
+        principal, _context = _provider_admin_context(request)
+        data = await asyncio.to_thread(
+            studio_image_policy_view, studio_image_settings_store, tenant_id=principal.tenant_id,
+        )
+        return JSONResponse({"data": data, "meta": {"trace_id": request.state.trace_id}})
+
+    @app.patch("/api/v1/admin/studio-image-policy")
+    async def patch_studio_image_policy(
+        body: StudioImagePolicyBody, request: Request,
+    ) -> JSONResponse:
+        _require_query_keys(request, frozenset())
+        principal, _context = _provider_admin_context(request)
+        await asyncio.to_thread(
+            studio_image_settings_store.patch_policy, principal.tenant_id,
+            max_images=body.max_images, updated_by=principal.user_id,
+        )
+        data = await asyncio.to_thread(
+            studio_image_policy_view, studio_image_settings_store, tenant_id=principal.tenant_id,
+        )
+        return JSONResponse({"data": data, "meta": {"trace_id": request.state.trace_id}})
 
     @app.get("/api/v1/admin/provider-connections")
     async def list_provider_connections(request: Request) -> JSONResponse:

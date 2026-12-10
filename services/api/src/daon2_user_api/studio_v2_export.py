@@ -682,7 +682,7 @@ def _slides_pptx_renderer(stem, output):  # type: ignore[no-untyped-def]
     body = _content(output).get("body") or {}
     if is_v2(_content(output)):  # 디자인 v2: 문서 작성 디자인 엔진(디자인 1단계 작업 4)
         from .studio_slide_render import deck_pptx
-        return _bundle(stem, "pptx", deck_pptx(body)[0])
+        return _bundle(stem, "pptx", deck_pptx(body, output.get("illustrations"))[0])  # 삽화는 서비스가 그림 묶음에서 채운다
     return _bundle(stem, "pptx", build_pptx(body.get("slides", []), str(body.get("title") or output.get("title", ""))))
 
 
