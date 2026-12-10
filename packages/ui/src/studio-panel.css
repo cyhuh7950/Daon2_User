@@ -188,6 +188,12 @@
 .studio-outline-review__points li { display: flex; align-items: flex-start; gap: 6px; }
 .studio-outline-review__actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .studio-outline-review__spacer { flex: 1 1 auto; }
+.studio-outline-review__mark { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; font-weight: 400; white-space: nowrap; }
+/* 삽화(디자인 3단계): 장마다 「그림」 체크, 상한 초과 처리 선택. 체크·라디오는 글 입력칸 폭 규칙(100%)을 따르지 않는다. */
+.studio-outline-review input[type="checkbox"], .studio-outline-review input[type="radio"] { width: auto; padding: 0; }
+.studio-outline-review__illustration { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; border: 1px solid var(--studio-border); border-radius: 12px; padding: 8px 10px; margin: 0; }
+.studio-outline-review__illustration legend { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; padding: 0 4px; }
+.studio-outline-review__illustration label { display: inline-flex; align-items: center; gap: 4px; }
 .studio-outline-review .studio-outline-review__small { flex: none; min-height: 32px; padding: 0 10px; border-radius: 16px; font-size: 13px; }
 .studio-outline-review .studio-alert ul { margin: 0; padding-left: 18px; }
 

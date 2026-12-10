@@ -416,3 +416,84 @@ test("동영상 v2 구성 확인 봉투(schema studio.video.v2, scenes 빈 목�
     assert.equal(reactProps(byLabel(view.container, "2번 장면 내레이션")).value, "서류 접수 후 3일 이내 지급합니다.");
   } finally { await view.close(); }
 });
+
+// ---- 삽화(디자인 3단계 작업 6): 장마다 고르기 체크·상한 초과 선택지 ----
+const PICK_SETTINGS = { expression: "editable", illustrate: "pick" };
+const radios = (container) => findElements(container, (n) => n.tagName === "INPUT" && reactProps(n)?.type === "radio" && reactProps(n)?.name === "outline-illustration-choice");
+
+test("삽화 장마다 고르기: 장마다 '그림' 체크가 있고, 확정하면 고른 장에 illustrate: true를 붙인다", async () => {
+  const studio = fakeStudio({ outputs: [item({ settings: PICK_SETTINGS })] });
+  const view = await mount(studio);
+  try {
+    await view.click(byLabel(view.container, "열기: 발표 자료"));
+    const box = byLabel(view.container, "2번 장 그림");
+    assert.ok(box, "장마다 그림 체크가 있어야 한다");
+    assert.ok(byLabel(view.container, "1번 장 그림") && byLabel(view.container, "3번 장 그림"));
+    assert.ok(box.parentNode.textContent.includes("그림"));
+    await view.act(async () => reactProps(box).onChange({ target: { checked: true } }));
+    await view.click(buttonByText(view.container, "이대로 만들기"));
+    const [, , opts] = lastRegenerate(studio);
+    assert.deepEqual(JSON.parse(opts.settings.confirmed_outline).slides, [
+      { title: "표지", points: [] }, { title: "지급 기한", points: ["3일 이내 지급"], illustrate: true }, { title: "면책 기간", points: ["90일"] }]);
+  } finally { await view.close(); }
+});
+
+test("삽화 체크는 장마다 고르기가 아니면 보이지 않고, 서버가 준 체크는 그대로 남는다", async () => {
+  const marked = { ...SLIDES_REVIEW, outline_review: SLIDES_REVIEW.outline_review.map((entry, i) => (i === 0 ? { ...entry, illustrate: true } : entry)) };
+  const plain = fakeStudio({ outputs: [item({ settings: { expression: "editable", illustrate: "all" } })] });
+  let view = await mount(plain);
+  try {
+    await view.click(byLabel(view.container, "열기: 발표 자료"));
+    assert.equal(byLabel(view.container, "1번 장 그림"), undefined);
+  } finally { await view.close(); }
+  view = await mount(fakeStudio({ outputs: [item({ settings: PICK_SETTINGS })], bodies: { slides: marked } }));
+  try {
+    await view.click(byLabel(view.container, "열기: 발표 자료"));
+    assert.equal(byLabel(view.container, "1번 장 그림").checked, true);
+    assert.equal(byLabel(view.container, "2번 장 그림").checked, false);
+  } finally { await view.close(); }
+});
+
+test("삽화 상한 초과: '그림 n장 > 상한 m장'과 선택지 셋을 보이고, 고르기 전에는 확정할 수 없으며 고른 처리를 보낸다", async () => {
+  const over = { ...SLIDES_REVIEW, illustration_choice: { wanted: 12, max: 10, org_max: 20 } };
+  const studio = fakeStudio({ outputs: [item({ settings: { expression: "editable", illustrate: "all" } })], bodies: { slides: over } });
+  const view = await mount(studio);
+  try {
+    await view.click(byLabel(view.container, "열기: 발표 자료"));
+    assert.ok(text(view.container).includes("그림 12장 > 상한 10장"));
+    const options = radios(view.container);
+    assert.deepEqual(options.map((n) => n.parentNode.textContent), ["앞의 10장만", "직접 고르기", "그대로 진행"]);
+    assert.deepEqual(options.map((n) => Boolean(reactProps(n).disabled)), [false, false, false]);
+    assert.equal(buttonByText(view.container, "이대로 만들기").disabled, true);
+    assert.ok(alerts(view.container).includes("그림 처리를 고르세요"));
+    await view.act(async () => reactProps(options[0]).onChange({ target: { checked: true } }));
+    await view.click(buttonByText(view.container, "이대로 만들기"));
+    const [, , opts] = lastRegenerate(studio);
+    const sent = JSON.parse(opts.settings.confirmed_outline);
+    assert.equal(sent.illustration_choice, "first_n");
+    assert.ok(sent.slides.every((s) => !("illustrate" in s)));
+  } finally { await view.close(); }
+});
+
+test("삽화 상한 초과: 조직 최대를 넘으면 '그대로 진행'이 잠기고, '직접 고르기'는 장마다 체크를 보이며 상한을 넘게 고르면 확정을 막는다", async () => {
+  const over = { ...SLIDES_REVIEW, illustration_choice: { wanted: 3, max: 1, org_max: 2 } };
+  const studio = fakeStudio({ outputs: [item({ settings: { expression: "editable", illustrate: "all" } })], bodies: { slides: over } });
+  const view = await mount(studio);
+  try {
+    await view.click(byLabel(view.container, "열기: 발표 자료"));
+    const options = radios(view.container);
+    assert.equal(Boolean(reactProps(options[2]).disabled), true);
+    assert.equal(byLabel(view.container, "1번 장 그림"), undefined);
+    await view.act(async () => reactProps(options[1]).onChange({ target: { checked: true } }));
+    await view.settle();
+    await view.act(async () => reactProps(byLabel(view.container, "1번 장 그림")).onChange({ target: { checked: true } }));
+    await view.act(async () => reactProps(byLabel(view.container, "3번 장 그림")).onChange({ target: { checked: true } }));
+    assert.ok(alerts(view.container).includes("그림은 최대 1장까지 고를 수 있습니다"));
+    assert.equal(buttonByText(view.container, "이대로 만들기").disabled, true);
+    await view.act(async () => reactProps(byLabel(view.container, "1번 장 그림")).onChange({ target: { checked: false } }));
+    await view.click(buttonByText(view.container, "이대로 만들기"));
+    const sent = JSON.parse(lastRegenerate(studio)[2].settings.confirmed_outline);
+    assert.equal(sent.illustration_choice, "pick");
+    assert.deepEqual(sent.slides.map((s) => Boolean(s.illustrate)), [false, false, true]);
+  } finally { await view.close(); }
+});

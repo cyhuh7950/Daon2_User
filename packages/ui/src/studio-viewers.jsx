@@ -538,7 +538,7 @@ export function StudioViewer({ output, research = false, onConfirmOutline, onCan
   const common = { content, evidence: output.evidence ?? [], onOpenEvidence };
   // 생성 전 구성 확인(NB3-U1): 슬라이드·동영상이 장·장면 목록에서 멈췄으면 검토 화면을 보인다.
   if (OUTLINE_REVIEW_TYPES.includes(output.type_id) && content.body?.outline_review?.length) {
-    return <OutlineReviewEditor key={`${output.output_id}:${output.current_revision}`} typeId={output.type_id} body={content.body} onConfirm={onConfirmOutline} onCancel={onCancelOutline} />;
+    return <OutlineReviewEditor key={`${output.output_id}:${output.current_revision}`} typeId={output.type_id} body={content.body} settings={output.settings} onConfirm={onConfirmOutline} onCancel={onCancelOutline} />;
   }
   switch (output.type_id) {
     case "report": return <ReportViewer {...common} onConfirmOutline={onConfirmOutline} research={research} />;
