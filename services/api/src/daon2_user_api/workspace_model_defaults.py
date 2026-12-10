@@ -235,9 +235,13 @@ class PostgresWorkspaceModelDefaultsService:
 
     def save(
         self, context: WorkspaceModelDefaultsContext, *, capability: str,
-        connection_id: str, model_id: str, expected_version: int,
+        connection_id: str | None, model_id: str | None, expected_version: int,
         expected_etag: str, idempotency_key: str,
     ) -> tuple[dict[str, object], bool]:
+        """기본 모델을 저장한다. connection_id·model_id가 둘 다 None이면 그 능력의 기본값을 지운다(「연결 안 함」)."""
+        if (connection_id is None) != (model_id is None):
+            raise WorkspaceModelDefaultsError("WORKSPACE_MODEL_DEFAULT_UNAVAILABLE", 409)
+        clearing = connection_id is None
         native_asr = capability == "speech_to_text" and _qa_asr_enabled(context.workspace_id)
         if capability not in _ACTIVE_CAPABILITIES and not native_asr:
             raise WorkspaceModelDefaultsError("PROVIDER_CAPABILITY_UNSUPPORTED", 409)
@@ -271,6 +275,12 @@ class PostgresWorkspaceModelDefaultsService:
                 current_version = 0 if current is None else int(current[0])
                 if current_version != expected_version:
                     raise WorkspaceModelDefaultsError("VERSION_CONFLICT", 409)
+                if clearing:
+                    connection.execute(
+                        "DELETE FROM workspace_model_defaults WHERE tenant_id=%s AND workspace_id=%s AND capability=%s",
+                        (context.tenant_id, context.workspace_id, capability),
+                    )
+                    return self._finish_save(connection, context, operation, idempotency_key, fingerprint)
                 native_filter = (
                     " AND c.provider_code='CUSTOM' AND c.adapter_type='asr_base_native' "
                     "AND c.base_url='http://asr-base:8080' AND c.credential_requirement='none' "
@@ -300,20 +310,26 @@ class PostgresWorkspaceModelDefaultsService:
                     (context.tenant_id, context.workspace_id, capability, connection_id, model_id,
                      next_version, context.actor_id, context.trace_id, context.policy_version),
                 )
-                result = self._snapshot(connection, context)
-                connection.execute(
-                    "INSERT INTO idempotency_records (tenant_id,workspace_id,actor_id,operation,idempotency_key,request_fingerprint,result,status,expires_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,'completed',%s)",
-                    (context.tenant_id, context.workspace_id, context.actor_id, operation,
-                     idempotency_key, fingerprint, Jsonb(result), datetime.now(timezone.utc) + timedelta(hours=24)),
-                )
-                return result, False
+                return self._finish_save(connection, context, operation, idempotency_key, fingerprint)
         except WorkspaceModelDefaultsError:
             raise
         except CloudDatabaseError as error:
             raise WorkspaceModelDefaultsError(
                 "WORKSPACE_MODEL_DEFAULTS_UNAVAILABLE", 503, retryable=error.retryable,
             ) from None
+
+    def _finish_save(
+        self, connection: Any, context: WorkspaceModelDefaultsContext, operation: str,
+        idempotency_key: str, fingerprint: str,
+    ) -> tuple[dict[str, object], bool]:
+        result = self._snapshot(connection, context)
+        connection.execute(
+            "INSERT INTO idempotency_records (tenant_id,workspace_id,actor_id,operation,idempotency_key,request_fingerprint,result,status,expires_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,'completed',%s)",
+            (context.tenant_id, context.workspace_id, context.actor_id, operation,
+             idempotency_key, fingerprint, Jsonb(result), datetime.now(timezone.utc) + timedelta(hours=24)),
+        )
+        return result, False
 
 
 @dataclass(frozen=True, slots=True)

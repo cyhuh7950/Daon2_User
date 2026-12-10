@@ -1095,9 +1095,10 @@ test("image_generation default selector lists only image models, starts at 연�
         { headers: { etag: '"defaults-v0"' } });
     }
     if (path === "/bff/api/workspaces/workspace-personal/model-defaults" && options.method === "PATCH") {
+      const clearing = JSON.parse(options.body).connection_id === null;
       return Response.json({ data: { workspace_id: "workspace-personal", available_models: [textModel, imageModel],
-        defaults: [{ capability: "image_generation", connection_id: "gem", model_id: "gemini-3-pro-image", version: 1 }], version: 1 } },
-      { headers: { etag: '"defaults-v1"' } });
+        defaults: clearing ? [] : [{ capability: "image_generation", connection_id: "gem", model_id: "gemini-3-pro-image", version: 1 }], version: clearing ? 0 : 1 } },
+      { headers: { etag: clearing ? '"defaults-v2"' : '"defaults-v1"' } });
     }
     throw new Error(`UNEXPECTED_REQUEST: ${path}`);
   };
@@ -1122,6 +1123,20 @@ test("image_generation default selector lists only image models, starts at 연�
       capability: "image_generation", connection_id: "gem", model_id: "gemini-3-pro-image", expected_version: 0,
     });
     assert.match(container.textContent, /이미지 생성 기본 모델을 저장했습니다/u);
+    // 「연결 안 함」을 다시 고르고 저장하면 기본값을 지우는 요청(null 모델)이 간다.
+    assert.equal(buttonByText(container, "이미지 생성 모델 저장")?.disabled, true);
+    await fill(act, controlFor(container, "이미지 생성 기본 모델"), "");
+    assert.equal(buttonByText(container, "이미지 생성 모델 저장")?.disabled, false);
+    await click(act, buttonByText(container, "이미지 생성 모델 저장"));
+    const patches = requests.filter((item) => item.method === "PATCH");
+    assert.equal(patches.length, 2);
+    assert.equal(patches[1].headers["If-Match"], '"defaults-v1"');
+    assert.deepEqual(JSON.parse(patches[1].body), {
+      capability: "image_generation", connection_id: null, model_id: null, expected_version: 1,
+    });
+    assert.match(container.textContent, /이미지 생성 기본 모델 연결을 해제했습니다/u);
+    assert.equal(controlFor(container, "이미지 생성 기본 모델").value, "");
+    assert.equal(buttonByText(container, "이미지 생성 모델 저장")?.disabled, true);
   } finally {
     if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount()));
     globalThis.fetch = originalFetch; dom.restore();

@@ -1655,8 +1655,9 @@ class ModelPolicyBody(BaseModel):
 class WorkspaceModelDefaultBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     capability: str
-    connection_id: str = Field(min_length=1, max_length=256)
-    model_id: str = Field(min_length=1, max_length=256)
+    # 둘 다 null이면 그 능력의 기본 모델을 지운다(「연결 안 함」). 한쪽만 null이면 서비스가 거절한다.
+    connection_id: str | None = Field(default=None, min_length=1, max_length=256)
+    model_id: str | None = Field(default=None, min_length=1, max_length=256)
     expected_version: int = Field(ge=0)
 
 

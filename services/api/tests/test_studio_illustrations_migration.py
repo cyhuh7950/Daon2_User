@@ -1,4 +1,4 @@
-"""0093: 능력 없이 저장된 그림 모델에만 image_generation을 준다(사람이 고친 행은 그대로)."""
+"""0093: 능력이 없거나 글 생성뿐인 그림 모델에만 image_generation을 준다(사람이 고친 행은 그대로)."""
 import re
 from pathlib import Path
 
@@ -16,6 +16,10 @@ def test_0093_chains_after_0092():
 def test_0093_updates_only_unset_non_overridden_rows_matching_image_names():
     assert UP.count("UPDATE system_provider_models") == 1
     assert "cardinality(effective_capabilities) = 0" in UP and "NOT override_applied" in UP
+    # 글 생성으로만 잘못 표시된 그림 모델도 고치고, 행이 바뀌므로 catalog_version을 올린다.
+    assert "effective_capabilities = ARRAY['text_generation']::text[]" in UP
+    assert "catalog_version = catalog_version + 1" in UP and "catalog_version = catalog_version + 1" in DOWN
+    assert UP.index("OR effective_capabilities") < UP.index("AND NOT override_applied")
     for pattern in ("'gemini-%-image%'", "'%-image-preview'", "'imagen-%'"):
         assert pattern in UP and pattern in DOWN
     assert "regexp_replace(model_id, '^models/', '')" in UP

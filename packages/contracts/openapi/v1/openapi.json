@@ -6429,9 +6429,9 @@
         "type": "object", "additionalProperties": false,
         "required": ["capability", "connection_id", "model_id", "expected_version"],
         "properties": {
-          "capability": { "type": "string", "enum": ["text_generation", "image_understanding", "document_parsing"] },
-          "connection_id": { "$ref": "#/components/schemas/OpaqueId" },
-          "model_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "capability": { "type": "string", "enum": ["text_generation", "image_understanding", "document_parsing", "image_generation"] },
+          "connection_id": { "oneOf": [{ "$ref": "#/components/schemas/OpaqueId" }, { "type": "null" }] },
+          "model_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
           "expected_version": { "type": "integer", "minimum": 0 }
         }
       },
