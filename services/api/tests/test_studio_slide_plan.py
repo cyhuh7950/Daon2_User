@@ -58,3 +58,78 @@ def test_요청문에는_장_수와_글머리표_금지가_들어간다():
 
 def test_is_v2는_스키마_이름으로_판단한다():
     assert is_v2({"schema": SCHEMA_NAME}) and not is_v2({"schema": "studio.slides.v1"}) and SCHEMA_NAME == "studio.slides.v2"
+
+
+# ---- 기본형 보강: 도식 7종·아이콘·center·axes
+
+def _four(icon=None):
+    names = ["씨앗", "싹", "열매", "수확"]
+    return [{"title": n, "text": "무인 대출 기기", "value": None, "icon": icon} for n in names]
+
+
+def _diagram(visual, items=None, **extra):
+    return {**s(visual, "순환으로 이어집니다", items=items if items is not None else _four()), **extra}
+
+
+def _validated(slide, text="가상 도서관은 무인 대출 기기를 운영한다. 참여율 12%"):
+    return validate_v2({"title": "T", "slides": [s("cover", "표지"), slide]}, pack(["S1"], text))
+
+
+def test_prompt_lists_new_visuals_and_icons():
+    text = plan_prompt("6장")
+    assert all(v in text for v in ("cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"))
+    assert "users(" in text and "24자" in text and "12자" in text
+
+
+def test_validate_keeps_icon_center_axes():
+    items = [{**i, "icon": "sprout"} for i in _four()]
+    body, _, _ = _validated(_diagram("cycle", items, center="1년"))
+    slide = body["slides"][1]
+    assert slide["visual"] == "cycle" and slide["center"] == "1년" and slide["items"][0]["icon"] == "sprout"
+    body, _, _ = _validated(_diagram("matrix", axes=["효과", "비용"]))
+    assert body["slides"][1]["visual"] == "matrix" and body["slides"][1]["axes"] == ["효과", "비용"]
+    assert "center" not in body["slides"][1]
+
+
+def test_unknown_icon_saved_as_none():
+    body, _, _ = _validated(_diagram("cycle", _four("사람"), center="1년"))
+    assert all(item["icon"] is None for item in body["slides"][1]["items"])
+
+
+def test_matrix_without_axes_becomes_grid():
+    body, _, _ = _validated(_diagram("matrix"))
+    assert body["slides"][1]["visual"] == "grid" and "axes" not in body["slides"][1]
+
+
+def test_hub_without_center_becomes_cards():
+    body, _, _ = _validated(_diagram("hub"))
+    assert body["slides"][1]["visual"] == "cards"
+
+
+def test_diagram_item_count_out_of_range_becomes_cards():
+    two = _four()[:2]
+    assert _validated(_diagram("cycle", two, center="1년"))[0]["slides"][1]["visual"] == "steps"
+    assert _validated(_diagram("before_after", _four()[:3]))[0]["slides"][1]["visual"] == "compare"
+    assert _validated(_diagram("funnel", two))[0]["slides"][1]["visual"] == "cards"
+
+
+def test_funnel_value_not_in_source_is_removed():
+    items = [{"title": "가", "text": "", "value": "999", "icon": None}, {"title": "나", "text": "", "value": "12%", "icon": None},
+             {"title": "다", "text": "", "value": None, "icon": None}]
+    body, warnings, _ = _validated(_diagram("funnel", items))
+    assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None]
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+def test_old_body_without_new_keys_still_valid():
+    body, _, _ = _validated(s("cards", "가"))
+    assert body["slides"][1]["visual"] == "cards"
+    assert all(item.get("icon") is None for item in body["slides"][1]["items"])
+
+
+def test_cover_table_split_keeps_icons_by_number():
+    cover = {**s("cover", "표지"), "table": {"columns": ["a"], "rows": [["b"]]}}
+    slide = _diagram("cycle", [{**i, "icon": "sprout"} for i in _four()], center="1년")
+    body, _, _ = validate_v2({"title": "T", "slides": [cover, slide]}, pack(["S1"]))
+    cyc = [x for x in body["slides"] if x["visual"] == "cycle"][0]
+    assert cyc["items"][0]["icon"] == "sprout" and cyc["center"] == "1년"

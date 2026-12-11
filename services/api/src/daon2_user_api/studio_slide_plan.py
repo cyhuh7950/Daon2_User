@@ -5,19 +5,47 @@
 """
 from __future__ import annotations
 
+import copy
 from typing import Any, Mapping
 
+from .authoring import icons
 from .authoring import slide_plan as P
+from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
 SCHEMA_NAME = "studio.slides.v2"
-STUDIO_VISUALS = tuple(v for v in P.VISUALS if v != "requirements")  # 스튜디오에는 요구사항 대응표가 없다
+# 스튜디오에는 요구사항 대응표가 없고, 도식 7종(기본형 보강)이 더해진다
+STUDIO_VISUALS = tuple(v for v in P.VISUALS if v != "requirements") + DIAGRAM_VISUALS
+# 도식별 항목 수 범위(벗어나면 cards 등 안전한 구성으로 바꾼다)
+DIAGRAM_ITEMS: dict[str, tuple[int, int]] = {"cycle": (3, 6), "funnel": (3, 5), "pyramid": (3, 5), "hierarchy": (3, 6),
+                                             "hub": (3, 6), "matrix": (4, 4), "before_after": (2, 2)}
+CENTER_MAX = 8
+AXIS_MAX = 12
+_COUNT_FALLBACK = {"cycle": "steps", "before_after": "compare"}  # 그 밖의 도식은 cards
+
+
+def _studio_schema() -> dict[str, Any]:
+    """P.SLIDE_PLAN_SCHEMA 사본에 도식 7종·아이콘·center·axes를 더한다(원본은 문서 작성이 쓰므로 바꾸지 않는다)."""
+    schema = copy.deepcopy(P.SLIDE_PLAN_SCHEMA)
+    slide = schema["properties"]["slides"]["items"]["properties"]
+    slide["visual"]["enum"] = list(STUDIO_VISUALS)
+    slide["items"]["items"]["properties"]["icon"] = {"type": ["string", "null"], "description": "아이콘 목록의 이름 하나, 없으면 null"}
+    slide["center"] = {"type": ["string", "null"], "description": f"cycle·hub 가운데 글({CENTER_MAX}자 이내)"}
+    slide["axes"] = {"type": ["array", "null"], "items": {"type": "string"}, "description": f"matrix 가로·세로 이름표 2개({AXIS_MAX}자 이내)"}
+    return schema
+
+
+STUDIO_SLIDE_SCHEMA = _studio_schema()
 
 
 def is_v2(content: Mapping[str, Any] | None) -> bool:
     return isinstance(content, Mapping) and content.get("schema") == SCHEMA_NAME
+
+
+DIAGRAM_BUDGET = ("cycle 3~6개, funnel 3~5개(value는 소스에 있는 숫자만), pyramid 3~5개, hierarchy 3~6개, hub 3~6개, "
+                  "matrix 정확히 4개, before_after 정확히 2개.")
 
 
 def plan_prompt(task: str) -> str:
@@ -28,11 +56,44 @@ def plan_prompt(task: str) -> str:
             f"2) 내용 슬라이드마다 정보를 담은 시각 구성({', '.join(v for v in STUDIO_VISUALS if v not in P._NON_CONTENT and v != 'text')}) "
             "하나를 고릅니다. 글머리표 나열 슬라이드는 만들지 않습니다. text는 핵심 메시지 하나일 때만 씁니다. "
             "절차·단계는 steps, 일정·연혁은 timeline, 근거 있는 숫자는 kpi, 두 가지 비교는 compare, 네 갈래는 grid입니다. "
+            "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid, "
+            "위아래 조직·분류는 hierarchy(첫 항목이 위), 가운데 하나와 둘레는 hub(center 필수), "
+            "두 기준 네 칸은 matrix(axes 필수), 바뀌기 전·후는 before_after(첫 항목이 전)입니다. "
+            "cycle·hub는 가운데 글 center(8자 이내), matrix는 가로·세로 이름표 axes(각 12자 이내)를 함께 씁니다. "
+            f"항목마다 아래 아이콘 목록에서 icon 이름 하나를 고르고 맞는 것이 없으면 null입니다: {icons.prompt_catalog()} "
+            "그림만 보고 이해되게 만듭니다. 도식·아이콘·숫자 그림이 주인공이고, 장 위 글은 짧은 낱말로 씁니다. "
+            "헤드라인은 24자 안팎, 이름표(title)는 12자 이내를 권하고, 설명은 notes로 가니 항목 text는 한 문장입니다. "
+            f"도식 항목 수: {DIAGRAM_BUDGET} "
             "3) 같은 visual을 3장 넘게 연달아 쓰지 않습니다. "
             "4) 글자는 소스 구간에서 확인한 내용만 줄여 씁니다. 새 사실·숫자·이름을 넣지 않습니다. kpi 값과 chart 숫자는 그 슬라이드 refs "
             "구간에 그대로 있는 숫자만 씁니다. refs에는 구간 번호만 하나씩 씁니다(예: [\"S1\", \"S3\"]). "
             f"5) 유형별 항목 수와 글자 예산(공백 포함)을 지킵니다: {P.BUDGET_TEXT} "
             "6) notes에 발표자 노트를 씁니다.")
+
+
+def _diagram_extras(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
+    """P._shaped가 버리는 icon·center·axes를 원본 슬라이드에서 붙이고, 도식 규칙(항목 수·center·axes)에 맞춘다."""
+    raw_items = raw.get("items") if isinstance(raw.get("items"), list) else []
+    items = [{**item, "icon": icons.normalize(raw_items[i].get("icon")) if i < len(raw_items) and isinstance(raw_items[i], Mapping) else None}
+             for i, item in enumerate(slide["items"])]
+    slide = {**slide, "items": items}
+    visual = slide["visual"]
+    if visual not in DIAGRAM_ITEMS:
+        return slide
+    low, high = DIAGRAM_ITEMS[visual]
+    if not low <= len(items) <= high:
+        return {**slide, "visual": _COUNT_FALLBACK.get(visual, "cards")}
+    if visual in ("cycle", "hub"):
+        center = text_field(raw.get("center"), CENTER_MAX)
+        if center:
+            return {**slide, "center": center}
+        return {**slide, "visual": "cards"} if visual == "hub" else slide
+    if visual == "matrix":
+        axes = [text_field(a, AXIS_MAX) for a in raw.get("axes")] if isinstance(raw.get("axes"), list) else []
+        if len(axes) == 2 and all(axes):
+            return {**slide, "axes": axes}
+        return {**slide, "visual": "grid"}
+    return slide
 
 
 def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
@@ -43,7 +104,7 @@ def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
 def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w: Warnings, path: str) -> dict[str, Any] | None:
     """kpi 값·chart 숫자가 refs 원문에 없으면 지운다. 지운 뒤 담을 것이 없으면 None(슬라이드를 뺀다)."""
     allowed = _source_numbers(refs, pack)
-    if slide["visual"] == "kpi":
+    if slide["visual"] in ("kpi", "funnel"):  # 퍼널 값도 숫자로 그려지므로 같은 근거 검사
         items = []
         for item in slide["items"]:
             value = item.get("value")
@@ -73,12 +134,15 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     shaped = P._shaped(list(raw)[:max_slides] if isinstance(raw, list) else [], [])
     used: list[str] = []
     slides: list[dict[str, Any]] = []
-    for index, (_, slide) in enumerate(shaped):
+    raw_list = list(raw)[:max_slides] if isinstance(raw, list) else []
+    for index, (number, slide) in enumerate(shaped):
         path = f"slides[{index}]"
         if index == 0:
             slide = {**slide, "visual": "cover", "table": None, "chart": None}
         elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":
             slide = {**slide, "visual": "cards"}
+        original = P._unescaped(raw_list[number - 1]) if 0 < number <= len(raw_list) and isinstance(raw_list[number - 1], Mapping) else {}
+        slide = _diagram_extras(slide, original)
         slide["headline"] = text_field(slide["headline"], headline_max)
         if not slide["headline"]:
             continue

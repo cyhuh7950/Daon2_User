@@ -25,7 +25,7 @@ from .studio_v2_types import _TITLE_MAX, OUTLINE_LIMITS, OutlineInvalid, parse_c
 from . import studio_validation as V
 from . import studio_slide_plan as SP
 from . import studio_slide_render as slide_render
-from .authoring.slide_plan import SLIDE_PLAN_SCHEMA, fit_plan
+from .authoring.slide_plan import fit_plan
 from .aggregation_engine import AggregationTimeout, run as aggregation_run
 from .aggregation_present import build_chart, content_size_ok, summary_sentences
 from .aggregation_spec import SPEC_SCHEMA, SpecInvalid, SpecUnsupported, describe, normalize
@@ -404,7 +404,7 @@ class SlidesGenerator(_Base):
             # 모든 장에 그리면 장 수만큼이므로 계획 전에 알 수 있다: 구성 확인에서 처리를 고르게 하고 멈춘다(통제 B).
             return self._outline_review(ctx, pack, count, plan=plan)
         ctx.progress(15, "슬라이드 구성")
-        data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SLIDE_PLAN_SCHEMA, pack,
+        data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SP.STUDIO_SLIDE_SCHEMA, pack,
                          tokens=min(6000, 450 * count + 600))
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
@@ -492,7 +492,7 @@ class SlidesGenerator(_Base):
         ctx.progress(15, "확정한 구성으로 슬라이드 작성")
         task = (f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서는 바꾸지 않고, "
                 f"각 장의 headline은 확정한 제목을 그대로 씁니다\n[확정한 구성 — 사용자 지시]\n{plan}\n")
-        data = self._ask(ctx, SP.plan_prompt(task), SLIDE_PLAN_SCHEMA, pack, tokens=min(9000, 450 * len(items) + 600))
+        data = self._ask(ctx, SP.plan_prompt(task), SP.STUDIO_SLIDE_SCHEMA, pack, tokens=min(9000, 450 * len(items) + 600))
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}
