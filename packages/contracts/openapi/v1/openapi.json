@@ -520,6 +520,23 @@
         "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
       }
     },
+    "/api/v1/preferences/authoring": {
+      "get": {
+        "operationId": "getAuthoringPreferences",
+        "tags": ["Preferences"],
+        "summary": "사용자 자료 작성 설정 조회(근거 없을 때 계속/멈춤, 기본 계속)",
+        "x-implementation-owner": "AUTHORING-ON-MISSING-EVIDENCE",
+        "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
+      },
+      "put": {
+        "operationId": "saveAuthoringPreferences",
+        "tags": ["Preferences"],
+        "summary": "사용자 자료 작성 설정 저장",
+        "x-implementation-owner": "AUTHORING-ON-MISSING-EVIDENCE",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["on_missing_evidence"], "properties": {"on_missing_evidence": {"type": "string", "enum": ["continue", "stop"]}}}}}},
+        "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
+      }
+    },
     "/api/v1/preferences/studio-image": {
       "get": {
         "operationId": "getStudioImagePreferences",

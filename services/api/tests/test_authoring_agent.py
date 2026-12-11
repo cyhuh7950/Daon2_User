@@ -320,23 +320,30 @@ class InterventionTests(Base):
         self.assertEqual(next_knowledge_ref([]), "K1")
         self.assertEqual(next_knowledge_ref([{"ref": "K1"}, {"ref": "K8"}, {"ref": "L2"}]), "K9")
 
-    def test_missing_material_stops_for_a_person(self):
+    def test_missing_material_is_marked_and_writing_continues(self):
         self.finder.found = ()
         self.llm.paragraphs = [{"text": "확인되지 않은 내용", "refs": []}]
         self.generating()
         result = self.run_job()
-        self.assertEqual((result.content["state"], result.content["pause_reason"]), ("paused", "needs_review"))
+        self.assertEqual(result.content["state"], "completed")
+        self.assertIsNone(result.content.get("pause_reason"))
         unit = result.content["units"][0]
-        self.assertEqual(unit["status"], "needs_review")
+        self.assertEqual(unit["status"], "flagged")
         self.assertIn(NO_MATERIAL, unit["paragraphs"][0]["text"])
-        self.assertEqual([u["status"] for u in result.content["units"][1:]], ["pending", "pending"])
+        self.assertEqual([u["status"] for u in result.content["units"]], ["flagged", "flagged", "flagged"])
+        check = next(c for c in result.content["document"]["checks"] if c["id"] == "flagged_review")
+        self.assertEqual(check["summary"], {"items": 3})
 
     def test_resume_accepts_the_reviewed_unit_and_moves_on(self):
         self.finder.found = ()
         self.llm.paragraphs = [{"text": "확인되지 않은 내용", "refs": []}]
         self.generating()
         self.run_job()
-        resumed = S.resume(self.store.session)
+        # 예전 판이 needs_review로 멈춰 둔 세션(지금은 멈추지 않지만 DB에 남아 있을 수 있다)도 이어 쓸 수 있어야 한다
+        legacy = {**self.store.session, "state": "paused", "pause_reason": "needs_review"}
+        legacy["units"] = [{**legacy["units"][0], "status": "needs_review"},
+                           *[{**unit, "status": "pending"} for unit in legacy["units"][1:]]]
+        resumed = S.resume(legacy)
         self.assertEqual(resumed["units"][0]["status"], "done")
         self.assertEqual(resumed["state"], "generating")
 
@@ -469,6 +476,23 @@ class ServiceTests(Base):
     def service(self, session):
         self.studio = self.Studio(session)
         return AuthoringService(self.studio, REGISTRY)
+
+    def test_create_records_the_users_missing_evidence_choice(self):
+        from daon2_user_api.authoring_preferences import ReferenceAuthoringPreferenceStore
+
+        class Creating(self.Studio):
+            def create_authoring_session(self, context, title, session, idempotency_key):
+                self.session = copy.deepcopy(session)
+                return {"output_id": "sv2-new"}
+
+        preferences = ReferenceAuthoringPreferenceStore()
+        studio = Creating(None)
+        service = AuthoringService(studio, REGISTRY, preferences=preferences)
+        service.create(CTX, "insurance_terms_draft", "약관", "idem-1")
+        self.assertEqual(studio.session["on_missing_evidence"], "continue")  # 설정이 없으면 기본은 계속
+        preferences.put_user(CTX.tenant_id, CTX.actor_id, on_missing_evidence="stop")
+        service.create(CTX, "insurance_terms_draft", "약관", "idem-2")
+        self.assertEqual(studio.session["on_missing_evidence"], "stop")
 
     def test_pause_is_accepted_while_the_job_runs(self):
         service = self.service(self.generating())

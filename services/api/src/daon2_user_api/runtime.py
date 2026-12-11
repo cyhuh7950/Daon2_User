@@ -227,6 +227,13 @@ from .screen_preferences import (
     ScreenPreferenceService,
 )
 from .screen_preferences_postgres import PostgresScreenPreferenceRepository
+from .authoring_preferences import (
+    AuthoringPreferenceError,
+    PostgresAuthoringPreferenceStore,
+    ReferenceAuthoringPreferenceStore,
+    save_user as save_authoring_preference,
+    user_view as authoring_preference_view,
+)
 from .studio_image_settings import (
     PostgresStudioImageSettingsStore,
     ReferenceStudioImageSettingsStore,
@@ -923,7 +930,7 @@ def _build_document_readiness_runtime(cloud_store, settings):
     if cloud_store is None or not configured.scopes:
         return None
     status = cloud_store.readiness()
-    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091","0092","0093","0094"}:
+    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091","0092","0093","0094","0095"}:
         raise ValueError("DOCUMENT_READINESS_SCHEMA_REQUIRED")
     from .document_readiness_postgres import PostgresDocumentReadinessRepository
     from .workspace_model_defaults import read_document_readiness_policy
@@ -1007,6 +1014,7 @@ class RuntimeDependencies:
     output_version_settings_service: OutputVersionSettingsService | None = None
     screen_preference_service: ScreenPreferenceService | None = None
     studio_image_settings_store: Any | None = None
+    authoring_preference_store: Any | None = None
     license_service: LicenseService | None = None
     notebook_service: NotebookService | None = None
     notebook_deletion_store: NotebookDeletionStore | None = None
@@ -1679,6 +1687,12 @@ class OutputVersionSettingsBody(BaseModel):
 class ScreenPreferenceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     theme: str
+
+
+class AuthoringPreferenceBody(BaseModel):
+    # 근거 없을 때: continue(표시하고 계속, 기본) | stop(그 자리에서 멈춤). 모르는 키·값은 400.
+    model_config = ConfigDict(extra="forbid")
+    on_missing_evidence: Literal["continue", "stop"]
 
 
 class StudioImagePreferenceBody(BaseModel):
@@ -2653,6 +2667,10 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         ReferenceStudioImageSettingsStore() if dependencies.cloud_store is None
         else PostgresStudioImageSettingsStore(dependencies.cloud_store)
     )
+    authoring_preference_store = dependencies.authoring_preference_store or (
+        ReferenceAuthoringPreferenceStore() if dependencies.cloud_store is None
+        else PostgresAuthoringPreferenceStore(dependencies.cloud_store)
+    )
     if dependencies.license_service is not None:
         license_service = dependencies.license_service
     else:
@@ -3281,6 +3299,14 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             error.code if error.code in public_codes else "INVALID_REQUEST",
             request.state.trace_id,
             retryable=error.code == "SCREEN_PREFERENCE_UNAVAILABLE",
+        )
+
+    @app.exception_handler(AuthoringPreferenceError)
+    async def authoring_preference_error(request: Request, error: AuthoringPreferenceError) -> JSONResponse:
+        public_codes = {"AUTHORING_PREFERENCE_INVALID", "AUTHORING_PREFERENCE_UNAVAILABLE"}
+        return _error_response(
+            error.status, error.code if error.code in public_codes else "INVALID_REQUEST",
+            request.state.trace_id, retryable=error.code == "AUTHORING_PREFERENCE_UNAVAILABLE",
         )
 
     @app.exception_handler(StudioImageSettingsError)
@@ -5388,7 +5414,8 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             # 문서 템플릿 경로(③-0). 저장소가 없으면 권한 확인 뒤 503 TEMPLATE_UNAVAILABLE.
             from .document_template_routes import register_document_template_routes
             register_document_template_routes(app, dependencies, document_template_store)
-            authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider), document_template_store)
+            authoring_service = AuthoringService(studio_v2_service, TemplateRegistry(org_provider=org_provider), document_template_store,
+                                                 preferences=authoring_preference_store)
             if org_template_store is not None:
                 register_authoring_template_routes(app, dependencies, org_template_store)
         from .export_policy_routes import register_export_policy_routes
@@ -6471,6 +6498,23 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             body.model_dump(),
         )
         return {"data": preferences, "meta": {"trace_id": request.state.trace_id}}
+
+    @app.get("/api/v1/preferences/authoring")
+    async def get_authoring_preferences(request: Request) -> dict[str, object]:
+        _require_query_keys(request, frozenset())
+        principal = _principal(request, dependencies)
+        data = await asyncio.to_thread(authoring_preference_view, authoring_preference_store,
+                                       tenant_id=principal.tenant_id, actor_id=principal.user_id)
+        return {"data": data, "meta": {"trace_id": request.state.trace_id}}
+
+    @app.put("/api/v1/preferences/authoring")
+    async def put_authoring_preferences(body: AuthoringPreferenceBody, request: Request) -> dict[str, object]:
+        _require_query_keys(request, frozenset())
+        principal = _principal(request, dependencies)
+        data = await asyncio.to_thread(save_authoring_preference, authoring_preference_store,
+                                       tenant_id=principal.tenant_id, actor_id=principal.user_id,
+                                       on_missing_evidence=body.on_missing_evidence)
+        return {"data": data, "meta": {"trace_id": request.state.trace_id}}
 
     @app.get("/api/v1/preferences/studio-image")
     async def get_studio_image_preferences(request: Request) -> dict[str, object]:

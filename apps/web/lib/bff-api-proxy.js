@@ -801,6 +801,11 @@ function routeFor(method, segments) {
       ? { path: "/api/v1/preferences/screen", query: null }
       : { methodRejected: true };
   }
+  if (segments.length === 2 && segments[0] === "preferences" && segments[1] === "authoring") {
+    return new Set(["GET", "PUT"]).has(method)
+      ? { path: "/api/v1/preferences/authoring", query: null }
+      : { methodRejected: true };
+  }
   if (segments.length === 2 && segments[0] === "preferences" && segments[1] === "studio-image") {
     return new Set(["GET", "PUT"]).has(method)
       ? { path: "/api/v1/preferences/studio-image", query: null }

@@ -54,26 +54,29 @@ def test_grounding_mismatch_flags_and_continues():
     assert check["summary"] == {"items": 1}
 
 
-def test_old_session_mismatch_still_pauses():
+def test_non_outline_session_mismatch_flags_and_continues():
+    # 자료가 없거나 근거가 맞지 않아도 멈추지 않는다: 그 자리를 표시하고 다음 단위로 넘어간다(일반 문서 포함).
     session = flagged_session()
     session.pop("outline_meta")
     for unit in session["units"]:
         for key in ("outline_key", "part", "parts"):
             unit.pop(key, None)
     result = run_pipeline(session, MismatchLlm())
-    assert (result.content["state"], result.content["pause_reason"]) == ("paused", "needs_review")
-    assert result.content["units"][0]["status"] == "needs_review"
-    assert result.content["units"][1]["status"] == "pending"
+    assert result.content["state"] == "completed" and result.content.get("pause_reason") is None
+    statuses = [u["status"] for u in result.content["units"]]
+    assert statuses[0] == "flagged" and statuses[1:] == ["done"] * (len(statuses) - 1)
+    check = next(c for c in result.content["document"]["checks"] if c["id"] == "flagged_review")
+    assert check["summary"] == {"items": 1}
 
 
-def test_terms_session_mismatch_still_pauses():
-    # 약관 템플릿은 목차 세션이 되지 않는다: outline_meta가 있어도 needs_review
+def test_terms_session_mismatch_flags_too():
+    # 약관 템플릿도 멈추지 않고 표시만 한다
     template = REGISTRY.get("insurance_terms_draft")
     session = flagged_session()
     pipeline = AuthoringPipeline(REGISTRY, Reader(), MismatchLlm(), None, lambda *_: {})
     pipeline._gather_unit = lambda *_: []
     result = pipeline._write_unit(ctx(), session, template, session["units"][0], ContextPack((), False, 0), [])
-    assert result["status"] == "needs_review"
+    assert result["status"] == "flagged"
 
 
 def test_resume_keeps_flagged():
@@ -174,3 +177,19 @@ def test_flagged_check_merges_unit_codes_with_slide_flags():
     content["units"][0]["slides"] = [{"headline": "가", "flags": [{"code": "slide_overflow"}, {"note": "x"}, None]}]
     item = flagged_check(content)["items"][0]
     assert item["codes"] == ["ANCHOR_MISMATCH", "slide_overflow"] and item["slide_no"] == 1
+
+
+def test_stop_preference_pauses_at_missing_evidence():
+    # 사용자 설정이 「그 자리에서 멈춤」이면 예전처럼 needs_review로 멈춘다(목차 세션이어도).
+    session = flagged_session()
+    session["on_missing_evidence"] = "stop"
+    result = run_pipeline(session, MismatchLlm())
+    assert (result.content["state"], result.content["pause_reason"]) == ("paused", "needs_review")
+    assert result.content["units"][0]["status"] == "needs_review"
+    assert result.content["units"][1]["status"] == "pending"
+
+
+def test_new_session_records_on_missing_evidence():
+    template = REGISTRY.get("insurance_terms_draft")
+    assert S.new_session(template, mode="agent")["on_missing_evidence"] == "continue"
+    assert S.new_session(template, mode="agent", on_missing_evidence="stop")["on_missing_evidence"] == "stop"
