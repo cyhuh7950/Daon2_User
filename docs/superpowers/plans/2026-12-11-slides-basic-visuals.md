@@ -12,7 +12,12 @@
 
 ## Global Constraints
 
-- 문서 작성 PPT 결과는 그대로: `authoring/slide_plan.py`의 `VISUALS`·`SLIDE_PLAN_SCHEMA`·`slide_shape`·`_item`·`BUDGET_TEXT`는 바꾸지 않는다. `pptx_layouts.VISUALS`(slide_plan이 가져다 씀)도 바꾸지 않는다. 기존 시험 `tests/test_pptx_layouts.py`·`test_pptx_render.py`·`test_slide_plan.py`·`test_authoring_*`는 수정 없이 통과.
+- Task 1~11 동안 문서 작성 PPT 결과는 그대로: `authoring/slide_plan.py`의 `VISUALS`·`SLIDE_PLAN_SCHEMA`·`slide_shape`·`_item`·`BUDGET_TEXT`는 바꾸지 않는다. `pptx_layouts.VISUALS`(slide_plan이 가져다 씀)도 바꾸지 않는다. 기존 시험 `tests/test_pptx_layouts.py`·`test_pptx_render.py`·`test_slide_plan.py`·`test_authoring_*`는 수정 없이 통과. 문서 작성 적용은 Task 12에서 한다(2026-12-11 범위 변경).
+- 새 배치·아이콘·숫자 그림은 16:9, 4:3, A4 세로(7560259×10692079) 세 쪽 크기 모두에서 시험한다(문서 작성 템플릿이 A4 세로).
+- 새 블록은 `_dry_run`에서 실제로 쓸 높이를 돌려주고, 높이 계산은 내림(`//`)으로 한다. 반올림이 쌓여 1 EMU만 넘어도 넘침으로 잡혀 장이 쪼개진다.
+- 빈 장식 금지: 아이콘을 못 찾으면 빈 원을 남기지 않는다(번호 원으로 대신하거나 장식을 뺀다). 글 없는 상자·빈 칸이 화면에 남으면 안 된다.
+- 표지·장 구분 틀 장 경로(`pptx_frames.py`, used "frame:cover"/"frame:section")는 건드리지 않는다.
+- 파이썬으로 파일을 고쳐 쓸 때 줄바꿈을 바꾸지 않는다(바이트 모드). 전체 시험에서 원래 실패 6개(notification_dispatch, question_answering_postgres, recovery_postgres 2개, runtime_http document_readiness, runtime_process_lifecycle Next launcher)는 새 실패로 세지 않는다.
 - 기존 14배치 모양 불변. 바뀌는 곳은 두 가지뿐: icon_rows·cards·steps 항목에 `icon`이 있을 때 아이콘, kpi 숫자가 조건에 맞을 때 숫자 그림.
 - 원문에 없는 숫자를 그림으로 넣지 않는다. 막대·도넛·funnel 숫자는 `_check_numbers`를 통과한 값만. 계산값(배수·차이·비율)은 저장하지 않고 그릴 때 계산.
 - 아이콘은 Lucide(ISC). 저장소에는 고른 150~250개와 LICENSE만. 맞는 아이콘이 없거나 이름이 목록에 없으면 번호 원.
@@ -459,5 +464,33 @@ def test_types_illustration_reports_expression(...): ...
 - [ ] **Step 1:** `cd services/api && .venv/Scripts/python -m pytest -q` 전체, `npm test` 전체. main과 실패 목록 비교. Expected: 이 브랜치만의 새 실패 0
 - [ ] **Step 2:** Task 7 스크립트를 다시 돌려 최종 비교 그림 확인
 - [ ] **Step 3:** `WORK_STATUS.md`에 진행 기록(정본 형식), 커밋
+
+---
+
+### Task 12: 문서 작성(제안서) PPT에 적용 (2026-12-11 범위 변경, 신산님 확인 뒤)
+
+**Files:**
+- Modify: `authoring/slide_plan.py`(`SLIDE_TYPES` 62행, `_ALTERNATIVES`·`_UPGRADE` 77~82행, `_ITEM_SCHEMA` 134행, `SLIDE_PLAN_SCHEMA`, `_item` 176행, `slide_shape` 237행, `BUDGET_TEXT` 109행, `slide_plan_prompt`, `_split`), `authoring/pptx_layouts.py`(`VISUALS`)
+- Test: `services/api/tests/test_slide_plan.py`, `test_authoring_pipeline_slides.py`, `test_authoring_slide_capacity.py`
+
+**Interfaces:**
+- Consumes: Task 3 `DIAGRAM_VISUALS`·도식 블록, Task 1 `icons`, Task 4 숫자 그림, Task 5의 icon/center/axes 검사 규칙(스튜디오와 같은 함수를 공유하도록 옮긴다)
+- Produces: 문서 작성 계획 형식에 항목 `icon`, 슬라이드 `center`·`axes`. `slide_shape`가 이 키를 통과시킨다(없으면 키 없음 → 기존 저장본 그대로)
+
+- [ ] **Step 1: 실패하는 시험**
+  - `test_slide_shape_keeps_icon_center_axes`
+  - `test_split_cycle_over_capacity`: 6개 넘는 cycle → 나누지 않고 steps로 바꾼 뒤 나눔
+  - `test_alternatives_cover_new_visuals`: 새 7종 모두 `_ALTERNATIVES`·`_UPGRADE`에 있음
+  - `test_new_visuals_render_on_a4_portrait_template`: `t.pptx`(아래)로 새 7종 각 1장이 빈 틀 없이 들어감
+  - `test_old_plan_without_icon_renders_same`: icon 없는 기존 계획은 도형 상자가 Task 2 기준값과 같음
+- [ ] **Step 2: 실패 확인** — `pytest tests/test_slide_plan.py tests/test_authoring_pipeline_slides.py -q` Expected: FAIL
+- [ ] **Step 3: 구현**
+  - `SLIDE_TYPES`에 7종(항목 수는 Global Constraints, 글자 예산은 이름표 12자·설명 60자)
+  - `_ALTERNATIVES`: cycle→steps, funnel→steps, pyramid→icon_rows, hierarchy→cards, hub→icon_rows, matrix→grid, before_after→compare
+  - `_UPGRADE`: 모두 cards
+  - 지시문에 도식 고르는 규칙과 아이콘 목록 추가
+  - 「설명은 노트로」는 문서 작성에 신산님 결정대로(Task 12 시작 전 확인)
+- [ ] **Step 4: 재현 도구로 눈 확인** — 실제 제안서 템플릿과 실서버 세션 슬라이드로 다시 그려 PDF→PNG 묶음으로 본다. 도구는 다른 세션 스크래치(`C:\Users\cyhuh\AppData\Local\Temp\claude\e098e817cfdc3414\1d8c4041-bb5c-4187-8525-f88b6641272d\scratchpad\pptx`: t.pptx, session.json, repro.py, sheet.py)에 있다. 읽기만 하고, 쓰는 결과는 이 작업 공간에 둔다. 빈 틀·잘림 0, 장 수가 지금(24장)보다 늘지 않음.
+- [ ] **Step 5: Commit** — `feat(authoring): 제안서 PPT에 도식·아이콘·숫자 그림`
 
 ysna 배포·실제 화면 시험은 이 계획 밖이다. 병합·배포는 신산님 승인 뒤 따로 진행한다(서버·커밋·영향·확인·롤백, 배포 직전 docker 롤백 태그).
