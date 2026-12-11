@@ -99,12 +99,14 @@ def requests_for(questions: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]
 
 
 def new_session(template: AuthoringTemplate, *, request_text: str | None = None, mode: str = "legacy", target_pages: int | None = None,
-                confirm_material: bool = False, notebook_references: bool = False) -> dict[str, Any]:
+                confirm_material: bool = False, notebook_references: bool = False, on_missing_evidence: str = "continue") -> dict[str, Any]:
     session: dict[str, Any] = {"schema": SESSION_SCHEMA, "template_id": template.template_id, "template_version": template.version, "analysis": template.analysis, "style": template.style, "output_choices": list(template.output["formats"]), "state": "collecting",
                                "request_text": (request_text or "")[:500], "inputs": {}, "assumptions": [], "pending_questions": [], "requests": [],
                                "requirements": [], "plan": None, "output_formats": list(template.output["default"]), "error_code": None}
     if mode == "agent":
-        session.update({"mode": "agent", "target_pages": target_pages, "confirm_material": confirm_material, "units": [], "knowledge": [], "pause_requested": False, "pause_reason": None})
+        session.update({"mode": "agent", "target_pages": target_pages, "confirm_material": confirm_material, "units": [], "knowledge": [], "pause_requested": False, "pause_reason": None,
+                        # 사용자 「자료 작성」 설정: 근거 없을 때 계속(continue, 기본)/멈춤(stop). 시작 때 값을 담아 작성 내내 같게 쓴다.
+                        "on_missing_evidence": "stop" if on_missing_evidence == "stop" else "continue"})
     if notebook_references:
         session["notebook_references"] = True
     session["pending_questions"] = pending(template, session)

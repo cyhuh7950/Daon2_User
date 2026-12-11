@@ -92,3 +92,33 @@ test("studio image preference client, BFF routes and settings group follow the d
   assert.match(proxy, /"studio-image"[\s\S]{0,200}\/api\/v1\/preferences\/studio-image/);
   assert.match(proxy, /"studio-image-policy"[\s\S]{0,200}\/api\/v1\/admin\/studio-image-policy/);
 });
+
+test("authoring preference (missing evidence: continue by default / stop) client, BFF route and settings group", async () => {
+  const api = await import("../../apps/web/lib/authoring-preference-api.js");
+  assert.deepEqual(api.AUTHORING_ON_MISSING_EVIDENCE, ["continue", "stop"]);
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (path, options) => {
+    requests.push({ path, method: options.method, body: options.body, credentials: options.credentials });
+    return Response.json({ data: { on_missing_evidence: "stop" }, meta: {} });
+  };
+  try {
+    assert.deepEqual(await api.getAuthoringPreference(), { on_missing_evidence: "stop" });
+    assert.deepEqual(await api.saveAuthoringPreference({ on_missing_evidence: "stop" }), { on_missing_evidence: "stop" });
+    globalThis.fetch = async () => Response.json({ data: { on_missing_evidence: "pause" } });
+    await assert.rejects(api.getAuthoringPreference(), { code: "AUTHORING_PREFERENCE_RESPONSE_INVALID" });
+    globalThis.fetch = async () => Response.json({ error: { code: "AUTHORING_PREFERENCE_UNAVAILABLE" } }, { status: 503 });
+    await assert.rejects(api.saveAuthoringPreference({ on_missing_evidence: "continue" }), { code: "AUTHORING_PREFERENCE_UNAVAILABLE" });
+  } finally { globalThis.fetch = originalFetch; }
+  assert.deepEqual(requests.map((r) => [r.path, r.method, r.credentials]), [
+    ["/bff/api/preferences/authoring", "GET", "same-origin"], ["/bff/api/preferences/authoring", "PUT", "same-origin"]]);
+  assert.equal(requests[1].body, JSON.stringify({ on_missing_evidence: "stop" }));
+  const [pane, group, proxy] = await Promise.all([
+    read("apps/web/components/screen-preferences-pane.jsx"), read("apps/web/components/authoring-preferences.jsx"), read("apps/web/lib/bff-api-proxy.js"),
+  ]);
+  assert.match(pane, /AuthoringPreferences/);
+  for (const text of ["자료 작성", "근거 없을 때", "표시하고 계속", "그 자리에서 멈춤"]) assert.ok(group.includes(text), text);
+  assert.match(group, /<InfoTip/);
+  assert.match(group, /"continue"/);
+  assert.match(proxy, /"authoring"[\s\S]{0,200}\/api\/v1\/preferences\/authoring/);
+});

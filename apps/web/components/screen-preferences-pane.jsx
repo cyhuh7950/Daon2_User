@@ -4,6 +4,7 @@ import { InfoTip } from "@daon2-user/ui/info-tip";
 import { SCREEN_THEMES } from "../lib/screen-theme.js";
 import { useScreenThemeRuntime } from "./screen-theme-runtime.jsx";
 import { StudioImagePreferences } from "./studio-image-preferences.jsx";
+import { AuthoringPreferences } from "./authoring-preferences.jsx";
 
 const LABELS = { system: "시스템 설정", light: "밝게", dark: "어둡게" };
 
@@ -15,6 +16,7 @@ export function ScreenPreferencesPane() {
     <p className="screen-preference-status" role="status" aria-live="polite">{status}</p>
     <fieldset disabled={busy}><legend>테마</legend><div className="screen-theme-options">{SCREEN_THEMES.map((value) => <label key={value}><input type="radio" name="screen-theme" value={value} checked={theme === value} onChange={() => { void choose(value); }} />{LABELS[value]}</label>)}</div></fieldset>
     <StudioImagePreferences />
+    <AuthoringPreferences />
     <button className="secondary-button" type="button" onClick={() => { void reset(); }} disabled={busy}>화면 설정 초기화</button>
   </main>;
 }

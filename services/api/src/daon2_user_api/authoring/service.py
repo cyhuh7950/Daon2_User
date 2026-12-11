@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from ..authoring_preferences import on_missing_evidence
 from ..studio_v2_generation import GenerationContext, GenerationResult
 from ..studio_workspace import StudioContext, StudioError
 from . import output_format as O
@@ -61,10 +62,11 @@ def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, A
 
 
 class AuthoringService:
-    def __init__(self, studio, registry: TemplateRegistry, templates=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(self, studio, registry: TemplateRegistry, templates=None, preferences=None) -> None:  # type: ignore[no-untyped-def]
         self._studio = studio
         self._registry = registry
         self._templates = templates  # 문서 템플릿 저장소(③-0). 없으면 쓸 템플릿을 정하지 않는다(예전 동작)
+        self._preferences = preferences  # 사용자 「자료 작성」 설정 저장소. 없으면 기본값(근거 없을 때 계속)
 
     def _template_view(self, context: StudioContext, content: Mapping[str, Any], *,
                        strict: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -109,8 +111,9 @@ class AuthoringService:
             # 맞는 템플릿이 없으면 LLM이 목차를 만드는 범용 문서로 시작한다(K-4).
             template_id = candidates[0] if candidates else GENERAL_TEMPLATE_ID
         template = self._registry.get(template_id, context.tenant_id)
+        on_missing = on_missing_evidence(self._preferences, tenant_id=context.tenant_id, actor_id=context.actor_id)
         session = S.new_session(template, request_text=request_text, mode="agent", target_pages=target_pages,
-                                confirm_material=confirm_material, notebook_references=True)
+                                confirm_material=confirm_material, notebook_references=True, on_missing_evidence=on_missing)
         made = self._studio.create_authoring_session(context, template.title, session, idempotency_key)
         revision, status, content = self._studio.latest_content(context, made["output_id"])
         return {"created": True, "output_id": made["output_id"], **_view(content, revision, status)}

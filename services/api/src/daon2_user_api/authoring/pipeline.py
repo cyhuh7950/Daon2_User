@@ -815,9 +815,10 @@ class AuthoringPipeline:
         # F8-06: 다시 써도 빠진 필수 요구는 미결 목록에 남긴다(대응표의 missing과 함께 사람이 확인)
         required = [text_field(f"필수 요구 미반영: {text}", 300) for text in
                     self._missing_requirement_numbers(session, unit, section_ids, requirements, {"paragraphs": paragraphs})]
-        # 목차 세션(WO-N12 §3-8): 근거 불일치는 멈추지 않고 flagged로 표시한 채 계속한다. 약관·계약서·범용 문서 등은 지금처럼 needs_review로 멈춘다.
-        flag_only = bool(session.get("outline_meta")) and template.template_id in OUTLINE_TEMPLATES
-        return {"status": ("flagged" if flag_only else "needs_review") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
+        # 자료가 없거나 근거가 맞지 않을 때: 사용자 설정이 「계속」(기본, 값이 없던 예전 세션 포함)이면 [자료 없음]을 남기고 flagged로 표시한 채
+        # 다음 단위로 넘어가고(완료 뒤 "확인 필요" 점검에서 모아 고침), 「멈춤」이면 needs_review로 그 자리에서 멈춘다. 모든 문서 종류에 같다.
+        stop_here = session.get("on_missing_evidence") == "stop"
+        return {"status": ("needs_review" if stop_here else "flagged") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
                 "terms": [text_field(t, 60) for t in result_data.get("terms", []) if isinstance(t, str) and t.strip()][:20],
                 "open_items": list(dict.fromkeys([*required, *pending, *open_items]))[:10],
                 "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
@@ -1546,8 +1547,10 @@ class AuthoringPipeline:
             for section, unit in zip(document_sections, session["units"]):
                 if unit.get("outline_key"):
                     section.update({"outline_key": unit["outline_key"], "part": int(unit.get("part") or 1)})
-                if unit.get("status") == "flagged":
-                    section["flagged_paragraphs"] = flagged_paragraph_indexes(unit)
+        for section, unit in zip(document_sections, session["units"]):
+            if unit.get("status") == "flagged":
+                section["flagged_paragraphs"] = flagged_paragraph_indexes(unit)
+
         coverage = self._check_rfp_coverage(ctx, session, document_sections) if template.analysis == "rfp_requirements" else []
         checks: list[dict[str, Any]] = []
         if references is not None:
@@ -1560,8 +1563,7 @@ class AuthoringPipeline:
         if outline_meta and template.analysis == "rfp_requirements":
             checks.append(rfp_missing_check(session.get("outline") or [], outline_meta.get("rfp_outline") or [], origin=outline_meta.get("origin")))
             checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
-        if outline_meta:
-            checks.append(flagged_check(session))
+        checks.append(flagged_check(session))
         checks.append(self.ruleset(ctx, template, document_sections, outline=session.get("outline") if outline_meta else None))
         checks.append(evidence_integrity(document_sections, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
         checks.append(style_match_check(session.get("style_profile"), document_sections))
