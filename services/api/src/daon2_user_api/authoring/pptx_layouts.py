@@ -632,9 +632,36 @@ def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *
     return per * rh + (per - 1) * GAP
 
 
+def _icon_columns(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int) -> int:
+    """이름표만 있는 2~4개(견본 2번): 가로 한 줄 칸마다 큰 채운 원(흰 아이콘, 아이콘이 없으면 번호) + 원 아래 가운데
+    이름표. 원 지름은 칸 폭의 60%·목록 아이콘 원의 2.5배·영역 높이 가운데 작은 값(목록 아이콘 원보다 작아지지 않는다:
+    그때는 영역을 넘는 높이를 돌려줘 호출부가 세로 목록을 쓴다)."""
+    n = len(items)
+    colw = (w - (n - 1) * GAP) // n
+    small = _icon_size(ctx)
+    label_h = max(ctx.measure(item["title"], ctx.item, colw, major=True) for item in items)
+    d = max(min(colw * 6 // 10, small * 25 // 10, h - GAP // 2 - label_h), small)
+    ink = ctx.bg_ink()
+    for index, item in enumerate(items):
+        cx = x + index * (colw + GAP)
+        dx = cx + (colw - d) // 2
+        ctx.part = index
+        if not _icon_disc(ctx, dx, y, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3])):
+            _circle(ctx, dx, y, str(index + 1), d, d * 4 // 10 / _EMU_PT)
+        _text(ctx, cx, y + d + GAP // 2, colw, label_h, item["title"], ctx.item, ink, bold=True, major=True,
+              align=PP_ALIGN.CENTER)
+    ctx.part = None
+    return d + GAP // 2 + label_h
+
+
 def _icon_rows(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """번호 원 + 제목·설명 줄 3~4개."""
-    return _circle_rows(ctx, _items(spec, True), x, y, w, h, cols=1, arrows=False, grow=True)
+    """번호 원 + 제목·설명 줄 3~4개. 스튜디오(figures)에서 설명 없이 이름표만 있는 2~4개는 가로 큰 원 칸
+    (`_icon_columns`)으로 그리고, 영역에 안 들어가면 세로 목록으로 돌아간다. 문서 작성 PPT(figures 꺼짐)는 늘 세로 목록."""
+    items = _items(spec, True)
+    if ctx.figures and 2 <= len(items) <= 4 and all(item["title"] and not item["text"] for item in items):
+        if _dry_run(ctx, lambda: _icon_columns(ctx, items, x, y, w, h)) <= h:
+            return _icon_columns(ctx, items, x, y, w, h)
+    return _circle_rows(ctx, items, x, y, w, h, cols=1, arrows=False, grow=True)
 
 
 def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: int, label_above: bool) -> int:

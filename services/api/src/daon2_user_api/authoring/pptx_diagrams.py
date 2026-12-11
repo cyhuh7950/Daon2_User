@@ -134,15 +134,16 @@ def _side(angle: float, below: bool = False) -> str:
 
 
 def _ring_boxes(n: int, radius: int, d: int, gap: int, lw: int, lhs: list[int], phase: float = 0.0,
-                below: bool = False, arcs: bool = False) -> list[tuple]:
-    """가운데(0,0) 기준 마디·이름표 상자 (마디 x, 마디 y, 이름표 x, 이름표 y, 이름표 쪽). arcs(순환)면 가로줄보다 위에
-    있는 옆 마디의 아래 이름표를 원 둘레(±반지름) 바깥에서 시작해, 그 아래로 바깥쪽에 불룩한 호와 겹치지 않게 한다."""
+                below: bool = False, arcs: int = 0) -> list[tuple]:
+    """가운데(0,0) 기준 마디·이름표 상자 (마디 x, 마디 y, 이름표 x, 이름표 y, 이름표 쪽). arcs(순환: 반지름 바깥으로 띠가
+    차지하는 폭 + 틈, 0이면 허브)면 가로줄보다 위에 있는 옆 마디의 아래 이름표를 띠 바깥(반지름 + arcs)에서 시작해, 그 아래로
+    바깥쪽에 불룩한 띠 호와 겹치지 않게 한다."""
     out = []
     for i in range(n):
         angle = -pi / 2 + 2 * pi * (i + phase) / n
         nx, ny = int(radius * cos(angle)) - d // 2, int(radius * sin(angle)) - d // 2
         side = _side(angle, below)
-        outer = radius + gap if arcs and sin(angle) < 0 else 0
+        outer = radius + arcs if arcs and sin(angle) < 0 else 0
         if side == "below_right":
             lx, ly = max(nx + d // 2, outer), ny + d + gap
         elif side == "below_left":
@@ -168,6 +169,8 @@ def _ring_extent(boxes: list[tuple], d: int, lw: int, lhs: list[int], core: int)
 
 
 _SCALES = (2.0, 1.8, 1.6, 1.4, 1.2, 1.0)  # 마디 지름 배율(아이콘 원 기준). 큰 것부터 들어가는지 본다
+_BAND = 16  # 순환 띠 호 두께 = 마디 지름의 16%(견본: 굵은 연한 띠 + 화살촉)
+_HEAD_LEN, _HEAD_W = 17, 20  # 화살촉 길이·밑변 = 띠 두께의 1.7배·2.0배(10분의 1 단위)
 
 
 def _grow(base: float, k: float, share: float) -> int:
@@ -197,10 +200,12 @@ def _ring_plan(ctx: Any, items: list[dict], center: str, hub: bool, k: float, ch
     # 이웃 마디 사이: 순환은 호와 삼각형이 보이도록 지름의 60%, 허브는 간격 하나
     spacing = d * 6 // 10 if not hub else L.GAP
     chord = int((d + spacing) / (2 * sin(pi / n))) + 1 if n > 1 else 0
+    band = 0 if hub else max(d * _BAND // 100, 2)  # 순환 띠 호 두께(짝수: 반지름 양쪽으로 같게)
+    band -= band % 2
     # 가운데 말과 마디 사이: 허브는 잇는 선이 보이게 간격 둘, 순환은 작은 틈 하나
     r_min = max(chord, core + (2 * L.GAP if hub else L.GAP // 3) + d // 2, d)
     return {"d": d, "pt": pt, "sub_pt": sub_pt, "lw": lw, "lhs": lhs, "center_pt": center_pt, "core": core,
-            "cw": cw, "ch": ch, "r_min": r_min, "k": k}
+            "cw": cw, "ch": ch, "r_min": r_min, "k": k, "band": band}
 
 
 def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) -> int:
@@ -216,16 +221,21 @@ def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) ->
     center = str(spec.get("center") or "").strip()
     gap = L.GAP // 3
 
+    def outer(plan: dict) -> int:
+        """순환 띠가 반지름 바깥으로 차지하는 폭 + 틈(이름표가 띠와 떨어지게). 허브는 0."""
+        return 0 if hub else plan["band"] // 2 + gap
+
     def extent(plan: dict, radius: int) -> tuple[int, int, int, int]:
-        # 순환의 호는 원 전체 크기 틀에 그려지므로 그 틀(±반지름)도 영역 안에 둔다
-        core = plan["core"] if hub else max(plan["core"], radius)
-        boxes = _ring_boxes(n, radius, plan["d"], gap, plan["lw"], plan["lhs"], plan["phase"], plan["below"], not hub)
+        # 순환의 띠 호는 원 전체 크기 틀(±(반지름 + 띠 두께/2))에 그려지므로 그 틀도 영역 안에 둔다
+        core = plan["core"] if hub else max(plan["core"], radius + plan["band"] // 2)
+        boxes = _ring_boxes(n, radius, plan["d"], gap, plan["lw"], plan["lhs"], plan["phase"], plan["below"],
+                            outer(plan))
         return _ring_extent(boxes, plan["d"], plan["lw"], plan["lhs"], core)
 
     def clear(plan: dict, radius: int) -> bool:
         """이름표가 마디·가운데 말·다른 이름표와 겹치지 않는가(상자 기준)."""
         d, lw, core = plan["d"], plan["lw"], plan["core"]
-        boxes = _ring_boxes(n, radius, d, gap, lw, plan["lhs"], plan["phase"], plan["below"], not hub)
+        boxes = _ring_boxes(n, radius, d, gap, lw, plan["lhs"], plan["phase"], plan["below"], outer(plan))
         labels = [(lx, ly, lx + lw, ly + lh) for (_, _, lx, ly, _), lh in zip(boxes, plan["lhs"]) if lh]
         solids = [(nx, ny, nx + d, ny + d) for nx, ny, *_ in boxes]
         if core and hub:
@@ -293,7 +303,8 @@ def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) ->
     aligns = {"top": PP_ALIGN.CENTER, "bottom": PP_ALIGN.CENTER, "right": PP_ALIGN.LEFT, "left": PP_ALIGN.RIGHT,
               "below_right": PP_ALIGN.LEFT, "below_left": PP_ALIGN.RIGHT}
     weight = 2.25 * min(plan["k"], 1.6)
-    boxes = _ring_boxes(n, radius, d, gap, lw, lhs, phase, plan["below"], not hub)
+    boxes = _ring_boxes(n, radius, d, gap, lw, lhs, phase, plan["below"], outer(plan))
+    band_color, head_color = _mix(ctx.surface, ctx.color("accent1"), 0.3), ctx.color("accent1")
     for i, (item, (nx, ny, lx, ly, side_name)) in enumerate(zip(items, boxes)):
         ctx.part = i
         angle = -pi / 2 + 2 * pi * (i + phase) / n
@@ -305,7 +316,7 @@ def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) ->
         elif n > 1 and step - 2 * trim > 4:
             # 앞 마디(i-1)에서 이 마디로 오는 호(마지막 호는 처음 마디로 돌아온다)
             begin = -90 + step * (i - 1 + phase) + trim
-            _arc(ctx, cx, cy, radius, begin, begin + step - 2 * trim, line, weight * 4 / 3)
+            _band_arrow(ctx, cx, cy, radius, begin, step - 2 * trim, plan["band"], band_color, head_color)
         fill = ctx.color(_ACCENTS[i % len(_ACCENTS)])
         if not L._icon_disc(ctx, cx + nx, cy + ny, d, item["icon"], fill):
             L._circle(ctx, cx + nx, cy + ny, str(i + 1), d, _grow(ctx.item, plan["k"], 0.6))
@@ -315,17 +326,26 @@ def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) ->
     return need
 
 
-def _arc(ctx: Any, cx: int, cy: int, radius: int, start: float, end: float, color: str, weight: float) -> None:
-    """원(가운데 cx·cy, 반지름) 둘레의 호 start°→end°(시계 방향, 0°=3시), 끝에 진행 방향 삼각형."""
-    shape = L._box(ctx, MSO_SHAPE.ARC, cx - radius, cy - radius, 2 * radius, 2 * radius, color)
-    if shape is None:
-        return
-    shape.fill.background()
-    shape.adjustments[0] = (start % 360) * 0.6  # 각도 조정값은 1/60000°, python-pptx는 1/100000 단위로 적는다
-    shape.adjustments[1] = (end % 360) * 0.6
-    shape.line.color.rgb = RGBColor.from_string(color)
-    shape.line.width = Pt(3)
-    etree.SubElement(shape.line._get_or_add_ln(), f"{{{_A}}}tailEnd", type="triangle", w="med", len="med")
+def _band_arrow(ctx: Any, cx: int, cy: int, radius: int, start: float, span: float, band: int, band_color: str,
+                head_color: str) -> None:
+    """원(가운데 cx·cy, 반지름) 둘레를 start°부터 시계 방향으로 span°만큼 도는 굵은 띠 화살표(0°=3시): 채운 띠 호
+    (blockArc, 반지름을 가운데로 두께 band) + 끝의 채운 화살촉(삼각형, 진행 방향으로 돌림). 호가 짧으면 화살촉을 줄여
+    띠가 호 길이의 1/3 이상 남게 한다. 띠 틀은 늘 ±(반지름 + band/2)(높이 계산 `extent`와 같다)."""
+    length = radius * span * pi / 180  # 호 길이
+    head = min(band * _HEAD_LEN // 10, int(length * 2 / 3))
+    head_w = max(head * _HEAD_W // _HEAD_LEN, band)
+    head_deg = degrees(head / radius)
+    outer = radius + band // 2
+    shape = L._box(ctx, MSO_SHAPE.BLOCK_ARC, cx - outer, cy - outer, 2 * outer, 2 * outer, band_color)
+    if shape is not None:  # 각도 조정값은 1/60000°, python-pptx는 1/100000 단위로 적는다
+        shape.adjustments[0] = (start % 360) * 0.6
+        shape.adjustments[1] = ((start + span - head_deg) % 360) * 0.6
+        shape.adjustments[2] = band / (2 * outer)
+    mid = start + span - head_deg / 2  # 화살촉 가운데 각도
+    hx, hy = cx + int(radius * cos(mid * pi / 180)), cy + int(radius * sin(mid * pi / 180))
+    tip = L._box(ctx, MSO_SHAPE.ISOSCELES_TRIANGLE, hx - head_w // 2, hy - head // 2, head_w, head, head_color)
+    if tip is not None:
+        tip.rotation = (mid + 180) % 360  # 꼭짓점(기본 위쪽)을 시계 방향 진행 쪽으로
 
 
 def _cycle(ctx: Any, spec: dict, x: int, y: int, w: int, h: int) -> int:

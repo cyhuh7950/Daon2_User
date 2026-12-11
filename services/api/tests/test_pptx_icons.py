@@ -146,3 +146,58 @@ def test_icons_only_in_icon_visuals(visual, size) -> None:  # type: ignore[no-un
     slide = _render(with_icons, size)
     assert not _pictures(slide)
     assert _shape_boxes(slide) == _shape_boxes(_render(without, size))
+
+
+# ---------------------------------------------------------------- 이름표만 있는 icon_rows(스튜디오, 견본 2번)
+
+def _studio_render(spec: dict, size: tuple[int, int] = WIDE, *, reveal: int | None = None):  # type: ignore[no-untyped-def]
+    """스튜디오 그리기(figures=True: 설명은 노트로 빠지고 장에는 이름표만)."""
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Emu(size[0]), Emu(size[1])
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    kwargs = {} if reveal is None else {"reveal": reveal}
+    fits = draw(slide, spec, theme=dict(DEFAULT_THEME), dark=False, size=size, figures=True, **kwargs)
+    return slide, fits
+
+
+def _ovals(slide) -> list:  # type: ignore[no-untyped-def]
+    return [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and s.auto_shape_type == 9]
+
+
+@pytest.mark.parametrize("names", [["users", "graduation-cap", "wallet"], [None, None, None], ["users", "wallet"],
+                                   ["users", "wallet", "users", None]])
+@pytest.mark.parametrize("size", SIZES)
+def test_icon_rows_labels_only_draw_big_circles_in_one_row(names, size) -> None:  # type: ignore[no-untyped-def]
+    """설명 없는 2~4개: 큰 원(아이콘, 없으면 번호)을 가로 한 줄에 두고 이름표를 원 아래 가운데에."""
+    slide, fits = _studio_render(_icons("icon_rows", names), size)
+    ovals = sorted(_ovals(slide), key=lambda s: s.left)
+    assert fits and len(ovals) == len(names)
+    assert len({s.top + s.height // 2 for s in ovals}) == 1  # 가운데가 한 가로줄
+    assert all(s.width > 548640 * 14 // 10 for s in ovals)  # 목록 아이콘 원보다 크다
+    labels = [s for s in slide.shapes if s.has_text_frame and s.text_frame.text.startswith("항목")]
+    assert len(labels) == len(names)
+    for oval, label in zip(ovals, sorted(labels, key=lambda s: s.left)):
+        assert label.top >= oval.top + oval.height
+        assert abs((label.left + label.width // 2) - (oval.left + oval.width // 2)) <= 2
+    assert len(_pictures(slide)) == sum(1 for n in names if n)
+    numbers = {s.text_frame.text for s in ovals if s.text_frame.text}
+    assert numbers == {str(i + 1) for i, n in enumerate(names) if not n}
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_icon_rows_with_text_or_many_items_stay_vertical(size) -> None:  # type: ignore[no-untyped-def]
+    with_text = _spec("icon_rows", [{"title": f"항목{i}", "text": "설명", "value": "", "icon": "users"} for i in range(3)])
+    five = _icons("icon_rows", ["users"] * 5)
+    for spec in (with_text, five):  # 5개는 icon_rows 범위(3~4) 밖이라 넘침일 수 있다: 배치만 본다
+        slide, fits = _studio_render(spec, size)
+        ovals = _ovals(slide)
+        assert (fits or spec is five) and len({s.left for s in ovals}) == 1  # 세로 목록(같은 왼쪽)
+
+
+def test_icon_rows_labels_only_reveal_keeps_positions() -> None:
+    spec = _icons("icon_rows", ["users", "graduation-cap", "wallet"])
+    full, _ = _studio_render(spec)
+    part, _ = _studio_render(spec, reveal=1)
+    boxes = {(s.left, s.top, s.width, s.height) for s in full.shapes}
+    assert {(s.left, s.top, s.width, s.height) for s in part.shapes} <= boxes
+    assert len(_pictures(part)) == 1

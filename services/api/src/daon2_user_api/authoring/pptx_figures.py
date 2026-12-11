@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import re
+from math import isqrt
 from typing import Any, Literal
 
 from lxml import etree
@@ -39,6 +40,7 @@ _VALUE = re.compile(r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d\s]
 MINUS = "\u2212"  # 줄어든 값 표식의 빼기 기호(−)
 _BAR_W = 62  # 막대 폭 = 칸 폭의 62%
 _RING = 22  # 도넛 고리 두께 = 지름의 22%
+_VALUE_SHARE = 72  # 도넛 가운데 값 폭 어림(`_value_w`) 상한 = 구멍 지름의 72%(실제 글 폭 약 64%, 견본 비율)
 
 
 # ---------------------------------------------------------------- 값 읽기·판정
@@ -121,6 +123,16 @@ def ratio_label(first: tuple[float, str], last: tuple[float, str]) -> str | None
 def _text_w(text: str, pt: float) -> int:
     """한 줄 글 상자 폭 어림(측정 여유 20%)."""
     return int(L._units(text) * pt * _EMU_PT * 1.2) + 2 * _INSET_LR
+
+
+def _value_w(text: str, pt: float) -> int:
+    """큰 굵은 값 한 줄 폭 어림(한글 1, 숫자·기호 0.7, 여유 10%). `_units`의 0.55는 큰 굵은 숫자·「%」에서 좁아
+    LibreOffice가 「87%」를 두 줄로 꺾었다(Task 7 견본 비교)."""
+    return int(_value_units(text) * pt * _EMU_PT) + 2 * _INSET_LR
+
+
+def _value_units(text: str) -> float:
+    return sum(1.0 if L._is_wide(ch) else 0.7 for ch in text) * 1.1
 
 
 def _one_line(ctx: Any, text: str, pt: float, width: int) -> bool:
@@ -219,11 +231,73 @@ def _bars_plan(ctx: Any, bars: list[dict], width: int) -> dict | None:
             "caption_h": caption_h, "fixed": fixed, "min": fixed + ctx.circle}
 
 
+def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+
+
+def _diagonal(ctx: Any, bars: list[dict], plan: dict, x: int, y: int, width: int, height: int) -> dict | None:
+    """막대 둘: 배수 표식을 낮은 막대에서 높은 막대 쪽으로 가는 대각 화살표 위에 둔다(견본). 맨 위 표식 띠(band)를 막대
+    자리로 돌려 막대가 더 높아진다(비율은 그대로 0부터 값에 비례). 값 글 상자는 글 폭으로 좁힌다.
+    화살표는 낮은 쪽 값 글 옆 가운데에서 높은 쪽 막대 옆 위 끝(값 글 아래)으로 간다. 화살표가 두 막대 사이에 들어가지
+    않거나, 화살표·표식이 막대·값 글과 겹치거나, 표식이 영역 위 끝을 넘으면 None(가로 화살표를 쓴다)."""
+    if plan["n"] != 2 or not plan["ratio"]:
+        return None
+    slot, value_h = plan["slot"], plan["value_h"]
+    zone = height - plan["fixed"] + plan["band"]
+    base = y + value_h + zone
+    nums = [_num(item) for item in bars]
+    top = max(nums)
+    bar_w = slot * _BAR_W // 100
+    heights = [int(zone * num / top) if top else 0 for num in nums]
+    if heights[0] == heights[1]:
+        return None
+    centers = [x + i * (slot + L.GAP) + slot // 2 for i in range(2)]
+    value_w = [min(slot, _text_w(item["value"], plan["vpt"])) for item in bars]
+    values = [(c - vw // 2, base - bh - value_h, c - vw // 2 + vw, base - bh)
+              for c, vw, bh in zip(centers, value_w, heights)]
+    rects = [(c - bar_w // 2, base - bh, c - bar_w // 2 + bar_w, base) for c, bh in zip(centers, heights)]
+    pad = L.GAP // 4
+    ends = []
+    for i, sign in ((0, 1), (1, -1)):  # 첫 막대는 오른쪽 옆, 끝 막대는 왼쪽 옆
+        if heights[i] > heights[1 - i]:  # 높은 쪽: 막대 옆, 위 끝 바로 아래(값 글보다 아래)
+            ends.append((centers[i] + sign * (bar_w // 2 + pad), base - heights[i] + pad))
+        else:  # 낮은 쪽: 값 글(또는 막대) 옆, 값 글 가운데 높이
+            ends.append((centers[i] + sign * (max(value_w[i], bar_w) // 2 + pad), values[i][1] + value_h // 2))
+    (x1, y1), (x2, y2) = ends
+    if x2 - x1 < L.GAP or abs(y2 - y1) < pad:
+        return None
+    solids = values + rects
+    for step in range(1, 20):  # 화살표가 값 글·막대를 지나지 않는다
+        px, py = x1 + (x2 - x1) * step // 20, y1 + (y2 - y1) * step // 20
+        if any(r[0] < px < r[2] and r[1] < py < r[3] for r in solids):
+            return None
+    bw, bh = plan["badge_w"], plan["badge_h"]
+
+    def line_y(px: int) -> int:
+        px = min(max(px, x1), x2)
+        return y1 + (y2 - y1) * (px - x1) // (x2 - x1)
+
+    # 표식 자리: 화살표 위(선에서 pad 떨어져), 화살표 가운데에 가까운 자리부터 본다
+    middle = (x1 + x2) // 2
+    spots = sorted(range(x1 - bw, x2 + 1, max((x2 - x1 + bw) // 24, 1)), key=lambda bx: abs(bx + bw // 2 - middle))
+    for bx in spots:
+        bx = min(max(bx, x), x + width - bw)
+        by = min(line_y(bx), line_y(bx + bw)) - pad - bh
+        badge = (bx, by, bx + bw, by + bh)
+        if by >= y and not any(_overlap(badge, other) for other in solids):
+            return {"zone": zone, "base": base, "value_w": value_w, "arrow": (x1, y1, x2, y2), "badge": (bx, by)}
+    return None
+
+
 def _draw_bars(ctx: Any, bars: list[dict], parts: list[int], plan: dict, x: int, y: int, width: int,
                height: int) -> None:
     n, slot = plan["n"], plan["slot"]
-    zone = height - plan["fixed"]
-    base = y + plan["band"] + plan["value_h"] + zone
+    diagonal = _diagonal(ctx, bars, plan, x, y, width, height)
+    if diagonal:
+        zone, base = diagonal["zone"], diagonal["base"]
+    else:
+        zone = height - plan["fixed"]
+        base = y + plan["band"] + plan["value_h"] + zone
     nums = [_num(item) for item in bars]
     top = max(nums)
     bar_w = slot * _BAR_W // 100
@@ -234,13 +308,14 @@ def _draw_bars(ctx: Any, bars: list[dict], parts: list[int], plan: dict, x: int,
         ctx.part = parts[i]
         sx = x + i * (slot + L.GAP)
         centers.append(sx + slot // 2)
-        bar_h = int(zone * nums[i] / top) if top else 0
+        bar_h = int(zone * nums[i] / top) if top else 0  # 0부터 값에 비례(최소 높이 없음: 숫자를 왜곡하지 않는다)
         color = high if i == n - 1 else _mix(low, high, i / max(n - 1, 1) * 0.6)
         if bar_h > 0:
             L._box(ctx, MSO_SHAPE.RECTANGLE, sx + (slot - bar_w) // 2, base - bar_h, bar_w, bar_h, color)
         value_color = _on_bg(ctx, high) if i == n - 1 else value_ink
-        L._text(ctx, sx, base - bar_h - plan["value_h"], slot, plan["value_h"], item["value"], plan["vpt"],
-                value_color, bold=True, major=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.BOTTOM)
+        vw = diagonal["value_w"][i] if diagonal else slot
+        L._text(ctx, sx + (slot - vw) // 2, base - bar_h - plan["value_h"], vw, plan["value_h"], item["value"],
+                plan["vpt"], value_color, bold=True, major=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.BOTTOM)
         L._text(ctx, sx, base, slot, plan["label_h"], plan["labels"][i], ctx.body, ctx.bg_ink(),
                 align=PP_ALIGN.CENTER)
     if plan["caption"]:
@@ -250,12 +325,17 @@ def _draw_bars(ctx: Any, bars: list[dict], parts: list[int], plan: dict, x: int,
     if plan["ratio"]:
         ctx.part = parts[-1]
         accent = ctx.color("accent3")
-        mid = y + plan["badge_h"] // 2
         bw, bh = plan["badge_w"], plan["badge_h"]
-        bx = min(max((centers[0] + centers[-1] - bw) // 2, x), x + width - bw)
-        if centers[-1] - centers[0] > bw:
-            _connector(ctx, centers[0], mid, centers[-1], mid, _mix(accent, ctx.color("lt1"), 0.15))
-        shape = L._box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, bx, y, bw, bh, accent)
+        arrow_color = _mix(accent, ctx.color("lt1"), 0.15)
+        if diagonal:
+            bx, by = diagonal["badge"]
+            _connector(ctx, *diagonal["arrow"], arrow_color)
+        else:
+            mid = y + bh // 2
+            bx, by = min(max((centers[0] + centers[-1] - bw) // 2, x), x + width - bw), y
+            if centers[-1] - centers[0] > bw:
+                _connector(ctx, centers[0], mid, centers[-1], mid, arrow_color)
+        shape = L._box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, bx, by, bw, bh, accent)
         if shape is not None:
             shape.adjustments[0] = 0.3
             L._write(shape.text_frame, plan["ratio"], ctx.item, ctx.ink(accent), bold=True, major=True,
@@ -269,22 +349,30 @@ def _donut_plan(ctx: Any, item: dict, width: int, height: int, cap: int | None =
     """도넛 지름과 글. 가운데 구멍에 값(한 줄)과 이름표를 넣고, 이름표가 안 들어가면 고리 아래에 둔다.
     구멍이 값 한 줄도 못 담으면 None(넘침)."""
     title = item["title"] or item["text"]
+    value = item["value"]
     for inside in (True, False):
         below = 0 if inside or not title else ctx.measure(title, ctx.body, width) + L.GAP // 2
         d = min(width, height - below, cap or width)
         hole = d - 2 * (d * _RING // 100)
-        side = hole * 70 // 100  # 구멍에 든 네모
-        if side <= 0:
+        square = hole * 70 // 100  # 구멍에 든 네모(이름표 폭)
+        if square <= 0:
             continue
-        vpt = _fit_pt(ctx, item["value"], side, [ctx.kpi_pt, ctx.kpi_pt * 2 // 3, ctx.item + 6, ctx.item])
-        if vpt is None:
-            continue
-        value_h = ctx.measure(item["value"], vpt, side, major=True)
-        title_h = ctx.measure(title, ctx.label_pt, side) if inside and title else 0
-        if inside and value_h + title_h > side:
-            continue
-        return {"d": d, "hole": hole, "side": side, "vpt": vpt, "value_h": value_h, "title": title,
-                "inside": inside, "title_h": title_h, "below": below}
+        title_h = ctx.measure(title, ctx.label_pt, square) if inside and title else 0
+        # 값은 구멍 지름의 _VALUE_SHARE%(어림 폭)까지 크게(견본 비율). 글 묶음(값+이름표) 높이에서 구멍 원의 현 폭에
+        # 한 줄로 드는 가장 큰 크기. 현 폭이 이름표 폭(네모)보다 좁아지면 그 크기는 쓰지 않는다.
+        top_pt = int(hole * _VALUE_SHARE // 100 / (max(_value_units(value), 1.0) * _EMU_PT))
+        sizes = {*range(top_pt, ctx.item - 1, -1), ctx.kpi_pt, ctx.kpi_pt * 2 // 3, ctx.item + 6, ctx.item}
+        for vpt in sorted((pt for pt in sizes if pt <= max(top_pt, ctx.item)), reverse=True):
+            value_h = ctx.measure(value, vpt, hole, major=True)
+            inner = value_h + title_h
+            if inner >= hole:
+                continue
+            side = isqrt(hole * hole - inner * inner) * 95 // 100  # 글 묶음 위·아래 끝에서 구멍 원의 현 폭
+            # 측정 한 줄 + 큰 굵은 숫자 어림 폭(`_value_w`): 변환기 글꼴이 달라도 값이 두 줄로 꺾여 이름표를 덮지 않게
+            if side < square or _value_w(value, vpt) > side or not _one_line(ctx, value, vpt, side):
+                continue
+            return {"d": d, "hole": hole, "side": side, "vpt": vpt, "value_h": value_h, "title": title,
+                    "inside": inside, "title_h": title_h, "below": below}
     return None
 
 

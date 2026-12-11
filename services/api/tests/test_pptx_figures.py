@@ -330,3 +330,58 @@ def test_studio_deck_turns_figures_on() -> None:
     content, overflow = deck_pptx({"title": "", "slides": [SAMPLE["slides"][0]]})
     slide = Presentation(io.BytesIO(content)).slides[0]
     assert overflow == [] and _has_chart_or_donut(slide) and "×2.8" in _all_text(slide)
+
+
+# ---------------------------------------------------------------- 견본 비교 보강(Task 7 Step 3)
+
+def _bars_of(slide) -> list:  # type: ignore[no-untyped-def]
+    return sorted((s for s in slide.shapes if _prst(s) == "rect" and not _is_textbox(s)), key=lambda s: s.left)
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+@pytest.mark.parametrize("values", [("120가구", "340가구"), ("7일", "1일"), ("3건", "100건")])
+def test_bar_height_ratio_equals_value_ratio(values, size) -> None:  # type: ignore[no-untyped-def]
+    """막대 높이는 0부터 값에 비례한다(숫자를 왜곡하지 않음): 높이 비 = 값 비(2% 안)."""
+    spec = _kpi([_item("2024년 참여", values[0]), _item("2026년 참여", values[1]), _item("참여자 만족도", "87%")])
+    slide, fits = _render(spec, size)
+    bars = _bars_of(slide)
+    assert fits and len(bars) == 2
+    want = parse_value(values[1])[0] / parse_value(values[0])[0]
+    assert abs(bars[1].height / bars[0].height - want) <= want * 0.02
+
+
+def _badge_and_arrow(slide):  # type: ignore[no-untyped-def]
+    badge = next(s for s in slide.shapes if _prst(s) == "roundRect" and s.has_text_frame
+                 and s.text_frame.text.startswith(("×", "+", "\u2212")))
+    from pptx.shapes.connector import Connector
+    arrows = [s for s in slide.shapes if isinstance(s, Connector)]
+    return badge, arrows
+
+
+FALL = _kpi([_item("도입 전", "7일"), _item("도입 후", "2일"), _item("참여자 만족도", "87%")])
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+@pytest.mark.parametrize("case", ["rise", "fall"])
+def test_ratio_badge_sits_on_diagonal_arrow_between_two_bars(case: str, size) -> None:  # type: ignore[no-untyped-def]
+    """막대 둘: 배수 표식은 낮은 막대에서 높은 막대 쪽으로 가는 대각 화살표 곁에 둔다. 막대·글과 겹치지 않는다."""
+    slide, fits = _render(SAMPLE["slides"][0] if case == "rise" else FALL, size)
+    bars = _bars_of(slide)
+    badge, arrows = _badge_and_arrow(slide)
+    assert fits and len(bars) == 2 and len(arrows) == 1
+    arrow = arrows[0]
+    x1, y1, x2, y2 = arrow.begin_x, arrow.begin_y, arrow.end_x, arrow.end_y
+    assert x1 < x2 and ((y2 < y1) if case == "rise" else (y2 > y1))  # 왼쪽 → 오른쪽, 늘면 오르고 줄면 내린다
+    assert x1 >= bars[0].left + bars[0].width // 2 and x2 <= bars[1].left + bars[1].width // 2  # 두 막대 사이
+    others = [s for s in slide.shapes if s is not badge and (_is_textbox(s) or s in bars)]
+    assert not any(_overlaps(badge, s) for s in others)
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+def test_donut_center_value_is_large(size) -> None:  # type: ignore[no-untyped-def]
+    """도넛 가운데 값은 구멍 지름의 55% 넘게 차지한다(견본 비율 약 64%). 폭은 큰 굵은 숫자 어림(숫자·기호 0.7자)."""
+    slide, fits = _render(CASES["donut"], size)
+    hole = max((s for s in slide.shapes if _prst(s) == "ellipse"), key=lambda s: s.width)
+    value = next(s for s in slide.shapes if _is_textbox(s) and s.text_frame.text == "72%")
+    pt = value.text_frame.paragraphs[0].runs[0].font.size.pt
+    assert fits and 3 * 0.7 * pt * 12700 >= hole.width * 0.55

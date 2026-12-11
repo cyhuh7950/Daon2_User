@@ -281,3 +281,34 @@ def test_hierarchy_never_breaks_words_mid_word() -> None:
     wide, fits_wide = _render(spec, WIDE)  # 16:9은 칸이 넓어 가로 한 줄
     kids_wide = sorted((s for s in wide.shapes if _prst(s) == "roundRect"), key=lambda s: s.top)[1:]
     assert fits_wide and len({s.top for s in kids_wide}) == 1
+
+
+# ---------------------------------------------------------------- 순환 연결(견본 3번)
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+@pytest.mark.parametrize("count", [3, 4, 5, 6])
+def test_cycle_connectors_are_filled_band_arrows(count: int, size) -> None:  # type: ignore[no-untyped-def]
+    """순환의 마디 사이는 가는 선이 아니라 채운 띠 호(blockArc)와 채운 화살촉(삼각형)이다."""
+    slide, fits = _render(_spec("cycle", count), size)
+    assert fits
+    from pptx.shapes.connector import Connector
+    assert not [s for s in slide.shapes if _prst(s) == "arc" or isinstance(s, Connector)]
+    bands = [s for s in slide.shapes if _prst(s) == "blockArc"]
+    heads = [s for s in slide.shapes if _prst(s) == "triangle"]
+    assert len(bands) == count and len(heads) == count
+    for shape in bands + heads:
+        assert shape.fill.type == 1  # MSO_FILL.SOLID
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+def test_cycle_nodes_are_large_relative_to_ring(size) -> None:  # type: ignore[no-untyped-def]
+    """마디가 고리에 비해 크다(견본: 이웃 마디 사이 틈이 마디 지름보다 작다)."""
+    slide, fits = _render(_spec("cycle", 5), size)
+    nodes = [s for s in slide.shapes if _prst(s) == "ellipse"]
+    centres = [(s.left + s.width / 2, s.top + s.height / 2) for s in nodes]
+    cx = sum(c[0] for c in centres) / 5
+    cy = sum(c[1] for c in centres) / 5
+    radius = sum(((c[0] - cx) ** 2 + (c[1] - cy) ** 2) ** 0.5 for c in centres) / 5
+    from math import pi, sin
+    gap = 2 * radius * sin(pi / 5) - nodes[0].width
+    assert fits and gap < nodes[0].width
