@@ -30,7 +30,7 @@ import posixpath
 import re
 import zipfile
 from urllib.parse import unquote
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from lxml import etree
@@ -49,6 +49,7 @@ from .docx_patterns import (
     shape_key,
 )
 from .docx_styles import direct_heading_format, style_usage
+from .pptx_frames import FRAME_TYPES, frame_kind, frame_type_of
 from .pptx_patterns import PATTERN_NAME_PREFIX, PATTERN_TYPES, classify_slide, item_count, pattern_type_of
 
 _LOG = logging.getLogger(__name__)
@@ -460,7 +461,8 @@ def _make_pptx(content: bytes) -> tuple[bytes, dict]:
     return buffer.getvalue(), {"layouts": layouts, "removed_texts": removed.items,
                                "kept_pictures": pictures, "kept_small_pictures": kept.kept_pictures,
                                "removed_pictures": kept.removed_pictures,
-                               "pattern_version": PATTERN_VERSION, "patterns": kept.patterns}
+                               "pattern_version": PATTERN_VERSION, "patterns": kept.patterns,
+                               "frames": kept.frames}
 
 
 @dataclass
@@ -470,6 +472,7 @@ class _Kept:
     texts: list[str]
     kept_pictures: int
     removed_pictures: int
+    frames: list[dict] = field(default_factory=list)
 
 
 def _classify(slide: Any) -> str | None:
@@ -489,6 +492,7 @@ def _keep_patterns(prs: Any, usage: dict[int, int]) -> _Kept:
         if kind is not None:
             candidates.setdefault(kind, []).append((-usage.get(id(slide.slide_layout.part), 0), index, slide))
     chosen: dict[int, tuple[Any, str, list[str], int, int]] = {}
+    frames_kept: set[str] = set()
     for kind in PATTERN_TYPES:
         sizes: list[int] = []
         for _, index, slide in sorted(candidates.get(kind, []), key=lambda c: (c[0], c[1])):
@@ -500,11 +504,27 @@ def _keep_patterns(prs: Any, usage: dict[int, int]) -> _Kept:
             texts, kept_pictures, removed_pictures = _clean_pattern_slide(slide, kind)
             sizes.append(size)
             chosen[index] = (slide, kind, texts, kept_pictures, removed_pictures)
+    # 표지·장 구분 틀 장(유형마다 하나, 패턴이 아닌 장 중 앞 번호 순): `pptx_frames`
+    for index, slide in enumerate(prs.slides):
+        if index in chosen:
+            continue
+        try:
+            kind = frame_type_of(slide) or (None if _classify(slide) else frame_kind(slide, index))
+        except Exception:  # noqa: BLE001 — 해석할 수 없는 장은 틀 장으로 쓰지 않는다
+            kind = None
+        if kind is None or kind in frames_kept:
+            continue
+        texts, kept_pictures, removed_pictures = _clean_pattern_slide(slide, kind)
+        frames_kept.add(kind)
+        chosen[index] = (slide, kind, texts, kept_pictures, removed_pictures)
     result = _Kept([], [], [], 0, 0)
     for position, index in enumerate(sorted(chosen), start=1):
         slide, kind, texts, kept_pictures, removed_pictures = chosen[index]
         result.slides.append(slide)
-        result.patterns.append({"slide": position, "type": kind, "count": len(candidates[kind])})
+        if kind in FRAME_TYPES:
+            result.frames.append({"slide": position, "type": kind})
+        else:
+            result.patterns.append({"slide": position, "type": kind, "count": len(candidates[kind])})
         result.texts.extend(texts)
         result.kept_pictures += kept_pictures
         result.removed_pictures += removed_pictures

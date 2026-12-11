@@ -32,7 +32,8 @@ from pptx.dml.color import RGBColor
 
 from .pptx_geometry import theme_colors
 from .pptx_layouts import DEFAULT_THEME, draw, has_cover_title, is_section_layout, pick_layout, \
-    remove_placeholders, text_color_on
+    placeholders_fit, remove_placeholders, text_color_on
+from .pptx_frames import fill_frame, frame_type_of
 from .pptx_patterns import pattern_layout, pattern_type_of
 
 WIDE = (12192000, 6858000)
@@ -57,6 +58,10 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 shrink_title: bool = False) -> RenderResult:
     prs = Presentation(io.BytesIO(template)) if template else _fixed_theme_deck()
     patterns = [slide for slide in prs.slides if pattern_type_of(slide)]
+    frames = {}
+    for original in prs.slides:
+        frames.setdefault(frame_type_of(original), original)
+    frames.pop(None, None)
     theme = {**DEFAULT_THEME, **theme_colors(prs)}
     size = (int(prs.slide_width or WIDE[0]), int(prs.slide_height or WIDE[1]))
     used: list[str] = []
@@ -68,6 +73,12 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
             section += 1
         builtin = spec.get("render") == BUILTIN  # 패턴·틀 레이아웃 헤드라인이 넘쳐 내장 틀로 그리라는 표시(작업 7)
         slide, kind = (None, "") if builtin else _from_pattern(prs, patterns, spec, visual)
+        if slide is None and not builtin and visual in frames:
+            clone = clone_slide(prs, frames[visual])
+            if fill_frame(clone, spec, f"{section:02d}"):
+                slide, kind = clone, "frame"
+            else:
+                _delete_slide(prs, clone)
         if slide is None:
             layout = pick_layout(prs, visual)
             slide = prs.slides.add_slide(layout)
@@ -79,10 +90,10 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
-            elif visual == "cover" and has_cover_title(layout):
+            elif visual == "cover" and has_cover_title(layout) and placeholders_fit(slide):
                 _fill_layout(slide, spec, "subTitle", dark=_background_dark(slide, theme))
                 kind = "layout"
-            elif visual == "section" and is_section_layout(layout):
+            elif visual == "section" and is_section_layout(layout) and placeholders_fit(slide):
                 _fill_layout(slide, spec, "body", dark=_background_dark(slide, theme))
                 kind = "layout"
             else:
@@ -95,7 +106,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 kind = "builtin"
         used.append(f"{kind}:{visual}")
         _write_notes(slide, spec, closing_note if index == len(slides) - 1 else "")
-    for original in patterns:
+    for original in [*patterns, *frames.values()]:
         _delete_slide(prs, original)
     core = prs.core_properties
     core.title = title
