@@ -54,26 +54,27 @@ def _head(item: dict) -> tuple[str, str]:
     return (item["title"], item["text"]) if item["title"] else (item["text"], "")
 
 
-def _label_w(ctx: Any, heads: list[str], low: int, high: int) -> int:
-    """이름표 폭: 가장 긴 이름표 글자 수를 low~high자로 묶은 폭(본문 크기, 측정 오차 여유 10%)."""
-    chars = min(max(max((L._units(head) for head in heads), default=0), low), high)
-    return int(chars * 1.1 * ctx.body * _EMU_PT) + 2 * _INSET_LR
+def _label_w(pt: float, chars: int) -> int:
+    """이름표 폭: chars자(측정 오차 여유 20%: 딱 맞는 폭은 측정에서 줄바꿈된다)."""
+    return int(chars * 1.2 * pt * _EMU_PT) + 2 * _INSET_LR
 
 
-def _label_need(ctx: Any, item: dict, width: int) -> int:
+def _label_need(ctx: Any, item: dict, width: int, pt: float | None = None, sub_pt: float | None = None) -> int:
     head, sub = _head(item)
-    height = ctx.measure(head, ctx.body, width, major=True) if head else 0
-    return height + (ctx.measure(sub, ctx.label_pt, width) if sub else 0)
+    height = ctx.measure(head, pt or ctx.body, width, major=True) if head else 0
+    return height + (ctx.measure(sub, sub_pt or ctx.label_pt, width) if sub else 0)
 
 
-def _label(ctx: Any, x: int, y: int, width: int, item: dict, align: Any, color: str) -> None:
+def _label(ctx: Any, x: int, y: int, width: int, item: dict, align: Any, color: str, pt: float | None = None,
+           sub_pt: float | None = None) -> None:
     head, sub = _head(item)
+    pt, sub_pt = pt or ctx.body, sub_pt or ctx.label_pt
     if head:
-        head_h = ctx.measure(head, ctx.body, width, major=True)
-        L._text(ctx, x, y, width, head_h, head, ctx.body, color, bold=True, major=True, align=align)
+        head_h = ctx.measure(head, pt, width, major=True)
+        L._text(ctx, x, y, width, head_h, head, pt, color, bold=True, major=True, align=align)
         y += head_h
     if sub:
-        L._text(ctx, x, y, width, ctx.measure(sub, ctx.label_pt, width), sub, ctx.label_pt, color, align=align)
+        L._text(ctx, x, y, width, ctx.measure(sub, sub_pt, width), sub, sub_pt, color, align=align)
 
 
 def _line(ctx: Any, x1: int, y1: int, x2: int, y2: int, color: str, width: float, *, arrow: bool = False) -> None:
@@ -120,20 +121,33 @@ def _box_text(ctx: Any, x: int, y: int, w: int, h: int, item: dict, fill: str, *
 
 # ---------------------------------------------------------------- 순환·허브(원 둘레 마디)
 
-def _side(angle: float) -> str:
+def _side(angle: float, below: bool = False) -> str:
+    """이름표 쪽. below(세로로 긴 영역)면 옆에 두지 않고 위쪽 마디는 위, 나머지는 아래(옆 마디는 바깥쪽으로 비켜
+    호·선과 겹치지 않게)."""
+    if below:
+        if sin(angle) < -0.5 or abs(cos(angle)) < _SIDE:
+            return "top" if sin(angle) < 0 else "bottom"
+        return "below_right" if cos(angle) > 0 else "below_left"
     if abs(cos(angle)) < _SIDE:
         return "top" if sin(angle) < 0 else "bottom"
     return "right" if cos(angle) > 0 else "left"
 
 
-def _ring_boxes(n: int, radius: int, d: int, gap: int, lw: int, lhs: list[int]) -> list[tuple]:
-    """가운데(0,0) 기준 마디·이름표 상자 (마디 x, 마디 y, 이름표 x, 이름표 y, 이름표 쪽)."""
+def _ring_boxes(n: int, radius: int, d: int, gap: int, lw: int, lhs: list[int], phase: float = 0.0,
+                below: bool = False, arcs: bool = False) -> list[tuple]:
+    """가운데(0,0) 기준 마디·이름표 상자 (마디 x, 마디 y, 이름표 x, 이름표 y, 이름표 쪽). arcs(순환)면 가로줄보다 위에
+    있는 옆 마디의 아래 이름표를 원 둘레(±반지름) 바깥에서 시작해, 그 아래로 바깥쪽에 불룩한 호와 겹치지 않게 한다."""
     out = []
     for i in range(n):
-        angle = -pi / 2 + 2 * pi * i / n
+        angle = -pi / 2 + 2 * pi * (i + phase) / n
         nx, ny = int(radius * cos(angle)) - d // 2, int(radius * sin(angle)) - d // 2
-        side = _side(angle)
-        if side == "top":
+        side = _side(angle, below)
+        outer = radius + gap if arcs and sin(angle) < 0 else 0
+        if side == "below_right":
+            lx, ly = max(nx + d // 2, outer), ny + d + gap
+        elif side == "below_left":
+            lx, ly = min(nx + d // 2, -outer) - lw, ny + d + gap
+        elif side == "top":
             lx, ly = nx + d // 2 - lw // 2, ny - gap - lhs[i]
         elif side == "bottom":
             lx, ly = nx + d // 2 - lw // 2, ny + d + gap
@@ -153,50 +167,113 @@ def _ring_extent(boxes: list[tuple], d: int, lw: int, lhs: list[int], core: int)
     return min(xs), min(ys), max(xs), max(ys)
 
 
+_SCALES = (2.0, 1.8, 1.6, 1.4, 1.2, 1.0)  # 마디 지름 배율(아이콘 원 기준). 큰 것부터 들어가는지 본다
+
+
+def _grow(base: float, k: float, share: float) -> int:
+    """배율 k의 share만큼 키운 글자 크기(내림)."""
+    return int(base * (1 + (k - 1) * share))
+
+
+def _ring_plan(ctx: Any, items: list[dict], center: str, hub: bool, k: float, chars: int) -> dict:
+    """배율 k·이름표 chars자 폭일 때의 크기들과 최소 반지름."""
+    d = int(L._icon_size(ctx) * k)
+    pt, sub_pt = _grow(ctx.body, k, 0.4), _grow(ctx.label_pt, k, 0.4)
+    lw = _label_w(pt, chars)
+    lhs = [_label_need(ctx, item, lw, pt, sub_pt) for item in items]
+    # 순환 가운데 말은 짧으면(4자 이하) 크게, 길면 항목 제목 크기 +2
+    base = ctx.item if hub else ctx.item + (8 if L._units(center) <= 4 else 2)
+    center_pt = _grow(base, k, 0.5)
+    core = cw = ch = 0  # 가운데 말(허브는 가운데 원)의 반지름, 가운데 말 상자 폭·높이
+    if center:
+        # 원 글 영역은 안에 든 네모(지름의 70%)이므로 반지름은 글 상자 긴 변의 0.71배.
+        # 허브 가운데 원은 작게(한 줄 3자에서 줄바꿈) 두어 잇는 선이 보이게 한다. 순환은 4자에서 줄바꿈
+        limit = 3 if hub else 4
+        cw = min(int(L._units(center) * 1.1 * center_pt * _EMU_PT), int(limit * 1.1 * center_pt * _EMU_PT))
+        cw += 2 * _INSET_LR
+        ch = ctx.measure(center, center_pt, cw, major=True)
+        core = max(d * 3 // 4, max(cw, ch) * 71 // 100 + L.PAD // 2) if hub else int(hypot(cw, ch)) // 2
+    n = len(items)
+    # 이웃 마디 사이: 순환은 호와 삼각형이 보이도록 지름의 60%, 허브는 간격 하나
+    spacing = d * 6 // 10 if not hub else L.GAP
+    chord = int((d + spacing) / (2 * sin(pi / n))) + 1 if n > 1 else 0
+    # 가운데 말과 마디 사이: 허브는 잇는 선이 보이게 간격 둘, 순환은 작은 틈 하나
+    r_min = max(chord, core + (2 * L.GAP if hub else L.GAP // 3) + d // 2, d)
+    return {"d": d, "pt": pt, "sub_pt": sub_pt, "lw": lw, "lhs": lhs, "center_pt": center_pt, "core": core,
+            "cw": cw, "ch": ch, "r_min": r_min, "k": k}
+
+
 def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) -> int:
     """원 둘레 마디(12시부터 시계 방향) + 바깥쪽 이름표. 순환은 마디 사이를 화살 호로, 허브는 가운데에서 선으로 잇는다.
-    반지름은 영역에 들어가는 가장 큰 값(마디가 겹치지 않고 가운데 말이 들어가는 최소 반지름 이상)."""
+
+    도식이 장의 주인공이므로 영역에 맞춰 키운다: 이름표가 줄바꿈되지 않는 폭부터 좁혀 가며(최대 8자, 최소 3자),
+    그 폭마다 마디 배율 2.0→1.0 중 들어가는 가장 큰 배율을 고른다(이름표·가운데 말 글자도 함께 커진다). 반지름은 그
+    크기로 영역에 들어가는 가장 큰 값. 가장 작은 크기로도 가로가 넘치면 영역 높이보다 큰 값을 돌려줘 넘침으로 보고한다."""
     items = _filled(L._items(spec, True))
     n = len(items)
     if not n:
         return 0
     center = str(spec.get("center") or "").strip()
-    d = L._icon_size(ctx)
     gap = L.GAP // 3
-    lw = _label_w(ctx, [_head(item)[0] for item in items], 3, 6)
-    lhs = [_label_need(ctx, item, lw) for item in items]
-    center_pt = ctx.item if hub else ctx.item + 8
-    core = cw = ch = 0  # 가운데 말(허브는 가운데 원)의 반지름, 가운데 말 상자 폭·높이
-    if center:
-        # 원 글 영역은 안에 든 네모(지름의 70%)이므로 반지름은 글 상자 긴 변의 0.71배.
-        # 허브 가운데 원은 작게(한 줄 3자에서 줄바꿈) 두어 잇는 선이 보이게 한다
-        chars = 3 if hub else 5
-        cw = min(int(L._units(center) * 1.1 * center_pt * _EMU_PT), int(chars * 1.1 * center_pt * _EMU_PT))
-        cw += 2 * _INSET_LR
-        ch = ctx.measure(center, center_pt, cw, major=True)
-        core = max(d * 3 // 4, max(cw, ch) * 71 // 100 + L.PAD // 2) if hub else int(hypot(cw, ch)) // 2
-    chord = int((d + L.GAP) / (2 * sin(pi / n))) + 1 if n > 1 else 0
-    r_min = max(chord, core + (2 * L.GAP if hub else L.GAP) + d // 2, d)
 
-    def extent(radius: int) -> tuple[int, int, int, int]:
+    def extent(plan: dict, radius: int) -> tuple[int, int, int, int]:
         # 순환의 호는 원 전체 크기 틀에 그려지므로 그 틀(±반지름)도 영역 안에 둔다
-        return _ring_extent(_ring_boxes(n, radius, d, gap, lw, lhs), d, lw, lhs, core if hub else max(core, radius))
+        core = plan["core"] if hub else max(plan["core"], radius)
+        boxes = _ring_boxes(n, radius, plan["d"], gap, plan["lw"], plan["lhs"], plan["phase"], plan["below"], not hub)
+        return _ring_extent(boxes, plan["d"], plan["lw"], plan["lhs"], core)
 
-    def fits(radius: int) -> bool:
-        x1, y1, x2, y2 = extent(radius)
-        return x2 - x1 <= w and y2 - y1 <= h
+    def clear(plan: dict, radius: int) -> bool:
+        """이름표가 마디·가운데 말·다른 이름표와 겹치지 않는가(상자 기준)."""
+        d, lw, core = plan["d"], plan["lw"], plan["core"]
+        boxes = _ring_boxes(n, radius, d, gap, lw, plan["lhs"], plan["phase"], plan["below"], not hub)
+        labels = [(lx, ly, lx + lw, ly + lh) for (_, _, lx, ly, _), lh in zip(boxes, plan["lhs"]) if lh]
+        solids = [(nx, ny, nx + d, ny + d) for nx, ny, *_ in boxes]
+        if core and hub:
+            solids.append((-core, -core, core, core))
+        if not hub and plan["cw"]:  # 순환 가운데 말 상자도 마디와 겹치지 않게
+            labels.append((-(plan["cw"] // 2), -(plan["ch"] // 2), plan["cw"] - plan["cw"] // 2,
+                           plan["ch"] - plan["ch"] // 2))
+        for i, a in enumerate(labels):
+            for b in solids + labels[i + 1:]:
+                if min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1]):
+                    return False
+        return True
 
-    radius = r_min
-    if fits(r_min):
-        low, high = r_min, max(w, h)
+    def fits(plan: dict, radius: int) -> bool:
+        x1, y1, x2, y2 = extent(plan, radius)
+        return x2 - x1 <= w and y2 - y1 <= h and clear(plan, radius)
+
+    widest = min(max(max(int(L._units(_head(item)[0]) + 0.99) for item in items), 3), 8)
+    chosen = None
+    # 첫 마디는 12시. 위·아래 마디의 이름표가 세로로 넘치면 반 칸 돌려(위·아래 마디 없이) 이름표를 옆에 둔다.
+    # 옆 이름표 때문에 가로가 좁으면(A4 세로) 이름표를 마디 아래(위쪽 마디는 위)에 둬 더 크게 그린다.
+    for chars in range(widest, 2, -1):
+        for k in _SCALES:
+            plan = _ring_plan(ctx, items, center, hub, k, chars)
+            for phase, below in ((0.0, False), (0.5, False), (0.0, True), (0.5, True)):
+                plan = {**plan, "phase": phase, "below": below}
+                if fits(plan, plan["r_min"]):
+                    chosen = plan
+                    break
+            if chosen:
+                break
+        if chosen:
+            break
+    plan = chosen or {**_ring_plan(ctx, items, center, hub, 1.0, 3), "phase": 0.0, "below": False}
+    phase = plan["phase"]
+    radius = plan["r_min"]
+    if chosen:
+        low, high = radius, max(w, h)
         while low < high:
             middle = (low + high + 1) // 2
-            low, high = (middle, high) if fits(middle) else (low, middle - 1)
+            low, high = (middle, high) if fits(plan, middle) else (low, middle - 1)
         radius = low
-    x1, y1, x2, y2 = extent(radius)
-    cx, cy = x + (w - (x2 - x1)) // 2 - x1, y - y1
+    x1, y1, x2, y2 = extent(plan, radius)
+    need = y2 - y1 if chosen else max(y2 - y1, h + 1)  # 가로만 넘쳐도 넘침으로 보고(장 나누기)
     if ctx.dry:
-        return y2 - y1
+        return need
+    d, lw, lhs, core = plan["d"], plan["lw"], plan["lhs"], plan["core"]
+    cx, cy = x + (w - (x2 - x1)) // 2 - x1, y - y1
     line = _line_color(ctx)
     ink = ctx.bg_ink()
     ctx.part = None
@@ -205,37 +282,40 @@ def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) ->
         shape = L._box(ctx, MSO_SHAPE.OVAL, cx - core, cy - core, 2 * core, 2 * core, fill)
         frame = shape.text_frame
         frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
-        L._write(frame, center, center_pt, ctx.ink(fill), bold=True, major=True, align=PP_ALIGN.CENTER,
+        L._write(frame, center, plan["center_pt"], ctx.ink(fill), bold=True, major=True, align=PP_ALIGN.CENTER,
                  anchor=MSO_ANCHOR.MIDDLE)
     elif center:
         color = ink if ctx.dark else ctx.accent_on(ctx.color("lt1"))
-        L._text(ctx, cx - cw // 2, cy - ch // 2, cw, ch, center, center_pt, color, bold=True, major=True,
-                align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+        L._text(ctx, cx - plan["cw"] // 2, cy - plan["ch"] // 2, plan["cw"], plan["ch"], center, plan["center_pt"],
+                color, bold=True, major=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
     trim = degrees(asin(min(1.0, (d / 2 + gap) / radius)))
     step = 360 / n
-    aligns = {"top": PP_ALIGN.CENTER, "bottom": PP_ALIGN.CENTER, "right": PP_ALIGN.LEFT, "left": PP_ALIGN.RIGHT}
-    for i, (item, (nx, ny, lx, ly, side_name)) in enumerate(zip(items, _ring_boxes(n, radius, d, gap, lw, lhs))):
+    aligns = {"top": PP_ALIGN.CENTER, "bottom": PP_ALIGN.CENTER, "right": PP_ALIGN.LEFT, "left": PP_ALIGN.RIGHT,
+              "below_right": PP_ALIGN.LEFT, "below_left": PP_ALIGN.RIGHT}
+    weight = 2.25 * min(plan["k"], 1.6)
+    boxes = _ring_boxes(n, radius, d, gap, lw, lhs, phase, plan["below"], not hub)
+    for i, (item, (nx, ny, lx, ly, side_name)) in enumerate(zip(items, boxes)):
         ctx.part = i
-        angle = -pi / 2 + 2 * pi * i / n
+        angle = -pi / 2 + 2 * pi * (i + phase) / n
         if hub:
             start = core + gap if center else 0
             end = radius - d // 2 - gap
             _line(ctx, cx + int(start * cos(angle)), cy + int(start * sin(angle)), cx + int(end * cos(angle)),
-                  cy + int(end * sin(angle)), line, 2.25)
+                  cy + int(end * sin(angle)), line, weight)
         elif n > 1 and step - 2 * trim > 4:
             # 앞 마디(i-1)에서 이 마디로 오는 호(마지막 호는 처음 마디로 돌아온다)
-            begin = -90 + step * (i - 1) + trim
-            _arc(ctx, cx, cy, radius, begin, begin + step - 2 * trim, line)
+            begin = -90 + step * (i - 1 + phase) + trim
+            _arc(ctx, cx, cy, radius, begin, begin + step - 2 * trim, line, weight * 4 / 3)
         fill = ctx.color(_ACCENTS[i % len(_ACCENTS)])
         if not L._icon_disc(ctx, cx + nx, cy + ny, d, item["icon"], fill):
-            L._circle(ctx, cx + nx, cy + ny, str(i + 1), d, ctx.item)
+            L._circle(ctx, cx + nx, cy + ny, str(i + 1), d, _grow(ctx.item, plan["k"], 0.6))
         if lhs[i]:
-            _label(ctx, cx + lx, cy + ly, lw, item, aligns[side_name], ink)
+            _label(ctx, cx + lx, cy + ly, lw, item, aligns[side_name], ink, plan["pt"], plan["sub_pt"])
     ctx.part = None
-    return y2 - y1
+    return need
 
 
-def _arc(ctx: Any, cx: int, cy: int, radius: int, start: float, end: float, color: str) -> None:
+def _arc(ctx: Any, cx: int, cy: int, radius: int, start: float, end: float, color: str, weight: float) -> None:
     """원(가운데 cx·cy, 반지름) 둘레의 호 start°→end°(시계 방향, 0°=3시), 끝에 진행 방향 삼각형."""
     shape = L._box(ctx, MSO_SHAPE.ARC, cx - radius, cy - radius, 2 * radius, 2 * radius, color)
     if shape is None:
@@ -278,12 +358,12 @@ def _layers(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, funnel: boo
     has_side = any(side["title"] or side["text"] for side in sides)
     if has_side:
         lw = w * 3 // 10 if any(side["text"] for side in sides) else \
-            _label_w(ctx, [side["title"] for side in sides], 3, 8)
+            _label_w(ctx.body, min(max(max(L._units(side["title"]) for side in sides), 3), 8))
     else:
         lw = 0
     cap = 62 if has_side else (70 if funnel else 80)
     sw = min(w - (lw + L.GAP if has_side else 0), w * cap // 100)
-    top_w, bottom_w = (sw, sw * 34 // 100) if funnel else (sw * 20 // 100, sw)
+    top_w, bottom_w = (sw, sw * 34 // 100) if funnel else (sw * 30 // 100, sw)
 
     def width_at(fraction: float) -> int:
         return int(top_w + (bottom_w - top_w) * fraction)
@@ -326,16 +406,41 @@ def _pyramid(ctx: Any, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 # ---------------------------------------------------------------- 계층도
 
-def _tree_across(ctx: Any, top: dict, kids: list[dict], x: int, y: int, w: int, h: int) -> int | None:
-    """위 상자 하나, 아래 상자 한 줄, 꺾인 연결선. 아래 칸이 좁으면(항목 제목 4자 미만) None."""
+_TREE_GROW = 2  # 계층도 상자·간격을 영역에 맞춰 키우는 상한(자연 높이의 배수)
+
+
+def _words_fit(ctx: Any, item: dict, width: int) -> bool:
+    """상자(폭 width) 안에서 낱말이 중간에 끊기지 않는가(제목은 항목 제목 크기, 설명은 본문 크기, 측정 여유 20%)."""
+    inner = width - 2 * L.PAD - 2 * _INSET_LR
+    for text, pt in ((item["title"], ctx.item), (item["text"], ctx.body)):
+        if any(L._units(word) * 1.2 * pt * _EMU_PT > inner for word in text.split()):
+            return False
+    return True
+
+
+def _scaler(natural: int, h: int) -> Callable[[int], int]:
+    """자연 높이 natural을 영역 h까지(상한 _TREE_GROW배) 늘리는 내림 배율. 늘린 값의 합은 h를 넘지 않는다."""
+    if natural <= 0 or natural >= h:
+        return lambda value: value
+    target = min(h, natural * _TREE_GROW)
+    return lambda value: value * target // natural
+
+
+def _tree_across(ctx: Any, top: dict, kids: list[dict], x: int, y: int, w: int, h: int, *,
+                 strict: bool = True) -> int | None:
+    """위 상자 하나, 아래 상자 한 줄, 꺾인 연결선. 아래 칸이 좁거나(항목 제목 4자 미만) 낱말이 칸 안에서 끊기면(strict)
+    None."""
     m = len(kids)
     cw = min((w - (m - 1) * L.GAP) // m, w * 3 // 10)
     if cw < L._min_inner(4, ctx.item) + 2 * L.PAD:
         return None
     tw = min(w, max(cw, w // 3))
-    top_h = _box_need(ctx, top, tw)
-    kid_h = max(_box_need(ctx, kid, cw) for kid in kids)
-    drop = 2 * L.GAP
+    if strict and not all(_words_fit(ctx, item, width) for item, width in [(top, tw)] + [(kid, cw) for kid in kids]):
+        return None
+    grow = _scaler(_box_need(ctx, top, tw) + 2 * L.GAP + max(_box_need(ctx, kid, cw) for kid in kids), h)
+    top_h = grow(_box_need(ctx, top, tw))
+    kid_h = grow(max(_box_need(ctx, kid, cw) for kid in kids))
+    drop = grow(2 * L.GAP)
     total = top_h + drop + kid_h
     if ctx.dry:
         return total
@@ -364,10 +469,12 @@ def _tree_down(ctx: Any, top: dict, kids: list[dict], x: int, y: int, w: int, h:
     """좁은 쪽(세로): 위 상자 아래로 왼쪽 세로줄, 아래 상자를 들여 세로로 쌓고 가지 선으로 잇는다."""
     indent = 2 * L.GAP
     tw = w * 6 // 10 if kids else w
-    top_h = _box_need(ctx, top, tw)
     kid_w = w - indent
-    heights = [_box_need(ctx, kid, kid_w) for kid in kids]
-    step = L.GAP // 2
+    natural = [_box_need(ctx, kid, kid_w) for kid in kids]
+    grow = _scaler(_box_need(ctx, top, tw) + sum(natural) + len(kids) * (L.GAP // 2), h)
+    top_h = grow(_box_need(ctx, top, tw))
+    heights = [grow(height) for height in natural]
+    step = grow(L.GAP // 2)
     total = top_h + sum(heights) + len(kids) * step
     if ctx.dry:
         return total
@@ -393,7 +500,8 @@ def _tree_down(ctx: Any, top: dict, kids: list[dict], x: int, y: int, w: int, h:
 
 
 def _hierarchy(ctx: Any, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """첫 항목이 위 상자, 나머지가 아래 상자. 가로 한 줄이 들어가면 가로, 아니면 세로(들어가는 것이 없으면 낮은 쪽)."""
+    """첫 항목이 위 상자, 나머지가 아래 상자. 가로 한 줄이 들어가고 낱말이 끊기지 않으면 가로, 아니면 세로(들어가는
+    것이 없으면 낱말이 끊기는 가로, 그래도 없으면 낮은 쪽). 상자·간격은 영역에 맞춰 자연 높이의 2배까지 키운다."""
     items = _filled(L._items(spec))
     if not items:
         return 0
@@ -402,6 +510,8 @@ def _hierarchy(ctx: Any, spec: dict, x: int, y: int, w: int, h: int) -> int:
     if kids:
         candidates.append(lambda: _tree_across(ctx, top, kids, x, y, w, h))
     candidates.append(lambda: _tree_down(ctx, top, kids, x, y, w, h))
+    if kids:  # 세로로도 넘치면 낱말이 끊겨도 가로 한 줄(넘침보다 낫다)
+        candidates.append(lambda: _tree_across(ctx, top, kids, x, y, w, h, strict=False))
     heights = [L._dry_run(ctx, fn) for fn in candidates]
     usable = [i for i, height in enumerate(heights) if height is not None]
     fitting = [i for i in usable if heights[i] <= h]  # type: ignore[operator]

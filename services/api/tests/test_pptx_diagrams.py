@@ -24,9 +24,9 @@ RANGES = {"cycle": (3, 6), "funnel": (3, 5), "pyramid": (3, 5), "hierarchy": (3,
           "matrix": (4, 4), "before_after": (2, 2)}
 
 
-def _spec(visual: str, count: int, **extra) -> dict:  # type: ignore[no-untyped-def]
-    data = {"visual": visual, "headline": "제목", "center": "1년", "axes": ["비용", "효과"],
-            "items": [{"title": f"항목{i}", "text": "", "value": str(100 * (count - i)), "icon": "users"}
+def _spec(visual: str, count: int, *, label: str = "항목", center: str = "1년", **extra) -> dict:  # type: ignore[no-untyped-def]
+    data = {"visual": visual, "headline": "제목", "center": center, "axes": ["비용", "효과"],
+            "items": [{"title": f"{label}{i}", "text": "", "value": str(100 * (count - i)), "icon": "users"}
                       for i in range(count)]}
     data.update(extra)
     return data
@@ -59,6 +59,12 @@ def _rect(shape) -> tuple[int, int, int, int]:  # type: ignore[no-untyped-def]
 
 
 def _overlaps(a, b) -> bool:  # type: ignore[no-untyped-def]
+    """두 도형이 겹치는가. 원끼리는 실제 원(가운데 거리 < 반지름 합), 그 밖은 상자."""
+    if _prst(a) == "ellipse" and _prst(b) == "ellipse":
+        ra, rb = a.width / 2, b.width / 2
+        dx = (a.left + ra) - (b.left + rb)
+        dy = (a.top + a.height / 2) - (b.top + b.height / 2)
+        return (dx * dx + dy * dy) ** 0.5 < ra + rb
     ax1, ay1, ax2, ay2 = _rect(a)
     bx1, by1, bx2, by2 = _rect(b)
     return min(ax2, bx2) > max(ax1, bx1) and min(ay2, by2) > max(ay1, by1)
@@ -83,10 +89,13 @@ def test_diagram_draws_every_label(visual: str, count: int, size) -> None:  # ty
 
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
 @pytest.mark.parametrize("visual", list(RANGES))
-def test_supported_counts_fit_inside_margins_without_overlap(visual: str, size) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("label,center", [("항목", "1년"), ("가나다라마", "가나다라마바사아")], ids=["short", "long"])
+def test_supported_counts_fit_inside_margins_without_overlap(visual: str, size, label: str,  # type: ignore[no-untyped-def]
+                                                             center: str) -> None:
+    """허용 개수 전 범위, 짧은 이름표와 6자 이름표(가나다라마+번호)·8자 가운데 말에서 들어가고 여백 안·겹침 없음."""
     low, high = RANGES[visual]
     for count in range(low, high + 1):
-        slide, fits = _render(_spec(visual, count), size)
+        slide, fits = _render(_spec(visual, count, label=label, center=center), size)
         assert fits, (visual, count)
         for shape in slide.shapes:
             assert shape.left >= MARGIN and shape.top >= MARGIN, (visual, count, shape.name)
@@ -221,3 +230,54 @@ def test_dry_run_height_matches_drawn_height(visual: str, count: int, size) -> N
     top = min(s.top for s in slide.shapes)
     bottom = max(s.top + s.height for s in slide.shapes)
     assert top >= y and bottom - y <= need and bottom - y >= need - 2
+
+
+def _probe(visual: str, size, spec: dict) -> tuple[int, int, bool]:  # type: ignore[no-untyped-def]
+    """블록을 직접 불러 (쓴 높이, 영역 높이, 영역 폭 안인가)."""
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Emu(size[0]), Emu(size[1])
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    ctx = pptx_layouts._Ctx(slide, size[0], size[1], dict(DEFAULT_THEME), False, ("Arial", None), ("Arial", None))
+    x, y, w, h = MARGIN, 1600000, size[0] - 2 * MARGIN, size[1] - MARGIN - 1600000
+    need = pptx_diagrams.BLOCKS[visual](ctx, spec, x, y, w, h)
+    inside = all(s.left >= x and s.left + s.width <= x + w for s in slide.shapes)
+    return need, h, inside
+
+
+@pytest.mark.parametrize("visual", ["cycle", "hub"])
+def test_ring_too_wide_reports_overflow(visual: str) -> None:
+    """가장 작은 크기로도 가로가 넘치면 영역 높이보다 큰 값을 돌려줘 넘침으로 보고한다(가로 넘침을 들어감으로 보고하지 않음)."""
+    spec = _spec(visual, 12, label="가나다라마바사아")
+    need, h, inside = _probe(visual, A4, spec)
+    assert inside or need > h
+    _, fits = _render(spec, A4)
+    slide, _ = _render(spec, A4)
+    outside = [s for s in slide.shapes if s.left < MARGIN or s.left + s.width > A4[0] - MARGIN]
+    assert not outside or fits is False
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+@pytest.mark.parametrize("visual", ["cycle", "hub", "hierarchy"])
+def test_diagram_uses_most_of_the_area(visual: str, size) -> None:  # type: ignore[no-untyped-def]
+    """도식이 장의 주인공: 순환·허브·계층도는 본문 영역 높이의 절반 넘게 쓴다."""
+    labels = {"hierarchy": ["사업단", "기획팀", "개발팀", "운영팀", "품질팀"]}
+    spec = _spec(visual, 5)
+    for item, title in zip(spec["items"], labels.get(visual, [])):
+        item["title"] = title
+    need, h, inside = _probe(visual, size, spec)
+    assert inside and h // 2 < need <= h
+
+
+def test_hierarchy_never_breaks_words_mid_word() -> None:
+    """A4 세로에서 아래 칸이 좁아 낱말(「전환·안정화」)이 끊기면 세로 배치를 쓴다(아래 상자가 모두 같은 왼쪽)."""
+    spec = {"visual": "hierarchy", "headline": "사업단은 네 팀으로 나뉜다",
+            "items": [{"title": t, "text": x, "value": ""} for t, x in
+                      [("사업단", "총괄 책임"), ("기획팀", "요구 정리"), ("개발팀", "기능 개발"),
+                       ("운영팀", "전환·안정화"), ("품질팀", "점검")]]}
+    slide, fits = _render(spec, A4)
+    boxes = [s for s in slide.shapes if _prst(s) == "roundRect"]
+    kids = sorted(boxes, key=lambda s: s.top)[1:]
+    assert fits and len({s.left for s in kids}) == 1
+    wide, fits_wide = _render(spec, WIDE)  # 16:9은 칸이 넓어 가로 한 줄
+    kids_wide = sorted((s for s in wide.shapes if _prst(s) == "roundRect"), key=lambda s: s.top)[1:]
+    assert fits_wide and len({s.top for s in kids_wide}) == 1
