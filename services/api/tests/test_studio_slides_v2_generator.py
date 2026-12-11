@@ -118,3 +118,19 @@ def test_줄이기_호출이_실패해도_생성은_성공한다(strip, monkeypa
             return super().generate(context, prompt, cancel_check)
     result = SlidesGenerator(FakeReader(), FailingSecond(PLAN_3)).generate(gen_ctx("slides", {"length": "short"})[0])
     assert result.content["schema"] == "studio.slides.v2"
+
+
+def _over(visual, count, **extra):
+    long = "청구서류 접수일부터 3일 이내 지급하며 한도는 1,000,000원이다 " * 3
+    return {"visual": visual, "headline": "접수 3일 안에 보험금을 지급합니다",
+            "items": [{"title": f"항목{i}", "text": long, "value": None, "icon": None} for i in range(count)],
+            "table": None, "chart": None, "notes": "노트", "refs": ["S1"], **extra}
+
+
+@pytest.mark.parametrize("slide", [_over("cards", 7), _over("matrix", 5, axes=["가", "나"]), _over("hub", 7, center="핵심"),
+                                   _over("funnel", 7), _over("cards", 4)])
+def test_예산을_넘는_장도_실제_경로가_KeyError_없이_끝난다(strip, slide):
+    """validate_v2가 continued를 빼도 fit_plan이 읽는다: _designed가 기본값을 채워 준다(실제 경로 보호)."""
+    plan = {"title": "t", "slides": [PLAN_3["slides"][0], slide, PLAN_3["slides"][2]]}
+    result = SlidesGenerator(FakeReader(), ScriptedLLM(plan, {"items": []})).generate(gen_ctx("slides", {"length": "short"})[0])
+    assert result.content["schema"] == "studio.slides.v2" and len(result.content["body"]["slides"]) >= 3

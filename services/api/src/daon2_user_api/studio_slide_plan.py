@@ -26,6 +26,13 @@ AXIS_MAX = 12
 _COUNT_FALLBACK = {"cycle": "steps", "before_after": "compare"}  # 그 밖의 도식은 cards
 
 
+def _count_fallback(visual: str, count: int) -> str:
+    """항목 수가 범위를 벗어난 도식의 대체 유형: 짝 유형의 항목 범위 안이면 그것, 아니면 cards(넘침은 뒤의 fit이 처리)."""
+    mapped = _COUNT_FALLBACK.get(visual, "cards")
+    low, high = P.SLIDE_TYPES[mapped]["items"]
+    return mapped if low <= count <= high else "cards"
+
+
 def _studio_schema() -> dict[str, Any]:
     """P.SLIDE_PLAN_SCHEMA 사본에 도식 7종·아이콘·center·axes를 더한다(원본은 문서 작성이 쓰므로 바꾸지 않는다)."""
     schema = copy.deepcopy(P.SLIDE_PLAN_SCHEMA)
@@ -82,7 +89,7 @@ def _diagram_extras(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, 
         return slide
     low, high = DIAGRAM_ITEMS[visual]
     if not low <= len(items) <= high:
-        return {**slide, "visual": _COUNT_FALLBACK.get(visual, "cards")}
+        return {**slide, "visual": _count_fallback(visual, len(items))}
     if visual in ("cycle", "hub"):
         center = text_field(raw.get("center"), CENTER_MAX)
         if center:

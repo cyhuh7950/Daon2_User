@@ -108,8 +108,8 @@ def test_hub_without_center_becomes_cards():
 
 def test_diagram_item_count_out_of_range_becomes_cards():
     two = _four()[:2]
-    assert _validated(_diagram("cycle", two, center="1년"))[0]["slides"][1]["visual"] == "steps"
-    assert _validated(_diagram("before_after", _four()[:3]))[0]["slides"][1]["visual"] == "compare"
+    assert _validated(_diagram("cycle", two, center="1년"))[0]["slides"][1]["visual"] == "cards"  # steps는 3~6이라 못 쓴다
+    assert _validated(_diagram("before_after", _four()[:3]))[0]["slides"][1]["visual"] == "cards"  # compare는 2뿐
     assert _validated(_diagram("funnel", two))[0]["slides"][1]["visual"] == "cards"
 
 
@@ -133,3 +133,18 @@ def test_cover_table_split_keeps_icons_by_number():
     body, _, _ = validate_v2({"title": "T", "slides": [cover, slide]}, pack(["S1"]))
     cyc = [x for x in body["slides"] if x["visual"] == "cycle"][0]
     assert cyc["items"][0]["icon"] == "sprout" and cyc["center"] == "1년"
+
+
+@pytest.mark.parametrize("visual,count,expected", [("cycle", 2, "cards"), ("cycle", 8, "cards"), ("before_after", 3, "cards"),
+                                                   ("before_after", 1, "cards"), ("cycle", 7, "cards"), ("funnel", 2, "cards")])
+def test_count_fallback_stays_inside_fallback_budget(visual, count, expected):
+    items = [{"title": f"항{i}", "text": "무인 대출 기기", "value": None, "icon": None} for i in range(count)]
+    body, _, _ = _validated(_diagram(visual, items, center="1년"))
+    assert body["slides"][1]["visual"] == expected
+
+
+def test_count_fallback_uses_mapped_visual_when_in_range():
+    two = [{"title": "가", "text": "무인 대출 기기", "value": None}, {"title": "나", "text": "회원증", "value": None}]
+    three = two + [{"title": "다", "text": "반납함", "value": None}]
+    assert _validated(_diagram("cycle", two, center="1"))[0]["slides"][1]["visual"] == "cards"  # steps는 3~6, cards 2~4
+    assert _validated(_diagram("before_after", three))[0]["slides"][1]["visual"] == "cards"
