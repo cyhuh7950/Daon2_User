@@ -15,12 +15,44 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping
 
+from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .authoring.pptx_render import render_deck
 
 logger = logging.getLogger(__name__)
 PREVIEW_KIND = "png"
 MAX_STRIP_BYTES = 32 * 1024 * 1024  # studio_v2_postgres.MAX_ASSET_BYTES와 같다
 CLOSING_NOTE = "AI 작성 초안, 전문가 검토 필요"
+# 장 위에는 이름표(제목·값)만 두고 항목 설명은 발표자 노트로 옮기는 장 유형
+LABEL_ONLY_VISUALS = frozenset({"cards", "icon_rows", "steps", "timeline", "grid", "kpi", *DIAGRAM_VISUALS})
+
+
+def labels_only(slides: Any) -> list[dict[str, Any]]:
+    """장 사양 사본에서 LABEL_ONLY_VISUALS 항목의 설명(text)을 비우고, 비운 설명을 notes 끝에 "· 제목: 설명" 줄로 붙인다.
+    입력은 바꾸지 않는다. 저장 본문은 그대로이고 렌더 직전에만 쓴다."""
+    out: list[dict[str, Any]] = []
+    for slide in slides or []:
+        copy = dict(slide)
+        items = copy.get("items")
+        if copy.get("visual") in LABEL_ONLY_VISUALS and isinstance(items, list):
+            moved: list[str] = []
+            new_items = []
+            for item in items:
+                if not isinstance(item, Mapping):
+                    new_items.append(item)
+                    continue
+                item = dict(item)
+                text = str(item.get("text") or "").strip()
+                if text:
+                    title = str(item.get("title") or "").strip()
+                    moved.append(f"· {title}: {text}" if title else f"· {text}")
+                    item["text"] = ""
+                new_items.append(item)
+            copy["items"] = new_items
+            if moved:
+                notes = str(copy.get("notes") or "").strip()
+                copy["notes"] = (notes + "\n\n" if notes else "") + "\n".join(moved)
+        out.append(copy)
+    return out
 
 
 def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[dict[str, Any]]:
@@ -34,7 +66,7 @@ def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[
 
 def deck_pptx(body: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None) -> tuple[bytes, list[int]]:
     """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터). illustrations는 {장 번호(0부터): PNG} 그림 묶음."""
-    slides = with_illustrations(body.get("slides", []), illustrations)
+    slides = with_illustrations(labels_only(body.get("slides", [])), illustrations)
     result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True,
                          figures=True)  # 스튜디오는 kpi 숫자 그림(막대·도넛)을 쓴다
     return result.content, list(result.overflow)
