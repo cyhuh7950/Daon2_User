@@ -296,9 +296,20 @@ def _icon_png(ctx: _Ctx, name: str | None, fill: str) -> bytes | None:
     if not name:
         return None
     try:
-        return icons.icon_png(name, ctx.ink(fill))
+        return icons.icon_png(name, "FFFFFF")
     except Exception:  # noqa: BLE001 - 아이콘 실패가 슬라이드 그리기를 막지 않는다
         return None
+
+
+def icon_fill(fill: str) -> str:
+    """흰 아이콘이 읽히도록 원 채움을 흰색 대비 3.0 이상이 될 때까지 검정 쪽으로 조금씩 어둡게 한다."""
+    color = fill.upper()
+    for step in range(1, 101):
+        if contrast("FFFFFF", color) >= 3.0:
+            break
+        mix = step / 100
+        color = "".join(f"{round(int(fill[i:i + 2], 16) * (1 - mix)):02X}" for i in (0, 2, 4))
+    return color
 
 
 def _has_icon(ctx: _Ctx, item: dict) -> bool:
@@ -318,7 +329,7 @@ def _icon_disc(ctx: _Ctx, x: int, y: int, d: int, name: str | None, fill: str) -
     if ctx.dry:
         return True
     import io
-    _box(ctx, MSO_SHAPE.OVAL, x, y, d, d, fill)
+    _box(ctx, MSO_SHAPE.OVAL, x, y, d, d, icon_fill(fill))
     side = d * 55 // 100
     off = (d - side) // 2
     _tag(ctx, ctx.slide.shapes.add_picture(io.BytesIO(png), x + off, y + off, side, side))
@@ -415,13 +426,14 @@ def _columns(n: int, width: int, min_cell: int) -> int:
     return 1
 
 
-def _items(spec: dict) -> list[dict]:
+def _items(spec: dict, icons_on: bool = False) -> list[dict]:
+    """항목 목록. 아이콘은 icon_rows·cards·steps만 쓰므로 icons_on일 때만 `icon`을 남긴다."""
     out = []
     for item in spec.get("items") or []:
         if not isinstance(item, dict):
             item = {"text": item}
         out.append({"title": str(item.get("title") or "").strip(), "text": str(item.get("text") or "").strip(),
-                    "value": str(item.get("value") or "").strip(), "icon": icons.normalize(item.get("icon"))})
+                    "value": str(item.get("value") or "").strip(), "icon": icons.normalize(item.get("icon")) if icons_on else None})
     return out
 
 
@@ -562,8 +574,9 @@ def _card_need(ctx: _Ctx, items: list[dict], width: int, *, icon_h: int = 0) -> 
     return max((_stack_need(ctx, item, width - 2 * PAD) for item in items), default=0) + 2 * PAD + icon_h
 
 
-def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int | None = None) -> int:
-    items = _items(spec)
+def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int | None = None,
+           icons: bool = False) -> int:
+    items = _items(spec, icons)
     n = max(len(items), 1)
     cols = cols or _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
     if cols == 1 and n > 1:  # 세로 한 열은 마지막 수단: 글자를 18pt까지 줄여 여러 열이 되는 크기를 먼저 고른다
@@ -584,6 +597,10 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
                text_color=ctx.ink(fill))
     ctx.part = None
     return rows * ch + (rows - 1) * GAP
+
+
+def _cards_icons(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    return _cards(ctx, spec, x, y, w, h, icons=True)
 
 
 def _grid4(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
@@ -616,7 +633,7 @@ def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *
 
 def _icon_rows(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     """번호 원 + 제목·설명 줄 3~4개."""
-    return _circle_rows(ctx, _items(spec), x, y, w, h, cols=1, arrows=False, grow=True)
+    return _circle_rows(ctx, _items(spec, True), x, y, w, h, cols=1, arrows=False, grow=True)
 
 
 def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: int, label_above: bool) -> int:
@@ -655,10 +672,10 @@ def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: in
     return rows_used * band + (rows_used - 1) * GAP
 
 
-def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above: bool) -> int:
+def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above: bool, icons: bool = False) -> int:
     """단계·타임라인. 배치 후보를 차례로 보고 본문 영역에 들어가는 첫 배치를 쓴다(없으면 가장 낮은 배치):
     한 줄 가로 → 두 줄 가로(원 아래 칸이 본문 `FLOW_MIN_CHARS`자 이상일 때만) → 한 열 세로 → 두 열 세로."""
-    items = _items(spec)
+    items = _items(spec, icons)
     n = max(len(items), 1)
     min_cell = _min_inner(FLOW_MIN_CHARS, ctx.body) + 2 * _INSET_LR
     candidates: list[tuple[int, Callable[[], int]]] = []
@@ -677,7 +694,7 @@ def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above:
 
 
 def _steps(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    return _flow(ctx, spec, x, y, w, h, label_above=False)
+    return _flow(ctx, spec, x, y, w, h, label_above=False, icons=True)
 
 
 def _timeline(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
@@ -953,7 +970,7 @@ def _text_slide(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 _FULL = {"cover": _cover, "section": _section}
 _BLOCKS: dict[str, Callable[..., int]] = {
-    "agenda": _agenda, "cards": _cards, "icon_rows": _icon_rows, "steps": _steps, "timeline": _timeline,
+    "agenda": _agenda, "cards": _cards_icons, "icon_rows": _icon_rows, "steps": _steps, "timeline": _timeline,
     "compare": _compare, "grid": _grid4, "kpi": _kpi, "table": _table, "chart": _chart,
     "requirements": _requirements, "text": _text_slide}
 

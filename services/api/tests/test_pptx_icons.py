@@ -117,3 +117,32 @@ def test_icon_shapes_stay_inside_slide(visual, size) -> None:  # type: ignore[no
 def test_items_without_icon_render_exactly_as_before(name, size) -> None:  # type: ignore[no-untyped-def]
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     assert _shape_boxes(_render(BASELINE_SPECS[name], size)) == baseline[f"{name}@{size[0]}x{size[1]}"]
+
+
+@pytest.mark.parametrize("accent", ["accent1", "accent3", "accent5"])
+def test_icon_circle_contrast_with_white(accent) -> None:  # type: ignore[no-untyped-def]
+    from daon2_user_api.authoring.pptx_layouts import contrast, icon_fill
+    assert contrast("FFFFFF", icon_fill(DEFAULT_THEME[accent])) >= 3.0
+
+
+def test_icons_are_recolored_white_and_cards_circles_dark_enough(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from daon2_user_api.authoring import icons as icons_module
+    from daon2_user_api.authoring.pptx_layouts import contrast
+    colors: list[str] = []
+    real = icons_module.icon_png
+    monkeypatch.setattr(icons_module, "icon_png", lambda name, color, px=256: colors.append(color) or real(name, color, px))
+    slide = _render(_icons("cards", ["users", "wallet", "graduation-cap"]))
+    assert colors and set(colors) == {"FFFFFF"}
+    ovals = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE and s.auto_shape_type == 9]
+    fills = [str(s.fill.fore_color.rgb) for s in ovals]
+    assert len(fills) == 3 and all(contrast("FFFFFF", f) >= 3.0 for f in fills)
+
+
+@pytest.mark.parametrize("visual", ["timeline", "grid"])
+@pytest.mark.parametrize("size", SIZES)
+def test_icons_only_in_icon_visuals(visual, size) -> None:  # type: ignore[no-untyped-def]
+    with_icons = _icons(visual, ["users", "wallet", "graduation-cap", "users"])
+    without = _spec(visual, [{k: v for k, v in i.items() if k != "icon"} for i in with_icons["items"]])
+    slide = _render(with_icons, size)
+    assert not _pictures(slide)
+    assert _shape_boxes(slide) == _shape_boxes(_render(without, size))
