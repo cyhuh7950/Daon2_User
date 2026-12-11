@@ -489,7 +489,7 @@ def test_types_illustration_reports_expression(...): ...
   - `_ALTERNATIVES`: cycle→steps, funnel→steps, pyramid→icon_rows, hierarchy→cards, hub→icon_rows, matrix→grid, before_after→compare
   - `_UPGRADE`: 모두 cards
   - 지시문에 도식 고르는 규칙과 아이콘 목록 추가
-  - 「설명은 노트로」는 문서 작성에 신산님 결정대로(Task 12 시작 전 확인)
+  - 「설명은 노트로」는 문서 작성에 적용하지 않는다(신산님 2026-12-11: 제안서는 글 유지). 도식·아이콘·숫자 그림만 더한다
 - [ ] **Step 4: 재현 도구로 눈 확인** — 실제 제안서 템플릿과 실서버 세션 슬라이드로 다시 그려 PDF→PNG 묶음으로 본다. 도구는 다른 세션 스크래치(`C:\Users\cyhuh\AppData\Local\Temp\claude\e098e817cfdc3414\1d8c4041-bb5c-4187-8525-f88b6641272d\scratchpad\pptx`: t.pptx, session.json, repro.py, sheet.py)에 있다. 읽기만 하고, 쓰는 결과는 이 작업 공간에 둔다. 빈 틀·잘림 0, 장 수가 지금(24장)보다 늘지 않음.
 - [ ] **Step 5: Commit** — `feat(authoring): 제안서 PPT에 도식·아이콘·숫자 그림`
 
