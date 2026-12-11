@@ -785,7 +785,7 @@ def _draw_table(ctx: _Ctx, data: tuple[list[str], list[list[str]]], x: int, y: i
     spare = max(h - sum(needs), 0)
     room = sum(needs)  # 각 행이 늘 수 있는 최대(자기 높이만큼)
     grow = min(spare / room, 1.0) if room else 0.0
-    heights = [round(need * (1 + grow)) for need in needs]
+    heights = [int(need * (1 + grow)) for need in needs]  # 내림: 반올림이 쌓여 영역을 넘으면 넘침으로 잡힌다
     total = sum(heights)
     if ctx.dry:
         return total
@@ -1041,12 +1041,41 @@ def _is_title_ph(ph: Any) -> bool:
     return ph is not None and ph.get("type") in ("title", "ctrTitle")
 
 
+def _slide_size(slide: Any) -> tuple[int, int]:
+    prs = slide.part.package.presentation_part.presentation
+    return int(prs.slide_width or 0), int(prs.slide_height or 0)
+
+
+def _inside(size: tuple[int, int], x: int, y: int, w: int, h: int) -> bool:
+    """상자가 슬라이드 안에 들어가는가. 틀 마스터·레이아웃이 다른 쪽 크기(예: 4:3 가로 기본 마스터에 A4 세로 쪽)로
+    남아 있으면 자리표시자가 쪽 밖으로 나가 제목이 잘리므로 그 모양은 쓰지 않는다."""
+    width, height = size
+    return w > 0 and h > 0 and x >= 0 and y >= 0 and (not width or x + w <= width) and (not height or y + h <= height)
+
+
+def placeholders_fit(slide: Any) -> bool:
+    """슬라이드의 (날짜·바닥글·번호 밖) 자리표시자가 모두 쪽 안에 있는가(표지·장 구분 틀 레이아웃을 쓸지 정할 때)."""
+    size = _slide_size(slide)
+    for shape in slide.placeholders:
+        ph = shape._element.find(f".//{{{_P}}}ph")
+        if ph is not None and ph.get("type") in _FIXED_PH:
+            continue
+        frame = resolve_frame(shape)
+        if frame is None or not _inside(size, frame.x, frame.y, frame.w, frame.h):
+            return False
+    return True
+
+
 def _template_title(slide: Any) -> _Title | None:
-    """고른 레이아웃의 제목 자리표시자(슬라이드에 생긴 것), 없으면 마스터 제목 자리표시자의 모양."""
+    """고른 레이아웃의 제목 자리표시자(슬라이드에 생긴 것), 없으면 마스터 제목 자리표시자의 모양. 쪽 밖으로 나가는
+    모양(`_inside`)은 쓰지 않는다(None이면 덱 제목으로 그린다)."""
+    size = _slide_size(slide)
     for shape in slide.placeholders:
         if not _is_title_ph(shape._element.find(f".//{{{_P}}}ph")):
             continue
         frame = resolve_frame(shape)
+        if frame is not None and not _inside(size, frame.x, frame.y, frame.w, frame.h):
+            return None
         if frame is not None and frame.w > 0 and frame.h > 0:
             return _Title(frame.x, frame.y, frame.w, frame.h, resolve_font_pt(shape),
                           insets=(frame.inset_l, frame.inset_t, frame.inset_r, frame.inset_b), placeholder=shape)
@@ -1057,6 +1086,8 @@ def _template_title(slide: Any) -> _Title | None:
         off = sp.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}off")
         ext = sp.find(f"{{{_P}}}spPr/{{{_A}}}xfrm/{{{_A}}}ext")
         if off is None or ext is None or not int(ext.get("cx") or 0) or not int(ext.get("cy") or 0):
+            return None
+        if not _inside(size, int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy"))):
             return None
         levels = [sp.find(f"{{{_P}}}txBody/{{{_A}}}lstStyle/{{{_A}}}lvl1pPr"),
                   master.find(f"{{{_P}}}txStyles/{{{_P}}}titleStyle/{{{_A}}}lvl1pPr")]

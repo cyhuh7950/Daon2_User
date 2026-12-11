@@ -30,7 +30,7 @@ from pptx.oxml.xmlchemy import OxmlElement
 
 from .pptx_geometry import resolve_frame
 from .pptx_patterns import (_ARROWS, _LINES, _SKIP_PLACEHOLDERS, _TITLE_TYPES, PATTERN_NAME_PREFIX, PatternLayout,
-                            pattern_layout)
+                            _leaves, pattern_layout)
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -39,6 +39,9 @@ _DECORATION_MAX = 1.5  # 묶음 크기의 1.5배를 넘는 도형(여러 묶음 
 _DECORATION_REACH = 0.10  # 묶음 범위 밖으로 묶음 크기의 10% 안에서 맞닿은 도형까지 장식
 _HEAD_BAND = 0.20  # 이 높이 안에서 끝나는 도형은 제목 줄
 _FOOT_BAND = 0.85  # 이 높이 아래에서 시작하는 도형은 각주 영역
+_BLANK_AREA = 0.015  # 채우지 않은 글 상자가 슬라이드 넓이의 이 비율 이상이면 빈 틀로 본다
+_EMPTY_BOX = 0.04  # 채운 글이 하나도 들어가지 않은 상자가 이 넓이 이상이면 빈 틀로 본다
+_BACKDROP = 0.50  # 이보다 큰 상자는 바탕판이라 보지 않는다
 
 
 @dataclass
@@ -83,10 +86,53 @@ def fill_pattern(slide: Any, slide_spec: dict) -> bool:
     if plan is not None:
         _drop_and_respace(plan, len(items), count)
     _clear_runs(slide._element, filled)
+    if _left_blank(slide, filled, table):
+        return False  # 채우지 못한 글 칸·표가 남으면 빈 틀이 보이므로 이 패턴을 쓰지 않는다(렌더러가 복제본을 지운다)
     common = slide._element.find(f"{{{_P}}}cSld")
     if common is not None and (common.get("name") or "").startswith(PATTERN_NAME_PREFIX):
         del common.attrib["name"]
     return True
+
+
+# ---------------------------------------------------------------- 남은 빈 칸
+
+def _left_blank(slide: Any, filled: set[Any], table: Any | None) -> bool:
+    """채운 뒤에도 빈 틀이 보이는가: 우리가 채우지 않은(글자를 비운) 글 상자 중 제목 줄·각주 영역 밖에 있고 넓이가
+    슬라이드의 `_BLANK_AREA` 이상인 것, 또는 채우지 않은 표가 남았다. 틀의 안내 문구 상자·핵심 메시지 칸·빈 표가
+    그대로 보이는 장표를 내지 않기 위해서다(그런 슬라이드는 내장 틀로 그린다). 채운 글이 하나도 안에 들지 않은 큰 상자
+    (넓이 `_EMPTY_BOX`~`_BACKDROP`, 화면 시안 자리·빈 카드)도 빈 틀이다."""
+    prs = slide.part.package.presentation_part.presentation
+    width, height = int(prs.slide_width or 0), int(prs.slide_height or 0)
+    if not width or not height:
+        return False
+    for leaf in _leaves(slide):
+        body = leaf.shape._element.find(f"{{{_P}}}txBody")
+        if body is None or body in filled or not leaf.has_runs or leaf.text:
+            continue
+        frame = leaf.frame
+        if frame.y + frame.h <= height * _HEAD_BAND or frame.y >= height * _FOOT_BAND:
+            continue
+        if frame.w * frame.h >= width * height * _BLANK_AREA:
+            return True
+    centers = [(leaf.cx, leaf.cy) for leaf in _leaves(slide)
+               if leaf.text and leaf.shape._element.find(f"{{{_P}}}txBody") in filled]
+    for shape in slide.shapes:
+        if getattr(shape, "has_table", False) and shape.has_table and (table is None or shape._element is not table._element):
+            frame = resolve_frame(shape)
+            if frame is not None and (frame.y + frame.h <= height * _HEAD_BAND or frame.y >= height * _FOOT_BAND):
+                continue  # 제목 줄·각주 영역의 작은 표(출처 등)는 빈 틀로 보지 않는다
+            return True
+        if _local(shape._element.tag) not in ("sp", "grpSp") or _ph_type(shape._element) is not None:
+            continue
+        frame = resolve_frame(shape)
+        if frame is None or frame.y + frame.h <= height * _HEAD_BAND or frame.y >= height * _FOOT_BAND:
+            continue
+        area = frame.w * frame.h
+        if not width * height * _EMPTY_BOX <= area <= width * height * _BACKDROP:
+            continue
+        if not any(frame.x <= x <= frame.x + frame.w and frame.y <= y <= frame.y + frame.h for x, y in centers):
+            return True  # 글이 하나도 들어가지 않은 큰 상자(화면 시안 자리 등)
+    return False
 
 
 # ---------------------------------------------------------------- 표
