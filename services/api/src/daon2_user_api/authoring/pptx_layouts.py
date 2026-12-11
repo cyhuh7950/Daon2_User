@@ -34,6 +34,7 @@ from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.util import Pt
 
+from . import icons
 from .pptx_geometry import luminance, resolve_font_pt, resolve_frame, theme_fonts
 from .text_fit import _is_wide, measure_height
 
@@ -42,6 +43,7 @@ VISUALS = ("cover", "agenda", "section", "cards", "icon_rows", "steps", "timelin
 MARGIN = 457200
 GAP = 274320
 CIRCLE = 548640  # 본문 18pt일 때 번호 원 지름 1.52cm(본문 크기에 비례)
+_CARD_ACCENTS = ("accent1", "accent3", "accent5")  # 아이콘 카드 원 색 순환
 PAD = 182880  # 칸 안쪽 여백
 MIN_CHARS = 9  # 칸 안쪽 한 줄에 본문 한글이 이만큼은 들어가야 한다
 FLOW_MIN_CHARS = 8  # 단계·타임라인 칸(원 아래 글)
@@ -289,6 +291,64 @@ def _circle(ctx: _Ctx, x: int, y: int, number: str, diameter: int | None = None,
            anchor=MSO_ANCHOR.MIDDLE)
 
 
+def _icon_png(ctx: _Ctx, name: str | None, fill: str) -> bytes | None:
+    """원(fill) 위에 얹을 아이콘 그림. 이름이 없거나 그림을 못 얻으면 None(호출부가 번호 원으로 대신한다)."""
+    if not name:
+        return None
+    try:
+        return icons.icon_png(name, ctx.ink(fill))
+    except Exception:  # noqa: BLE001 - 아이콘 실패가 슬라이드 그리기를 막지 않는다
+        return None
+
+
+def _has_icon(ctx: _Ctx, item: dict) -> bool:
+    return _icon_png(ctx, item.get("icon"), ctx.color("accent1")) is not None
+
+
+def _icon_size(ctx: _Ctx) -> int:
+    """아이콘 원 지름: 번호 원의 1.4배(올림 오차가 영역을 넘지 않게 내림)."""
+    return ctx.circle * 14 // 10
+
+
+def _icon_disc(ctx: _Ctx, x: int, y: int, d: int, name: str | None, fill: str) -> bool:
+    """채운 원 위에 흰(대비색) 아이콘 그림(원 지름의 55%). 그렸으면 True, 이름이 없거나 그림이 없으면 아무것도 그리지 않고 False."""
+    png = _icon_png(ctx, name, fill)
+    if png is None:
+        return False
+    if ctx.dry:
+        return True
+    import io
+    _box(ctx, MSO_SHAPE.OVAL, x, y, d, d, fill)
+    side = d * 55 // 100
+    off = (d - side) // 2
+    _tag(ctx, ctx.slide.shapes.add_picture(io.BytesIO(png), x + off, y + off, side, side))
+    return True
+
+
+def _badge(ctx: _Ctx, x: int, y: int, d: int, number: str) -> None:
+    """아이콘 원 오른쪽 위 작은 번호 원(원 지름의 40%). 아이콘 원과 구분되게 바탕색 채움에 강조색 테두리."""
+    bd = d * 40 // 100
+    fill = ctx.color("lt1")
+    shape = _box(ctx, MSO_SHAPE.OVAL, x + d - bd * 2 // 3, y - bd // 3, bd, bd, fill)
+    if shape is None:
+        return
+    shape.line.color.rgb = RGBColor.from_string(ctx.color("accent1"))
+    shape.line.width = Pt(1.25)
+    frame = shape.text_frame
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    _write(frame, number, max(8.0, bd / _EMU_PT * 0.55), ctx.accent_on(fill), bold=True, major=True,
+           align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+
+
+def _marker(ctx: _Ctx, x: int, y: int, d: int, item: dict, number: str, *, badge: bool) -> None:
+    """항목 표식: 아이콘이 있으면 아이콘 원(badge면 번호 작은 원 더함), 없으면 번호 원."""
+    if _icon_disc(ctx, x, y, d, item.get("icon"), ctx.color("accent1")):
+        if badge:
+            _badge(ctx, x, y, d, number)
+    else:
+        _circle(ctx, x, y, number, d)
+
+
 def _arrow(ctx: _Ctx, x1: int, y1: int, x2: int, y2: int) -> None:
     if ctx.dry:
         return
@@ -361,7 +421,7 @@ def _items(spec: dict) -> list[dict]:
         if not isinstance(item, dict):
             item = {"text": item}
         out.append({"title": str(item.get("title") or "").strip(), "text": str(item.get("text") or "").strip(),
-                    "value": str(item.get("value") or "").strip()})
+                    "value": str(item.get("value") or "").strip(), "icon": icons.normalize(item.get("icon"))})
     return out
 
 
@@ -388,9 +448,9 @@ def _stack(ctx: _Ctx, x: int, y: int, width: int, item: dict, *, title_color: st
         _text(ctx, x, y, width, ctx.measure(item["text"], ctx.body, width), item["text"], ctx.body, text_color)
 
 
-def _first_line_offset(ctx: _Ctx, width: int) -> int:
+def _first_line_offset(ctx: _Ctx, width: int, d: int | None = None) -> int:
     """번호 원 오른쪽 글의 첫 줄 가운데를 원 가운데에 맞추는 내림 폭."""
-    return max(0, (ctx.circle - ctx.measure("가", ctx.item, width, major=True)) // 2)
+    return max(0, ((d or ctx.circle) - ctx.measure("가", ctx.item, width, major=True)) // 2)
 
 
 # ---------------------------------------------------------------- 표지·장 구분(슬라이드 전체)
@@ -497,9 +557,9 @@ def _agenda(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     return per * rh + (per - 1) * GAP
 
 
-def _card_need(ctx: _Ctx, items: list[dict], width: int) -> int:
-    """가장 긴 항목의 제목·설명 높이 + 안쪽 여백."""
-    return max((_stack_need(ctx, item, width - 2 * PAD) for item in items), default=0) + 2 * PAD
+def _card_need(ctx: _Ctx, items: list[dict], width: int, *, icon_h: int = 0) -> int:
+    """가장 긴 항목의 제목·설명 높이 + 안쪽 여백(+ 아이콘 원 자리)."""
+    return max((_stack_need(ctx, item, width - 2 * PAD) for item in items), default=0) + 2 * PAD + icon_h
 
 
 def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int | None = None) -> int:
@@ -510,13 +570,18 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
         ctx.rank = max(ctx.rank, 1)
     rows = ceil(n / cols)
     cw = (w - (cols - 1) * GAP) // cols
-    ch = _card_need(ctx, items, cw)
+    d = _icon_size(ctx)
+    lead = d + GAP // 2 if any(_has_icon(ctx, item) for item in items) else 0  # 아이콘이 있는 장은 모든 카드 글을 같은 높이에서 시작
+    ch = _card_need(ctx, items, cw, icon_h=lead)
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
         ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
-        _stack(ctx, cx + PAD, cy + PAD, cw - 2 * PAD, item, title_color=ctx.accent_on(fill), text_color=ctx.ink(fill))
+        if lead:
+            _icon_disc(ctx, cx + PAD, cy + PAD, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3]))
+        _stack(ctx, cx + PAD, cy + PAD + lead, cw - 2 * PAD, item, title_color=ctx.accent_on(fill),
+               text_color=ctx.ink(fill))
     ctx.part = None
     return rows * ch + (rows - 1) * GAP
 
@@ -526,21 +591,22 @@ def _grid4(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 
 def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *, cols: int, arrows: bool,
-                 start: int = 1) -> int:
-    """번호 원 + 오른쪽 제목·설명 줄. cols열(열 순서), arrows면 같은 열 안 원을 아래로 잇는다."""
+                 start: int = 1, grow: bool = False) -> int:
+    """번호 원 + 오른쪽 제목·설명 줄. cols열(열 순서), arrows면 같은 열 안 원을 아래로 잇는다.
+    아이콘 항목은 아이콘 원으로 바꾼다(grow면 원을 키우고 번호는 없앤다, 아니면 번호 작은 원을 더한다)."""
     n = max(len(items), 1)
     per = ceil(n / cols)
     colw = (w - (cols - 1) * GAP) // cols
-    d = ctx.circle
+    d = _icon_size(ctx) if grow and any(_has_icon(ctx, item) for item in items) else ctx.circle
     tw = colw - d - GAP
-    offset = _first_line_offset(ctx, tw)
+    offset = _first_line_offset(ctx, tw, d)
     rh = max([d] + [offset + _stack_need(ctx, item, tw) for item in items])
     ink = ctx.bg_ink()
     for index, item in enumerate(items):
         col, row = divmod(index, per)
         cx, ry = x + col * (colw + GAP), y + row * (rh + GAP)
         ctx.part = index
-        _circle(ctx, cx, ry, str(start + index))
+        _marker(ctx, cx, ry, d, item, str(start + index), badge=not grow)
         if arrows and row:
             _arrow(ctx, cx + d // 2, ry - GAP - rh + d, cx + d // 2, ry)
         _stack(ctx, cx + d + GAP, ry + offset, tw, item, title_color=ink, text_color=ink)
@@ -550,7 +616,7 @@ def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *
 
 def _icon_rows(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     """번호 원 + 제목·설명 줄 3~4개."""
-    return _circle_rows(ctx, _items(spec), x, y, w, h, cols=1, arrows=False)
+    return _circle_rows(ctx, _items(spec), x, y, w, h, cols=1, arrows=False, grow=True)
 
 
 def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: int, label_above: bool) -> int:
@@ -573,7 +639,7 @@ def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: in
         cx, top = x + col * (cw + GAP), y + row * (band + GAP)
         circle_y = top + (label_h + GAP if label_h else 0)
         ctx.part = index
-        _circle(ctx, cx, circle_y, str(index + 1))
+        _marker(ctx, cx, circle_y, d, item, str(index + 1), badge=True)
         if col:
             _arrow(ctx, cx - GAP - cw + d, circle_y + d // 2, cx, circle_y + d // 2)
         body_y = circle_y + d + GAP
