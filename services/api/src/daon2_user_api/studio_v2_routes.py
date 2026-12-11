@@ -199,7 +199,8 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
 
     def _illustration_fill(ctx: StudioContext) -> dict[str, object]:
         """접수 때 작업 설정에 넣을 사용자 그림 설정. expression과, editable이면 고른 그림 모델(고르지 않았으면 둘 다 None).
-        생성은 사용자 설정을 다시 읽지 않고 이 값만 쓴다(구성 확인으로 멈췄다 이어도 접수 때 모델 그대로)."""
+        생성 작업은 사용자 설정을 다시 읽지 않고 이 값만 쓴다. 다만 구성 확인 확정·다시 생성은 regenerate 접수라
+        그 시점의 사용자 설정을 다시 읽어 새로 채운다."""
         from .studio_image_settings import DEFAULT_EXPRESSION
         prefs = _prefs(ctx)
         expression = prefs.expression if prefs is not None else DEFAULT_EXPRESSION
@@ -207,18 +208,21 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
             return {"expression": expression}
         return {"expression": expression, "image_connection_id": prefs.image_connection_id, "image_model_id": prefs.image_model_id}
 
-    def _reject_server_keys(settings: Mapping[str, object] | None) -> None:
+    def _drop_server_keys(settings: Mapping[str, object] | None) -> dict[str, object] | None:
+        """클라이언트가 보낸 서버 전용 그림 모델 키는 조용히 버린다. 출처 창의 「이 설정으로 다시 생성」처럼 저장된 설정을
+        그대로 다시 보내는 경로와 옛 화면이 실패하지 않게 하고, 값은 늘 서버가 사용자 설정으로 다시 채운다."""
         from .studio_v2_types import SERVER_IMAGE_MODEL_KEYS
-        if isinstance(settings, Mapping) and any(key in settings for key in SERVER_IMAGE_MODEL_KEYS):
-            raise StudioError("STUDIO_INPUT_INVALID", 400)  # 그림 모델은 서버만 채운다
+        if settings is None:
+            return None
+        return {key: value for key, value in settings.items() if key not in SERVER_IMAGE_MODEL_KEYS}
 
     def _create_settings(ctx: StudioContext, type_id: str, settings: Mapping[str, object] | None) -> dict[str, object] | None:
         """접수 설정에 사용자 설정의 expression·그림 모델을 채운다(창이 보낸 expression은 거절하지 않고 덮는다). 그림 모델이 없어도
         접수하고 생성에서 실패 정책으로 처리한다. 삽화 설정이 없는 유형과 슬라이드에서 만드는 동영상(그림을 다시 그리지 않음)은 그대로 둔다."""
         from .studio_v2_types import supports_illustration
-        _reject_server_keys(settings)
+        settings = _drop_server_keys(settings)
         if not supports_illustration(type_id):
-            return None if settings is None else dict(settings)
+            return settings
         if type_id == "video_overview" and isinstance(settings, Mapping) and settings.get("from_slides_output_id"):
             return dict(settings)
         return {**dict(settings or {}), **_illustration_fill(ctx)}
@@ -226,8 +230,7 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
     def _regenerate_settings(ctx: StudioContext, settings: Mapping[str, object] | None) -> dict[str, object]:
         # 「설정 변경 후 다시 생성」(구성 확정 포함)은 그 시점의 사용자 설정을 쓴다. 유형을 여기서 모르므로 항상 채우고,
         # 삽화 설정이 없는 유형·기본형의 남은 모델 키·슬라이드에서 만든 동영상은 서비스가 지운다.
-        _reject_server_keys(settings)
-        return {**dict(settings or {}), **_illustration_fill(ctx)}
+        return {**(_drop_server_keys(settings) or {}), **_illustration_fill(ctx)}
 
     @app.get(base + "/types")
     async def studio_v2_types(id: str, notebook_id: str, request: Request) -> JSONResponse:

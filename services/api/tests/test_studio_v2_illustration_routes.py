@@ -189,14 +189,52 @@ def test_intake_stores_chosen_model_in_job_settings(monkeypatch):
     assert service.enqueued[-1]["settings"] == {"from_slides_output_id": "sv2-s"}
 
 
-def test_client_sending_server_only_model_keys_is_rejected(monkeypatch):
+def test_client_sent_server_only_model_keys_are_dropped(monkeypatch):
+    # 옛 화면·저장 설정 재전송이 실패하지 않도록 거절하지 않고 버린 뒤 서버 값으로 채운다.
     client, service = make_client(monkeypatch, FakeImages(True, True), _editable_store(("conn-g", "models/img")))
-    for key in ("image_connection_id", "image_model_id"):
-        response = client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {key: "x"}})
-        assert response.status_code == 400 and response.json()["error"]["code"] == "STUDIO_INPUT_INVALID"
-        response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": {key: None}})
-        assert response.status_code == 400
-    assert service.enqueued == [] and service.regenerated == []
+    server = {"image_connection_id": "conn-g", "image_model_id": "models/img"}
+    for sent in ({"image_connection_id": "x"}, {"image_model_id": None}, {"image_connection_id": "conn-o", "image_model_id": "models/o"}):
+        response = client.post(BASE + "/outputs", json={"type_id": "slides", "settings": sent})
+        assert response.status_code == 202 and service.enqueued[-1]["settings"] == {"expression": "editable", **server}
+        response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": sent})
+        assert response.status_code == 202 and service.regenerated[-1] == {"expression": "editable", **server}
+    # 삽화 설정이 없는 유형·기본형 사용자도 버린다
+    response = client.post(BASE + "/outputs", json={"type_id": "report", "settings": {"image_connection_id": None, "image_model_id": None}})
+    assert response.status_code == 202 and service.enqueued[-1]["settings"] == {}
+    client, service = make_client(monkeypatch, FakeImages(True, True), ReferenceStudioImageSettingsStore())
+    client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": {"image_connection_id": "conn-o", "image_model_id": "models/o"}})
+    assert service.regenerated[-1] == {"expression": "basic"}
+
+
+def test_provenance_resend_of_stored_editable_settings_uses_server_model(monkeypatch):
+    # 출처 창 「이 설정으로 다시 생성」은 저장된 설정(모델 키 포함)을 그대로 보낸다.
+    client, service = make_client(monkeypatch, FakeImages(True, True), _editable_store(("conn-g", "models/img")))
+    stored_variants = (
+        {"expression": "editable", "art_style": "watercolor", "illustrate": "all", "image_connection_id": None, "image_model_id": None},
+        {"expression": "editable", "art_style": "watercolor", "illustrate": "all", "image_connection_id": "conn-o", "image_model_id": "models/o"},
+    )
+    for stored in stored_variants:
+        response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": stored})
+        assert response.status_code == 202
+        assert service.regenerated[-1] == {"expression": "editable", "art_style": "watercolor", "illustrate": "all",
+                                           "image_connection_id": "conn-g", "image_model_id": "models/img"}
+
+
+def test_repo_regenerate_with_server_filled_model_stores_it():
+    from datetime import datetime, timezone
+
+    from test_data_aggregation_type import _repo
+    from test_studio_v2_generation import CTX
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    stored = {"expression": "editable", "image_connection_id": "conn-o", "image_model_id": "models/o"}
+    row = ("sv2-" + "c" * 32, "slides", None, "슬라이드", "completed", None, dict(stored), ["ver-1"], 1, CTX.actor_id, now, now)
+    repo, store = _repo([row, None])
+    seen, execute = [], store.connection.execute
+    store.connection.execute = lambda sql, params=None: seen.append((sql, params)) or execute(sql, params)
+    override = {"expression": "editable", "image_connection_id": "conn-g", "image_model_id": "models/img"}
+    assert repo.regenerate(CTX, "sv2-" + "c" * 32, override, "slides-regen-key-0002")["status"] == "queued"
+    update = next(params for sql, params in seen if sql.startswith("UPDATE studio_v2_outputs"))
+    assert update[0].obj == override
 
 
 def test_settings_validator_accepts_model_pair_only():
