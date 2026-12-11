@@ -129,6 +129,26 @@ def _internal_cost_binding_allowed(binding, capability, catalog):
         and capability in m["effective_capabilities"] for m in models)
 
 
+def fetch_available_model_rows(connection: Any, tenant_id: str, actor_id: str, *, extra_condition: str = "") -> list[tuple[Any, ...]]:
+    """요청자가 쓸 수 있는 모델 후보 행(활성·검증·허용·개인 자격증명). extra_condition은 고정 문자열만 받는다."""
+    return connection.execute(
+        "SELECT c.connection_id,c.provider_code,c.display_name,c.encrypted_credential IS NOT NULL,"
+        "c.credential_version,c.verification_status,c.version,m.model_id,m.effective_capabilities,"
+        "m.catalog_status,m.catalog_version,c.adapter_type,c.base_url,c.credential_requirement FROM system_provider_connections c "
+        "JOIN system_provider_models m ON m.connection_id=c.connection_id "
+        "JOIN system_provider_allowed_models a ON a.connection_id=m.connection_id AND a.model_id=m.model_id "
+        "LEFT JOIN user_provider_credentials u ON u.connection_id=c.connection_id "
+        "AND u.tenant_id=%s AND u.user_id=%s AND u.verification_status='verified' "
+        f"AND u.credential_schema_version={PERSONAL_CREDENTIAL_SCHEMA_VERSION} "
+        "WHERE c.enabled=true AND m.catalog_status='ready' "
+        "AND ((c.access_mode='public' AND c.verification_status='verified') "
+        "OR (c.access_mode='personal' AND u.connection_id IS NOT NULL)) "
+        + extra_condition +
+        "ORDER BY c.display_name,c.connection_id,m.model_id",
+        (tenant_id, actor_id),
+    ).fetchall()
+
+
 class WorkspaceModelDefaultsError(RuntimeError):
     def __init__(self, code: str, status: int = 400, *, retryable: bool = False) -> None:
         self.code = code
@@ -166,21 +186,7 @@ class PostgresWorkspaceModelDefaultsService:
 
     @staticmethod
     def _snapshot(connection: Any, context: WorkspaceModelDefaultsContext) -> dict[str, object]:
-        models = connection.execute(
-            "SELECT c.connection_id,c.provider_code,c.display_name,c.encrypted_credential IS NOT NULL,"
-            "c.credential_version,c.verification_status,c.version,m.model_id,m.effective_capabilities,"
-            "m.catalog_status,m.catalog_version,c.adapter_type,c.base_url,c.credential_requirement FROM system_provider_connections c "
-            "JOIN system_provider_models m ON m.connection_id=c.connection_id "
-            "JOIN system_provider_allowed_models a ON a.connection_id=m.connection_id AND a.model_id=m.model_id "
-            "LEFT JOIN user_provider_credentials u ON u.connection_id=c.connection_id "
-            "AND u.tenant_id=%s AND u.user_id=%s AND u.verification_status='verified' "
-            f"AND u.credential_schema_version={PERSONAL_CREDENTIAL_SCHEMA_VERSION} "
-            "WHERE c.enabled=true AND m.catalog_status='ready' "
-            "AND ((c.access_mode='public' AND c.verification_status='verified') "
-            "OR (c.access_mode='personal' AND u.connection_id IS NOT NULL)) "
-            "ORDER BY c.display_name,c.connection_id,m.model_id",
-            (context.tenant_id, context.actor_id),
-        ).fetchall()
+        models = fetch_available_model_rows(connection, context.tenant_id, context.actor_id)
         defaults = connection.execute(
             "SELECT capability,connection_id,model_id,version FROM workspace_model_defaults "
             "WHERE tenant_id=%s AND workspace_id=%s ORDER BY capability",
