@@ -488,7 +488,7 @@ def test_types_illustration_reports_expression(...): ...
   - `SLIDE_TYPES`에 7종(항목 수는 Global Constraints, 글자 예산은 이름표 12자·설명 60자)
   - `_ALTERNATIVES`: cycle→steps, funnel→steps, pyramid→icon_rows, hierarchy→cards, hub→icon_rows, matrix→grid, before_after→compare
   - `_UPGRADE`: 모두 cards
-  - 지시문에 도식 고르는 규칙과 아이콘 목록 추가
+  - 지시문에 도식 고르는 규칙과 아이콘 목록 추가: 내용의 관계를 보고 고른다(순환→cycle, 단계·흐름→steps, 줄어드는 단계→funnel, 비교→before_after·matrix, 구성·계층→hierarchy·pyramid, 가운데와 둘레→hub). 장의 주인공은 도식·아이콘·숫자 그림이고 글은 짧은 낱말(신산님 원칙 12-11). pptx-fit-2의 개조식 지시문 위에 덧붙인다
   - 제안서 장 위 글 기준은 이 계획에서 정하지 않는다. 다른 세션 브랜치 claude/pptx-fit-2(개조식 40자 안팎, 원문·근거 번호는 노트, [자료 없음] 표시 유지)가 slide_plan.py에서 구현한다. Task 12는 그 브랜치가 main에 병합된 뒤 시작하고, 시작 전에 신산님께 최종 기준을 확인한다(12-11에 「글 유지」 답 뒤 변경 전달을 받음). 이 계획은 도식·아이콘·숫자 그림만 더한다
 - [ ] **Step 4: 재현 도구로 눈 확인** — 실제 제안서 템플릿과 실서버 세션 슬라이드로 다시 그려 PDF→PNG 묶음으로 본다. 도구는 다른 세션 스크래치(`C:\Users\cyhuh\AppData\Local\Temp\claude\e098e817cfdc3414\1d8c4041-bb5c-4187-8525-f88b6641272d\scratchpad\pptx`: t.pptx, session.json, repro.py, sheet.py)에 있다. 읽기만 하고, 쓰는 결과는 이 작업 공간에 둔다. 빈 틀·잘림 0, 장 수가 지금(24장)보다 늘지 않음.
 - [ ] **Step 5: Commit** — `feat(authoring): 제안서 PPT에 도식·아이콘·숫자 그림`
