@@ -738,8 +738,19 @@ def _kpi_heights(ctx: _Ctx, item: dict, inner: int) -> tuple[int, int, int]:
 
 
 def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """숫자 카드 1~4개: 값 60~72pt(강조색) + 라벨 14~16pt(+ 설명)."""
+    """숫자 그림(`pptx_figures`: 같은 단위 시점 값은 막대, % 하나는 도넛)이 가장 작은 본문 크기에서 영역에 들어가면
+    그림으로, 아니면 기존 숫자 카드로 그린다."""
+    from . import pptx_figures
     items = _items(spec)
+    kind = pptx_figures.figure_kind(items)
+    if kind and pptx_figures.figure_fits(ctx, items, kind, w, h):
+        return pptx_figures.draw_figure(ctx, items, kind, x, y, w, h)
+    return _kpi_cards(ctx, items, x, y, w, h)
+
+
+def _kpi_cards(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *,
+               parts: list[int] | None = None) -> int:
+    """숫자 카드 1~4개: 값 60~72pt(강조색) + 라벨 14~16pt(+ 설명). parts는 카드마다 항목 등장 번호(기본: 차례)."""
     n = max(len(items), 1)
     cols = _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
     rows = ceil(n / cols)
@@ -749,7 +760,7 @@ def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
-        ctx.part = index
+        ctx.part = parts[index] if parts else index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
         value_h, label_h, text_h = _kpi_heights(ctx, item, iw)
         top = cy + (ch - value_h - label_h - text_h) // 2

@@ -1,0 +1,444 @@
+"""kpi 숫자 그림(설계 2026-12-11 기본형 보강 §3.2): 변화는 막대, 비율 하나는 도넛.
+
+그림만 보고 숫자의 변화·비율이 보이게 그림을 장의 주인공으로 그린다. 어느 그림으로 그릴지는 엔진이 값의 모양으로 정한다
+(`figure_kind`). 그림이 아니면 기존 숫자 카드(`pptx_layouts._kpi_cards`)를 그대로 쓴다.
+
+- 막대(bars): 같은 단위의 시점 항목 2개 이상. 항목 하나가 막대 하나(높이 = 값/최댓값), 위에 값, 아래에 시점 이름표.
+  처음 → 끝 화살표 위에 배수(「×2.8」) 또는 %p 차이(「+12%p」) 표식을 둔다. 남은 % 항목 하나는 막대 옆 도넛,
+  그 밖의 항목은 기존 숫자 카드.
+- 도넛(donut): % 항목이 정확히 하나(0~100). 다른 항목은 도넛 옆 기존 숫자 카드.
+- 계산값(배수·차이)은 저장하지 않고 그릴 때 항목 value에서만 계산한다(숫자를 지어내지 않는다).
+- 모두 PowerPoint 기본 도형(막대 = 사각형, 도넛 = 도넛 + 블록 호, 표식 = 둥근 사각형, 화살표 = 연결선)과 편집 가능한
+  글 상자다. LibreOffice 그림 변환에서도 보인다.
+- 블록 높이 규칙은 `pptx_diagrams`와 같다: 정수 내림, dry 실행과 실제 그리기의 높이가 같고, 가장 작은 크기로도
+  가로·세로가 들어가지 않으면 영역 높이보다 큰 값을 돌려줘 넘침으로 보고한다.
+- 항목 i를 그리는 동안 `ctx.part = i`(동영상 항목 등장). 배수 표식·화살표는 마지막 막대와 함께, 공통 이름(캡션)은
+  첫 막대와 함께 나타난다.
+
+`pptx_layouts`는 이 파일 끝에서 가져온다(서로 가져오기).
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from lxml import etree
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.util import Pt
+
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_EMU_PT = 12700
+_INSET_LR = 91440
+# 시점 낱말(설계 3.2): 연도·월·분기·반기·전후·첫해·올해·작년
+TIME_WORDS = re.compile(r"(19|20)\d{2}|\d{1,2}월|분기|상반기|하반기|전|후|이전|이후|도입 ?(전|후)|첫해|올해|작년|지난해")
+_VALUE = re.compile(r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d\s][^\d]*)?\s*$")
+_BAR_W = 62  # 막대 폭 = 칸 폭의 62%
+_RING = 22  # 도넛 고리 두께 = 지름의 22%
+
+
+# ---------------------------------------------------------------- 값 읽기·판정
+
+def parse_value(text: str) -> tuple[float, str] | None:
+    """「120가구」→(120.0, "가구"), 「87%」→(87.0, "%"), 「1,200명」→(1200.0, "명"). 숫자 하나 + 단위(숫자 없음)가
+    아니면(「많음」, 「약 120가구」, 「120~150가구」) None."""
+    match = _VALUE.match(str(text or ""))
+    if not match:
+        return None
+    return float(match.group(1).replace(",", "")), (match.group(2) or "").strip()
+
+
+def _bar_group(items: list[dict]) -> list[int]:
+    """막대로 그릴 항목 번호: 시점 낱말이 제목에 있고 값을 읽을 수 있는(0 이상) 항목 가운데 같은 단위가 2개 이상인
+    가장 큰 무리(같으면 먼저 나온 단위). 최댓값이 0이면(빈 막대) 무리가 아니다."""
+    groups: dict[str, list[int]] = {}
+    for index, item in enumerate(items):
+        parsed = parse_value(item.get("value") or "")
+        if parsed and parsed[0] >= 0 and TIME_WORDS.search(str(item.get("title") or "")):
+            groups.setdefault(parsed[1], []).append(index)
+    best: list[int] = []
+    for group in groups.values():
+        if len(group) >= 2 and len(group) > len(best) and max(_num(items[i]) for i in group) > 0:
+            best = group
+    return best
+
+
+def _num(item: dict) -> float:
+    parsed = parse_value(item.get("value") or "")
+    return parsed[0] if parsed else 0.0
+
+
+def _donut_index(items: list[dict], skip: list[int]) -> int | None:
+    """% 항목이 정확히 하나(0~100)면 그 번호(skip 항목은 세지 않는다)."""
+    percents = [i for i, item in enumerate(items) if i not in skip
+                and (parse_value(item.get("value") or "") or (0, ""))[1] == "%"]
+    if len(percents) != 1:
+        return None
+    return percents[0] if 0 <= _num(items[percents[0]]) <= 100 else None
+
+
+def figure_kind(items: list[dict]) -> Literal["donut", "bars"] | None:
+    """같은 단위 시점 항목이 2개 이상이면 "bars", 아니고 % 항목이 정확히 하나(0~100)면 "donut", 그 밖은 None(기존 카드)."""
+    if _bar_group(items):
+        return "bars"
+    if _donut_index(items, []) is not None:
+        return "donut"
+    return None
+
+
+def _short(value: float) -> str:
+    text = f"{value:.1f}"
+    return text[:-2] if text.endswith(".0") else text
+
+
+def ratio_label(first: tuple[float, str], last: tuple[float, str]) -> str | None:
+    """처음→끝 표식. %는 차이(「+12%p」), 그 밖은 배수(「×2.8」, 소수 첫째 자리). 단위가 다르거나 처음이 0이면 None."""
+    if first[1] != last[1] or not first[0]:
+        return None
+    if first[1] == "%":
+        diff = last[0] - first[0]
+        return f"{'+' if diff >= 0 else '-'}{_short(abs(diff))}%p"
+    return f"×{last[0] / first[0]:.1f}"
+
+
+# ---------------------------------------------------------------- 공통 도우미
+
+def _text_w(text: str, pt: float) -> int:
+    """한 줄 글 상자 폭 어림(측정 여유 20%)."""
+    return int(L._units(text) * pt * _EMU_PT * 1.2) + 2 * _INSET_LR
+
+
+def _one_line(ctx: Any, text: str, pt: float, width: int) -> bool:
+    return width > 2 * _INSET_LR and ctx.measure(text, pt, width, major=True) <= ctx.measure("가", pt, width, major=True)
+
+
+def _fit_pt(ctx: Any, text: str, width: int, sizes: list[float]) -> float | None:
+    """sizes(큰 것부터) 가운데 text가 width 한 줄에 드는 가장 큰 크기."""
+    return next((pt for pt in sizes if _one_line(ctx, text, pt, width)), None)
+
+
+def _value_sizes(ctx: Any) -> list[float]:
+    return [ctx.kpi_pt * 2 // 3, ctx.item + 6, ctx.item]
+
+
+def _on_bg(ctx: Any, color: str) -> str:
+    """배경 위 강조 글자: 대비 3:1 이상이면 color, 아니면 배경 글자 색."""
+    if ctx.dark:
+        return ctx.bg_ink()
+    return color if L.contrast(color, ctx.color("lt1")) >= 3 else ctx.bg_ink()
+
+
+def _mix(a: str, b: str, t: float) -> str:
+    t = min(max(t, 0.0), 1.0)
+    return "".join(f"{int(int(a[i:i + 2], 16) * (1 - t) + int(b[i:i + 2], 16) * t):02X}" for i in (0, 2, 4))
+
+
+def _readable(color: str, fill: str, ink: str) -> str:
+    """fill 위 큰 글자로 읽히게(대비 3:1) color를 글자 색(ink) 쪽으로 조금씩 섞는다."""
+    for step in range(0, 101, 5):
+        mixed = _mix(color, ink, step / 100)
+        if L.contrast(mixed, fill) >= 3:
+            return mixed
+    return ink
+
+
+def _connector(ctx: Any, x1: int, y1: int, x2: int, y2: int, color: str) -> None:
+    if ctx.dry:
+        return
+    connector = L._tag(ctx, ctx.slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, x1, y1, x2, y2))
+    L._strip_style(connector)
+    connector.line.color.rgb = RGBColor.from_string(color)
+    connector.line.width = Pt(2.25)
+    etree.SubElement(connector.line._get_or_add_ln(), f"{{{_A}}}tailEnd", type="triangle")
+
+
+# ---------------------------------------------------------------- 막대
+
+def _time_split(title: str) -> tuple[str, str]:
+    """제목을 (시점 낱말이 든 말, 나머지)로 나눈다. 「2024년 참여 가구」→(「2024년」, 「참여 가구」)."""
+    match = TIME_WORDS.search(title)
+    if not match:
+        return title, ""
+    start, end = match.start(), match.end()
+    while start > 0 and not title[start - 1].isspace():
+        start -= 1
+    while end < len(title) and not title[end].isspace():
+        end += 1
+    return title[start:end].strip(), (title[:start] + " " + title[end:]).strip()
+
+
+def _bar_labels(bars: list[dict]) -> tuple[list[str], str]:
+    """막대 아래 이름표와 공통 이름(캡션). 시점 낱말을 뺀 나머지가 모두 같으면 이름표는 시점 낱말만, 캡션은 그 나머지.
+    아니면 이름표는 제목 전체, 캡션 없음."""
+    split = [_time_split(item["title"]) for item in bars]
+    rests = {rest for _, rest in split}
+    if len(rests) == 1 and next(iter(rests)) and all(token for token, _ in split):
+        return [token for token, _ in split], next(iter(rests))
+    return [item["title"] for item in bars], ""
+
+
+def _bars_plan(ctx: Any, bars: list[dict], width: int) -> dict | None:
+    """막대 묶음의 크기. 칸이 값 한 줄을 가장 작은 크기로도 못 담으면 None(가로 넘침)."""
+    n = len(bars)
+    slot = (width - (n - 1) * L.GAP) // n
+    values = [item["value"] for item in bars]
+    sizes = _value_sizes(ctx)
+    pts = [_fit_pt(ctx, value, slot, sizes) for value in values]
+    if slot <= 0 or any(pt is None for pt in pts):
+        return None
+    vpt = min(pts)  # type: ignore[type-var]
+    labels, caption = _bar_labels(bars)
+    first, last = parse_value(values[0]), parse_value(values[-1])
+    ratio = ratio_label(first, last) if first and last else None
+    badge_w = badge_h = band = 0
+    if ratio:
+        badge_w = min(_text_w(ratio, ctx.item) + L.PAD, width)
+        badge_h = ctx.measure(ratio, ctx.item, badge_w, major=True)
+        band = badge_h + L.GAP // 2
+    value_h = ctx.measure(max(values, key=len), vpt, slot, major=True)
+    label_h = max(ctx.measure(label, ctx.body, slot) for label in labels)
+    caption_h = ctx.measure(caption, ctx.label_pt, width) if caption else 0
+    fixed = band + value_h + label_h + caption_h
+    return {"n": n, "slot": slot, "vpt": vpt, "labels": labels, "caption": caption, "ratio": ratio,
+            "badge_w": badge_w, "badge_h": badge_h, "band": band, "value_h": value_h, "label_h": label_h,
+            "caption_h": caption_h, "fixed": fixed, "min": fixed + ctx.circle}
+
+
+def _draw_bars(ctx: Any, bars: list[dict], parts: list[int], plan: dict, x: int, y: int, width: int,
+               height: int) -> None:
+    n, slot = plan["n"], plan["slot"]
+    zone = height - plan["fixed"]
+    base = y + plan["band"] + plan["value_h"] + zone
+    nums = [_num(item) for item in bars]
+    top = max(nums)
+    bar_w = slot * _BAR_W // 100
+    low, high = _mix(ctx.surface, ctx.color("accent1"), 0.3), ctx.color("accent1")
+    value_ink = ctx.bg_ink()
+    centers = []
+    for i, item in enumerate(bars):
+        ctx.part = parts[i]
+        sx = x + i * (slot + L.GAP)
+        centers.append(sx + slot // 2)
+        bar_h = int(zone * nums[i] / top) if top else 0
+        color = high if i == n - 1 else _mix(low, high, i / max(n - 1, 1) * 0.6)
+        if bar_h > 0:
+            L._box(ctx, MSO_SHAPE.RECTANGLE, sx + (slot - bar_w) // 2, base - bar_h, bar_w, bar_h, color)
+        value_color = _on_bg(ctx, high) if i == n - 1 else value_ink
+        L._text(ctx, sx, base - bar_h - plan["value_h"], slot, plan["value_h"], item["value"], plan["vpt"],
+                value_color, bold=True, major=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.BOTTOM)
+        L._text(ctx, sx, base, slot, plan["label_h"], plan["labels"][i], ctx.body, ctx.bg_ink(),
+                align=PP_ALIGN.CENTER)
+    if plan["caption"]:
+        ctx.part = parts[0]
+        L._text(ctx, x, base + plan["label_h"], width, plan["caption_h"], plan["caption"], ctx.label_pt,
+                ctx.bg_ink(), align=PP_ALIGN.CENTER)
+    if plan["ratio"]:
+        ctx.part = parts[-1]
+        accent = ctx.color("accent3")
+        mid = y + plan["badge_h"] // 2
+        bw, bh = plan["badge_w"], plan["badge_h"]
+        bx = min(max((centers[0] + centers[-1] - bw) // 2, x), x + width - bw)
+        if centers[-1] - centers[0] > bw:
+            _connector(ctx, centers[0], mid, centers[-1], mid, _mix(accent, ctx.color("lt1"), 0.15))
+        shape = L._box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, bx, y, bw, bh, accent)
+        if shape is not None:
+            shape.adjustments[0] = 0.3
+            L._write(shape.text_frame, plan["ratio"], ctx.item, ctx.ink(accent), bold=True, major=True,
+                     align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+    ctx.part = None
+
+
+# ---------------------------------------------------------------- 도넛
+
+def _donut_plan(ctx: Any, item: dict, width: int, height: int, cap: int | None = None) -> dict | None:
+    """도넛 지름과 글. 가운데 구멍에 값(한 줄)과 이름표를 넣고, 이름표가 안 들어가면 고리 아래에 둔다.
+    구멍이 값 한 줄도 못 담으면 None(넘침)."""
+    title = item["title"] or item["text"]
+    for inside in (True, False):
+        below = 0 if inside or not title else ctx.measure(title, ctx.body, width) + L.GAP // 2
+        d = min(width, height - below, cap or width)
+        hole = d - 2 * (d * _RING // 100)
+        side = hole * 70 // 100  # 구멍에 든 네모
+        if side <= 0:
+            continue
+        vpt = _fit_pt(ctx, item["value"], side, [ctx.kpi_pt, ctx.kpi_pt * 2 // 3, ctx.item + 6, ctx.item])
+        if vpt is None:
+            continue
+        value_h = ctx.measure(item["value"], vpt, side, major=True)
+        title_h = ctx.measure(title, ctx.label_pt, side) if inside and title else 0
+        if inside and value_h + title_h > side:
+            continue
+        return {"d": d, "hole": hole, "side": side, "vpt": vpt, "value_h": value_h, "title": title,
+                "inside": inside, "title_h": title_h, "below": below}
+    return None
+
+
+def _donut_min(ctx: Any, item: dict, width: int) -> int:
+    """도넛이 가로 width에서 들어가는 가장 작은 높이(이름표 아래 배치 기준 어림)."""
+    side = _text_w(item["value"], ctx.item)
+    d = side * 100 // 70 * 100 // (100 - 2 * _RING) + 1
+    title = item["title"] or item["text"]
+    return d + (ctx.measure(title, ctx.body, width) + L.GAP // 2 if title else 0)
+
+
+def _draw_donut(ctx: Any, item: dict, part: int, plan: dict, x: int, y: int, width: int) -> None:
+    ctx.part = part
+    d = plan["d"]
+    rx = x + (width - d) // 2
+    accent = ctx.color("accent3")
+    ring = d * _RING // 100
+    track = L._box(ctx, MSO_SHAPE.DONUT, rx, y, d, d, ctx.surface)
+    if track is not None:
+        track.adjustments[0] = ring / d
+    share = min(max(_num(item) / 100, 0.0), 1.0)
+    if share >= 1:
+        full = L._box(ctx, MSO_SHAPE.DONUT, rx, y, d, d, accent)
+        if full is not None:
+            full.adjustments[0] = ring / d
+    elif share > 0:
+        arc = L._box(ctx, MSO_SHAPE.BLOCK_ARC, rx, y, d, d, accent)
+        if arc is not None:  # 12시에서 시계 방향(각도 1/60000°, python-pptx 정규화 값 = 각도 × 0.6)
+            arc.adjustments[0] = 270 * 0.6
+            arc.adjustments[1] = ((270 + share * 360) % 360) * 0.6
+            arc.adjustments[2] = ring / d
+    # 구멍을 바탕색(lt1) 원으로 채운다: 어두운 덱에서도 가운데 글이 읽히고, 넘침·대비 검사가 글 바탕을 바로 본다.
+    hole, fill = plan["hole"], ctx.color("lt1")
+    L._box(ctx, MSO_SHAPE.OVAL, rx + (d - hole) // 2, y + (d - hole) // 2, hole, hole, fill)
+    side = plan["side"]
+    inner = plan["value_h"] + plan["title_h"]
+    sx, sy = rx + (d - side) // 2, y + (d - inner) // 2
+    value_color = _readable(accent, fill, ctx.ink(fill))
+    L._text(ctx, sx, sy, side, plan["value_h"], item["value"], plan["vpt"], value_color, bold=True,
+            major=True, align=PP_ALIGN.CENTER)
+    if plan["title"] and plan["inside"]:
+        L._text(ctx, sx, sy + plan["value_h"], side, plan["title_h"], plan["title"], ctx.label_pt, ctx.ink(fill),
+                align=PP_ALIGN.CENTER)
+    elif plan["title"]:
+        L._text(ctx, x, y + d + L.GAP // 2, width, plan["below"] - L.GAP // 2, plan["title"], ctx.body,
+                ctx.bg_ink(), align=PP_ALIGN.CENTER)
+    ctx.part = None
+
+
+# ---------------------------------------------------------------- 묶어 놓기
+
+def _split(items: list[dict], kind: str) -> tuple[list[int], int | None, list[int]]:
+    """(막대 항목 번호, 도넛 항목 번호, 카드 항목 번호)."""
+    bars = _bar_group(items) if kind == "bars" else []
+    donut = _donut_index(items, bars)
+    if kind == "donut" and donut is None:
+        bars = []
+    rest = [i for i in range(len(items)) if i not in bars and i != donut and L._label(items[i]) + items[i]["value"]]
+    return bars, donut, rest
+
+
+def _cards_h(ctx: Any, items: list[dict], parts: list[int], width: int) -> int:
+    return L._dry_run(ctx, lambda: L._kpi_cards(ctx, [items[i] for i in parts], 0, 0, width, 0, parts=parts))
+
+
+def _across(ctx: Any, items: list[dict], groups: tuple, x: int, y: int, w: int, h: int) -> int:
+    """가로로 나란히: 막대(항목 수만큼) | 도넛 | 카드. 막대는 영역 높이를 채우고 나머지는 세로 가운데."""
+    bars, donut, rest = groups
+    weights = []
+    if bars:
+        weights.append(("bars", len(bars) + 0.5))
+    if donut is not None:
+        weights.append(("donut", 2.0))
+    if rest:
+        weights.append(("cards", 1.4 * min(len(rest), 2)))
+    total = sum(weight for _, weight in weights)
+    free = w - (len(weights) - 1) * L.GAP * 2
+    widths = {name: int(free * weight / total) for name, weight in weights}
+    heights: dict[str, int] = {}
+    plans: dict[str, Any] = {}
+    overflow = False
+    if bars:
+        plan = _bars_plan(ctx, [items[i] for i in bars], widths["bars"])
+        overflow |= plan is None
+        plans["bars"] = plan
+        heights["bars"] = max(plan["min"], h) if plan else h + 1
+    if donut is not None:
+        plan = _donut_plan(ctx, items[donut], widths["donut"], h)
+        overflow |= plan is None
+        plans["donut"] = plan
+        heights["donut"] = plan["d"] + plan["below"] if plan else _donut_min(ctx, items[donut], widths["donut"])
+    if rest:
+        if widths["cards"] < L._min_inner(L.MIN_CHARS, ctx.body) + 2 * L.PAD:
+            overflow = True
+        heights["cards"] = _cards_h(ctx, items, rest, widths["cards"])
+    used = max(heights.values())
+    if overflow:
+        return max(used, h + 1)
+    if ctx.dry or used > h:
+        return used
+    cx = x
+    for name, _ in weights:
+        cw, ch = widths[name], heights[name]
+        top = y + (used - ch) // 2
+        if name == "bars":
+            _draw_bars(ctx, [items[i] for i in bars], bars, plans["bars"], cx, top, cw, ch)
+        elif name == "donut":
+            _draw_donut(ctx, items[donut], donut, plans["donut"], cx, top, cw)
+        else:
+            L._kpi_cards(ctx, [items[i] for i in rest], cx, top, cw, ch, parts=rest)
+        cx += cw + 2 * L.GAP
+    return used
+
+
+def _down(ctx: Any, items: list[dict], groups: tuple, x: int, y: int, w: int, h: int) -> int:
+    """세로로 쌓기(세로로 긴 쪽): 막대 → 도넛 → 카드. 카드는 내용 높이, 막대·도넛이 남은 높이를 나눈다."""
+    bars, donut, rest = groups
+    cards_h = _cards_h(ctx, items, rest, w) if rest else 0
+    parts = int(bool(bars)) + int(donut is not None) + int(bool(rest))
+    room = h - cards_h - (parts - 1) * L.GAP * 2
+    bars_plan = _bars_plan(ctx, [items[i] for i in bars], w) if bars else None
+    if bars and bars_plan is None:
+        return h + 1
+    donut_room = room * 45 // 100 if bars else room
+    donut_plan = None
+    if donut is not None:
+        donut_plan = _donut_plan(ctx, items[donut], w, max(donut_room, 0), cap=w * 3 // 4)
+        if donut_plan is None:
+            return h + 1
+    donut_h = donut_plan["d"] + donut_plan["below"] if donut_plan else 0
+    bars_h = room - donut_h if bars else 0
+    if bars_plan and bars_h < bars_plan["min"]:
+        bars_h = bars_plan["min"]
+    used = bars_h + donut_h + cards_h + (parts - 1) * L.GAP * 2
+    if ctx.dry or used > h:
+        return used
+    top = y
+    if bars_plan:
+        _draw_bars(ctx, [items[i] for i in bars], bars, bars_plan, x, top, w, bars_h)
+        top += bars_h + 2 * L.GAP
+    if donut_plan:
+        _draw_donut(ctx, items[donut], donut, donut_plan, x, top, w)  # type: ignore[arg-type]
+        top += donut_h + 2 * L.GAP
+    if rest:
+        L._kpi_cards(ctx, [items[i] for i in rest], x, top, w, cards_h, parts=rest)
+    return used
+
+
+def draw_figure(ctx: Any, items: list[dict], kind: str | None, x: int, y: int, w: int, h: int) -> int:
+    """숫자 그림을 그리고 쓴 높이를 돌려준다. 가로로 나란히·세로로 쌓기 가운데 영역에 들어가는 배치(넓은 쪽은 가로
+    먼저)를 쓰고, 어느 것도 안 들어가면 가장 낮은 배치의 높이(> h)를 돌려준다(그리지 않음)."""
+    groups = _split(items, kind or "")
+    layouts = [_across, _down] if w >= h else [_down, _across]
+    heights = [L._dry_run(ctx, lambda fn=fn: fn(ctx, items, groups, x, y, w, h)) for fn in layouts]
+    fitting = [i for i, height in enumerate(heights) if height <= h]
+    if not fitting:
+        return min(heights)
+    return layouts[fitting[0]](ctx, items, groups, x, y, w, h)
+
+
+def figure_fits(ctx: Any, items: list[dict], kind: str, w: int, h: int) -> bool:
+    """가장 작은 본문 크기에서 그림이 영역에 들어가는가(크기 고르기와 무관하게 그림을 쓸지 정한다)."""
+    saved = ctx.body
+    ctx.body = L.BODY_PT
+    try:
+        return L._dry_run(ctx, lambda: draw_figure(ctx, items, kind, 0, 0, w, h)) <= h
+    finally:
+        ctx.body = saved
+
+
+from . import pptx_layouts as L  # noqa: E402  (서로 가져오기: 위 정의를 마친 뒤 가져온다)
