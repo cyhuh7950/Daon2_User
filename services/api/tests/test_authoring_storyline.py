@@ -792,9 +792,9 @@ def test_slide_write_prompt_gives_numeric_budget_per_slide():
     prompt = slide_write_prompt(rows, unit={"title": "시스템 구성"}, label="Ⅰ-1 시스템 구성", overview="", glossary=[],
                                 evidence_block="")
     plan = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", prompt.user, re.S).group(1))
-    assert plan[0]["budget"] == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"
-    assert plan[1]["budget"] == "항목 3~6개, 항목 제목 16자 이하, 항목 설명 50자 이하"
-    assert plan[2]["budget"] == "표 열 5개 이하, 행 8개 이하, 칸 30자 이하"
+    assert plan[0]["budget"] == "항목 2~4개, 항목 제목 16자 이하, 항목 설명 40자 이하"
+    assert plan[1]["budget"] == "항목 3~6개, 항목 제목 12자 이하, 항목 설명 30자 이하"
+    assert plan[2]["budget"] == "표 열 5개 이하, 행 8개 이하, 칸 24자 이하"
     assert "budget" in prompt.system  # 장표마다 준 예산을 지키라는 지시
 
 
@@ -813,7 +813,7 @@ def test_over_budget_slide_alone_is_asked_once_to_shorten():
     shorten = writes[1]
     asked = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", shorten.user, re.S).group(1))
     assert [r["slide_no"] for r in asked] == [1]  # 그 장표만
-    assert "<violations>" in shorten.user and "80자" in shorten.user
+    assert "<violations>" in shorten.user and "40자" in shorten.user
     first = store.session["units"][0]["slides"][0]
     assert not {"slide_shortened", "slide_cut"} & set(first["flags"]) and first["slide"]["items"][0]["text"] == "보안 대책"
     assert [s["status"] for s in store.session["units"][0]["slides"]] == ["done"] * 7
@@ -858,21 +858,21 @@ def test_budget_follows_builtin_cell_size():
     lines = headline_lines(headline, FOUR_THREE)
     four = item_limits("cards", 4, FOUR_THREE, lines)
     # 크기를 모르면 ③ 예산 그대로
-    assert slide_budget("cards") == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"
+    assert slide_budget("cards") == "항목 2~4개, 항목 제목 16자 이하, 항목 설명 40자 이하"
     assert slide_budget("requirements", FOUR_THREE, headline) == "요구사항 대응표 행 10개 이하"
-    assert slide_budget("table", FOUR_THREE, headline) == "표 열 5개 이하, 행 8개 이하, 칸 22자 이하"  # 표 칸은 폭 비율
+    assert slide_budget("table", FOUR_THREE, headline) == "표 열 5개 이하, 행 8개 이하, 칸 18자 이하"  # 표 칸은 폭 비율
     # 4:3 카드: 항목 수마다 다른 상한을 적는다
     text = slide_budget("cards", FOUR_THREE, headline)
     assert text.startswith("항목 2~4개, 항목 수별 글자 상한(항목 제목/항목 설명): 2개 ")
     assert f"4개 {four['title']}/{four['text']}자" in text and four["text"] < 80
     # 16:9에서 한 줄 헤드라인 카드는 몇 장이든 ③ 예산 그대로 들어간다 → 예전 한 줄 그대로
-    assert slide_budget("cards", WIDE_SIZE, headline) == "항목 2~4개, 항목 제목 20자 이하, 항목 설명 80자 이하"
+    assert slide_budget("cards", WIDE_SIZE, headline) == "항목 2~4개, 항목 제목 16자 이하, 항목 설명 40자 이하"
     rows = [row(1, headline, "cards")]
     long = "나" * (four["text"] + 1)
     data = written({"slide_no": 1, "visual": "cards", "headline": "x", "refs": ["S1"],
                     "items": [item("가", long), item("다", "라"), item("마", "바"), item("사", "아")],
                     "table": None, "chart": None, "notes": ""})
-    assert over_budget(data, rows) == {}  # 크기를 모르면 ③ 예산(80자) 안
+    assert over_budget(data, rows) == {}  # 크기를 모르면 ③ 예산(40자) 안
     assert over_budget(data, rows, FOUR_THREE) == {1: [f"1번 장표: cards 항목 text가 {four['text']}자를 넘습니다"]}
     slides, flags, violations = validate_written(data, rows, EVIDENCE, set(), size=FOUR_THREE)
     assert len(slides[1]["items"][0]["text"]) <= four["text"] and "slide_cut" in flags[1] and violations

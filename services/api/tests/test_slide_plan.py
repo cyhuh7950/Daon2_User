@@ -9,7 +9,7 @@ from pptx import Presentation
 
 from daon2_user_api.authoring.pptx_patterns import pattern_type_of
 from daon2_user_api.authoring.pptx_template_source import load_template
-from daon2_user_api.authoring.slide_plan import SLIDE_TYPES, _relieve, fit_and_check, fit_plan, shorten_prompt, slide_plan_prompt, validate_plan
+from daon2_user_api.authoring.slide_plan import MAX_SECTIONS, SLIDE_TYPES, _relieve, fit_and_check, fit_plan, shorten_prompt, slide_plan_prompt, validate_plan
 from daon2_user_api.authoring.template_maker import TemplateResult, make_template
 from daon2_user_api.studio_workspace import StudioError
 from test_pptx_patterns import TOKEN, add_cards, add_kpi, pattern_deck, save
@@ -28,17 +28,17 @@ def cards(headline: str, n: int = 3, text: str = "설명 문장입니다") -> di
 
 
 def test_slide_types_budget_values() -> None:
-    assert SLIDE_TYPES["cards"] == {"items": (2, 4), "title": 20, "text": 80}
+    assert SLIDE_TYPES["cards"] == {"items": (2, 4), "title": 16, "text": 40}  # 장 위는 개조식 짧은 글(12-11)
     assert SLIDE_TYPES["compare"]["items"] == (2, 2) and SLIDE_TYPES["grid"]["items"] == (4, 4)
     assert SLIDE_TYPES["kpi"] == {"items": (1, 4), "value": 8, "title": 20}
-    assert SLIDE_TYPES["table"] == {"columns": 5, "rows": 8, "cell": 30}
+    assert SLIDE_TYPES["table"] == {"columns": 5, "rows": 8, "cell": 24}
 
 
 def test_slide_plan_prompt_shape() -> None:
     prompt = slide_plan_prompt(DOC, style_profile={"stats": {"bullets_per_slide": 3.5, "bullet_chars": 22.0},
                                                    "guide_lines": ["~다로 끝낸다"]},
                                pattern_types=["cards", "kpi"], pattern_counts={"cards": 5, "kpi": 2})
-    assert prompt.prompt_version == "authoring-slide-plan-v3" and prompt.schema_name == "authoring_slide_plan"
+    assert prompt.prompt_version == "authoring-slide-plan-v4" and prompt.schema_name == "authoring_slide_plan"
     assert prompt.max_output_tokens == 6000
     assert "3장 넘게" in prompt.system and "새 사실" in prompt.system and "헤드라인" in prompt.system
     assert "[S1] 민원 처리 시간을 30% 줄였다." in prompt.user and "<document>" in prompt.user and "cards 5장" in prompt.user and "3.5" in prompt.user
@@ -102,7 +102,7 @@ def test_fit_plan_shortens_once_then_splits() -> None:
     slides, remaining = fit_plan([dict(COVER, table=None, chart=None, notes="", continued=False),
                                   {**slide, "table": None, "chart": None, "notes": "", "continued": False}], None,
                                  shorten=shorten)
-    assert len(calls) == 1 and calls[0].prompt_version == "authoring-slide-shorten-v1"
+    assert len(calls) == 1 and calls[0].prompt_version == "authoring-slide-shorten-v2"
     assert remaining == []
     assert [s["visual"] for s in slides] == ["cover", "cards", "cards"]
     assert slides[2]["continued"] is True and slides[2]["headline"].endswith("(계속)")
@@ -190,7 +190,7 @@ def test_slide_plan_prompt_escapes_data_blocks() -> None:
 
 def test_shorten_prompt_shape() -> None:
     prompt = shorten_prompt([{"id": "1:headline", "text": "긴 헤드라인", "max_chars": 5}])
-    assert prompt.prompt_version == "authoring-slide-shorten-v1" and prompt.schema_name == "authoring_slide_shorten"
+    assert prompt.prompt_version == "authoring-slide-shorten-v2" and prompt.schema_name == "authoring_slide_shorten"
     assert "새 사실" in prompt.system
 
 
@@ -731,7 +731,7 @@ def test_slide_plan_prompt_says_items_must_not_be_empty() -> None:
     items = prompt.json_schema["properties"]["slides"]["items"]["properties"]["items"]
     assert "비우지 말 것" in items["description"]
     assert "cover·section 외에는" in prompt.system and "비우지" in prompt.system
-    assert prompt.prompt_version == "authoring-slide-plan-v3"
+    assert prompt.prompt_version == "authoring-slide-plan-v4"
 
 
 def _n113_doc() -> dict:
@@ -1074,3 +1074,62 @@ def test_agenda_without_chapters_keeps_one_slide_within_item_limit() -> None:
     fitted, _ = fit_plan(slides, None)
     agendas = [s for s in fitted if s["visual"] == "agenda"]
     assert len(agendas) == 1 and len(agendas[0]["items"]) == SLIDE_TYPES["agenda"]["items"][1]
+
+
+def _card(text: str) -> dict:
+    return {"title": "가", "text": text, "value": None}
+
+
+def test_single_agenda_follows_chapter_titles() -> None:
+    """목차가 한 장이어도 장 구분이 3~8개면 장 제목으로 바꾼다(실서버: 목차 6개 소목차, 장 8개 → 어긋남)."""
+    chapters = ["사업 개요", "현황 분석", "수행 방법"]
+    slides = [_plain("cover", "제안"), _plain("agenda", "목차", [_card(f"소목차 {n}") for n in range(6)])]
+    for chapter in chapters:
+        slides += [_plain("section", chapter), _plain("cards", f"{chapter} 내용은 이렇습니다", [_card("나")] * 2)]
+    fitted, _ = fit_plan(slides, None)
+    agenda = next(s for s in fitted if s["visual"] == "agenda")
+    assert [item["text"] for item in agenda["items"]] == chapters
+
+
+def test_inline_refs_move_from_slide_text_to_notes() -> None:
+    """장 위 글의 근거 번호는 떼어 refs와 노트로 옮긴다."""
+    slide = _plain("cards", "현행 구조를 바꿉니다", [_card("조회 중심 구조 한계 [K25]"), _card("전환 필요 [K32, K33]")])
+    fitted, _ = fit_plan([slide], None)
+    texts = [item["text"] for item in fitted[0]["items"]]
+    assert texts == ["조회 중심 구조 한계", "전환 필요"]
+    assert fitted[0]["refs"] == ["K25", "K32", "K33"]
+    assert "K25" in fitted[0]["notes"]
+
+
+def test_kpi_without_numbers_becomes_cards() -> None:
+    """숫자가 없는 kpi 값(예: '목표값 사전 정의')은 큰 숫자 자리에 글이 들어가므로 cards로 바꾼다."""
+    items = [{"title": "AI 결과 정확도", "text": "", "value": "목표값 사전 정의"},
+             {"title": "업무처리 시간", "text": "", "value": "30% 단축"}]
+    fitted, _ = fit_plan([_plain("kpi", "목표를 미리 정합니다", items)], None)
+    assert fitted[0]["visual"] == "cards"
+    numbered = [{"title": "정확도", "text": "", "value": "95%"}, {"title": "시간", "text": "", "value": "30% 단축"}]
+    fitted, _ = fit_plan([_plain("kpi", "목표를 미리 정합니다", numbered)], None)
+    assert fitted[0]["visual"] == "kpi"
+
+
+def test_too_many_sections_keep_chapters_with_most_content() -> None:
+    """장 구분이 상한(6)을 넘으면 내용 장이 적은 장 구분부터 빼고, 목차는 남은 장 제목으로 만든다."""
+    sizes = [3, 1, 2, 1, 2, 2, 1, 2]
+    slides = [_plain("cover", "제안"), _plain("agenda", "목차", [_card(f"소목차 {n}") for n in range(6)])]
+    for number, size in enumerate(sizes):
+        slides.append(_plain("section", f"장 {number}"))
+        slides += [_plain("cards", f"장 {number} 내용 {k}은 이렇습니다", [_card("나")] * 2) for k in range(size)]
+    fitted, _ = fit_plan(slides, None)
+    sections = [s["headline"] for s in fitted if s["visual"] == "section"]
+    assert len(sections) == MAX_SECTIONS
+    assert "장 1" not in sections and "장 3" not in sections
+    assert sum(1 for s in fitted if s["visual"] == "cards") == sum(sizes)
+    agenda = next(s for s in fitted if s["visual"] == "agenda")
+    assert [item["text"] for item in agenda["items"]] == sections
+
+
+def test_slide_plan_prompt_asks_for_short_noun_phrases_and_notes() -> None:
+    """장 위 글은 개조식 명사형 짧은 구, 원래 문장은 notes, 근거 번호는 refs에만(신산님 12-11: 글이 너무 많다)."""
+    system = slide_plan_prompt(DOC, style_profile=None, pattern_types=[]).system
+    assert "개조식 명사형" in system and "notes" in system and "refs에만" in system
+    assert "개조식 명사형" in shorten_prompt([{"id": "1:items.0.text", "text": "가", "max_chars": 5}]).system

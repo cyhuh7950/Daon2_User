@@ -75,7 +75,7 @@ def test_limits_never_exceed_the_type_budget(kind, size):
 
 def test_type_budget_stays_when_it_already_fits():
     # 16:9 카드 2장은 ③ 예산(제목 20·설명 80자) 그대로 들어간다
-    assert item_limits("cards", 2, WIDE, 1) == {"title": 20, "text": 80}
+    assert item_limits("cards", 2, WIDE, 1) == {"title": 16, "text": 40}
 
 
 def test_four_by_three_is_tighter_where_the_columns_are_narrow():
