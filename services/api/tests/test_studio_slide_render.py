@@ -196,3 +196,13 @@ def test_labels_only_appends_after_existing_notes_and_skips_empty():
     out = R.labels_only(slides)
     assert out[0]["notes"] == "기존 노트\n\n· 가: 설명"
     assert out[1]["notes"] == "그대로"
+
+
+def test_labels_only_keeps_text_when_nothing_else_shows():
+    grid = {"visual": "grid", "headline": "h", "notes": "", "items": [{"title": "", "text": "설명만", "value": None}]}
+    kpi_value = {"visual": "kpi", "headline": "h", "notes": "", "items": [{"title": "", "text": "값 설명", "value": "12"}]}
+    kpi_none = {"visual": "kpi", "headline": "h", "notes": "", "items": [{"title": "", "text": "남김", "value": None}]}
+    g, kv, kn = R.labels_only([grid, kpi_value, kpi_none])
+    assert g["items"][0]["text"] == "설명만" and g["notes"] == ""
+    assert kv["items"][0]["text"] == "" and kv["notes"] == "· 값 설명"
+    assert kn["items"][0]["text"] == "남김" and kn["notes"] == ""

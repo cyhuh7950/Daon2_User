@@ -42,8 +42,11 @@ def labels_only(slides: Any) -> list[dict[str, Any]]:
                     continue
                 item = dict(item)
                 text = str(item.get("text") or "").strip()
-                if text:
-                    title = str(item.get("title") or "").strip()
+                title = str(item.get("title") or "").strip()
+                value = str(item.get("value") or "").strip()
+                # 이름표(제목, kpi는 값도)가 장에 남는 항목만 설명을 노트로 옮긴다. 아니면 빈 상자가 되므로 글을 둔다
+                shows = bool(title) or (slide.get("visual") == "kpi" and bool(value))
+                if text and shows:
                     moved.append(f"· {title}: {text}" if title else f"· {text}")
                     item["text"] = ""
                 new_items.append(item)
