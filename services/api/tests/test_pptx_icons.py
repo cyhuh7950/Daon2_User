@@ -201,3 +201,37 @@ def test_icon_rows_labels_only_reveal_keeps_positions() -> None:
     boxes = {(s.left, s.top, s.width, s.height) for s in full.shapes}
     assert {(s.left, s.top, s.width, s.height) for s in part.shapes} <= boxes
     assert len(_pictures(part)) == 1
+
+
+@pytest.mark.parametrize("names", [["users", "graduation-cap", "wallet"], [None, None, None], ["users", "wallet"],
+                                   ["users", "wallet", "users", None]])
+@pytest.mark.parametrize("size", SIZES)
+def test_icon_rows_labels_only_without_figures_stay_vertical(names, size, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """문서 작성 PPT(figures 꺼짐)는 이름표만 있어도 예전 세로 목록: 원이 모두 같은 왼쪽, 위에서 아래로, 가로 칸
+    그리기(_icon_columns)를 한 번도 부르지 않고(부르면 실패), 결과는 그 그리기가 없을 때와 도형 하나하나가 같다."""
+    from daon2_user_api.authoring import pptx_layouts as L
+    spec = _icons("icon_rows", names)
+    before = _shape_boxes(_render(spec, size))
+
+    def forbidden(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("figures 꺼짐에서 가로 칸을 그리면 안 된다")
+
+    monkeypatch.setattr(L, "_icon_columns", forbidden)
+    slide = _render(spec, size)
+    assert _shape_boxes(slide) == before
+    ovals = sorted(_ovals(slide), key=lambda s: s.top)
+    assert len(ovals) == len(names) and len({s.left for s in ovals}) == 1
+    assert all(a.top + a.height <= b.top for a, b in zip(ovals, ovals[1:]))
+
+
+def test_icon_columns_need_column_as_wide_as_circle() -> None:
+    """칸 폭이 목록 아이콘 원보다 좁으면 가로 칸을 쓰지 않고 세로 목록으로 돌아간다."""
+    from daon2_user_api.authoring import pptx_layouts as L
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    ctx = L._Ctx(slide, *WIDE, dict(DEFAULT_THEME), False, ("Arial", None), ("Arial", None))
+    ctx.figures = True
+    spec = _icons("icon_rows", ["users", "wallet", "users", "wallet"])
+    narrow = L._icon_size(ctx) * 4 + 3 * L.GAP - 4  # 칸 폭 = 원 지름 - 1
+    L._icon_rows(ctx, spec, L.MARGIN, L.MARGIN, narrow, 5000000)
+    assert len({s.left for s in _ovals(slide)}) == 1

@@ -252,7 +252,9 @@ def _diagonal(ctx: Any, bars: list[dict], plan: dict, x: int, y: int, width: int
     if heights[0] == heights[1]:
         return None
     centers = [x + i * (slot + L.GAP) + slot // 2 for i in range(2)]
-    value_w = [min(slot, _text_w(item["value"], plan["vpt"])) for item in bars]
+    # 값 글 상자는 글 폭으로 좁히되, 큰 굵은 숫자 어림(`_value_w`)보다 좁히지 않는다(다른 글꼴에서 줄꺾임 방지)
+    value_w = [min(slot, max(_text_w(item["value"], plan["vpt"]), _value_w(item["value"], plan["vpt"])))
+               for item in bars]
     values = [(c - vw // 2, base - bh - value_h, c - vw // 2 + vw, base - bh)
               for c, vw, bh in zip(centers, value_w, heights)]
     rects = [(c - bar_w // 2, base - bh, c - bar_w // 2 + bar_w, base) for c, bh in zip(centers, heights)]

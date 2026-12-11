@@ -635,7 +635,7 @@ def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *
 def _icon_columns(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int) -> int:
     """이름표만 있는 2~4개(견본 2번): 가로 한 줄 칸마다 큰 채운 원(흰 아이콘, 아이콘이 없으면 번호) + 원 아래 가운데
     이름표. 원 지름은 칸 폭의 60%·목록 아이콘 원의 2.5배·영역 높이 가운데 작은 값(목록 아이콘 원보다 작아지지 않는다:
-    그때는 영역을 넘는 높이를 돌려줘 호출부가 세로 목록을 쓴다)."""
+    그때는 영역을 넘는 높이를 돌려줘 호출부가 세로 목록을 쓴다). 칸 폭이 목록 아이콘 원보다 좁으면 호출부가 쓰지 않는다."""
     n = len(items)
     colw = (w - (n - 1) * GAP) // n
     small = _icon_size(ctx)
@@ -659,7 +659,8 @@ def _icon_rows(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     (`_icon_columns`)으로 그리고, 영역에 안 들어가면 세로 목록으로 돌아간다. 문서 작성 PPT(figures 꺼짐)는 늘 세로 목록."""
     items = _items(spec, True)
     if ctx.figures and 2 <= len(items) <= 4 and all(item["title"] and not item["text"] for item in items):
-        if _dry_run(ctx, lambda: _icon_columns(ctx, items, x, y, w, h)) <= h:
+        colw = (w - (len(items) - 1) * GAP) // len(items)
+        if colw >= _icon_size(ctx) and _dry_run(ctx, lambda: _icon_columns(ctx, items, x, y, w, h)) <= h:
             return _icon_columns(ctx, items, x, y, w, h)
     return _circle_rows(ctx, items, x, y, w, h, cols=1, arrows=False, grow=True)
 

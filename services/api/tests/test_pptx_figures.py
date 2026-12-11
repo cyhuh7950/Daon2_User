@@ -365,7 +365,8 @@ FALL = _kpi([_item("도입 전", "7일"), _item("도입 후", "2일"), _item("�
 @pytest.mark.parametrize("case", ["rise", "fall"])
 def test_ratio_badge_sits_on_diagonal_arrow_between_two_bars(case: str, size) -> None:  # type: ignore[no-untyped-def]
     """막대 둘: 배수 표식은 낮은 막대에서 높은 막대 쪽으로 가는 대각 화살표 곁에 둔다. 막대·글과 겹치지 않는다."""
-    slide, fits = _render(SAMPLE["slides"][0] if case == "rise" else FALL, size)
+    spec = SAMPLE["slides"][0] if case == "rise" else FALL
+    slide, fits = _render(spec, size)
     bars = _bars_of(slide)
     badge, arrows = _badge_and_arrow(slide)
     assert fits and len(bars) == 2 and len(arrows) == 1
@@ -375,6 +376,14 @@ def test_ratio_badge_sits_on_diagonal_arrow_between_two_bars(case: str, size) ->
     assert x1 >= bars[0].left + bars[0].width // 2 and x2 <= bars[1].left + bars[1].width // 2  # 두 막대 사이
     others = [s for s in slide.shapes if s is not badge and (_is_textbox(s) or s in bars)]
     assert not any(_overlaps(badge, s) for s in others)
+    # 좁힌 값 글 상자도 큰 굵은 숫자 어림 폭(_value_w) 이상(다른 글꼴에서 화살표 쪽으로 줄꺾임 방지)
+    from daon2_user_api.authoring.pptx_figures import _value_w
+    wanted = {item["value"] for item in spec["items"][:2]}
+    values = [s for s in slide.shapes if _is_textbox(s) and s.text_frame.text in wanted]
+    assert len(values) == 2
+    for box in values:
+        pt = box.text_frame.paragraphs[0].runs[0].font.size.pt
+        assert box.width >= _value_w(box.text_frame.text, pt)
 
 
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
