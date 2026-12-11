@@ -201,29 +201,37 @@ def draw_all(client: ImageClient, items: list[tuple[int, str]], *, inspect: bool
     return result
 
 
-def draw_with_service(service: Any, context: Any, items: list[tuple[int, str]], *, inspect: bool,
-                      progress: Callable[[int, int], None], cancel_check: Callable[[], None],
-                      model: tuple[str, str] | None = None) -> DrawResult:
-    """이미지 서비스에서 클라이언트를 얻어 그린다. 연결 없음·전송 거부는 모든 장 missing으로 돌려주고 예외를 내지 않는다.
-    model은 사용자가 고른 그림 모델(연결 id, 모델 id). None이면 Workspace 기본 모델을 쓴다."""
-    code: str | None = None
-    client = None
+def obtain_client(service: Any, context: Any, model: tuple[str, str] | None = None) -> tuple[Any, str | None]:
+    """(클라이언트 또는 None, 실패 코드). model은 사용자가 고른 그림 모델(연결 id, 모델 id), None이면 Workspace 기본 모델.
+    연결 없음·전송 거부는 예외 대신 코드로 돌려준다(그림 설명을 묻기 전에 그릴 수 있는지 먼저 본다)."""
     if service is None:
-        code = "IMAGE_MODEL_UNAVAILABLE"
-    else:
-        try:
-            client = (service.client(context) if model is None
-                      else service.client(context, connection_id=model[0], model_id=model[1]))
-        except ImageUnavailable as exc:
-            code = exc.code
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("illustration client failed: %s", type(exc).__name__)
-            code = PROVIDER_ERROR
+        return None, "IMAGE_MODEL_UNAVAILABLE"
+    try:
+        return (service.client(context) if model is None
+                else service.client(context, connection_id=model[0], model_id=model[1])), None
+    except ImageUnavailable as exc:
+        return None, exc.code
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("illustration client failed: %s", type(exc).__name__)
+        return None, PROVIDER_ERROR
+
+
+def draw_with_client(client: Any, code: str | None, items: list[tuple[int, str]], *, inspect: bool,
+                     progress: Callable[[int, int], None], cancel_check: Callable[[], None]) -> DrawResult:
+    """obtain_client 결과로 그린다. 클라이언트가 없으면 모든 장 missing(사유 code)."""
     if client is None:
         return DrawResult(missing=[index for index, _ in items], calls=0, last_error=code)
     result = draw_all(client, items, inspect=inspect, progress=progress, cancel_check=cancel_check)
     result.info = {key: str(value) for key, value in (getattr(client, "info", None) or {}).items()}
     return result
+
+
+def draw_with_service(service: Any, context: Any, items: list[tuple[int, str]], *, inspect: bool,
+                      progress: Callable[[int, int], None], cancel_check: Callable[[], None],
+                      model: tuple[str, str] | None = None) -> DrawResult:
+    """이미지 서비스에서 클라이언트를 얻어 그린다. 연결 없음·전송 거부는 모든 장 missing으로 돌려주고 예외를 내지 않는다."""
+    client, code = obtain_client(service, context, model)
+    return draw_with_client(client, code, items, inspect=inspect, progress=progress, cancel_check=cancel_check)
 
 
 def apply_failure_policy(result: DrawResult, total: int, on_failure: str) -> list[dict[str, Any]]:

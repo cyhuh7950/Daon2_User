@@ -121,8 +121,11 @@ class _Base:
                 _LOGGER.warning("STUDIO_IMAGE_SETTINGS_UNAVAILABLE")
         mode = str(ctx.settings.get("illustrate") or "cover_section")
         style = str(ctx.settings.get("art_style") or "clean")
-        model = ((settings.image_connection_id, settings.image_model_id)
-                 if settings.image_connection_id is not None and settings.image_model_id is not None else None)
+        # 그림 모델은 접수 때 작업 설정에 넣은 값만 쓴다(생성 시점의 사용자 설정은 보지 않는다). 키가 없는 이전 작업과
+        # 둘 다 null(고르지 않음)은 Workspace 「이미지 생성 기본 모델」을 쓴다.
+        connection_id, model_id = ctx.settings.get("image_connection_id"), ctx.settings.get("image_model_id")
+        model = ((connection_id, model_id) if isinstance(connection_id, str) and connection_id
+                 and isinstance(model_id, str) and model_id else None)
         return IllustrationPlan(settings, mode, style, str(ctx.settings.get("art_style_custom") or ""), model)
 
     @staticmethod
@@ -158,7 +161,9 @@ class _Base:
         if not indexes:
             return {}, warnings, None
         prompts: dict[int, str] = {}
-        if self._image_service is not None:  # 그릴 수 없으면 설명도 묻지 않는다(모두 missing으로 정책 처리)
+        # 클라이언트를 먼저 얻는다. 그릴 수 없으면(서비스 없음·고른 모델 없음·전송 거부) 유료 글 호출인 설명도 묻지 않는다.
+        client, code = IL.obtain_client(self._image_service, ctx.context, plan.model)
+        if client is not None:
             try:
                 data = self._llm.generate(ctx.context, IL.prompt_request(slides, indexes, style=plan.style, custom=plan.custom),
                                           cancel_check=ctx.cancel_check).data
@@ -176,8 +181,8 @@ class _Base:
 
         def progress(done: int, total: int) -> None:
             ctx.progress(low + (high - low) * done // max(total, 1), f"그림 {done}/{total}")
-        result = IL.draw_with_service(self._image_service, ctx.context, items, inspect=plan.settings.inspect, progress=progress,
-                                      cancel_check=ctx.cancel_check, model=plan.model)
+        result = IL.draw_with_client(client, code, items, inspect=plan.settings.inspect, progress=progress,
+                                     cancel_check=ctx.cancel_check)
         warnings = [*warnings, *IL.apply_failure_policy(result, len(items), plan.settings.on_failure)]
         info: dict[str, object] = {"provider": result.info.get("provider", ""), "model": result.info.get("model", ""),
                                    "connection": result.info.get("connection", ""), "style": plan.style,

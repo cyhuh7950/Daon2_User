@@ -246,7 +246,8 @@ class StudioImageService:
                 key = model.credential_text(required=True)
                 return GeminiImageClient(model.model_id, key or "", self._transport, authorize, info)
         except WorkspaceModelUnavailable as error:
-            raise ImageUnavailable("IMAGE_MODEL_UNAVAILABLE" if chosen else error.code) from None
+            # 일시 장애(retryable, 예: DB 연결)는 원래 코드 그대로 둔다. 「그림 모델 없음」은 고른 모델을 정말 쓸 수 없을 때만.
+            raise ImageUnavailable("IMAGE_MODEL_UNAVAILABLE" if chosen and not error.retryable else error.code) from None
 
     def _authorizer(self, context: StudioContext, model):  # type: ignore[no-untyped-def]
         def authorize(size_bytes: int) -> bool:

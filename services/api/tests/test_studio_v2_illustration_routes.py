@@ -109,12 +109,13 @@ def test_create_with_editable_pref_fills_editable(monkeypatch):
     store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=True, max_images=5, expression="editable")
     client, service = make_client(monkeypatch, FakeImages(True, True), store)
     assert client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"art_style": "clean"}}).status_code == 202
-    assert service.enqueued[-1]["settings"] == {"art_style": "clean", "expression": "editable"}
+    none = {"image_connection_id": None, "image_model_id": None}  # 모델을 고르지 않음(생성 때 Workspace 기본 모델)
+    assert service.enqueued[-1]["settings"] == {"art_style": "clean", "expression": "editable", **none}
     assert client.post(BASE + "/outputs", json={"type_id": "video_overview"}).status_code == 202
-    assert service.enqueued[-1]["settings"] == {"expression": "editable"}
+    assert service.enqueued[-1]["settings"] == {"expression": "editable", **none}
     # 다시 생성은 그 시점의 사용자 설정을 쓴다(설정 본문이 없어도)
     assert client.post(BASE + "/outputs/sv2-abc/regenerate", json={}).status_code == 202
-    assert service.regenerated[-1] == {"expression": "editable"}
+    assert service.regenerated[-1] == {"expression": "editable", **none}
     # 삽화 설정이 없는 유형은 건드리지 않는다
     assert client.post(BASE + "/outputs", json={"type_id": "report", "settings": {}}).status_code == 202
     assert "expression" not in service.enqueued[-1].get("settings", {})
@@ -158,3 +159,71 @@ def test_build_studio_image_needs_resolver_or_fake_env(monkeypatch):
     monkeypatch.setenv("DAON_STUDIO_FAKE_IMAGE", "1")
     service, _ = build_studio_image(object(), None)
     assert service.available(SimpleNamespace()) == (True, True)
+
+
+def _editable_store(model=None):
+    store = ReferenceStudioImageSettingsStore()
+    store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=True, max_images=5, expression="editable",
+                   image_connection_id=model[0] if model else None, image_model_id=model[1] if model else None)
+    return store
+
+
+def test_intake_stores_chosen_model_in_job_settings(monkeypatch):
+    client, service = make_client(monkeypatch, FakeImages(True, True), _editable_store(("conn-g", "models/img")))
+    assert client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {}}).status_code == 202
+    assert service.enqueued[-1]["settings"] == {"expression": "editable", "image_connection_id": "conn-g", "image_model_id": "models/img"}
+    assert client.post(BASE + "/outputs/sv2-abc/regenerate", json={}).status_code == 202
+    assert service.regenerated[-1] == {"expression": "editable", "image_connection_id": "conn-g", "image_model_id": "models/img"}
+    # 고르지 않았으면 둘 다 None(생성 때 Workspace 기본 모델)
+    client, service = make_client(monkeypatch, FakeImages(True, True), _editable_store())
+    client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {}})
+    assert service.enqueued[-1]["settings"] == {"expression": "editable", "image_connection_id": None, "image_model_id": None}
+    # 기본형이면 모델 키를 넣지 않는다
+    client, service = make_client(monkeypatch, FakeImages(True, True), ReferenceStudioImageSettingsStore())
+    client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {}})
+    client.post(BASE + "/outputs/sv2-abc/regenerate", json={})
+    assert service.enqueued[-1]["settings"] == {"expression": "basic"} and service.regenerated[-1] == {"expression": "basic"}
+    # 슬라이드에서 만드는 동영상은 채우지 않는다
+    client, service = make_client(monkeypatch, FakeImages(True, True), _editable_store(("conn-g", "models/img")))
+    client.post(BASE + "/outputs", json={"type_id": "video_overview", "settings": {"from_slides_output_id": "sv2-s"}})
+    assert service.enqueued[-1]["settings"] == {"from_slides_output_id": "sv2-s"}
+
+
+def test_client_sending_server_only_model_keys_is_rejected(monkeypatch):
+    client, service = make_client(monkeypatch, FakeImages(True, True), _editable_store(("conn-g", "models/img")))
+    for key in ("image_connection_id", "image_model_id"):
+        response = client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {key: "x"}})
+        assert response.status_code == 400 and response.json()["error"]["code"] == "STUDIO_INPUT_INVALID"
+        response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": {key: None}})
+        assert response.status_code == 400
+    assert service.enqueued == [] and service.regenerated == []
+
+
+def test_settings_validator_accepts_model_pair_only():
+    from daon2_user_api.studio_v2_types import validate_settings
+    ok = {"expression": "editable", "image_connection_id": "conn-g", "image_model_id": "models/img"}
+    assert validate_settings("slides", None, ok)[1] == ok
+    none = {"expression": "editable", "image_connection_id": None, "image_model_id": None}
+    assert validate_settings("slides", None, none)[1] == none
+    for bad in ({"image_connection_id": "conn-g"}, {"image_connection_id": "conn-g", "image_model_id": None},
+                {"image_connection_id": "", "image_model_id": "m"}):
+        with pytest.raises(ValueError):
+            validate_settings("slides", None, {"expression": "editable", **bad})
+    with pytest.raises(ValueError):
+        validate_settings("report", None, ok)  # 삽화 설정이 없는 유형
+
+
+def test_regenerate_to_basic_drops_stored_model_keys():
+    from datetime import datetime, timezone
+
+    from test_data_aggregation_type import _repo
+    from test_studio_v2_generation import CTX
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    stored = {"expression": "editable", "image_connection_id": "conn-g", "image_model_id": "models/img"}
+    row = ("sv2-" + "b" * 32, "slides", None, "슬라이드", "completed", None, dict(stored), ["ver-1"], 1, CTX.actor_id, now, now)
+    repo, store = _repo([row, None])
+    seen, execute = [], store.connection.execute
+    store.connection.execute = lambda sql, params=None: seen.append((sql, params)) or execute(sql, params)
+    assert repo.regenerate(CTX, "sv2-" + "b" * 32, {"expression": "basic"}, "slides-regen-key-0001")["status"] == "queued"
+    update = next(params for sql, params in seen if sql.startswith("UPDATE studio_v2_outputs"))
+    assert update[0].obj == {"expression": "basic"}  # 기본형으로 다시 만들면 저장된 모델 키를 지운다

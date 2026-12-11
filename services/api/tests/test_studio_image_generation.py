@@ -297,3 +297,17 @@ def test_chosen_model_unresolvable_is_image_model_unavailable_without_fallback()
         service.client(CONTEXT, connection_id="conn-x", model_id="models/gone")
     assert raised.value.code == "IMAGE_MODEL_UNAVAILABLE"
     assert all(call.get("connection_id") == "conn-x" for call in resolver.calls)  # 기본 모델로 대신하지 않는다
+
+
+def test_chosen_model_retryable_fault_keeps_original_code():
+    class Flaky(RecordingResolver):
+        @contextmanager
+        def resolve(self, context, capability, **kwargs):
+            self.calls.append(kwargs)
+            raise WorkspaceModelUnavailable("WORKSPACE_MODEL_RESOLUTION_UNAVAILABLE", retryable=True)
+            yield  # pragma: no cover
+
+    service = StudioImageService(Flaky(), Gate(), transport=Transport(b""))
+    with pytest.raises(ImageUnavailable) as raised:
+        service.client(CONTEXT, connection_id="conn-g", model_id="models/img")
+    assert raised.value.code == "WORKSPACE_MODEL_RESOLUTION_UNAVAILABLE"  # 일시 장애는 「그림 모델 없음」으로 바꾸지 않는다
