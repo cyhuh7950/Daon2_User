@@ -167,32 +167,50 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
     async def run(fn, *args, **kwargs):  # type: ignore[no-untyped-def]
         return await asyncio.to_thread(fn, *args, **kwargs)
 
-    def _image_ability(ctx: StudioContext) -> tuple[bool, bool]:
+    def _prefs(ctx: StudioContext):  # type: ignore[no-untyped-def]
+        """사용자 그림 설정(작업 8). 저장소가 없거나 읽지 못하면 None(= 기본형·기본값)."""
+        from .studio_image_settings import StudioImageSettingsError, effective
+        if image_settings is None:
+            return None
+        try:
+            return effective(image_settings, tenant_id=ctx.tenant_id, actor_id=ctx.actor_id)
+        except StudioImageSettingsError:
+            return None  # 설정을 못 읽어도 창은 기본값으로 연다
+
+    def _image_ability(ctx: StudioContext, prefs) -> tuple[bool, bool]:  # type: ignore[no-untyped-def]
+        """고른 그림 모델이 있으면 그 모델로, 없으면 Workspace 기본 모델로 본다(고른 모델이 안 되면 기본 모델로 대신하지 않는다)."""
         if image_service is None:
             return False, False
+        if prefs is not None and prefs.image_connection_id is not None and prefs.image_model_id is not None:
+            return image_service.available(ctx, connection_id=prefs.image_connection_id, model_id=prefs.image_model_id)
         return image_service.available(ctx)
 
     def _illustration(ctx: StudioContext) -> dict[str, object]:
-        """삽화 가능 여부. inspect_available은 모델이 검사까지 되고 사용자 설정의 그림 검사도 켜진 경우다(창이 그대로 견적에 쓴다)."""
-        from .studio_image_settings import DEFAULT_ORG_MAX, DEFAULT_USER_MAX, StudioImageSettingsError, effective
-        draw_ok, inspect_ok = _image_ability(ctx)
-        max_images, inspect_on = min(DEFAULT_USER_MAX, DEFAULT_ORG_MAX), True
-        if image_settings is not None:
-            try:
-                prefs = effective(image_settings, tenant_id=ctx.tenant_id, actor_id=ctx.actor_id)
-                max_images, inspect_on = prefs.max_images, prefs.inspect
-            except StudioImageSettingsError:
-                pass  # 설정을 못 읽어도 창은 기본값으로 연다
-        return {"available": draw_ok, "inspect_available": draw_ok and inspect_ok and inspect_on, "max_images": max_images}
+        """삽화 가능 여부. inspect_available은 모델이 검사까지 되고 사용자 설정의 그림 검사도 켜진 경우다(창이 그대로 견적에 쓴다).
+        expression은 사용자 설정의 표현(basic|editable). 만들기 창은 이 값으로 그림 칸을 보일지 정한다."""
+        from .studio_image_settings import DEFAULT_EXPRESSION, DEFAULT_ORG_MAX, DEFAULT_USER_MAX
+        prefs = _prefs(ctx)
+        draw_ok, inspect_ok = _image_ability(ctx, prefs)
+        max_images, inspect_on, expression = min(DEFAULT_USER_MAX, DEFAULT_ORG_MAX), True, DEFAULT_EXPRESSION
+        if prefs is not None:
+            max_images, inspect_on, expression = prefs.max_images, prefs.inspect, prefs.expression
+        return {"available": draw_ok, "inspect_available": draw_ok and inspect_ok and inspect_on, "max_images": max_images,
+                "expression": expression}
 
-    def _require_image_model(ctx: StudioContext, type_id: str | None, settings: Mapping[str, object] | None) -> None:
-        """편집형(삽화)인데 이미지 모델을 쓸 수 없으면 접수하지 않는다. 슬라이드에서 만드는 동영상은 그림을 다시 그리지 않으므로 제외."""
-        if not isinstance(settings, Mapping) or settings.get("expression") != "editable":
-            return
-        if type_id == "video_overview" and settings.get("from_slides_output_id"):
-            return
-        if not _image_ability(ctx)[0]:
-            raise StudioError("STUDIO_IMAGE_MODEL_REQUIRED", 409)
+    def _user_expression(ctx: StudioContext) -> str:
+        from .studio_image_settings import DEFAULT_EXPRESSION
+        prefs = _prefs(ctx)
+        return prefs.expression if prefs is not None else DEFAULT_EXPRESSION
+
+    def _create_settings(ctx: StudioContext, type_id: str, settings: Mapping[str, object] | None) -> dict[str, object] | None:
+        """접수 설정에 사용자 설정의 expression을 채운다(창이 보낸 값은 거절하지 않고 덮는다). 그림 모델이 없어도 접수하고
+        생성에서 실패 정책으로 처리한다. 삽화 설정이 없는 유형과 슬라이드에서 만드는 동영상(그림을 다시 그리지 않음)은 그대로 둔다."""
+        from .studio_v2_types import supports_illustration
+        if not supports_illustration(type_id):
+            return None if settings is None else dict(settings)
+        if type_id == "video_overview" and isinstance(settings, Mapping) and settings.get("from_slides_output_id"):
+            return dict(settings)
+        return {**dict(settings or {}), "expression": _user_expression(ctx)}
 
     @app.get(base + "/types")
     async def studio_v2_types(id: str, notebook_id: str, request: Request) -> JSONResponse:
@@ -230,8 +248,11 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
         if license_check is not None:
             await run(license_check, _principal(request, dependencies), id, request)
-        await run(_require_image_model, ctx, body.type_id, body.settings)
-        result = await run(service.enqueue, ctx, body.model_dump(exclude_none=True), idempotency_key)
+        request_body = body.model_dump(exclude_none=True)
+        settings = await run(_create_settings, ctx, body.type_id, body.settings)
+        if settings is not None:
+            request_body["settings"] = settings
+        result = await run(service.enqueue, ctx, request_body, idempotency_key)
         if not result["replayed"]:
             _audit(ctx, "studio_v2.output.create", str(result["output_id"]),
                    metadata={"notebook_id": notebook_id, "type_id": body.type_id})
@@ -314,8 +335,10 @@ def register_studio_v2_routes(app: FastAPI, dependencies: Any, service: Any, lic
         _require_query_keys(request, frozenset())
         _studio_idempotency_key(idempotency_key)
         ctx = _ctx(request, id, notebook_id, Action.EDIT)
-        await run(_require_image_model, ctx, None, body.settings)
-        result = await run(service.regenerate, ctx, _output_id(output_id), body.settings, idempotency_key, format_id=body.format_id)
+        # 「설정 변경 후 다시 생성」은 그 시점의 사용자 설정을 쓴다. 유형을 여기서 모르므로 항상 채우고,
+        # 삽화 설정이 없는 유형·슬라이드에서 만든 동영상은 서비스가 지운다.
+        settings = {**dict(body.settings or {}), "expression": await run(_user_expression, ctx)}
+        result = await run(service.regenerate, ctx, _output_id(output_id), settings, idempotency_key, format_id=body.format_id)
         return JSONResponse({"data": {k: result[k] for k in ("output_id", "job_id", "status")},
                              "meta": {**_meta(request, id), "replayed": result["replayed"]}}, status_code=202)
 

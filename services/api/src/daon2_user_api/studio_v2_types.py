@@ -33,6 +33,12 @@ _ILLUSTRATION = {
     "illustrate": {"type": "string", "enum": ["cover_section", "all", "pick"]},
 }
 ILLUSTRATION_KEYS = tuple(_ILLUSTRATION)
+
+
+def supports_illustration(type_id: str) -> bool:
+    """삽화 설정(expression 등)을 받는 유형인가(슬라이드·동영상)."""
+    spec = STUDIO_V2_TYPES.get(type_id)
+    return spec is not None and "expression" in spec.settings_schema.get("properties", {})  # type: ignore[operator]
 ILLUSTRATION_CHOICES = ("first_n", "pick", "proceed")
 
 

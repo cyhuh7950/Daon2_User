@@ -1,4 +1,4 @@
-"""스튜디오 삽화(3단계 작업 4): /types의 illustration 덧씌움과 편집형 접수 거부."""
+"""스튜디오 삽화(3단계 작업 4, 기본형 보강 작업 9): /types의 illustration 덧씌움과 접수 때 사용자 그림 설정 채우기."""
 
 from types import SimpleNamespace
 
@@ -17,8 +17,10 @@ BASE = "/api/v1/workspaces/ws-1/notebooks/nb-1/studio"
 class FakeImages:
     def __init__(self, draw=True, inspect=True):
         self.draw, self.inspect = draw, inspect
+        self.calls = []
 
-    def available(self, context):
+    def available(self, context, **kwargs):
+        self.calls.append(kwargs)
         return self.draw, self.inspect
 
 
@@ -60,39 +62,90 @@ def test_types_overlay_reports_illustration_availability(monkeypatch):
     store = ReferenceStudioImageSettingsStore()
     client, _ = make_client(monkeypatch, FakeImages(True, True), store)
     data = client.get(BASE + "/types").json()["data"]
-    assert data["illustration"] == {"available": True, "inspect_available": True, "max_images": 10}
+    assert data["illustration"] == {"available": True, "inspect_available": True, "max_images": 10, "expression": "basic"}
     store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=False, max_images=6)
     data = client.get(BASE + "/types").json()["data"]
-    assert data["illustration"] == {"available": True, "inspect_available": False, "max_images": 6}
+    assert data["illustration"] == {"available": True, "inspect_available": False, "max_images": 6, "expression": "basic"}
     client, _ = make_client(monkeypatch, FakeImages(False, False), store)
-    assert client.get(BASE + "/types").json()["data"]["illustration"] == {"available": False, "inspect_available": False, "max_images": 6}
+    assert client.get(BASE + "/types").json()["data"]["illustration"] == {"available": False, "inspect_available": False, "max_images": 6,
+                                                                          "expression": "basic"}
 
 
 def test_types_without_image_service_is_unavailable_with_default_max(monkeypatch):
     client, _ = make_client(monkeypatch)
-    assert client.get(BASE + "/types").json()["data"]["illustration"] == {"available": False, "inspect_available": False, "max_images": 10}
+    assert client.get(BASE + "/types").json()["data"]["illustration"] == {"available": False, "inspect_available": False, "max_images": 10,
+                                                                          "expression": "basic"}
 
 
-def test_enqueue_editable_without_image_model_409(monkeypatch):
-    for images in (None, FakeImages(False, False)):
-        client, service = make_client(monkeypatch, images)
-        response = client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"expression": "editable"}})
-        assert response.status_code == 409
-        assert response.json()["error"]["code"] == "STUDIO_IMAGE_MODEL_REQUIRED"
-        assert service.enqueued == []
-        response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": {"expression": "editable"}})
-        assert response.status_code == 409 and service.regenerated == []
+def test_types_illustration_reports_expression(monkeypatch):
+    store = ReferenceStudioImageSettingsStore()
+    images = FakeImages(True, True)
+    client, _ = make_client(monkeypatch, images, store)
+    store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=True, max_images=5, expression="editable")
+    assert client.get(BASE + "/types").json()["data"]["illustration"]["expression"] == "editable"
+    assert images.calls[-1] == {}  # 모델을 고르지 않았으면 Workspace 기본 모델로 가능 여부를 본다
+    store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=True, max_images=5, expression="editable",
+                   image_connection_id="conn-g", image_model_id="models/img")
+    client.get(BASE + "/types")
+    assert images.calls[-1] == {"connection_id": "conn-g", "model_id": "models/img"}
 
 
-def test_enqueue_editable_with_image_model_and_basic_pass(monkeypatch):
-    client, service = make_client(monkeypatch, FakeImages(True, True))
-    assert client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"expression": "editable"}}).status_code == 202
-    client, service = make_client(monkeypatch, None)
-    assert client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"expression": "basic"}}).status_code == 202
-    assert client.post(BASE + "/outputs", json={"type_id": "report", "settings": {}}).status_code == 202
-    # 슬라이드에서 만드는 동영상은 그림을 새로 그리지 않으므로 이미지 모델이 없어도 접수한다(설정은 서버가 지운다).
-    response = client.post(BASE + "/outputs", json={"type_id": "video_overview", "settings": {"expression": "editable", "from_slides_output_id": "sv2-s"}})
+def test_create_uses_user_expression_not_request(monkeypatch):
+    # 설정 행이 없는 사용자는 「기본형」이다. 창이 보낸 expression은 거절하지 않고 서버 값으로 덮는다.
+    client, service = make_client(monkeypatch, FakeImages(True, True), ReferenceStudioImageSettingsStore())
+    response = client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"expression": "editable"}})
     assert response.status_code == 202
+    assert service.enqueued[-1]["settings"]["expression"] == "basic"
+    response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": {"expression": "editable"}})
+    assert response.status_code == 202 and service.regenerated[-1]["expression"] == "basic"
+    # 그림 설정 저장소가 없어도 기본형으로 채운다
+    client, service = make_client(monkeypatch, None, None)
+    assert client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"expression": "editable"}}).status_code == 202
+    assert service.enqueued[-1]["settings"]["expression"] == "basic"
+
+
+def test_create_with_editable_pref_fills_editable(monkeypatch):
+    store = ReferenceStudioImageSettingsStore()
+    store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=True, max_images=5, expression="editable")
+    client, service = make_client(monkeypatch, FakeImages(True, True), store)
+    assert client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"art_style": "clean"}}).status_code == 202
+    assert service.enqueued[-1]["settings"] == {"art_style": "clean", "expression": "editable"}
+    assert client.post(BASE + "/outputs", json={"type_id": "video_overview"}).status_code == 202
+    assert service.enqueued[-1]["settings"] == {"expression": "editable"}
+    # 다시 생성은 그 시점의 사용자 설정을 쓴다(설정 본문이 없어도)
+    assert client.post(BASE + "/outputs/sv2-abc/regenerate", json={}).status_code == 202
+    assert service.regenerated[-1] == {"expression": "editable"}
+    # 삽화 설정이 없는 유형은 건드리지 않는다
+    assert client.post(BASE + "/outputs", json={"type_id": "report", "settings": {}}).status_code == 202
+    assert "expression" not in service.enqueued[-1].get("settings", {})
+    # 슬라이드에서 만드는 동영상은 그림을 다시 그리지 않으므로 채우지 않는다
+    response = client.post(BASE + "/outputs", json={"type_id": "video_overview", "settings": {"from_slides_output_id": "sv2-s"}})
+    assert response.status_code == 202 and service.enqueued[-1]["settings"] == {"from_slides_output_id": "sv2-s"}
+
+
+def test_chosen_image_model_missing_still_accepts(monkeypatch):
+    # 이전의 409 STUDIO_IMAGE_MODEL_REQUIRED 대신 접수하고, 생성에서 실패 정책(그림 없음 경고 또는 멈춤)으로 처리한다.
+    store = ReferenceStudioImageSettingsStore()
+    store.put_user("tenant-t", "actor-t", on_failure="skip", inspect=True, max_images=5, expression="editable",
+                   image_connection_id="conn-gone", image_model_id="models/gone")
+    for images in (None, FakeImages(False, False)):
+        client, service = make_client(monkeypatch, images, store)
+        response = client.post(BASE + "/outputs", json={"type_id": "slides", "settings": {"expression": "editable"}})
+        assert response.status_code == 202 and service.enqueued[-1]["settings"]["expression"] == "editable"
+        response = client.post(BASE + "/outputs/sv2-abc/regenerate", json={"settings": {"expression": "editable"}})
+        assert response.status_code == 202 and service.regenerated[-1]["expression"] == "editable"
+
+
+def test_regenerate_drops_server_expression_for_types_without_illustration():
+    from datetime import datetime, timezone
+
+    from test_data_aggregation_type import AGG, _repo
+    from test_studio_v2_generation import CTX
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    row = ("sv2-" + "a" * 32, "data_aggregation", None, "데이터 집계", "completed", None, dict(AGG), ["ver-1"], 1, CTX.actor_id, now, now)
+    repo, store = _repo([row, None])
+    receipt = repo.regenerate(CTX, "sv2-" + "a" * 32, {"aggregation_request": "다시", "expression": "basic"}, "agg-regen-key-00009")
+    assert receipt["status"] == "queued"
 
 
 def test_build_studio_image_needs_resolver_or_fake_env(monkeypatch):

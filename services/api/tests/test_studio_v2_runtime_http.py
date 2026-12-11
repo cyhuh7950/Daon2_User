@@ -375,7 +375,8 @@ class StudioV2RuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post(BASE + f"/outputs/{OID}/regenerate", cookies=self.cookies, headers=headers,
                                               json={"format_id": "briefing", "settings": {"focus": "핵심"}})
         self.assertEqual(response.status_code, 202)
-        self.assertEqual(self.v2.calls[-1], ("regenerate", OID, {"focus": "핵심"}, "briefing"))
+        # expression은 접수 경로가 사용자 그림 설정(행 없음 = 기본형)으로 채운다. 삽화 설정이 없는 유형이면 서비스가 지운다.
+        self.assertEqual(self.v2.calls[-1], ("regenerate", OID, {"focus": "핵심", "expression": "basic"}, "briefing"))
 
     async def test_invalid_confirmed_outline_is_a_public_422(self):
         # 슬라이드·동영상 확정 목록 검증 실패(WO-N1 NB3-F1)는 OUTLINE_INVALID 그대로 화면에 간다.

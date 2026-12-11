@@ -202,15 +202,18 @@ def draw_all(client: ImageClient, items: list[tuple[int, str]], *, inspect: bool
 
 
 def draw_with_service(service: Any, context: Any, items: list[tuple[int, str]], *, inspect: bool,
-                      progress: Callable[[int, int], None], cancel_check: Callable[[], None]) -> DrawResult:
-    """이미지 서비스에서 클라이언트를 얻어 그린다. 연결 없음·전송 거부는 모든 장 missing으로 돌려주고 예외를 내지 않는다."""
+                      progress: Callable[[int, int], None], cancel_check: Callable[[], None],
+                      model: tuple[str, str] | None = None) -> DrawResult:
+    """이미지 서비스에서 클라이언트를 얻어 그린다. 연결 없음·전송 거부는 모든 장 missing으로 돌려주고 예외를 내지 않는다.
+    model은 사용자가 고른 그림 모델(연결 id, 모델 id). None이면 Workspace 기본 모델을 쓴다."""
     code: str | None = None
     client = None
     if service is None:
         code = "IMAGE_MODEL_UNAVAILABLE"
     else:
         try:
-            client = service.client(context)
+            client = (service.client(context) if model is None
+                      else service.client(context, connection_id=model[0], model_id=model[1]))
         except ImageUnavailable as exc:
             code = exc.code
         except Exception as exc:  # noqa: BLE001

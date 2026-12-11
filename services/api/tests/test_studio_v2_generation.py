@@ -695,6 +695,56 @@ def test_editable_without_image_service_follows_failure_policy(no_preview):
     assert (caught.value.code, caught.value.status) == ("ILLUSTRATION_FAILED", 502)
 
 
+class ChosenModelService(FakeImageService):
+    """고른 그림 모델(connection_id·model_id)로 client를 부른 기록. missing이면 그 모델을 해석하지 못한다."""
+
+    def __init__(self, missing=False):
+        super().__init__()
+        self.missing, self.kwargs = missing, []
+
+    def client(self, context, **kwargs):
+        self.kwargs.append(kwargs)
+        if self.missing:
+            raise ImageUnavailable("IMAGE_MODEL_UNAVAILABLE")
+        return super().client(context)
+
+
+def _chosen_store(on_failure="skip"):
+    store = FakeSettingsStore(on_failure=on_failure)
+    store.user = UserImagePreference(on_failure, False, 10, "editable", "conn-g", "models/img")
+    return store
+
+
+def test_draw_uses_chosen_image_model(no_preview):
+    service = ChosenModelService()
+    result = _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), service, _chosen_store()).generate(gen_ctx("slides", EDITABLE)[0])
+    assert service.kwargs == [{"connection_id": "conn-g", "model_id": "models/img"}]
+    assert service.client_obj.draws == 3 and not [w for w in result.warnings if w["code"] == "ILLUSTRATIONS_MISSING"]
+    # 고르지 않았으면 지금처럼 Workspace 기본 모델(후보 없이 client 호출)
+    service = ChosenModelService()
+    _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), service).generate(gen_ctx("slides", EDITABLE)[0])
+    assert service.kwargs == [{}]
+
+
+def test_chosen_image_model_missing_marks_missing(no_preview):
+    service = ChosenModelService(missing=True)
+    result = _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), service, _chosen_store()).generate(gen_ctx("slides", EDITABLE)[0])
+    assert result.content["body"]["slides"]  # 그림 없이 완성
+    missing = [w for w in result.warnings if w["code"] == "ILLUSTRATIONS_MISSING"]
+    assert len(missing) == 1 and missing[0]["count"] == 3 and missing[0]["reason"] == "IMAGE_MODEL_UNAVAILABLE"
+    assert service.client_obj.draws == 0 and not [a for a in result.assets if a["kind"] == "json"]
+    with pytest.raises(StudioError) as caught:
+        _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), ChosenModelService(missing=True), _chosen_store("stop")).generate(
+            gen_ctx("slides", EDITABLE)[0])
+    assert (caught.value.code, caught.value.status) == ("ILLUSTRATION_FAILED", 502)
+
+
+def test_basic_job_ignores_stored_image_model(no_preview):
+    service = ChosenModelService()
+    _slides_gen(RoutedLLM(ILLUSTRATED_PLAN), service, _chosen_store()).generate(gen_ctx("slides", {**EDITABLE, "expression": "basic"})[0])
+    assert service.kwargs == [] and service.client_obj.draws == 0
+
+
 def test_prompt_failure_still_draws_with_fallback_prompts(no_preview):
     class FailingPrompts(RoutedLLM):
         def generate(self, context, prompt, cancel_check=None):

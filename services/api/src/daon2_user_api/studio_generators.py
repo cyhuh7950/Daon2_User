@@ -82,11 +82,13 @@ PROMPTS_RECORDED, PROMPT_RECORD_CHARS = 40, 400  # generated_with에 남기는 �
 
 @dataclass(frozen=True, slots=True)
 class IllustrationPlan:
-    """삽화 설정(expression=editable일 때만): 사용자 그림 설정·그림 넣을 장·화풍."""
+    """삽화 설정(expression=editable일 때만): 사용자 그림 설정·그림 넣을 장·화풍·고른 그림 모델.
+    model은 사용자가 고른 (연결 id, 모델 id). None이면 Workspace 「이미지 생성 기본 모델」을 쓴다."""
     settings: ImageSettings
     mode: str
     style: str
     custom: str
+    model: tuple[str, str] | None = None
 
 
 class _Base:
@@ -119,7 +121,9 @@ class _Base:
                 _LOGGER.warning("STUDIO_IMAGE_SETTINGS_UNAVAILABLE")
         mode = str(ctx.settings.get("illustrate") or "cover_section")
         style = str(ctx.settings.get("art_style") or "clean")
-        return IllustrationPlan(settings, mode, style, str(ctx.settings.get("art_style_custom") or ""))
+        model = ((settings.image_connection_id, settings.image_model_id)
+                 if settings.image_connection_id is not None and settings.image_model_id is not None else None)
+        return IllustrationPlan(settings, mode, style, str(ctx.settings.get("art_style_custom") or ""), model)
 
     @staticmethod
     def _flagged(confirmed: Mapping[str, Any] | None, key: str) -> list[int]:
@@ -173,7 +177,7 @@ class _Base:
         def progress(done: int, total: int) -> None:
             ctx.progress(low + (high - low) * done // max(total, 1), f"그림 {done}/{total}")
         result = IL.draw_with_service(self._image_service, ctx.context, items, inspect=plan.settings.inspect, progress=progress,
-                                      cancel_check=ctx.cancel_check)
+                                      cancel_check=ctx.cancel_check, model=plan.model)
         warnings = [*warnings, *IL.apply_failure_policy(result, len(items), plan.settings.on_failure)]
         info: dict[str, object] = {"provider": result.info.get("provider", ""), "model": result.info.get("model", ""),
                                    "connection": result.info.get("connection", ""), "style": plan.style,

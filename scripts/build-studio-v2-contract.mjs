@@ -25,7 +25,8 @@ export const ERROR_CODES = [
   "AGGREGATION_TOO_LARGE", "AGGREGATION_TOO_MANY_GROUPS",
   // WO-N11 ③-0 문서 템플릿 저장소를 읽지 못함(확인 단계 확정 503).
   "TEMPLATE_UNAVAILABLE",
-  // 삽화(3단계): 편집형 표현인데 이미지 생성 모델을 쓸 수 없음(접수 거부 409).
+  // 삽화(3단계): 편집형 표현인데 이미지 생성 모델을 쓸 수 없음(접수 거부 409). 기본형 보강 작업 9부터 접수에서 더는 내지 않는다
+  // (그림 모델이 없으면 생성에서 실패 정책으로 처리). 이전 응답과의 호환을 위해 코드만 남긴다.
   "STUDIO_IMAGE_MODEL_REQUIRED",
 ];
 const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
@@ -47,7 +48,9 @@ const schemas = {
   }, ["type_id", "formats", "presets", "export_formats", "default_format", "available", "settings_schema"]),
   StudioV2Types: exact({ types: { type: "array", items: ref("StudioV2Type") }, limits: { type: "object", additionalProperties: false, required: ["user_concurrency"], properties: { user_concurrency: { type: "integer", minimum: 1 } } },
     // 삽화(3단계): 이미지 생성 모델 사용 가능 여부·검사 가능 여부(모델 능력과 사용자 설정을 합친 값)·사용자 그림 상한. 이전 서버 응답(키 없음)도 받는다.
-    illustration: exact({ available: { type: "boolean" }, inspect_available: { type: "boolean" }, max_images: { type: "integer", minimum: 1 } }) }, ["types", "limits"]),
+    illustration: exact({ available: { type: "boolean" }, inspect_available: { type: "boolean" }, max_images: { type: "integer", minimum: 1 },
+      // 사용자 그림 설정의 표현(basic=기본형, editable=기본형 + 그림). 접수 때 이 값으로 settings.expression을 채운다.
+      expression: { type: "string", enum: ["basic", "editable"] } }) }, ["types", "limits"]),
   StudioV2CreateRequest: exact({
     type_id: { type: "string", enum: TYPE_IDS }, format_id: { type: "string", maxLength: 64 },
     settings: { type: "object" }, source_version_ids: { type: "array", maxItems: 64, items: id },
