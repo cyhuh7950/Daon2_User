@@ -35,7 +35,8 @@ def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[
 def deck_pptx(body: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None) -> tuple[bytes, list[int]]:
     """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터). illustrations는 {장 번호(0부터): PNG} 그림 묶음."""
     slides = with_illustrations(body.get("slides", []), illustrations)
-    result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True)
+    result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True,
+                         figures=True)  # 스튜디오는 kpi 숫자 그림(막대·도넛)을 쓴다
     return result.content, list(result.overflow)
 
 

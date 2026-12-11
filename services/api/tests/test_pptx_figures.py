@@ -42,12 +42,13 @@ CASES = {
 }
 
 
-def _render(spec: dict, size: tuple[int, int] = WIDE, *, reveal: int | None = None):  # type: ignore[no-untyped-def]
+def _render(spec: dict, size: tuple[int, int] = WIDE, *, reveal: int | None = None,  # type: ignore[no-untyped-def]
+            figures: bool = True):
     prs = Presentation()
     prs.slide_width, prs.slide_height = Emu(size[0]), Emu(size[1])
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     kwargs = {} if reveal is None else {"reveal": reveal}
-    fits = draw(slide, spec, theme=dict(DEFAULT_THEME), dark=False, size=size, **kwargs)
+    fits = draw(slide, spec, theme=dict(DEFAULT_THEME), dark=False, size=size, figures=figures, **kwargs)
     return slide, fits
 
 
@@ -94,6 +95,21 @@ def test_figure_kind() -> None:
     assert figure_kind([{"title": "참여", "value": "120가구"}, {"title": "예산", "value": "3억원"}]) is None
 
 
+@pytest.mark.parametrize("titles", [
+    ("전체 참여", "후원 가구"), ("전국 참여", "전략 참여"), ("오전 방문", "오후 방문"), ("전체", "후원")])
+def test_figure_kind_ignores_words_that_only_contain_jeon_hu(titles) -> None:  # type: ignore[no-untyped-def]
+    """「전체·후원·전국·전략·오전·오후」의 전·후는 시점이 아니다(막대가 아니다)."""
+    assert figure_kind([_item(titles[0], "120가구"), _item(titles[1], "40가구")]) is None
+
+
+@pytest.mark.parametrize("titles", [
+    ("2024년", "2026년"), ("3월", "6월"), ("1분기", "2분기"), ("상반기", "하반기"), ("도입 전", "도입후"),
+    ("사전", "사후"), ("전년", "올해"), ("작년", "올해"), ("3개월 전", "3개월 후"), ("1년차", "2년차"),
+    ("전", "후"), ("시행 전", "시행 후"), ("1년 전", "2주 후"), ("이전", "이후"), ("첫해", "지난해")])
+def test_figure_kind_time_words(titles) -> None:  # type: ignore[no-untyped-def]
+    assert figure_kind([_item(titles[0], "120가구"), _item(titles[1], "340가구")]) == "bars"
+
+
 def test_figure_kind_rules() -> None:
     # 시점 항목 2개 + % 1개 → 막대(남은 %는 막대 옆 도넛)
     assert figure_kind(CASES["mix"]["items"]) == "bars"
@@ -111,8 +127,25 @@ def test_figure_kind_rules() -> None:
 def test_ratio_label() -> None:
     assert ratio_label((120, "가구"), (340, "가구")) == "×2.8"
     assert ratio_label((75, "%"), (87, "%")) == "+12%p"
-    assert ratio_label((10, "가구"), (5, "가구")) == "×0.5"
-    assert ratio_label((87, "%"), (75, "%")) == "-12%p"
+    assert ratio_label((87, "%"), (75, "%")) == "\u221212%p"
+
+
+@pytest.mark.parametrize("first,last,label", [
+    ((7, "일"), (1, "일"), "\u221286%"),  # 줄면 줄어든 비율(U+2212)
+    ((10, "가구"), (5, "가구"), "\u221250%"),
+    ((100, "명"), (104, "명"), "+4%"),  # 1 ≤ r < 1.5: 늘어난 비율
+    ((100, "명"), (149, "명"), "+49%"),
+    ((2, "명"), (3, "명"), "×1.5"),  # r ≥ 1.5: 배수
+    ((120, "가구"), (340, "가구"), "×2.8"),
+    ((1, "건"), (1000, "건"), "×1000"),  # 「.0」은 뺀다
+    ((100, "명"), (100, "명"), None),  # 반올림해 0이면 표식 없음
+    ((1000, "명"), (1004, "명"), None),
+    ((1000, "명"), (996, "명"), None),
+    ((75, "%"), (75, "%"), None),
+    ((75, "%"), (87.5, "%"), "+12.5%p"),
+])
+def test_ratio_label_rules(first, last, label) -> None:  # type: ignore[no-untyped-def]
+    assert ratio_label(first, last) == label
 
 
 def test_ratio_label_none_for_unit_mismatch_or_zero() -> None:
@@ -153,7 +186,7 @@ def test_bars_heights_follow_values_and_show_ratio(size) -> None:  # type: ignor
     assert abs(bars[0].height / bars[2].height - 7) < 0.1
     assert len({s.top + s.height for s in bars}) == 1  # 같은 바닥선
     text = _all_text(slide)
-    assert "×0.1" in text and all(v in text for v in ("7일", "3일", "1일"))
+    assert "\u221286%" in text and all(v in text for v in ("7일", "3일", "1일"))
 
 
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
@@ -219,7 +252,8 @@ def test_reveal_hides_later_items_and_keeps_positions(case: str) -> None:
     assert all((s.left, s.top, s.width, s.height) in boxes for s in first.shapes)
     text = _all_text(first)
     items = CASES[case]["items"]
-    assert items[0]["value"] in text and items[1]["value"] not in text and "×" not in text
+    assert items[0]["value"] in text and items[1]["value"] not in text
+    assert not any(mark in text for mark in ("×", "\u2212", "+"))
     assert len(list(first.shapes)) < len(list(full.shapes))
 
 
@@ -236,7 +270,7 @@ def test_rendered_figures_pass_deck_checks(dark: bool) -> None:
         fill.fore_color.rgb = RGBColor(0x12, 0x18, 0x30)
         template = save(prs)
     slides = [CASES[case] for case in CASES] + [SAMPLE["slides"][0]]
-    result = render_deck(template, slides, title="숫자 그림", closing_note="")
+    result = render_deck(template, slides, title="숫자 그림", closing_note="", figures=True)
     assert result.overflow == []
     assert check_deck(result.content, banned_texts=[], visuals=["kpi"] * len(slides)) == []
 
@@ -259,8 +293,12 @@ KPI_BASELINE = Path(__file__).parent / "fixtures" / "pptx_kpi_baseline.json"
 
 
 def make_kpi_baseline() -> dict:
-    return {f"{index}@{size[0]}x{size[1]}": [list(box) for box in _boxes(_render(spec, size)[0])]
-            for index, spec in enumerate(PLAIN_KPI) for size in SIZES}
+    """기준 fixture 만들기(숫자 그림 이전 코드 61599abe로 돌린다): 그림 조건 밖 kpi 3종과 % 하나 kpi(off-donut_cards)."""
+    out = {f"{index}@{size[0]}x{size[1]}": [list(box) for box in _boxes(_render(spec, size, figures=False)[0])]
+           for index, spec in enumerate(PLAIN_KPI) for size in SIZES}
+    out.update({f"off-donut_cards@{size[0]}x{size[1]}":
+                [list(box) for box in _boxes(_render(CASES["donut_cards"], size, figures=False)[0])] for size in SIZES})
+    return out
 
 
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
@@ -270,3 +308,25 @@ def test_kpi_without_figure_is_unchanged(index: int, size) -> None:  # type: ign
     baseline = json.loads(KPI_BASELINE.read_text(encoding="utf-8"))
     slide, _ = _render(PLAIN_KPI[index], size)
     assert [list(box) for box in _boxes(slide)] == baseline[f"{index}@{size[0]}x{size[1]}"]
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+def test_figures_off_by_default_draws_old_kpi(size) -> None:  # type: ignore[no-untyped-def]
+    """숫자 그림 옵션이 꺼져 있으면(기본, 문서 작성 PPT) % 하나인 kpi도 이전 숫자 카드와 도형 하나하나가 같다."""
+    baseline = json.loads(KPI_BASELINE.read_text(encoding="utf-8"))
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Emu(size[0]), Emu(size[1])
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    draw(slide, CASES["donut_cards"], theme=dict(DEFAULT_THEME), dark=False, size=size)  # figures 기본값
+    assert [list(box) for box in _boxes(slide)] == baseline[f"off-donut_cards@{size[0]}x{size[1]}"]
+    assert not any(_prst(s) in ("donut", "blockArc") for s in slide.shapes)
+
+
+def test_studio_deck_turns_figures_on() -> None:
+    """스튜디오 렌더 입구(deck_pptx)는 숫자 그림을 켠다."""
+    import io
+
+    from daon2_user_api.studio_slide_render import deck_pptx
+    content, overflow = deck_pptx({"title": "", "slides": [SAMPLE["slides"][0]]})
+    slide = Presentation(io.BytesIO(content)).slides[0]
+    assert overflow == [] and _has_chart_or_donut(slide) and "×2.8" in _all_text(slide)

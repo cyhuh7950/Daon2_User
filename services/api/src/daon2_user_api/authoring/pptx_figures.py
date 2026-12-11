@@ -31,9 +31,12 @@ from pptx.util import Pt
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _EMU_PT = 12700
 _INSET_LR = 91440
-# 시점 낱말(설계 3.2): 연도·월·분기·반기·전후·첫해·올해·작년
-TIME_WORDS = re.compile(r"(19|20)\d{2}|\d{1,2}월|분기|상반기|하반기|전|후|이전|이후|도입 ?(전|후)|첫해|올해|작년|지난해")
+# 시점 낱말(설계 3.2): 연도·월·분기·반기·전후·첫해·올해·작년. 한 글자 「전·후」는 앞뒤에 한글이 붙지 않을 때만
+# (「전체·후원·전국·전략·오전·오후」는 시점이 아니다). 「사전·사후·전년」, 「3개월 후」, 「1년차」는 따로 적는다.
+TIME_WORDS = re.compile(r"(19|20)\d{2}|\d{1,2}월|분기|상반기|하반기|이전|이후|도입 ?(전|후)|첫해|올해|작년|지난해"
+                        r"|사전|사후|전년|\d+\s?(년|개월|주|일)\s?(전|후)|\d+년차|(?<![가-힣])(전|후)(?![가-힣])")
 _VALUE = re.compile(r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d\s][^\d]*)?\s*$")
+MINUS = "\u2212"  # 줄어든 값 표식의 빼기 기호(−)
 _BAR_W = 62  # 막대 폭 = 칸 폭의 62%
 _RING = 22  # 도넛 고리 두께 = 지름의 22%
 
@@ -93,13 +96,24 @@ def _short(value: float) -> str:
 
 
 def ratio_label(first: tuple[float, str], last: tuple[float, str]) -> str | None:
-    """처음→끝 표식. %는 차이(「+12%p」), 그 밖은 배수(「×2.8」, 소수 첫째 자리). 단위가 다르거나 처음이 0이면 None."""
+    """처음→끝 표식(그릴 때만 계산, 저장하지 않음). 단위가 다르거나 처음이 0이면 None.
+    - %: 차이 「+12%p」·「−12%p」(U+2212).
+    - 그 밖(배율 r = 끝/처음): r < 1이면 줄어든 비율 「−86%」, 1 ≤ r < 1.5면 늘어난 비율 「+4%」,
+      r ≥ 1.5면 배수 「×2.8」(소수 첫째 자리, 「.0」은 뺌: 「×1000」).
+    - 비율·차이가 반올림해 0이면 None(표식 없음)."""
     if first[1] != last[1] or not first[0]:
         return None
     if first[1] == "%":
         diff = last[0] - first[0]
-        return f"{'+' if diff >= 0 else '-'}{_short(abs(diff))}%p"
-    return f"×{last[0] / first[0]:.1f}"
+        text = _short(abs(diff))
+        return None if text == "0" else f"{'+' if diff > 0 else MINUS}{text}%p"
+    ratio = last[0] / first[0]
+    if ratio >= 1.5:
+        return f"×{_short(ratio)}"
+    percent = round(abs(ratio - 1) * 100)
+    if not percent:
+        return None
+    return f"{MINUS}{percent}%" if ratio < 1 else f"+{percent}%"
 
 
 # ---------------------------------------------------------------- 공통 도우미

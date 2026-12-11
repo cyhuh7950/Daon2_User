@@ -149,6 +149,7 @@ class _Ctx:
 
     title_size: float | None = None  # 틀 제목 글자 크기(틀 있는 덱). 없으면 덱 단위 크기
     title_grow: bool = False  # 최소 크기로도 줄 상한을 넘는 제목은 상자를 키운다(스튜디오 shrink_title)
+    figures: bool = False  # kpi 숫자 그림(막대·도넛, `pptx_figures`)을 쓴다(스튜디오만 켠다, 문서 작성 PPT는 끔)
 
     @property
     def title_pt(self) -> float:
@@ -738,11 +739,11 @@ def _kpi_heights(ctx: _Ctx, item: dict, inner: int) -> tuple[int, int, int]:
 
 
 def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """숫자 그림(`pptx_figures`: 같은 단위 시점 값은 막대, % 하나는 도넛)이 가장 작은 본문 크기에서 영역에 들어가면
-    그림으로, 아니면 기존 숫자 카드로 그린다."""
+    """숫자 그림 옵션(`ctx.figures`, 스튜디오)이 켜져 있고 그림(`pptx_figures`: 같은 단위 시점 값은 막대, % 하나는
+    도넛)이 가장 작은 본문 크기에서 영역에 들어가면 그림으로, 아니면 기존 숫자 카드로 그린다."""
     from . import pptx_figures
     items = _items(spec)
-    kind = pptx_figures.figure_kind(items)
+    kind = pptx_figures.figure_kind(items) if ctx.figures else None
     if kind and pptx_figures.figure_fits(ctx, items, kind, w, h):
         return pptx_figures.draw_figure(ctx, items, kind, x, y, w, h)
     return _kpi_cards(ctx, items, x, y, w, h)
@@ -992,11 +993,12 @@ REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline",
 
 
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
-         template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
+         template_title: bool = False, shrink_title: bool = False, reveal: int | None = None,
+         figures: bool = False) -> bool:
     """`_draw`로 그린 뒤, 표지·장 구분이 아닌 장에 삽화(선택 키 `illustration`, PNG 바이트)가 있으면 옅은 전체 배경으로 맨 뒤에 깐다.
     표지·장 구분의 삽화는 `_cover`·`_section`이 오른쪽에 넣는다."""
     fits = _draw(slide, slide_spec, theme=theme, dark=dark, size=size, template_title=template_title,
-                 shrink_title=shrink_title, reveal=reveal)
+                 shrink_title=shrink_title, reveal=reveal, figures=figures)
     png = slide_spec.get("illustration")
     if isinstance(png, bytes) and str(slide_spec.get("visual") or "") not in _FULL:
         faded_background(slide, png, size)
@@ -1035,7 +1037,8 @@ def faded_background(slide: Any, png: bytes, size: tuple[int, int]) -> None:
 
 
 def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
-          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
+          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None,
+          figures: bool = False) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
@@ -1049,7 +1052,9 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
 
     reveal(정수, `REVEAL_VISUALS`만): 항목 `i >= reveal`의 도형(글·상자·원·선)을 남기지 않는다. 글자 크기·배치는 항목
     전체로 정하므로 보이는 도형은 전체를 그린 것과 위치·크기가 같다(동영상에서 장면을 겹쳐 바꿔 항목이 차례로 나타난다).
-    제목은 늘 그린다."""
+    제목은 늘 그린다.
+
+    figures: kpi 숫자 그림(막대·도넛)을 쓴다. 기본은 꺼짐(문서 작성 PPT는 이전과 같은 숫자 카드), 스튜디오가 켠다."""
     visual = str(slide_spec.get("visual") or "")
     title = _template_title(slide) if template_title and visual not in _FULL else None
     remove_placeholders(slide, (title.placeholder,) if title is not None and title.placeholder is not None else ())
@@ -1058,6 +1063,7 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
     ctx = _Ctx(slide, int(size[0]), int(size[1]), {**DEFAULT_THEME, **theme}, dark,
                (fonts.major_latin or fonts.major_ea, fonts.major_ea or None),
                (fonts.minor_latin or fonts.minor_ea, fonts.minor_ea or None))
+    ctx.figures = figures
     if visual in _FULL:
         _FULL[visual](ctx, slide_spec)
         return True
