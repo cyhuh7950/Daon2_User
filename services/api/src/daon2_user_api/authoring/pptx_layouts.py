@@ -976,7 +976,8 @@ _BLOCKS: dict[str, Callable[..., int]] = {
 
 
 # 항목을 하나씩 보여 줄 수 있는 유형(동영상 항목 등장). 이 밖의 유형은 reveal을 무시한다.
-REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi"})
+REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi",
+                            "cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"})
 
 
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
@@ -1245,3 +1246,9 @@ def _clip(shapes: list[Any], top: int, limit: int) -> None:
             new_height = min(shape.height, limit - top)
             new_top = min(new_top, limit - new_height)
         shape.top, shape.height = new_top, min(new_height, limit - new_top)
+
+
+# 도식 7종(순환·깔때기·피라미드·계층도·허브·2×2·전후)은 pptx_diagrams에 있다. VISUALS(작성 스키마)는 그대로 둔다.
+from .pptx_diagrams import BLOCKS as _DIAGRAM_BLOCKS  # noqa: E402
+
+_BLOCKS.update(_DIAGRAM_BLOCKS)
