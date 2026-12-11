@@ -679,3 +679,16 @@ def test_long_cover_title_with_illustration_fits_box_height() -> None:
         prs, plain = blank_slide(WIDE)
         draw(plain, {**spec(visual), "headline": long}, theme=dict(DEFAULT_THEME), dark=False, size=WIDE)
         assert max(_sizes(_text_shape(plain, long)._element)) == base
+
+
+def test_grown_table_never_exceeds_its_area_by_rounding() -> None:
+    """행을 영역까지 늘릴 때 반올림 때문에 표가 영역보다 1 EMU라도 커지면 넘침으로 잡혀 쓸데없이 나뉜다(A4 세로 실서버 재현)."""
+    from daon2_user_api.authoring import pptx_layouts as layouts
+
+    size = (7560259, 10692079)
+    prs, slide = blank_slide(size)
+    ctx = layouts._Ctx(slide, *size, dict(DEFAULT_THEME), False, ("Calibri", None), ("Calibri", None), dry=True)
+    rows = [["영역", "품질보증"], ["주요 내용", "QAO 중심 품질보증계획, 검토·조정, 교육, 단계별 품질보증 활동을 연계합니다."],
+            ["영역", "보안관리"], ["주요 내용", "인력·문서·자료·장비·보안점검 항목을 관리하고 승인 절차를 운영합니다."]]
+    for h in (7601407, 7601408, 5000001, 4000003):
+        assert layouts._draw_table(ctx, (["항목", "내용"], rows), 457200, 2633472, 6645859, h) <= h

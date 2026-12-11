@@ -1045,3 +1045,32 @@ def test_fit_plan_no_split_draws_overflowing_pattern_with_builtin() -> None:
     assert len(slides) == 1 and slides[0]["visual"] == "steps" and slides[0].get("render") == "builtin"
     assert remaining == [] and slides[0]["items"] == steps["items"]  # 글은 그대로, 넘침 없음
     assert len(fit_plan([steps], template)[0]) == 2  # 기본(split=True)은 지금처럼 나눈다
+
+
+def _plain(visual: str, headline: str, items: list | None = None) -> dict:
+    return {"visual": visual, "headline": headline, "items": items or [], "table": None, "chart": None, "refs": [],
+            "notes": "", "continued": False}
+
+
+def test_long_agenda_becomes_one_slide_of_chapter_titles() -> None:
+    """목차가 여러 장(소목차 30개)이면 장 구분 제목으로 한 장에 모은다(실서버: 목차 4장 → 쪽수 초과)."""
+    subs = [{"title": "", "text": f"소목차 {n}", "value": None} for n in range(30)]
+    chapters = ["1장 사업 개요", "2장 현황 분석", "3장 수행 방법", "4장 사업 관리"]
+    slides = [_plain("cover", "제안")] + [_plain("agenda", "목차", subs[i:i + 8]) for i in range(0, 30, 8)]
+    for chapter in chapters:
+        slides += [_plain("section", chapter), _plain("cards", f"{chapter} 내용은 이렇습니다",
+                                                      [{"title": "가", "text": "나", "value": None}] * 2)]
+    fitted, _ = fit_plan(slides, None)
+    agendas = [s for s in fitted if s["visual"] == "agenda"]
+    assert len(agendas) == 1
+    assert [item["text"] for item in agendas[0]["items"]] == chapters
+    assert fitted[1]["visual"] == "agenda"
+
+
+def test_agenda_without_chapters_keeps_one_slide_within_item_limit() -> None:
+    subs = [{"title": "", "text": f"소목차 {n}", "value": None} for n in range(12)]
+    slides = [_plain("cover", "제안"), _plain("agenda", "목차", subs[:8]), _plain("agenda", "목차", subs[8:]),
+              _plain("cards", "내용은 이렇습니다", [{"title": "가", "text": "나", "value": None}] * 2)]
+    fitted, _ = fit_plan(slides, None)
+    agendas = [s for s in fitted if s["visual"] == "agenda"]
+    assert len(agendas) == 1 and len(agendas[0]["items"]) == SLIDE_TYPES["agenda"]["items"][1]

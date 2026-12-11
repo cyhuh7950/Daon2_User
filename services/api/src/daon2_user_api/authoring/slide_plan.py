@@ -862,7 +862,7 @@ def _to_builtin(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, i
     for index, slots in found.items():
         kind = used[index].split(":", 1)[0] if index < len(used) else ""
         body = bool(set(slots) - {"headline"})
-        if ("headline" in slots and kind in ("pattern", "layout")) or (body and kind == "pattern" and (not split or _split(slides[index]) is None)):
+        if ("headline" in slots and kind in ("pattern", "layout", "frame")) or (body and kind == "pattern" and (not split or _split(slides[index]) is None)):
             slides[index]["render"] = BUILTIN
             changed = True
     return changed
@@ -1013,6 +1013,24 @@ def _relieve(slide: dict[str, Any], slots: Mapping[str, int | None], template: b
     return _split(slide, rows_per_slide) or _upgrade(slide)
 
 
+def _compact_agenda(slides: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """목차를 한 장으로: 목차가 둘 이상이거나 항목이 유형 상한을 넘으면, 장 구분(이어지는 장 제외)이 3~상한 개일 때
+    그 제목들로, 아니면 첫 목차의 앞 상한 개로 한 장을 만들어 첫 목차 자리에 둔다(소목차 전부를 여러 장에 싣지 않는다)."""
+    agendas = [index for index, slide in enumerate(slides) if slide["visual"] == "agenda"]
+    lo, hi = SLIDE_TYPES["agenda"]["items"]
+    if not agendas or (len(agendas) == 1 and len(slides[agendas[0]]["items"]) <= hi):
+        return slides
+    chapters = [_s(slide["headline"]) for slide in slides if slide["visual"] == "section" and not slide.get("continued")]
+    first = slides[agendas[0]]
+    if lo <= len(chapters) <= hi:
+        items = [{"title": "", "text": _clip(text, SLIDE_TYPES["agenda"]["text"]), "value": None} for text in chapters]
+    else:
+        items = [item for index in agendas for item in slides[index]["items"]][:hi]
+    merged = {**first, "headline": _s(first["headline"]).removesuffix(CONTINUED.strip()).strip(), "items": items,
+              "continued": False}
+    return [merged if index == agendas[0] else slide for index, slide in enumerate(slides) if index not in agendas[1:]]
+
+
 def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None = None,
              keep: Callable[[list[dict[str, Any]]], None] | None = None,
              cancel_check: Callable[[], None] | None = None,
@@ -1026,6 +1044,8 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
             cancel_check()
     check()
     slides = copy.deepcopy(list(slides))
+    if split:
+        slides = _compact_agenda(slides)
     found, used = _measure(slides, template)
     if found and shorten is not None:
         requests = _shorten_requests(slides, found)
