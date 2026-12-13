@@ -33,6 +33,16 @@ MISSING_PREFIX = "승인된 규칙으로 답하려면 사실을 더 알아야 �
 NO_BASIS_NOTICE = "승인 근거 없음: 이 질문에 답할 승인된 규칙이나 판단 기준이 없습니다."
 NOT_JUDGED_NOTICE = "※ 승인된 규칙이 없어 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
 FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
+WITHDRAWAL_PERIOD_NOTICE = "※ 승인 약관의 청약철회 기간 안내입니다. 개별 계약의 철회 가능 여부는 확인하지 않았습니다."
+_WITHDRAWAL_PERIOD_QUESTION = re.compile(
+    r"(?:청약을\s*철회할\s*수\s*있는\s*기간|청약\s*(?:의\s*)?철회\s*기간)(?:은|이|을)?\s*"
+    r"(?:(?:언제까지|며칠|얼마)(?:인가요|입니까|인지|예요)?|알려\s*주세요)?[?.!]?"
+)
+
+
+def is_withdrawal_period_question(question: str) -> bool:
+    """계약 사실을 포함하지 않은 일반 기간 문의만 약관 안내로 보낸다."""
+    return _WITHDRAWAL_PERIOD_QUESTION.fullmatch(" ".join(question.split())) is not None
 # N06: 승인 근거 없음 뒤 문서로 답할 때만 답 쓰기 지시에 더한다. 비슷한 말이 든 다른 보장으로 「네」를 말하지 않게 한다.
 NO_BASIS_ANSWER_RULE = (
     "No approved rule decides this question, so the answer can come only from document evidence. "
@@ -167,6 +177,8 @@ class Verdict:
         return self.state != ANSWERABLE and not self.searched
 
     def disclosure(self) -> str:
+        if self.searched and self.reason == "withdrawal_period_guidance":
+            return WITHDRAWAL_PERIOD_NOTICE
         return NOT_JUDGED_NOTICE if self.searched else self.unjudged_notice()
 
     def unjudged_notice(self) -> str:
@@ -176,6 +188,8 @@ class Verdict:
     def notice(self) -> str:
         """답변 모델 없이 끝낼 때 보여 줄 문장. 내부 키는 넣지 않는다."""
         if self.state == NO_BASIS:
+            if self.reason == "withdrawal_period_guidance":
+                return "승인 약관에서 청약철회 기간 근거를 확인하지 못했습니다."
             return NO_BASIS_NOTICE
         if self.state == MISSING:
             lines = [MISSING_PREFIX, *(f"- {name}" for name in self.missing)]

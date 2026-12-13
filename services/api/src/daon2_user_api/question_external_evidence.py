@@ -475,6 +475,60 @@ class NotebookKnowledgeEvidence:
                     break
         return list(found.values())
 
+    def withdrawal_period_evidence(self, target: EvidenceTarget) -> tuple[ExternalEvidence, ...]:
+        """게시 규칙의 근거 중 동일 승인 문서 판본·블록의 청약철회 기간 조항만 반환한다."""
+        from .question_rule_first import Stale, list_rules, read_published_rule
+
+        candidates = []
+        with _knowledge_errors():
+            for package in target.packages:
+                if not package.get("tenant_id") or target.daon2_connector_id is None:
+                    continue
+
+                def call(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+                    return self.daon2_call(target, package, tool, arguments)
+
+                try:
+                    rules = list_rules(call)
+                except (Stale, ValueError):
+                    return ()
+                candidates.extend((package, rule) for rule in rules
+                                  if "청약철회기간" in "".join(rule.name.split()))
+            if len(candidates) != 1:
+                return ()
+            package, rule = candidates[0]
+            try:
+                detail = read_published_rule(lambda tool, args: self.daon2_call(target, package, tool, args), rule)
+            except (Stale, ValueError):
+                return ()
+            refs: dict[str, set[tuple[str, str, int]]] = {}
+            for item in detail.get("evidence", ()):
+                if not isinstance(item, Mapping) or item.get("resolved") is not True:
+                    continue
+                document, version, block, page = (item.get(key) for key in
+                                                   ("document_id", "document_version", "block_id", "page_no"))
+                if all(isinstance(value, str) and value for value in (document, version, block)) and type(page) is int:
+                    refs.setdefault(document, set()).add((version, block, page))
+            if len(refs) != 1:
+                return ()
+            document, locators = next(iter(refs.items()))
+            result = self._connectors.call(target.connector_context, target.connector_id, "search_document_evidence", {
+                "project_id": package["project_id"], "work_package_id": package["work_package_id"],
+                "document_id": document, "question": "청약의 철회 보험증권 수령일 청약일 기간", "limit": PER_PACKAGE_LIMIT,
+            })
+            rows = result.structured.get("result") if isinstance(result.structured, Mapping) and not result.is_error else None
+            if not isinstance(rows, list):
+                raise _unavailable()
+            evidence = []
+            for row, similarity in map(_parsed, rows):
+                key = (row["version_id"], row["block_id"], row["page_no"])
+                if row["document_id"] != document or key not in locators:
+                    continue
+                text = "".join(row["text"].split())
+                if "청약의철회" in text and "보험증권을받은날부터" in text:
+                    evidence.append(self._evidence(target.connector_id, package, row, similarity))
+            return tuple(evidence)
+
     def answerability(self, target: EvidenceTarget, extraction: Any, message: str, ask: Any) -> Any:
         """질문 화면 경로의 답변 가능 여부 확인(WO-N13). ask(지시문, 내용)는 LLM 답 문자열이나 None을 돌려준다."""
         from .question_answerability import MAX_PACKAGES, check_budget, check_package, combine, failed

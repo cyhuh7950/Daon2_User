@@ -187,6 +187,11 @@ _NEGATIONS = re.compile(r"않|(?<![가-힣])안\s|(?<![가-힣])안[가-힣]{0,2
 
 def _denied(quote: str, label: str) -> bool:
     """「아니오」는 그 조건을 가리키는 말과 부정하는 말이 인용에 함께 있을 때만 쓴다(말하지 않은 것을 아니오로 채우지 않는다)."""
+    subject = label.removesuffix(" 해당 여부").strip()
+    if subject != label and subject and re.fullmatch(
+        rf"(?:(?:저는|나는|제가)\s+)?{re.escape(subject)}\s*(?:이|가)\s*아닙니다\.?", quote.strip()
+    ):
+        return True
     said = _plain(quote)
     words = [_plain(word) for word in re.findall(r"[가-힣A-Za-z0-9]{2,}", label) if word not in {"여부", "존재", "해당"}]
     return bool(_NEGATIONS.search(quote)) and any(word[i:i + 2] in said for word in words for i in range(len(word) - 1))
@@ -817,7 +822,7 @@ def pick_rules(rules: Sequence[Rule], message: str, ask: AskLlm) -> Pick:
     return Pick("chosen", tuple(known[item] for item in chosen)) if chosen else Pick("none")
 
 
-def _rule_body(call: Call, rule: Rule) -> Mapping[str, Any]:
+def read_published_rule(call: Call, rule: Rule) -> Mapping[str, Any]:
     try:
         body = call("ruleset_get", {"ruleset_id": rule.ruleset_id})
     except McpError as error:
@@ -828,7 +833,7 @@ def _rule_body(call: Call, rule: Rule) -> Mapping[str, Any]:
         raise ValueError("rule")
     if (body.get("ruleset_id"), body.get("revision"), body.get("package_id"), body.get("package_version")) != (rule.ruleset_id, rule.revision, rule.package_id, rule.package_version):
         raise Stale
-    return body["formal"]
+    return body
 
 
 def _label(call: Call, key: str) -> str | None:
@@ -847,7 +852,7 @@ def read_conditions(call: Call, rules: Sequence[Rule]) -> list[Condition]:
     """고른 규칙이 사실을 쓰는 항목(조건과 예외)을 속성별로 모으고 이름을 찾는다."""
     items: dict[str, list[Mapping[str, Any]]] = {}
     for rule in rules:
-        for item in _conditions(_rule_body(call, rule)):
+        for item in _conditions(read_published_rule(call, rule)["formal"]):
             if not isinstance(item["subject"], str) or not item["subject"]:
                 raise ValueError("subject")
             items.setdefault(item["subject"], []).append(item)
