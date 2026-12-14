@@ -12,7 +12,7 @@ from pptx.util import Emu
 from daon2_user_api.authoring import pptx_layouts
 from daon2_user_api.authoring.pptx_checks import check_deck
 from daon2_user_api.authoring.pptx_render import render_deck
-from daon2_user_api.authoring.pptx_figures import draw_figure, figure_kind, parse_value, ratio_label
+from daon2_user_api.authoring.pptx_figures import _value_w, draw_figure, figure_kind, parse_value, ratio_label
 from daon2_user_api.authoring.pptx_layouts import DEFAULT_THEME, MARGIN, draw
 
 WIDE = (12192000, 6858000)
@@ -369,8 +369,19 @@ def make_kpi_baseline() -> dict:
 def test_kpi_without_figure_is_unchanged(index: int, size) -> None:  # type: ignore[no-untyped-def]
     """그림 조건에 맞지 않는 kpi는 숫자 그림 이전(61599abe) 그리기와 도형 하나하나가 같다(기준 fixture)."""
     baseline = json.loads(KPI_BASELINE.read_text(encoding="utf-8"))
-    slide, _ = _render(PLAIN_KPI[index], size)
+    slide, _ = _render(PLAIN_KPI[index], size, figures=index != 1)  # 1은 긴 값이 있어 스튜디오에서는 한 줄로 줄인다(아래 시험)
     assert [list(box) for box in _boxes(slide)] == baseline[f"{index}@{size[0]}x{size[1]}"]
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+def test_studio_kpi_cards_keep_values_on_one_line(size) -> None:  # type: ignore[no-untyped-def]
+    """스튜디오 숫자 카드는 「340가구」가 「340 / 가구」로 꺾이지 않게 카드 모두 같은 크기로 줄인다(2026-12-15 실제 화면)."""
+    values = ["340가구", "87%", "30%"]
+    slide, _ = _render(_kpi([_item("2025 참여 가구", values[0]), _item("이용자 만족도", values[1]), _item("쓰레기 감소", values[2])]), size)
+    shapes = [s for s in slide.shapes if s.has_text_frame and s.text_frame.text in values]
+    sizes = {run.font.size.pt for s in shapes for p in s.text_frame.paragraphs for run in p.runs}
+    assert len(shapes) == 3 and len(sizes) == 1
+    assert all(_value_w(s.text_frame.text, next(iter(sizes))) <= s.width for s in shapes)
 
 
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)

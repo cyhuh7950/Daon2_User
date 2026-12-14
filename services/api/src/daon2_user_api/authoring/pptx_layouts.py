@@ -757,9 +757,20 @@ def _compare(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     return ch
 
 
-def _kpi_heights(ctx: _Ctx, item: dict, inner: int) -> tuple[int, int, int]:
+def _kpi_value_pt(ctx: _Ctx, items: list[dict], inner: int) -> int:
+    """숫자 카드 값 크기. 스튜디오(`ctx.figures`)는 「340가구」가 꺾이지 않게 모든 값이 한 줄에 드는 크기로 함께 줄인다.
+    가장 작은 크기로도 안 들면(글이 긴 값) 줄이지 않는다. 문서 작성 PPT는 늘 기본 크기다."""
+    if not ctx.figures:
+        return ctx.kpi_pt
+    from .pptx_figures import _one_line, _value_w
+    values = [item["value"] for item in items if item["value"]]
+    return next((pt for pt in range(ctx.kpi_pt, ctx.kpi_pt // 2 - 1, -2)
+                 if all(_one_line(ctx, value, pt, inner) and _value_w(value, pt) <= inner for value in values)), ctx.kpi_pt)
+
+
+def _kpi_heights(ctx: _Ctx, item: dict, inner: int, value_pt: int) -> tuple[int, int, int]:
     """값·라벨·설명 높이."""
-    value_h = ctx.measure(item["value"], ctx.kpi_pt, inner, major=True) if item["value"] else 0
+    value_h = ctx.measure(item["value"], value_pt, inner, major=True) if item["value"] else 0
     label = item["title"] if item["value"] else ""
     text = item["text"] if item["value"] else _label(item)
     return (value_h, ctx.measure(label, ctx.label_pt, inner) if label else 0,
@@ -785,16 +796,17 @@ def _kpi_cards(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *,
     rows = ceil(n / cols)
     cw = (w - (cols - 1) * GAP) // cols
     iw = cw - 2 * PAD
-    ch = max((sum(_kpi_heights(ctx, item, iw)) for item in items), default=0) + 4 * PAD
+    value_pt = _kpi_value_pt(ctx, items, iw)
+    ch = max((sum(_kpi_heights(ctx, item, iw, value_pt)) for item in items), default=0) + 4 * PAD
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
         ctx.part = parts[index] if parts else index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
-        value_h, label_h, text_h = _kpi_heights(ctx, item, iw)
+        value_h, label_h, text_h = _kpi_heights(ctx, item, iw, value_pt)
         top = cy + (ch - value_h - label_h - text_h) // 2
         if item["value"]:
-            _text(ctx, cx + PAD, top, iw, value_h, item["value"], ctx.kpi_pt, ctx.accent_on(fill), bold=True,
+            _text(ctx, cx + PAD, top, iw, value_h, item["value"], value_pt, ctx.accent_on(fill), bold=True,
                   major=True, align=PP_ALIGN.CENTER)
         if label_h:
             _text(ctx, cx + PAD, top + value_h, iw, label_h, item["title"], ctx.label_pt, ctx.ink(fill),
