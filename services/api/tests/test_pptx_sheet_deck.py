@@ -112,6 +112,15 @@ def test_matrix_rows_point_to_the_page_that_answers_them():
     assert len(tables) == 1 and "기능 요구사항 (SFR)" in _texts(prs.slides[2])
 
 
+def test_short_matrix_tables_are_stacked_without_a_hole():
+    groups = [{"title": name, "rows": [{"no": "A-1", "name": "이름"}, {"no": "A-2", "name": "이름"}]} for name in ("기능", "보안")]
+    _, prs = _deck(_pages(groups=groups))
+    first, second = [shape for shape in prs.slides[2].shapes if shape.has_table]
+    heading = next(shape for shape in prs.slides[2].shapes if shape.has_text_frame and shape.text_frame.text == "보안")
+    assert first.top + first.height < heading.top < first.top + first.height + Pt(30) < second.top + Pt(30)
+    assert all(row.height <= Pt(40) for row in first.table.rows)
+
+
 def test_requirements_that_do_not_fit_are_reported():
     most = [table.max_rows for table in read_sheets(opened())[6].tables]
     rows = [{"no": f"SFR-{n:03}", "name": "이름"} for n in range(sum(most) + 2)]

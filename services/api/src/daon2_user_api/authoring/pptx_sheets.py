@@ -20,9 +20,11 @@ from lxml import etree
 
 from .pptx_geometry import Frame, resolve_frame
 from .pptx_patterns import _leaves, _Leaf
+from .text_fit import measure_height
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _EMU_PT = 12700
+_FONT = "Malgun Gothic"
 _LINE = 1.32
 _CHAR = 0.93  # 한글 글자 폭(글자 크기 대비, 띄어쓰기를 섞은 평균)
 _HEADROOM = 0.9
@@ -161,6 +163,35 @@ def body_text(body: Any) -> str:
     return "\n".join(out).strip()
 
 
+def spacing_of(body: Any, size_pt: float) -> tuple[float, float]:
+    """첫 문단의 (줄 간격 배수, 문단 사이 pt)."""
+    props = body.find(f"{{{_A}}}p/{{{_A}}}pPr")
+    if props is None:
+        return 1.0, 0.0
+
+    def read(name: str) -> tuple[float | None, float | None]:
+        node = props.find(f"{{{_A}}}{name}")
+        if node is None or not len(node):
+            return None, None
+        raw = str(node[0].get("val") or "0")
+        value = float(raw.rstrip("%") or 0) * (1000 if raw.endswith("%") else 1)
+        return (value / 100000, None) if node[0].tag.endswith("}spcPct") else (None, value / 100)
+    ratio, points = read("lnSpc")
+    line = ratio if ratio else points / (size_pt * _LINE) if points else 1.0
+    between = 0.0
+    for name in ("spcBef", "spcAft"):
+        share, fixed = read(name)
+        between += fixed or (share or 0) * size_pt
+    return line, between
+
+
+def text_height(text: str, body: Any, size_pt: float, width: float) -> float:
+    """body의 줄 간격·문단 간격으로 text를 width(EMU)에 넣었을 때의 높이(EMU)."""
+    line, between = spacing_of(body, size_pt)
+    return measure_height(text, font_name=_FONT, size_pt=size_pt, width_emu=max(round(width), 1), ea_font_name=_FONT) * line \
+        + text.count("\n") * between * _EMU_PT
+
+
 def frame_of(shape: Any) -> Frame | None:
     """도형 위치(표·그림·그룹처럼 `resolve_frame`이 모르는 것은 python-pptx 값)."""
     frame = resolve_frame(shape)
@@ -236,7 +267,8 @@ def _cell(page: _Page, leaf: _Leaf, role: str, guide: bool) -> Cell:
     frame, size = leaf.frame, max(leaf.font_pt, 1)
     text = page.texts[id(leaf)]
     inset_w, inset_h = _insets(leaf)
-    lines = max(1, int((frame.h - inset_h) / (size * _LINE * _EMU_PT)))
+    line, between = spacing_of(leaf.shape.text_frame._txBody, size)
+    lines = max(1, int((frame.h - inset_h) / ((size * _LINE * line + between / 2) * _EMU_PT)))
     per_line = max(1, int((frame.w - inset_w) / (size * _CHAR * _EMU_PT)))
     rows = [row for row in text.split("\n") if row.strip()]
     bullets = any(_BULLET.match(row) for row in rows)
@@ -583,10 +615,11 @@ def _table(box: _Box, guide: bool) -> SheetTable:
     period = [index for index, name in enumerate(columns)
               if _PERIOD.match(name) and all(not row[index].text.strip() for row in grid)]
     height = sum(int(row.height) for row in rows) or box.h
-    lines = max(1, int((height / len(rows) - 60000) / (size * _LINE * _EMU_PT)))
+    line = spacing_of(rows[-1].cells[0]._tc.txBody, size)[0]
+    lines = max(1, int((height / len(rows) - 60000) / (size * _LINE * line * _EMU_PT)))
     limits = [0 if index in period else max(2, int(lines * (int(column.width) - 90000) / (size * _CHAR * _EMU_PT) * _HEADROOM))
               for index, column in enumerate(table.columns)]
-    most = max(len(grid), int(height / (size * _LINE * _EMU_PT * 2 + 60000)) - 1)
+    most = max(len(grid), int(height / (size * _LINE * line * _EMU_PT * 2 + 60000)) - 1)
     return SheetTable(f"t{box.index}", box.index, columns if guide else [""] * len(columns), limits, len(grid),
                       len(grid) if merged else most, period if len(period) >= 3 else [], merged)
 

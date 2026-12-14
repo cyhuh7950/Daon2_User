@@ -227,3 +227,55 @@ def test_missing_requirement_removes_the_pill():
     del values["cells"][sheet.by_role("requirement").id]
     fill_sheet(slide, sheet, values)
     assert not [shape for shape in slide.shapes if shape.width == Pt(79)]
+
+
+def test_table_that_stays_too_high_gives_back_its_last_rows():
+    sheet, slide = _open(4)
+    values = _values(sheet)
+    most = sheet.tables[0].max_rows
+    long = "칸 안에서 여러 줄로 접히는 긴 한 문단을 씁니다 " * 4
+    values["tables"][sheet.tables[0].id] = {"rows": [[f"항목{n}", long.strip(), "방안"] for n in range(most)]}
+    height = _table(slide).height
+    result = fill_sheet(slide, sheet, values)
+    table = _table(slide).table
+    assert sum(row.height for row in table.rows) <= height * 1.06
+    assert 2 < len(table.rows) < most + 1
+    assert [text.split(" | ")[0] for text in result.dropped] == [f"항목{n}" for n in range(len(table.rows) - 1, most)]
+    assert sheet.tables[0].id not in result.overflow
+
+
+def _spaced(line=1.35, before=0):
+    prs = opened()
+    for shape in prs.slides[4].shapes:
+        if shape.has_text_frame:
+            for paragraph in shape.text_frame.paragraphs:
+                paragraph.line_spacing = line
+                paragraph.space_before = Pt(before)
+    sheet = read_sheets(prs)[4]
+    return sheet, clone_slide(prs, prs.slides[4])
+
+
+@pytest.mark.parametrize("line, before", [(1.8, 0), (1.0, 8), (Pt(20), 0)])
+def test_paragraph_spacing_of_the_template_counts_as_height(line, before):
+    plain, slide = _open(4)
+    cell = plain.blocks[0].items[0].cells[1]
+    values = _values(plain)
+    values["cells"][cell.id] = "첫째 줄\n둘째 줄\n셋째 줄"
+    assert fill_sheet(slide, plain, values).dropped == []
+    sheet, slide = _spaced(line, before)
+    assert fill_sheet(slide, sheet, values).dropped != []
+
+
+def test_line_spacing_lowers_the_limit():
+    plain, _ = _open(4)
+    sheet, _ = _spaced(1.8)
+    assert sheet.blocks[0].items[0].cells[1].limit < plain.blocks[0].items[0].cells[1].limit
+
+
+def test_guide_text_in_a_table_head_is_removed():
+    prs = opened()
+    next(shape for shape in prs.slides[4].shapes if shape.has_table).table.cell(0, 1).text_frame.text = "(주)이름을 입력하세요"
+    sheet = read_sheets(prs)[4]
+    slide = clone_slide(prs, prs.slides[4])
+    fill_sheet(slide, sheet, _values(sheet))
+    assert [cell.text for cell in _table(slide).table.rows[0].cells] == ["구분", "", "대응 방안"]

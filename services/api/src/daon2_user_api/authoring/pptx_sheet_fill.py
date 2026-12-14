@@ -19,11 +19,9 @@ from typing import Any, Iterable, Mapping
 from lxml import etree
 
 from .pptx_fill import _put_text
-from .pptx_sheets import Block, Cell, Item, Section, Sheet, SheetTable, bodies_of, fill_of, frame_of, slide_size
-from .text_fit import measure_height
+from .pptx_sheets import GUIDE, Block, Cell, Item, Section, Sheet, SheetTable, bodies_of, fill_of, frame_of, slide_size, text_height
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-_FONT = "Malgun Gothic"
 _STRETCH_MAX = 1.6
 _SLACK = 1.05  # 줄 높이 계산 오차
 _SMALL_H = 0.045  # 이보다 낮은 도형(한 줄 글·띠)은 늘리지 않는다
@@ -244,7 +242,8 @@ def _reflow(canvas: _Canvas, sheet: Sheet, body: list[int], area: tuple[float, f
     left = canvas.left(body)
     if not left or area[1] <= area[0]:
         return 1.0 if body else 0.0
-    together = [set(index for item in block.items for index in item.shapes) for block in sheet.blocks]
+    together = [set(index for item in block.items for index in item.shapes) for block in sheet.blocks
+                if not any(item.tables for item in block.items)]  # 표 묶음은 행 수에 따라 높이가 달라 따로 쌓는다
     bands: list[tuple[float, float, list[int]]] = []
     for index in sorted(left, key=lambda number: canvas.new[number][1]):
         y, h = canvas.new[index][1], canvas.new[index][3]
@@ -264,7 +263,8 @@ def _reflow(canvas: _Canvas, sheet: Sheet, body: list[int], area: tuple[float, f
     heights = [hi - lo for lo, hi, _ in bands]
     free = (area[1] - area[0]) - sum(heights) - sum(gaps)
     room = sum(height for height, still in zip(heights, fixed) if not still)
-    ratio = min(_STRETCH_MAX, 1 + free / room) if free > 0.01 * canvas.height and room else 1.0
+    ratio = min(_STRETCH_MAX, 1 + free / room) \
+        if free > 0.01 * canvas.height and room and sheet.kind != "matrix" else 1.0
     start = area[0]
     for number, ((lo, _, members), height, still) in enumerate(zip(bands, heights, fixed)):
         scale = 1.0 if still else ratio
@@ -282,7 +282,7 @@ def _write(canvas: _Canvas, cell: Cell, body: Any, text: str, result: FillResult
     size = cell.size_pt
 
     def fits(rows: list[str], pt: float) -> bool:
-        return measure_height("\n".join(rows), font_name=_FONT, size_pt=pt, width_emu=round(width), ea_font_name=_FONT) <= height * _SLACK
+        return text_height("\n".join(rows), body, pt, width) <= height * _SLACK
     if text and not fits(lines, size):
         least = max(cell.size_pt * _TITLE_MIN if cell.role in _TITLES else cell.size_pt - 1, 1)
         while size > least and not fits(lines, size):
@@ -394,6 +394,8 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
                 name = head[index]
                 if name is not None:  # 머리 글을 주지 않으면 원래 머리 글을 둔다
                     _put_lines(tc.txBody, [name])
+                elif GUIDE.search(_cell_text(tc)):
+                    _put_lines(tc.txBody, [""])
             elif index in table.period:
                 _put_lines(tc.txBody, [""])
             else:
@@ -437,8 +439,12 @@ def _paint_bars(rows: list[Any], period: list[int], bars: list[Any]) -> None:
             old.getparent().replace(old, copy.deepcopy(paint))
 
 
+def _cell_text(tc: Any) -> str:
+    return " ".join("".join(node.text or "" for node in p.iter(f"{{{_A}}}t")) for p in tc.txBody.findall(f"{{{_A}}}p")).strip()
+
+
 def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult) -> None:
-    """행 높이를 글에 맞춘다. 표가 자리보다 높아지면 글자를 1pt 줄이고, 그래도 높으면 긴 칸의 뒤쪽 줄을 뺀다."""
+    """행 높이를 글에 맞춘다. 표가 자리보다 높아지면 글자를 1pt 줄이고, 그래도 높으면 긴 칸의 뒤쪽 줄, 그다음 마지막 행을 뺀다."""
     room = canvas.new[table.shape][3]
     widths = [int(column.width) for column in grid.columns]
     rows = list(grid._tbl.tr_lst)
@@ -450,8 +456,7 @@ def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult)
         margin = {name: int(props.get(name, default)) if props is not None else default
                   for name, default in (("marL", 91440), ("marR", 91440), ("marT", 45720), ("marB", 45720))}
         text = "\n".join("".join(node.text or "" for node in p.iter(f"{{{_A}}}t")) for p in tc.txBody.findall(f"{{{_A}}}p"))
-        return measure_height(text, font_name=_FONT, size_pt=sz, ea_font_name=_FONT,
-                              width_emu=max(width - margin["marL"] - margin["marR"], 1)) + margin["marT"] + margin["marB"]
+        return text_height(text, tc.txBody, sz, width - margin["marL"] - margin["marR"]) + margin["marT"] + margin["marB"]
 
     def heights() -> list[float]:
         return [max(need(tc, width) for tc, width in zip(tr.tc_lst, widths)) for tr in rows]
@@ -462,16 +467,24 @@ def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult)
                 node.set("sz", str(int(node.get("sz")) - 100))
         result.shrunk.append(table.id)
         wanted = heights()
+    lost: list[str] = []
     while sum(wanted) > room * _SLACK:
         number = max(range(len(rows)), key=lambda index: wanted[index])
         longest = max(zip(rows[number].tc_lst, widths), key=lambda pair: need(*pair))[0]
         paragraphs = longest.txBody.findall(f"{{{_A}}}p")
         if len(paragraphs) < 2:
-            result.overflow.append(table.id)
-            break
+            if table.merged or len(rows) <= 2:
+                result.overflow.append(table.id)
+                break
+            last = rows.pop()  # 줄을 더 뺄 수 없으면 마지막 행을 통째로 뺀다
+            lost.insert(0, " | ".join(text for text in map(_cell_text, last.tc_lst) if text))
+            grid._tbl.remove(last)
+            wanted = heights()
+            continue
         result.dropped.append(_BULLET.sub("", "".join(node.text or "" for node in paragraphs[-1].iter(f"{{{_A}}}t"))))
         longest.txBody.remove(paragraphs[-1])
         wanted = heights()
+    result.dropped.extend(lost)
     spare = max(room - sum(wanted), 0)
     even = room / len(rows)
     grow = [max(even - height, 0) for height in wanted]

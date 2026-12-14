@@ -18,11 +18,9 @@ from pptx import Presentation
 from .pptx_clone import clone_slide
 from .pptx_render import FIXED_TIME, _delete_slide, _normalize_zip, _write_notes
 from .pptx_sheet_fill import FillResult, _put_lines, _set_size, fill_sheet
-from .pptx_sheets import Cell, Sheet, read_sheets
-from .text_fit import measure_height
+from .pptx_sheets import Cell, Sheet, bodies_of, read_sheets, text_height
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-_FONT = "Malgun Gothic"
 _EMU_PT = 12700
 _BLANK_MAX = 0.25
 _ROMAN = ((10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
@@ -278,7 +276,7 @@ class _Maker:
         top = (section.y if section else bar.y)
         foot = min((cell.y for cell in sheet.cells if cell.role in ("page_no", "proposer")), default=0.94 * int(self.prs.slide_height))
         room = foot - top - 0.02 * int(self.prs.slide_height)
-        scale = 1.0
+        scale = 1.25  # 장이 적으면 조금 크게
         while scale > 0.65 and self._toc_height(chapters, bar, entry, scale) > room:
             scale -= 0.05
         if self._toc_height(chapters, bar, entry, scale) > room:
@@ -307,8 +305,8 @@ class _Maker:
 
     def _list_height(self, chapter: _Chapter, entry: Cell, width: float, scale: float) -> float:
         text = "\n".join(title for title, _ in chapter.sections)
-        return measure_height(text, font_name=_FONT, size_pt=entry.size_pt * scale, width_emu=round(width * 0.85),
-                              ea_font_name=_FONT) * 1.1 + 6 * _EMU_PT
+        body = bodies_of(self.originals[self.frame.index])[entry.body]
+        return text_height(text, body, entry.size_pt * scale, width * 0.85) + 6 * _EMU_PT
 
     def _toc_height(self, chapters: list[_Chapter], bar: Cell, entry: Cell, scale: float) -> float:
         return sum(bar.h * scale + 3 * _EMU_PT + 9 * _EMU_PT * scale
