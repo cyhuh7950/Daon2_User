@@ -172,3 +172,18 @@ def test_제목이_빈_표지도_제_내레이션을_읽는다():
     body, warnings, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
     assert [x["narration"] for x in body["scenes"]] == ["표지 말", "둘째 말"] and body["scenes"][0]["speech"] == "표지 소리"
     assert not any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
+
+
+def test_내레이션도_발표자에게_이르는_말투를_고친다():
+    said = "참여와 만족이 함께 늘었다는 점을 그대로 읽어서 전달하시면 됩니다."
+    rows = [scene("cover", "표지"), {**scene("cards", "가", f"첫 문장입니다. {said}"), "speech": f"첫 문장이에요. {said}"}]
+    body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
+    assert body["scenes"][1]["narration"] == "첫 문장입니다. 참여와 만족이 함께 늘었습니다."
+    assert body["scenes"][1]["speech"] == "첫 문장이에요. 참여와 만족이 함께 늘었습니다."
+
+
+def test_내레이션에서_장면_소개_문장을_빼면_읽는_글에서도_같은_문장을_뺀다():
+    rows = [scene("cover", "표지"), {**scene("cards", "가", "이 장면은 변화를 보여 줍니다. 값은 90일입니다."),
+                                      "speech": "이 장면은 변화를 보여 줍니다. 값은 구십 일입니다."}]
+    body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
+    assert (body["scenes"][1]["narration"], body["scenes"][1]["speech"]) == ("값은 90일입니다.", "값은 구십 일입니다.")

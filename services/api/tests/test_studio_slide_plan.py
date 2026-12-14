@@ -361,3 +361,99 @@ def test_피라미드는_빈_항목이_섞여도_층_번호를_따른다():
     items = [{"title": t, "text": "무인 대출 기기" if t else "", "value": None, "icon": None, "layer": n} for t, n in zip(["", "가", "나", "다"], [None, 1, 2, 3])]
     body, _, _ = _validated(_diagram("pyramid", items))
     assert [i["title"] for i in body["slides"][1]["items"] if i["title"]] == ["다", "나", "가"]
+
+
+def _one(slide, **extra):
+    body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), {**slide, **extra}]}, pack(["S1"]))
+    return body["slides"][1]
+
+
+def _named(*titles, text="무인 대출 기기"):
+    return [{"title": t, "text": text, "value": None, "icon": None} for t in titles]
+
+
+TOLD = ["나눔은 다섯 단계가 되풀이되는 순환이라고 말합니다.", "이웃이 함께 요리하고 도시락으로 전한다고 설명합니다."]
+
+
+@pytest.mark.parametrize("said, kept", [
+    ("나눔은 되풀이되는 순환이라고 말합니다.", "나눔은 되풀이되는 순환입니다."),
+    ("효과가 큰 일은 부엌 넓히기라고 설명합니다.", "효과가 큰 일은 부엌 넓히기입니다."),
+    ("만든 음식을 도시락으로 전한다고 덧붙입니다.", "만든 음식을 도시락으로 전합니다."),
+    ("가구가 늘었다고 이어 말합니다.", "가구가 늘었습니다."),
+    ("가운데에 부엌이 있다고 말합니다.", "가운데에 부엌이 있습니다."),
+    ("효과가 크다고 덧붙입니다.", "효과가 큽니다."),
+    ("이웃이 음식을 만든다고 말합니다.", "이웃이 음식을 만듭니다."),
+    ("이웃이 함께 먹는다고 말합니다.", "이웃이 함께 먹습니다."),
+    ("사람이 줄어드는 깔때기 모양이라는 점을 짚어 줍니다.", "사람이 줄어드는 깔때기 모양입니다."),
+    ("기관마다 역할을 나누어 가진다는 점을 강조합니다.", "기관마다 역할을 나누어 가집니다."),
+    ("오늘의 주인공은 어린이라고 말합니다.", "오늘의 주인공은 어린이입니다."),
+    ("이것은 끝이 아니라고 덧붙입니다.", "이것은 끝이 아닙니다."),
+])
+def test_노트가_전하는_말투면_바로_말하는_문장으로_바꾼다(said, kept):
+    slides = [s("cover", "표지"), *({**s("cards", h), "notes": n} for h, n in zip("가나다", [said, *TOLD]))]
+    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
+    assert body["slides"][1]["notes"] == kept
+    assert body["slides"][2]["notes"] == "나눔은 다섯 단계가 되풀이되는 순환입니다."
+
+
+def test_남의_말을_옮긴_문장은_그대로_둔다():
+    quoted = "보고서는 이용이 늘었다고 말합니다."
+    body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), {**s("cards", "가"), "notes": quoted}, s("cards", "나"), s("cards", "다")]}, pack(["S1"]))
+    assert body["slides"][1]["notes"] == quoted  # 한 장뿐이면 소스의 말일 수 있다
+    slides = [s("cover", "표지"), *({**s("cards", h), "notes": n} for h, n in zip("가나다", [quoted, *TOLD]))]
+    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
+    assert body["slides"][1]["notes"] == quoted
+
+
+def test_발표자에게_이르는_문장은_한_장이어도_고친다():
+    note = "참여와 만족이 함께 늘었다는 점을 그대로 읽어서 전달하시면 됩니다."
+    assert _one({**s("cards", "가"), "notes": note})["notes"] == "참여와 만족이 함께 늘었습니다."
+
+
+def test_발표자에게_이르기만_하는_문장은_뺀다():
+    note = "참여가 12%입니다. 숫자와 단위를 그대로 말씀하시면 됩니다."
+    assert _one({**s("cards", "가"), "notes": note})["notes"] == "참여가 12%입니다."
+
+
+def test_hub_가운데_글도_낱말_중간에서_자르지_않는다():
+    assert _one(s("hub", "협력"), center="우리동네 공유부엌")["center"] == "공유부엌"
+
+
+def test_matrix에_섞인_기준_이름_항목은_뺀다():
+    raw = [{**i, "levels": f"효과 {a}, 준비 부담 {b}"} for i, (a, b) in
+                            zip(_named("가", "나", "다", "라"), [("큼", "작음"), ("큼", "큼"), ("작음", "작음"), ("작음", "큼")])]
+    extra = {"title": "효과", "text": "효과가 큼과 작음으로 나뉜 기준", "value": None, "icon": None, "levels": None}
+    slide = _one(s("matrix", "기준", items=[*raw, extra]), axes=["효과", "준비 부담"])
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+def test_matrix는_levels가_없으면_항목_글에서_칸을_찾는다():
+    cells = [("크고", "작은"), ("크고", "큰"), ("작고", "작은"), ("작고", "큰")]
+    items = [{**i, "text": f"효과가 {a} 준비 부담이 {b} 일"} for i, (a, b) in zip(_named("가", "나", "다", "라"), cells)]
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+    items[0]["text"] = "무인 대출 기기"
+    assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])["visual"] == "grid"
+
+
+@pytest.mark.parametrize("last", ["다시 시작", "다시 첫째로", "처음으로 돌아가기", "가 모으기"])
+def test_cycle에서_처음으로_돌아간다는_항목은_뺀다(last):
+    slide = _one(s("cycle", "순환", items=_named("가 모으기", "나누기", "요리", last)))
+    assert slide["visual"] == "cycle" and [i["title"] for i in slide["items"]] == ["가 모으기", "나누기", "요리"]
+
+
+def test_cycle에서_다시로_시작하는_진짜_단계는_둔다():
+    assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "요리", "다시 심기")))["items"]) == 4
+    assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "다시 시작")))["items"]) == 3
+
+
+@pytest.mark.parametrize("center, shown", [("식재료", None), ("나눔 순환", "나눔 순환"), ("cycle", None), ("순환", "순환"),
+                                           ("우리동네 공유부엌", "공유부엌")])
+def test_cycle_가운데_글이_한_단계의_낱말이면_비운다(center, shown):
+    slide = _one(s("cycle", "순환", items=_named("식재료 모으기", "나누기", "요리")), center=center)
+    assert slide["visual"] == "cycle" and slide.get("center") == shown
+
+
+def test_지시문은_전하는_말투와_순환_가운데_글을_일러_준다():
+    text = plan_prompt("만드세요")
+    assert "라고 말합니다" in text and "다시 시작" in text

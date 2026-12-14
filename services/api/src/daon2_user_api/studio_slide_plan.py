@@ -13,6 +13,7 @@ from .authoring import icons
 from .authoring import slide_plan as P
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
+from .studio_spoken import spoken, told_style
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
@@ -79,7 +80,8 @@ def plan_prompt(task: str) -> str:
             "적습니다(예: 첫 항목 500kg, 둘째 항목 150kg). value에는 숫자가 든 값만 쓰고 숫자가 없으면 null입니다. "
             "같은 것을 두 시점에 잰 숫자는 kpi에서 시점마다 항목 하나로 적습니다(title은 시점, value는 그 값). "
             "value에는 소스에 적힌 단위까지 씁니다(87이 아니라 87%, 500이 아니라 500kg). "
-            "cycle·hub는 가운데 글 center(8자 이내, hub 둘레 items에는 가운데 글과 같은 항목을 넣지 않습니다), matrix는 가로·세로 이름표 axes(각 12자 이내)를 함께 씁니다. "
+            "cycle 항목은 실제 단계만 쓰고 '다시 시작'처럼 처음으로 돌아간다는 항목은 넣지 않습니다(화살표가 잇습니다). "
+            "cycle·hub는 가운데 글 center(8자 이내, cycle은 순환 전체를 부르는 이름, hub 둘레 items에는 가운데 글과 같은 항목을 넣지 않습니다), matrix는 가로·세로 이름표 axes(각 12자 이내)를 함께 씁니다. "
             f"항목마다 아래 아이콘 목록에서 icon 이름 하나를 고르고 맞는 것이 없으면 null입니다: {icons.prompt_catalog()} "
             "그림만 보고 이해되게 만듭니다. 도식·아이콘·숫자 그림이 주인공이고, 장 위 글은 짧은 낱말로 씁니다. "
             "헤드라인은 24자 안팎, 이름표(title)는 12자 이내를 권하고, 설명은 notes로 가니 항목 text는 한 문장입니다. "
@@ -90,7 +92,9 @@ def plan_prompt(task: str) -> str:
             f"5) 유형별 항목 수와 글자 예산(공백 포함)을 지킵니다: {P.BUDGET_TEXT} "
             "6) notes에는 발표자가 그 장에서 청중에게 소리 내어 말할 문장을 2~3개 씁니다. 소스의 사실과 숫자를 바로 말합니다"
             "(예: '버려지는 식재료가 한 달 500kg에서 150kg으로 줄었습니다.'). 장이나 그림을 소개하는 말('흐름을 설명합니다', '네 칸에 배치했습니다', "
-            "'비교해 보여 줍니다', '이 슬라이드는', '표지입니다')과 visual 이름(before_after, kpi 등)은 쓰지 않습니다.")
+            "'비교해 보여 줍니다', '이 슬라이드는', '표지입니다')과 visual 이름(before_after, kpi 등)은 쓰지 않습니다. "
+            "발표자에게 이르는 말투('순환이라고 말합니다', '늘었다고 덧붙입니다', '그대로 말씀하시면 됩니다')가 아니라 "
+            "청중에게 하는 말('순환입니다', '늘었습니다')로 씁니다.")
 
 
 _BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "많음", "많고", "high", "large", "big")
@@ -147,10 +151,15 @@ def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, A
     cells: dict[tuple[bool, bool], dict[str, Any]] = {}
     for item, row in zip(slide["items"], rows):
         found = _levels(row.get("levels")) if isinstance(row, Mapping) else []
+        from_text = len(found) != 2  # levels를 빼먹었으면 「효과가 크고 준비 부담이 작은 일」 같은 설명에서 찾는다
+        if from_text:
+            found = _levels(item["text"])
         if len(found) != 2:
             continue
         (a, a_big), (b, b_big) = found
         straight, crossed = (_same_axis(across, a), _same_axis(up, b)), (_same_axis(across, b), _same_axis(up, a))
+        if from_text and not (all(straight) or all(crossed)):
+            continue
         turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
         if sum(straight) != sum(crossed) and sorted(turned[:2]) == sorted(turned[2:]):
             cells[(a_big, b_big) if sum(straight) > sum(crossed) else (b_big, a_big)] = item
@@ -172,21 +181,34 @@ def _stacked_pyramid(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str,
     return {**slide, "items": [item for _, item in sorted(pairs, key=lambda pair: -pair[0])]}
 
 
-_ABOUT_SLIDE = re.compile(
-    r"^(이|이번|본) ?(슬라이드|장|장면|그림|도식|표지|표|네 칸)(은|는|이|가|에서는|에서) "
-    r".*(보여 ?(줍니다|드립니다)|설명합니다|소개합니다|정리합니다|비교합니다|안내합니다|표지입니다)[.!]?$"
-    r"|^(첫 장은 )?표지(입니다|로 시작합니다)[.!]?$|(?<![A-Za-z])(before_after|icon_\w+)(?![A-Za-z])"
-    r"|(?<![A-Za-z])(kpi|matrix|funnel|pyramid|hierarchy) ?(항목|도식|그림|구성)", re.I)
-_QUANTITY = re.compile(r"\d|[두세네]\s?배|절반")
+_RESTART = re.compile(r"^(다시 ?(시작|처음|첫|반복|순환|돌아|1단계)|(처음|첫째|첫 ?단계|시작)(으로|로)( |$)|(반복|순환|되풀이)$)")
 
 
-def _spoken_notes(notes: object) -> str:
-    """생성한 노트에서 장·그림을 소개하는 문장을 뺀다(동영상 내레이션으로 그대로 읽힌다). 숫자가 든 문장은 남기고,
-    남는 문장이 없으면 원래 글을 둔다."""
-    text = str(notes or "").strip()
-    sentences = re.split(r"(?<=[.!?。])\s+", text)
-    kept = [one for one in sentences if _QUANTITY.search(one) or not _ABOUT_SLIDE.search(one)]
-    return " ".join(kept) if kept and len(kept) < len(sentences) else text
+def _tidied(raw: object) -> object:
+    """모델이 도식에 잘못 넣은 것을 항목 수를 세기 전에 뺀다: matrix에 다섯째로 섞인 기준 이름, cycle 끝의 「다시 시작」(화살표가 이미
+    처음으로 잇는다), 한 단계의 낱말이거나 visual 이름인 cycle 가운데 글. 긴 가운데 글은 뒤 낱말만 남긴다(「우리동네 공유부엌」 → 「공유부엌」)."""
+    rows = raw.get("items") if isinstance(raw, Mapping) else None
+    if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+        return raw
+    titles = [" ".join(str(row.get("title") or "").split()) for row in rows]
+    if raw.get("visual") == "matrix" and len(rows) > 4:
+        axes = _with_matrix_axes(raw)["axes"]
+        rest = [row for row, title in zip(rows, titles) if not any(title and _same_axis(title, axis) == 100 for axis in axes)]
+        return {**raw, "items": rest} if len(rest) == 4 else raw
+    if raw.get("visual") not in ("cycle", "hub"):
+        return raw
+    center = " ".join(str(raw.get("center") or "").split())
+    while len(center) > CENTER_MAX and " " in center:
+        center = center.split(" ", 1)[1]
+    raw = {**raw, "center": center or None}
+    if raw["visual"] == "hub":
+        return raw
+    if len(rows) > DIAGRAM_ITEMS["cycle"][0] and (_RESTART.search(titles[-1]) or titles[-1] and titles[-1] == titles[0]):
+        raw, titles = {**raw, "items": rows[:-1]}, titles[:-1]
+    one_step = re.compile(rf"(^|\s){re.escape(center)}(을|를|이|가)?(\s|$)")
+    if center and (center.lower() in STUDIO_VISUALS or sum(bool(one_step.search(title)) for title in titles) == 1):
+        raw = {**raw, "center": None}
+    return raw
 
 
 def _numbers_only(slide: dict[str, Any]) -> dict[str, Any]:
@@ -283,6 +305,8 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     """(body, warnings, used_refs). body = {title, slides:[{visual, headline, items, table, chart, notes, refs}]}."""
     w = Warnings()
     raw = data.get("slides") if isinstance(data, Mapping) else None
+    raw = [_tidied(one) for one in raw] if isinstance(raw, list) else None
+    told = told_style(one.get("notes") for one in raw or [] if isinstance(one, Mapping))
     shaped = P._shaped(list(raw)[:max_slides] if isinstance(raw, list) else [], [])
     used: list[str] = []
     slides: list[dict[str, Any]] = []
@@ -313,7 +337,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         check_anchors(text, refs, pack, w, path)
         used += refs
         checked.pop("continued", None)
-        checked["notes"] = text_field(_spoken_notes(checked["notes"]), 1500)
+        checked["notes"] = text_field(spoken(checked["notes"], told)[0], 1500)
         slides.append({**checked, "refs": refs})
     if len(slides) < min_slides:
         raise StudioError("STUDIO_VALIDATION_FAILED", 502)

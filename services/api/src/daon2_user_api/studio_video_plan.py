@@ -12,6 +12,7 @@ from .authoring import slide_plan as P
 from .studio_context_builder import ContextPack
 from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, validate_v2
 from .studio_slide_render import FIT
+from .studio_spoken import spoken, told_style
 from .studio_validation import Warnings, check_anchors, ensure_size, text_field
 from .studio_workspace import StudioError
 
@@ -63,7 +64,7 @@ def plan_prompt(lo: int, hi: int, span: str) -> str:
     task = f"소스의 핵심을 설명하는 동영상 개요의 장면 {lo}~{hi}개를 만드세요({span} 분량)"
     return (_slide_plan_prompt(task)
             + " 7) 첫 장면은 표지(cover)로 주제를 소개하고, 마지막 장면은 정리합니다. "
-              "8) 각 장면에 내레이션(narration, 화면 자막용 원문, 한 장면 300자 이내의 말하는 문장)을 씁니다. notes처럼 장면이나 그림을 소개하지 않고 내용을 바로 말합니다. "
+              "8) 각 장면에 내레이션(narration, 화면 자막용 원문, 한 장면 300자 이내의 말하는 문장)을 씁니다. notes처럼 장면이나 그림을 소개하거나 발표자에게 이르지 않고 시청자에게 내용을 바로 말합니다. "
               "9) 화면에 보이는 headline·항목·narration에는 숫자와 기호를 소스 원문 그대로 씁니다(예: 1,000,000원, 90일). "
               "소리 내어 읽는 형태(백만 원, 구십 일)는 오직 speech에만 적고, 읽는 형태가 narration과 같으면 speech를 생략합니다. "
               "소스에 없는 사실·숫자를 만들지 마세요.")
@@ -119,14 +120,16 @@ def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
     rows = _paired_rows(raw, body["slides"])
     body["slides"] = P.keep_whole(body["slides"], **FIT)  # 넘치는 도식은 cards로(장면 수·원문 유지, 유료 호출 없음)
     scenes: list[dict[str, Any]] = []
+    told = told_style(row.get("narration") for row in rows)
     for index, (slide, row) in enumerate(zip(body["slides"], rows)):
-        narration = text_field(row.get("narration"), NARRATION_MAX)
+        said, read = spoken(row.get("narration"), told, read=row.get("speech"))
+        narration = text_field(said, NARRATION_MAX)
         if not narration:
             narration = _fallback_narration(slide)
             w.add("NARRATION_FALLBACK", f"scenes[{index}]")
         check_anchors(narration, slide["refs"], pack, w, f"scenes[{index}].narration")
         scene = {**slide, "narration": narration}
-        speech = text_field(row.get("speech"), NARRATION_MAX)
+        speech = text_field(read, NARRATION_MAX)
         if speech and speech != narration:
             scene["speech"] = speech
         scenes.append(_compat(scene))
