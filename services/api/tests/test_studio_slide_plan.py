@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daon2_user_api.studio_context_builder import ContextPack, Passage
-from daon2_user_api.studio_slide_plan import SCHEMA_NAME, is_v2, plan_prompt, validate_v2
+from daon2_user_api.studio_slide_plan import SCHEMA_NAME, STUDIO_SLIDE_SCHEMA, is_v2, plan_prompt, validate_v2
 from daon2_user_api.studio_workspace import StudioError
 
 
@@ -226,7 +226,7 @@ def test_목록에_없는_아이콘_이름은_비슷한_이름이나_제목_낱�
 
 def test_요청문은_칸_기준과_전후_숫자를_묻는다():
     text = plan_prompt("발표 자료 슬라이드 6장")
-    assert "levels" in text and "효과 큼, 준비 부담 작음" in text
+    assert "cells" in text and "효과 큼, 준비 부담 작음" in text
     assert "pyramid는 첫 항목이 맨 위" in text
     assert "before_after" in text and "500kg" in text
 
@@ -446,3 +446,83 @@ def test_노트의_말은_고쳐_쓰지_않는다(note):
     slides = [s("cover", "표지"), *({**s("cards", h), "notes": note} for h in "가나다")]
     body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
     assert [x["notes"] for x in body["slides"][1:]] == [note] * 3
+
+
+def test_matrix는_장에_한_번_적은_cells로_칸을_찾는다():
+    """항목마다 적는 levels는 모델이 3번에 한 번꼴로 빼먹었다(2026-12-15 실제 모델 답 64개)."""
+    items = [{**i, "text": "효과와 부담은 작지만 꾸준히 이어 갑니다."} for i in _named("가", "나", "다", "라")]
+    cells = ["효과 큼, 준비 부담 작음", "효과 큼, 준비 부담 큼", "효과 작음, 준비 부담 작음", "효과 작음, 준비 부담 큼"]
+    for axes in (["효과", "준비 부담"], None):
+        slide = _one(s("matrix", "기준", items=items), axes=axes, cells=cells)
+        assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+        assert "cells" not in slide and slide["axes"] == ["효과", "준비 부담"]
+    five = [*items, {"title": "효과", "text": "", "value": None, "icon": None}]
+    assert _one(s("matrix", "기준", items=five), axes=["효과", "준비 부담"], cells=[*cells, ""])["visual"] == "matrix"
+    for wrong in (None, cells[:3], "효과 큼", [1, 2, 3, 4], [cells[0]] * 4, [{}] * 4):
+        assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=wrong)["visual"] == "grid"
+
+
+def test_cells는_모든_장에_적게_하고_항목의_levels는_묻지_않는다():
+    slide = STUDIO_SLIDE_SCHEMA["properties"]["slides"]["items"]
+    assert "cells" in slide["required"] and "levels" not in slide["properties"]["items"]["items"]["properties"]
+
+
+def test_지시문은_전후_비교_한_장에_한_가지_변화만_담게_한다():
+    assert "바뀐 것이 둘이면 장을 나눕니다" in plan_prompt("만드세요")
+
+
+@pytest.mark.parametrize("order", ["번갈아", "기준별로"])
+def test_matrix는_기준을_하나씩_쪼개_적은_cells_여덟_개도_읽는다(order):
+    """모델은 네 항목을 「효과 큼」·「준비 부담 작음」으로 쪼개 여덟 개로 적는 일이 잦다(실제 모델 답)."""
+    items = [{**i, "text": "꾸준히 이어 갑니다."} for i in _named("가", "나", "다", "라")]
+    effect, burden = ["효과 큼", "효과 큼", "효과 작음", "효과 작음"], ["부담 작음", "부담 큼", "부담 작음", "부담 큼"]
+    cells = [one for pair in zip(effect, burden) for one in pair] if order == "번갈아" else effect + burden
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+    for wrong in (cells[:7], ["효과 큼", "부담 작음"] * 2 + ["효과 큼", "효과 큼", "부담 큼", "부담 큼"], [effect[0]] * 8):
+        assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=wrong)["visual"] == "grid"
+
+
+def test_matrix는_기준별로_한_줄에_이어_적은_cells도_읽는다():
+    items = [{**i, "text": "꾸준히 이어 갑니다."} for i in _named("가", "나", "다", "라")]
+    cells = ["효과 큼 효과 큼 효과 작음 효과 작음", "부담 작음 부담 큼 부담 작음 부담 큼"]
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+def test_matrix는_cells에_한_기준만_있으면_설명의_말끝이_달라도_칸을_찾는다():
+    texts = ["효과는 크고 부담은 작습니다.", "효과는 크지만 준비 부담도 큽니다.", "효과는 작지만 부담도 작습니다.", "효과도 작고 준비 부담은 큽니다."]
+    items = [{**i, "text": t} for i, t in zip(_named("가", "나", "다", "라"), texts)]
+    cells = ["효과 큼", "효과 큼", "효과 작음", "효과 작음"]
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+RIGHT_CELLS = ["효과 큼, 준비 부담 작음", "효과 큼, 준비 부담 큼", "효과 작음, 준비 부담 작음", "효과 작음, 준비 부담 큼"]
+
+
+def _cells_slide(cells, texts=("",) * 4, names=("가", "나", "다", "라"), axes=("효과", "준비 부담")):
+    items = [{"title": n, "text": t, "value": None, "icon": None} for n, t in zip(names, texts)]
+    slide = _one(s("matrix", "기준", items=items), axes=list(axes), cells=cells)
+    return slide["visual"], [i["title"] for i in slide["items"]]
+
+
+def test_cells가_항목_설명과_어긋나면_틀린_칸에_놓지_않고_grid로_둔다():
+    texts = ("효과가 작고 준비 부담이 큰 일", "효과가 작고 준비 부담이 작은 일", "효과가 크고 준비 부담이 큰 일", "효과가 크고 준비 부담이 작은 일")
+    assert _cells_slide(RIGHT_CELLS, texts)[0] == "grid"
+
+
+def test_cells에_이름표가_붙어_있으면_순서가_달라도_이름표로_찾는다():
+    named = [f"{n}: {c}" for n, c in zip(("가", "나", "다", "라"), RIGHT_CELLS)]
+    assert _cells_slide([named[3], named[2], named[1], named[0]]) == ("matrix", ["라", "나", "다", "가"])
+    assert _cells_slide(["다른 것: " + RIGHT_CELLS[0], *named[1:]])[1][3] == "가"
+
+
+@pytest.mark.parametrize("extra", [("효과",), ("효과", "준비 부담")])
+def test_기준_이름이_항목에_섞여도_네_개뿐인_cells를_쓴다(extra):
+    names = ("가", "나", "다", "라", *extra)
+    assert _cells_slide(RIGHT_CELLS, ("",) * len(names), names) == ("matrix", ["라", "나", "다", "가"])
+
+
+def test_cells에_부정하는_말이_있으면_칸을_정하지_않는다():
+    assert _cells_slide(["효과 큼, 준비 부담 높은 편 아님", *RIGHT_CELLS[1:]])[0] == "grid"

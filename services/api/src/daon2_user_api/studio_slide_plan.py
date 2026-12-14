@@ -41,15 +41,15 @@ def _studio_schema() -> dict[str, Any]:
     slide = schema["properties"]["slides"]["items"]["properties"]
     slide["visual"]["enum"] = list(STUDIO_VISUALS)
     slide["items"]["items"]["properties"]["icon"] = {"type": ["string", "null"], "description": "아이콘 목록의 이름 하나, 없으면 null"}
-    slide["items"]["items"]["properties"]["levels"] = {
-        "type": ["string", "null"], "description": "matrix만: 두 기준 이름과 큼·작음. 예: 효과 큼, 준비 부담 작음. 그 밖은 null"}
     slide["items"]["items"]["properties"]["layer"] = {
         "type": ["integer", "null"], "description": "pyramid만: 층 번호. 맨 아래 바탕이 1, 위로 갈수록 커진다. 그 밖은 null"}
     slide["center"] = {"type": ["string", "null"], "description": f"cycle·hub 가운데 글({CENTER_MAX}자 이내)"}
     slide["axes"] = {"type": ["array", "null"], "items": {"type": "string"}, "description": f"matrix 가로·세로 이름표 2개({AXIS_MAX}자 이내)"}
+    slide["cells"] = {"type": ["array", "null"], "items": {"type": "string"},
+                      "description": "matrix만: 문자열 4개, items와 같은 순서. 문자열 하나에 두 기준을 함께 적는다. 예: \"효과 큼, 준비 부담 작음\". 그 밖은 null"}
     # 선택 항목이면 모델이 통째로 빼먹어 도식이 카드·네 칸으로 바뀐다. 쓰지 않는 장에서는 null을 적는다.
-    # 항목의 icon·levels·layer까지 필수로 하면 답이 길어져 한두 장만 쓰고 끝내는 일이 늘어(실측) 선택으로 둔다.
-    schema["properties"]["slides"]["items"]["required"] += ["center", "axes"]
+    # 항목의 icon·layer까지 필수로 하면 답이 길어져 한두 장만 쓰고 끝내는 일이 늘어(실측) 선택으로 둔다.
+    schema["properties"]["slides"]["items"]["required"] += ["center", "axes", "cells"]
     return schema
 
 
@@ -75,9 +75,9 @@ def plan_prompt(task: str) -> str:
             "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid(pyramid는 첫 항목이 맨 위 꼭대기, 마지막 항목이 맨 아래 바탕이고, 항목마다 layer에 맨 아래 바탕을 1로 한 층 번호를 적습니다), "
             "위아래 조직·분류는 hierarchy(첫 항목이 위), 가운데 하나와 둘레는 hub(center 필수), "
             "두 기준 네 칸은 matrix(axes 필수), 바뀌기 전·후는 before_after(첫 항목이 전)입니다. "
-            "matrix 항목마다 levels에 두 기준의 이름과 큼·작음을 적고(예: 효과 큼, 준비 부담 작음), 이름은 axes와 같게 쓰며 "
+            "matrix는 cells에 items와 같은 순서로 문자열 4개를 적습니다. 문자열 하나에 그 항목의 두 기준을 함께 쓰고(예: 효과 큼, 준비 부담 작음), 기준 이름은 axes와 같게 쓰며 "
             "네 항목의 조합이 서로 달라야 합니다. before_after의 두 항목은 같은 것의 전과 후이고(title은 때를 나타내는 말), value에는 그때의 숫자 하나만 "
-            "적습니다(예: 첫 항목 500kg, 둘째 항목 150kg). value에는 숫자가 든 값만 쓰고 숫자가 없으면 null입니다. "
+            "적습니다(예: 첫 항목 500kg, 둘째 항목 150kg). 한 장에는 한 가지 변화만 담고 headline도 그 변화만 말하며, 바뀐 것이 둘이면 장을 나눕니다(대기 시간과 비용이 함께 줄었으면 대기 시간 한 장, 비용 한 장). value에는 숫자가 든 값만 쓰고 숫자가 없으면 null입니다. "
             "같은 것을 두 시점에 잰 숫자는 kpi에서 시점마다 항목 하나로 적습니다(title은 시점, value는 그 값). "
             "value에는 소스에 적힌 단위까지 씁니다(87이 아니라 87%, 500이 아니라 500kg). "
             "cycle 항목은 실제 단계만 쓰고 '다시 시작'처럼 처음으로 돌아간다는 항목은 넣지 않습니다(화살표가 잇습니다). "
@@ -97,8 +97,8 @@ def plan_prompt(task: str) -> str:
             "청중에게 하는 말('순환입니다', '늘었습니다')로 씁니다.")
 
 
-_BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "높은", "많음", "많고", "많은", "high", "large", "big")
-_SMALL = ("작음", "작고", "작다", "작은", "낮음", "낮고", "낮은", "적음", "적고", "적은", "low", "small")
+_BIG = ("큼", "크고", "크다", "크지만", "큽니다", "큰", "높음", "높고", "높은", "많음", "많고", "많은", "high", "large", "big")
+_SMALL = ("작음", "작고", "작다", "작지만", "작습니다", "작은", "낮음", "낮고", "낮은", "적음", "적고", "적은", "low", "small")
 _LEVEL_WORD = "|".join(_BIG + _SMALL)
 _LEVEL = re.compile(rf"([^,·;/]*?)\s*(?<![a-z])({_LEVEL_WORD})(?![a-z])")
 _AXIS_SCALE = re.compile(rf"\s*[:(\[]?\s*(?<![a-z])({_LEVEL_WORD})\s*[/↔~·→-].*$", re.I)
@@ -157,21 +157,28 @@ def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, A
         return slide
     rows = raw.get("items") if isinstance(raw.get("items"), list) else []
     across, up = slide["axes"]
+
+    def cell_of(text: object, *, described: bool = False) -> tuple[bool, bool] | None:
+        """글에 적힌 두 기준의 크고 작음 → (가로, 세로). described(항목 설명)는 두 기준 이름이 모두 맞아야 한다."""
+        found = _levels(text)
+        if len(found) != 2 or re.search("아니|아님|않|못" if described else "아니|아님|않", str(text)):
+            return None
+        (a, a_big), (b, b_big) = found
+        straight, crossed = _same_axis(across, a) + _same_axis(up, b), _same_axis(across, b) + _same_axis(up, a)
+        if described and not (_ends_with(a, across) and _ends_with(b, up) or _ends_with(a, up) and _ends_with(b, across)):
+            return None
+        turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
+        if straight == crossed or sorted(turned[:2]) != sorted(turned[2:]):
+            return None
+        return (a_big, b_big) if straight > crossed else (b_big, a_big)
+
     cells: dict[tuple[bool, bool], dict[str, Any]] = {}
     for item, row in zip(slide["items"], rows):
-        found = _levels(row.get("levels")) if isinstance(row, Mapping) else []
-        from_text = len(found) != 2  # levels를 빼먹었으면 「효과가 크고 준비 부담이 작은 일」 같은 설명에서 찾는다
-        if from_text:
-            found = [] if re.search("아니|않|못", item["text"]) else _levels(item["text"])
-        if len(found) != 2:
-            continue
-        (a, a_big), (b, b_big) = found
-        straight, crossed = (_same_axis(across, a), _same_axis(up, b)), (_same_axis(across, b), _same_axis(up, a))
-        if from_text and not (_ends_with(a, across) and _ends_with(b, up) or _ends_with(a, up) and _ends_with(b, across)):
-            continue
-        turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
-        if sum(straight) != sum(crossed) and sorted(turned[:2]) == sorted(turned[2:]):
-            cells[(a_big, b_big) if sum(straight) > sum(crossed) else (b_big, a_big)] = item
+        # levels를 빼먹었으면 「효과가 크고 준비 부담이 작은 일」 같은 설명에서 찾는다. 둘이 어긋나면 어느 쪽이 맞는지 알 수 없다.
+        given, told = cell_of(row.get("levels") if isinstance(row, Mapping) else None), cell_of(item["text"], described=True)
+        cell = told if given is None else given
+        if cell is not None and told in (None, cell):
+            cells[cell] = item
     if len(cells) == 4:
         return {**slide, "items": [cells[cell] for cell in ((False, True), (True, True), (False, False), (True, False))]}
     return {**{k: v for k, v in slide.items() if k != "axes"}, "visual": "grid"}
@@ -193,17 +200,44 @@ def _stacked_pyramid(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str,
 _RESTART = re.compile(r"^(다시 ?(시작|시작하기|시작함)|(다시 ?)?(처음|첫째|첫 ?단계|1단계)(으로|로)?( ?(돌아가기|돌아감|돌아간다|되돌아가기))?)$")
 
 
+def _cells(cells: object, titles: list[str]) -> list[Any]:
+    """matrix의 cells를 항목마다 하나씩으로 맞춘다. 「도시락 나눔: 효과 큼, …」처럼 이름표를 붙였으면 이름표로 찾는다. 모델이 두 기준을 쪼개 적으면(「효과 큼」, 「부담 작음」, … 또는 「효과」 넷 다음
+    「부담」 넷) 둘씩 짝짓는다. 짝이 분명하지 않으면 빈 목록."""
+    if not isinstance(cells, list):
+        return []
+    if len(cells) == len(titles):
+        named = {title: text[len(title):].lstrip(" :：-") for title in titles for text in cells
+                 if title and isinstance(text, str) and re.match(rf"{re.escape(title)}\s*[:：-]", text)}
+        return [named[title] for title in titles] if len(named) == len(titles) else cells
+    found = [one for cell in cells for one in _levels(cell)]
+    if len(titles) != 4 or len(found) != 8:
+        return []
+    for first, second in ((found[::2], found[1::2]), (found[:4], found[4:])):
+        names = [{name for name, _ in part} for part in (first, second)]
+        if len(names[0]) == len(names[1]) == 1 and names[0] != names[1]:
+            return [", ".join(f"{name} {'큼' if big else '작음'}" for name, big in pair) for pair in zip(first, second)]
+    return []
+
+
 def _tidied(raw: object) -> object:
-    """모델이 도식에 잘못 넣은 것을 항목 수를 세기 전에 뺀다: matrix에 다섯째로 섞인 기준 이름, cycle 끝의 「다시 시작」(화살표가 이미
+    """matrix의 cells(장에 한 번 적은 칸 기준)를 항목마다 나누고, 모델이 도식에 잘못 넣은 것을 항목 수를 세기 전에 뺀다: matrix에 다섯째로 섞인 기준 이름, cycle 끝의 「다시 시작」(화살표가 이미
     처음으로 잇는다), 한 단계의 낱말이거나 visual 이름인 cycle 가운데 글. 긴 가운데 글은 hub면 뒤 낱말만 남기고(「우리동네 공유부엌」 → 「공유부엌」) cycle이면 비운다."""
     rows = raw.get("items") if isinstance(raw, Mapping) else None
     if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
         return raw
     titles = [" ".join(str(row.get("title") or "").split()) for row in rows]
+
+    def with_cells(rows: list[Any], titles: list[str]) -> dict[str, Any]:
+        cells = _cells(raw.get("cells"), titles) or [None] * len(rows)
+        return {**raw, "items": [{**row, "levels": row.get("levels") or cell} if cell else row for row, cell in zip(rows, cells)]}
+    if raw.get("visual") == "matrix" and len(rows) == 4:
+        return with_cells(rows, titles)
     if raw.get("visual") == "matrix" and len(rows) > 4:
+        raw = with_cells(rows, titles)
+        rows = raw["items"]
         axes = _with_matrix_axes(raw)["axes"]
         rest = [row for row, title in zip(rows, titles) if not any(title and _same_axis(_axis_name(re.sub(r" ?기준$", "", title)), axis) == 100 for axis in axes)]
-        return {**raw, "items": rest} if len(rest) == 4 else raw
+        return with_cells(rest, [" ".join(str(row.get("title") or "").split()) for row in rest]) if len(rest) == 4 else raw
     if raw.get("visual") not in ("cycle", "hub"):
         return raw
     center = " ".join(raw["center"].split()) if isinstance(raw.get("center"), str) else ""
