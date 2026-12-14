@@ -3,17 +3,17 @@
 그림만 보고 숫자의 변화·비율이 보이게 그림을 장의 주인공으로 그린다. 어느 그림으로 그릴지는 엔진이 값의 모양으로 정한다
 (`figure_kind`). 그림이 아니면 기존 숫자 카드(`pptx_layouts._kpi_cards`)를 그대로 쓴다.
 
-- 막대(bars): 같은 단위의 시점 항목 2개 이상. 항목 하나가 막대 하나(높이 = 값/최댓값), 위에 값, 아래에 시점 이름표.
-  처음 → 끝 화살표 위에 배수(「×2.8」) 또는 %p 차이(「+12%p」) 표식을 둔다. 남은 % 항목 하나는 막대 옆 도넛,
+- 막대(bars): 단위와 시점을 뺀 이름표가 같고 시점이 다른 항목 2개 이상. 항목 하나가 막대 하나(높이 = 값/최댓값), 위에
+  값, 아래에 시점 이름표. 시점의 앞뒤를 알면 옛것부터 그리고, 모르면 준 순서대로 그리되 표식을 두지 않는다. 처음 → 끝 화살표 위에 배수(「×2.8」) 또는 %p 차이(「+12%p」) 표식을 둔다. 남은 % 항목 하나는 막대 옆 도넛,
   그 밖의 항목은 기존 숫자 카드.
-- 도넛(donut): % 항목이 정확히 하나(0~100). 다른 항목은 도넛 옆 기존 숫자 카드.
+- 도넛(donut): % 항목이 정확히 하나(0~100)이고 변화율(감소·증가·성장 등)이 아님. 다른 항목은 도넛 옆 기존 숫자 카드.
 - 계산값(배수·차이)은 저장하지 않고 그릴 때 항목 value에서만 계산한다(숫자를 지어내지 않는다).
 - 모두 PowerPoint 기본 도형(막대 = 사각형, 도넛 = 도넛 + 블록 호, 표식 = 둥근 사각형, 화살표 = 연결선)과 편집 가능한
   글 상자다. LibreOffice 그림 변환에서도 보인다.
 - 블록 높이 규칙은 `pptx_diagrams`와 같다: 정수 내림, dry 실행과 실제 그리기의 높이가 같고, 가장 작은 크기로도
   가로·세로가 들어가지 않으면 영역 높이보다 큰 값을 돌려줘 넘침으로 보고한다.
-- 항목 i를 그리는 동안 `ctx.part = i`(동영상 항목 등장). 배수 표식·화살표는 마지막 막대와 함께, 공통 이름(캡션)은
-  첫 막대와 함께 나타난다.
+- 항목 i를 그리는 동안 `ctx.part = i`(동영상 항목 등장). 배수 표식·화살표는 마지막에 나오는 막대와 함께, 공통 이름(캡션)은
+  처음 나오는 막대와 함께 나타난다.
 
 `pptx_layouts`는 이 파일 끝에서 가져온다(서로 가져오기).
 """
@@ -36,6 +36,17 @@ _INSET_LR = 91440
 # (「전체·후원·전국·전략·오전·오후」는 시점이 아니다). 「사전·사후·전년」, 「3개월 후」, 「1년차」는 따로 적는다.
 TIME_WORDS = re.compile(r"(19|20)\d{2}|\d{1,2}월|분기|상반기|하반기|이전|이후|도입 ?(전|후)|첫해|올해|작년|지난해"
                         r"|사전|사후|전년|\d+\s?(년|개월|주|일)\s?(전|후)|\d+년차|(?<![가-힣])(전|후)(?![가-힣])")
+# 이름표에서 떼어 낼 시점 표현 하나(단위·조사 포함). 남은 이름표가 같아야 견줄 수 있는 값이다.
+_TIME_CUT = re.compile(
+    r"(?:(?:19|20)\d{2}(?:\s?년도?)?|\d{1,2}\s?월|(?:제?\d(?:/4)?)?\s?분기|상반기|하반기|\d+\s?(?:년|개월|주|일)\s?(?:전|후)"
+    r"|\d+년차|(?:도입\s?)?이전|(?:도입\s?)?이후|도입\s?(?:전|후)|첫해|올해|작년도?|지난해|사전|사후|전년도?"
+    r"|(?<![가-힣])(?:전|후)(?![가-힣]))(?:(?:의|에는|에|엔)(?![가-힣]))?")
+_DAYS = {"년": 360, "개월": 30, "주": 7, "일": 1}
+# 함께 앞뒤를 정할 수 있는 시점 갈래(값은 날 수: ago·now·later, 또는 앞뒤: before·after)
+_COMPARABLE = ({"ago", "now", "later"}, {"before", "later"}, {"ago", "after"}, {"before", "after"}, {"before", "nth"},
+               {"first", "year"}, {"first", "now", "later"}, {"first", "nth"})
+# 변화율 낱말: 전체 가운데 몫이 아니므로 도넛으로 그리지 않는다
+_CHANGE_WORDS = re.compile(r"감소|증가|증감|절감|감축|축소|상승|하락|인하|성장|향상|개선율|단축")
 _VALUE = re.compile(r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d\s][^\d]*)?\s*$")
 MINUS = "\u2212"  # 줄어든 값 표식의 빼기 기호(−)
 _BAR_W = 62  # 막대 폭 = 칸 폭의 62%
@@ -55,18 +66,78 @@ def parse_value(text: str) -> tuple[float, str] | None:
 
 
 def _bar_group(items: list[dict]) -> list[int]:
-    """막대로 그릴 항목 번호: 시점 낱말이 제목에 있고 값을 읽을 수 있는(0 이상) 항목 가운데 같은 단위가 2개 이상인
-    가장 큰 무리(같으면 먼저 나온 단위). 최댓값이 0이면(빈 막대) 무리가 아니다."""
-    groups: dict[str, list[int]] = {}
+    """막대로 그릴 항목 번호(시점의 앞뒤를 알면 옛것부터): 시점 낱말이 제목에 있고 값을 읽을 수 있는(0 이상) 항목 가운데
+    단위와 시점을 뺀 이름표가 같은 것이 2개 이상인 가장 큰 무리(같으면 먼저 나온 무리). 시점이 겹치거나 최댓값이
+    0이면(빈 막대) 무리가 아니다."""
+    groups: dict[tuple[str, str], list[int]] = {}
     for index, item in enumerate(items):
         parsed = parse_value(item.get("value") or "")
         if parsed and parsed[0] >= 0 and TIME_WORDS.search(str(item.get("title") or "")):
-            groups.setdefault(parsed[1], []).append(index)
+            groups.setdefault((parsed[1], _time_key(item["title"])[1]), []).append(index)
     best: list[int] = []
     for group in groups.values():
-        if len(group) >= 2 and len(group) > len(best) and max(_num(items[i]) for i in group) > 0:
+        times = {_time_key(items[i]["title"])[0] for i in group}
+        if len(group) >= 2 and len(times) == len(group) and len(group) > len(best) \
+                and max(_num(items[i]) for i in group) > 0:
             best = group
-    return best
+    order = _time_order([items[i]["title"] for i in best])
+    return best if order is None else [best[i] for i in order]
+
+
+def _time_key(title: str) -> tuple[tuple[str, ...], str]:
+    """(시점 표현들, 시점을 뺀 이름표). 띄어쓰기·괄호는 견주지 않는다."""
+    times = tuple(re.sub(r"\s+|(?:의|에는|에|엔)$", "", match.group()) for match in _TIME_CUT.finditer(title))
+    times = tuple(re.sub(r"^((?:19|20)\d{2})년도?$|도$", r"\1", time) for time in times)
+    return times, re.sub(r"[\s()\[\]·,:]+", "", _TIME_CUT.sub(" ", title))
+
+
+def _time_point(title: str) -> tuple[str, tuple[int, ...]] | None:
+    """(갈래, 앞뒤 값). 갈래가 다르면 앞뒤를 정할 수 없을 수 있다(`_COMPARABLE`). 모르면 None."""
+    times = list(_time_key(title)[0])
+    years = [int(time) for time in times if re.fullmatch(r"\d{4}", time)]
+    rest = [time for time in times if not re.fullmatch(r"\d{4}", time)]
+    point = _single_point(rest[0]) if len(rest) == 1 else None
+    if len(years) == 1:
+        if not rest or (point and point[0] in ("before", "after")):  # 「2024년 도입 전」은 연도로 견준다
+            return "year", (years[0],)
+        return (f"year {point[0]}", (years[0], *point[1])) if point and point[0] in ("월", "분기", "반기") else None
+    return point if not years else None
+
+
+def _single_point(time: str) -> tuple[str, tuple[int, ...]] | None:
+    if match := re.fullmatch(r"(\d+)(년|개월|주|일)(전|후)", time):
+        days = int(match.group(1)) * _DAYS[match.group(2)]
+        return ("ago", (-days,)) if match.group(3) == "전" else ("later", (days,))
+    if match := re.fullmatch(r"(\d+)(월|년차)|제?(\d)(?:/4)?분기", time):
+        return ("분기", (int(match.group(3)),)) if match.group(3) else \
+            ("nth" if match.group(2) == "년차" else "월", (int(match.group(1)),))
+    if time in ("상반기", "하반기"):
+        return "반기", (int(time == "하반기"),)
+    if time in ("올해", "작년", "지난해", "전년"):
+        return "now", (0 if time == "올해" else -360,)
+    if time == "첫해":
+        return "first", (0,)
+    return ("before", (0,)) if time.endswith("전") else ("after", (0,)) if time.endswith("후") else None
+
+
+def _time_order(titles: list[str]) -> list[int] | None:
+    """옛것부터 늘어놓은 번호. 앞뒤를 확실히 알 수 없으면 None(배수 표식을 쓰지 않는다).
+    연도 없는 월·분기·반기는 해가 바뀌었을 수 있어(12월 → 1월) 준 순서가 이미 커지는 차례일 때만 안다."""
+    points = [point for point in map(_time_point, titles) if point is not None]
+    if len(points) != len(titles):
+        return None
+    kinds = {kind for kind, _ in points}
+    if len(kinds) > 1 and (not any(kinds <= group for group in _COMPARABLE)
+                           or ("first" in kinds and ("nth", (1,)) in points)):  # 첫해와 1년차는 같은 때다
+        return None
+    rank = {"first": -1, "before": -1, "after": 1}
+    keys = [(rank.get(kind, 0), value) for kind, value in points]
+    if len(set(keys)) != len(keys):
+        return None
+    order = sorted(range(len(keys)), key=lambda i: keys[i])
+    if kinds <= {"월", "분기", "반기"} and order != list(range(len(keys))):
+        return None
+    return order
 
 
 def _num(item: dict) -> float:
@@ -75,16 +146,20 @@ def _num(item: dict) -> float:
 
 
 def _donut_index(items: list[dict], skip: list[int]) -> int | None:
-    """% 항목이 정확히 하나(0~100)면 그 번호(skip 항목은 세지 않는다)."""
+    """% 항목이 정확히 하나(0~100)면 그 번호(skip 항목은 세지 않는다). 변화율(「처리 시간 단축 35%」)은 전체 가운데 몫이
+    아니므로 None(숫자 카드)."""
     percents = [i for i, item in enumerate(items) if i not in skip
                 and (parse_value(item.get("value") or "") or (0, ""))[1] == "%"]
     if len(percents) != 1:
+        return None
+    label = str(items[percents[0]].get("title") or items[percents[0]].get("text") or "")
+    if _CHANGE_WORDS.search(label):
         return None
     return percents[0] if 0 <= _num(items[percents[0]]) <= 100 else None
 
 
 def figure_kind(items: list[dict]) -> Literal["donut", "bars"] | None:
-    """같은 단위 시점 항목이 2개 이상이면 "bars", 아니고 % 항목이 정확히 하나(0~100)면 "donut", 그 밖은 None(기존 카드)."""
+    """단위·이름표가 같은 다른 시점 항목이 2개 이상이면 "bars", 아니고 % 항목이 정확히 하나(0~100)면 "donut", 그 밖은 None(기존 카드)."""
     if _bar_group(items):
         return "bars"
     if _donut_index(items, []) is not None:
@@ -216,7 +291,8 @@ def _bars_plan(ctx: Any, bars: list[dict], width: int) -> dict | None:
     vpt = min(pts)  # type: ignore[type-var]
     labels, caption = _bar_labels(bars)
     first, last = parse_value(values[0]), parse_value(values[-1])
-    ratio = ratio_label(first, last) if first and last else None
+    known = _time_order([item["title"] for item in bars]) is not None  # 앞뒤를 모르면 늘었는지 줄었는지 말하지 않는다
+    ratio = ratio_label(first, last) if known and first and last else None
     badge_w = badge_h = band = 0
     if ratio:
         badge_w = min(_text_w(ratio, ctx.item) + L.PAD, width)
@@ -321,11 +397,11 @@ def _draw_bars(ctx: Any, bars: list[dict], parts: list[int], plan: dict, x: int,
         L._text(ctx, sx, base, slot, plan["label_h"], plan["labels"][i], ctx.body, ctx.bg_ink(),
                 align=PP_ALIGN.CENTER)
     if plan["caption"]:
-        ctx.part = parts[0]
+        ctx.part = min(parts)
         L._text(ctx, x, base + plan["label_h"], width, plan["caption_h"], plan["caption"], ctx.label_pt,
                 ctx.bg_ink(), align=PP_ALIGN.CENTER)
     if plan["ratio"]:
-        ctx.part = parts[-1]
+        ctx.part = max(parts)  # 시간 순서로 바꿔 그려도 두 막대가 다 나온 뒤에
         accent = ctx.color("accent3")
         bw, bh = plan["badge_w"], plan["badge_h"]
         arrow_color = _mix(accent, ctx.color("lt1"), 0.15)

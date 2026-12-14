@@ -38,6 +38,7 @@ CASES = {
     "donut": _kpi([_item("참여자 만족도", "72%")]),
     "mix": _kpi([_item("2024년 참여 가구", "120가구"), _item("2026년 참여 가구", "340가구"),
                  _item("참여자 만족도", "87%")]),
+    "donut_share": _kpi([_item("자동 처리 비율", "35%"), _item("연간 절감", "12억"), _item("만족도", "4.8")]),
     "donut_cards": _kpi([_item("처리 시간 단축", "35%"), _item("연간 절감", "12억"), _item("만족도", "4.8")]),
 }
 
@@ -153,6 +154,67 @@ def test_ratio_label_none_for_unit_mismatch_or_zero() -> None:
     assert ratio_label((0, "가구"), (340, "가구")) is None
 
 
+# ---------------------------------------------------------------- 최종 검토 2·7: 비교할 수 있는 시점만, 시간 순서로
+
+@pytest.mark.parametrize("first,second", [
+    ("2025년 참여 가구", "2025년 대기 가구"), ("2025년 참여 가구", "2026년 대기 가구"), ("참여가구(2024년)", "대기가구(2025년)"),
+    ("2025년 참여 가구", "2025년 참여 가구"), ("올해 목표", "작년 실적"), ("전년", "올해 참여 가구")])
+def test_bars_need_same_label_and_different_time(first, second) -> None:  # type: ignore[no-untyped-def]
+    assert figure_kind([_item(first, "340가구"), _item(second, "60가구")]) is None
+
+
+@pytest.mark.parametrize("first,second", [
+    ("2024년 참여 가구", "2026년  참여 가구"), ("참여 가구(2024년)", "참여 가구 (2026년)"), ("2024년 1분기 매출", "2024년 2분기 매출"),
+    ("2024년의 참여", "2026년 참여"), ("전년도 매출", "올해 매출"), ("도입 전 처리 시간", "도입 후 처리 시간")])
+def test_bars_ignore_spacing_and_time_particles(first, second) -> None:  # type: ignore[no-untyped-def]
+    assert figure_kind([_item(first, "120가구"), _item(second, "340가구")]) == "bars"
+
+
+def _badge(slide) -> str | None:  # type: ignore[no-untyped-def]
+    return next((s.text_frame.text for s in slide.shapes if _prst(s) == "roundRect" and s.has_text_frame
+                 and s.text_frame.text.startswith(("×", "+", "\u2212"))), None)
+
+
+@pytest.mark.parametrize("newer,older", [
+    ("2025년 참여", "2024년 참여"), ("2025년 1분기", "2024년 4분기"), ("2024년 하반기", "2024년 상반기"), ("도입 후", "도입 전"),
+    ("사후 점수", "사전 점수"), ("올해", "전년"), ("3개월 후", "3개월 전"), ("1년 전", "3년 전"), ("2년차", "1년차"), ("이후", "이전"),
+    ("1년 후", "도입 전"), ("올해", "첫해"), ("2026년", "첫해"), ("2026년 도입 후", "2024년 도입 전")])
+def test_bars_are_drawn_old_to_new(newer, older) -> None:  # type: ignore[no-untyped-def]
+    """최신 값이 먼저 와도 막대는 옛것 → 새것 순서이고 표식은 늘어난 배수다."""
+    slide, fits = _render(_kpi([_item(newer, "340가구"), _item(older, "120가구")]))
+    bars = _bars_of(slide)
+    assert fits and len(bars) == 2 and bars[0].height < bars[1].height and _badge(slide) == "×2.8"
+
+
+@pytest.mark.parametrize("first,second", [
+    ("6월", "3월"), ("12월", "1월"), ("후", "1년 후"), ("전", "1년 전"), ("올해", "2024년"), ("작년", "지난해"), ("2024년 이전", "2024년 이후")])
+def test_unknown_time_order_has_no_ratio(first, second) -> None:  # type: ignore[no-untyped-def]
+    slide, fits = _render(_kpi([_item(first, "340가구"), _item(second, "120가구")]))
+    bars = _bars_of(slide)
+    assert fits and len(bars) == 2 and bars[0].height > bars[1].height and _badge(slide) is None  # 준 순서 그대로
+
+
+def test_reversed_bars_reveal_in_item_order_without_early_badge() -> None:
+    """동영상 항목 등장: 첫 항목(최신)만 보일 때 배수 표식이 먼저 나오지 않는다."""
+    spec = _kpi([_item("2025년 참여", "340가구"), _item("2024년 참여", "120가구")])
+    first, _ = _render(spec, reveal=1)
+    assert "340가구" in _all_text(first) and "120가구" not in _all_text(first) and _badge(first) is None
+
+
+@pytest.mark.parametrize("title", ["처리 시간 단축", "민원 감소율", "매출 증가율", "비용 절감", "물가 상승률", "불량 하락", "성장률", "업무 개선율"])
+def test_change_rate_is_not_a_donut(title) -> None:  # type: ignore[no-untyped-def]
+    assert figure_kind([_item(title, "35%")]) is None and figure_kind([_item("", "35%", title)]) is None
+    slide, fits = _render(_kpi([_item(title, "35%")]))
+    assert fits and "35%" in _all_text(slide) and not _has_chart_or_donut(slide)
+    bars = [_item("2024년", "1건"), _item("2025년", "2건"), _item(title, "35%")]
+    assert not _has_chart_or_donut(_render(_kpi(bars))[0])
+
+
+@pytest.mark.parametrize("title", ["만족도", "응답 비율", "시장 점유율", "참여율", "달성률"])
+def test_share_percent_stays_a_donut(title) -> None:  # type: ignore[no-untyped-def]
+    assert figure_kind([_item(title, "35%")]) == "donut"
+
+
 # ---------------------------------------------------------------- 그리기
 
 def test_kpi_sample_slide_draws_bars_and_donut() -> None:
@@ -198,7 +260,7 @@ def test_donut_draws_ring_and_value(size) -> None:  # type: ignore[no-untyped-de
 
 
 def test_donut_with_other_items_keeps_number_cards() -> None:
-    slide, fits = _render(CASES["donut_cards"])
+    slide, fits = _render(CASES["donut_share"])
     cards = [s for s in slide.shapes if _prst(s) == "roundRect"]
     assert fits and len(cards) == 2 and "donut" in [_prst(s) for s in slide.shapes]
     assert all(v in _all_text(slide) for v in ("35%", "12억", "4.8"))
