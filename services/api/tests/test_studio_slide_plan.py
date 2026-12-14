@@ -160,3 +160,25 @@ def test_diagram_value_not_in_source_is_removed(visual, count, axes):
     assert body["slides"][1]["visual"] == visual
     assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
     assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+@pytest.mark.parametrize("visual,count,expected", [("funnel", 2, "cards"), ("funnel", 6, "cards"), ("before_after", 3, "cards")])
+def test_count_fallback_moves_only_verified_values_into_title(visual, count, expected):
+    """값을 그리지 않는 구성으로 바뀌어도 확인된 값은 이름표에 남고, 근거 없는 값은 이름표로도 가지 않는다."""
+    values = ["12%", "777일", None, None, None, None][:count]
+    items = [{"title": f"항목{'가나다라마바'[i]}", "text": "무인 대출 기기", "value": v, "icon": None} for i, v in enumerate(values)]
+    body, warnings, _ = _validated(_diagram(visual, items))
+    slide = body["slides"][1]
+    assert slide["visual"] == expected and [i["title"] for i in slide["items"]][:2] == ["항목가 12%", "항목나"]
+    assert all(i["value"] is None for i in slide["items"])
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+@pytest.mark.parametrize("visual,count", [("cards", 2), ("icon_rows", 3), ("steps", 3), ("compare", 2), ("grid", 4), ("text", 1)])
+def test_value_is_checked_on_every_visual(visual, count):
+    """값을 그리지 않는 구성이라도 항목 목록·글 내보내기에는 나가므로 근거 없는 값은 지우고 경고한다."""
+    values = ["777일", "12%", None, None][:count]
+    items = [{"title": f"항목{'가나다라'[i]}", "text": "무인 대출 기기", "value": v} for i, v in enumerate(values)]
+    body, warnings, _ = _validated(s(visual, "가", items=items))
+    assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)

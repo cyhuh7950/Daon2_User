@@ -154,3 +154,11 @@ def test_video_plan_turns_overflowing_diagram_into_cards():
     body, _, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
     assert [s["visual"] for s in body["scenes"]] == ["cover", "hub", "cards"]
     assert [i["text"] for i in body["scenes"][2]["items"]] == [i["text"] for i in long["items"]]
+
+
+def test_video_plan_keeps_values_when_funnel_becomes_cards():
+    funnel = _ring("funnel", title="주민이 함께 확인하는 길고 자세한 단계 이름표라서 깔때기 옆에 도저히 들어가지 않는 글 " * 2)
+    funnel["items"][0]["value"] = "3일"
+    body, _, _ = validate_video_plan({"title": "T", "slides": [scene("cover", "표지"), funnel]}, pack(["S1"], "접수 3일 안에 지급"), max_scenes=10)
+    got = body["scenes"][1]
+    assert got["visual"] == "cards" and got["items"][0]["title"].endswith(" 3일") and got["items"][0]["value"] is None

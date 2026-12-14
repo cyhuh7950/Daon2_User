@@ -998,14 +998,25 @@ def _upgrade(slide: dict[str, Any]) -> list[dict[str, Any]] | None:
     return _regroup(_as(slide, target)) or None
 
 
+def value_in_title(item: Mapping[str, Any]) -> dict[str, Any]:
+    """값(value)을 이름표(title) 뒤로 옮긴 항목. 값을 그리던 도식이 값을 그리지 않는 구성으로 바뀔 때 쓴다(설명은 노트로 가서
+    장에 안 보인다). 이름표에 같은 값이 이미 있으면 덧붙이지 않는다(띄어쓰기 무시, 더 큰 수의 일부는 같은 값이 아니다)."""
+    title, value = _s(item.get("title")), _s(item.get("value"))
+    same = rf"(?<!\d)(?<!\d[.,]){re.escape(re.sub(r'\s', '', value))}(?![.,]?\d)"
+    if value and not re.search(same, re.sub(r"\s", "", title)):
+        title = f"{title} {value}".strip()
+    return {**item, "title": title, "value": None}
+
+
 def _whole_to_cards(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]], whole: Collection[str]) -> bool:
-    """본문이 넘친 whole 유형(도식) 장표를 그 자리에서 cards로 바꾼다(나누지 않음, 항목 글·아이콘 유지). 바꾼 것이 있으면 True."""
+    """본문이 넘친 whole 유형(도식) 장표를 그 자리에서 cards로 바꾼다(나누지 않음, 항목 글·아이콘 유지, 값은 이름표로). 바꾼 것이 있으면 True."""
     changed = False
     for index, slots in found.items():
         slide = slides[index]
         if slide["visual"] not in whole or not set(slots) - {"headline"}:
             continue
-        cards = {key: value for key, value in _as(slide, "cards").items() if key not in ("center", "axes")}
+        shown = {**slide, "items": [value_in_title(item) for item in slide["items"]]}
+        cards = {key: value for key, value in _as(shown, "cards").items() if key not in ("center", "axes")}
         cards["items"] = [{**item, "icon": old.get("icon")} for item, old in zip(cards["items"], slide["items"])]
         slides[index] = cards
         changed = True

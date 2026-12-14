@@ -8,7 +8,7 @@ import pytest
 from pptx import Presentation
 
 from daon2_user_api.authoring.pptx_layouts import BODY_PT, MARGIN
-from daon2_user_api.authoring.slide_plan import fit_plan
+from daon2_user_api.authoring.slide_plan import fit_plan, value_in_title
 from daon2_user_api.studio_slide_plan import DIAGRAM_ITEMS
 from daon2_user_api.studio_slide_render import FIT, deck_pptx
 from test_pptx_diagrams import _is_textbox, _overlaps, _prst
@@ -62,3 +62,35 @@ def test_unbroken_labels_stay_whole(visual: str, count: int, center: str) -> Non
     slide["items"] = [{**item, "title": "가나다라마바사아자차카타"} for item in slide["items"]]
     fitted, remaining = fit_plan([slide], None, **FIT)
     assert [s["visual"] for s in fitted] == [visual] and remaining == []
+
+
+# ---------------------------------------------------------------- 그래도 넘쳐 카드가 될 때 값은 장에 남는다
+
+LONG = "주민이 직접 참여해 신청부터 사후 점검까지 함께 확인하는 길고 자세한 단계 이름표 " * 2
+
+
+def _drawn(slides: list[dict]) -> str:
+    """노트가 아니라 장 위에 보이는 글 전부."""
+    prs = Presentation(io.BytesIO(deck_pptx({"title": "", "slides": slides})[0]))
+    return "\n".join(s.text_frame.text for slide in prs.slides for s in slide.shapes if s.has_text_frame)
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("visual,count", [("funnel", 5), ("before_after", 2)])
+def test_overflowing_value_diagram_keeps_values_on_slide(visual: str, count: int, split: bool) -> None:
+    slide = diagram(visual, count, 36, 12)
+    slide["items"][0]["title"] = LONG * (1 if visual == "funnel" else 4)
+    fitted, _ = fit_plan([slide], None, split=split, **FIT)
+    assert visual not in {s["visual"] for s in fitted}
+    seen = _drawn(fitted)
+    assert [seen.count(value) for value in VALUES[:count]] == [1] * count
+    assert all(not item["value"] for s in fitted for item in s["items"])
+
+
+@pytest.mark.parametrize("title,value,expected", [
+    ("신청", "500가구", "신청 500가구"), ("신청 500가구", "500가구", "신청 500가구"), ("신청 500 가구", "500가구", "신청 500 가구"),
+    ("신청 1,500가구", "500가구", "신청 1,500가구 500가구"), ("신청, 500가구", "500가구", "신청, 500가구"),
+    ("500명대 신청", "50", "500명대 신청 50"), ("", "500가구", "500가구"), ("신청", None, "신청")])
+def test_value_goes_into_title_once(title: str, value: str | None, expected: str) -> None:
+    item = {"title": title, "text": "설명", "value": value, "icon": "users"}
+    assert value_in_title(item) == {"title": expected, "text": "설명", "value": None, "icon": "users"}

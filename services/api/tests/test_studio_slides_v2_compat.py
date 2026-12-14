@@ -150,3 +150,14 @@ def test_대화_수정도_아이콘과_도식_값을_지킨다():
     content = {"schema": "studio.slides.v2", "body": {"title": "t", "slides": [V2_BODY["slides"][0], hub, matrix]}}
     out = apply_changes("slides", content, [{"op": "replace", "id": "s2", "content": {**hub, "headline": "고침"}}], {"S1"})
     assert out["body"]["slides"][1:] == [{**hub, "headline": "고침"}, matrix]
+
+
+@pytest.mark.parametrize("visual,count,expected", [("funnel", 2, "cards"), ("before_after", 3, "cards")])
+def test_v2_편집에서_도식이_대체되면_값은_이름표에_남는다(visual, count, expected):
+    slide = _edit_slide(visual, count)
+    slide["items"][0]["value"] = "500명"
+    slide["items"][1] = {**slide["items"][1], "title": "남은 300명", "value": "300명"}
+    edited = _edited(slide)
+    assert edited["visual"] == expected and [i["title"] for i in edited["items"]][:2] == ["이름 0 500명", "남은 300명"]
+    assert all(i["value"] is None for i in edited["items"])
+    assert _edited(edited) == edited  # 다시 저장해도 값이 겹쳐 붙지 않는다

@@ -90,7 +90,7 @@ def _quiz(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
 def _slides_v2(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
     """디자인 v2 슬라이드: 정해진 구성(visual)만, 헤드라인 필수, 근거는 연결된 것만(디자인 1단계 작업 4)."""
     from .authoring.slide_plan import slide_shape
-    from .studio_slide_plan import STUDIO_VISUALS, _diagram_extras
+    from .studio_slide_plan import STUDIO_VISUALS, _diagram_extras, _keep_values
     slides = []
     for index, raw in enumerate(as_list(body.get("slides"), 40)):
         if not isinstance(raw, Mapping):
@@ -107,7 +107,8 @@ def _slides_v2(body: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
             slide["visual"] = "cards"
         slide["items"] = [{"title": text_field(i["title"], 120), "text": text_field(i["text"], 600),
                            "value": text_field(i["value"], 40) or None} for i in slide["items"][:12]]
-        slide = _diagram_extras(slide, raw)  # icon·center·axes와 도식 대체 규칙은 생성 검증과 같은 함수로
+        planned = slide["visual"]
+        slide = _keep_values(_diagram_extras(slide, raw), planned)  # icon·center·axes와 도식 대체 규칙은 생성 검증과 같은 함수로
         slide["notes"] = text_field(slide["notes"], 1500)
         slide["refs"] = _refs(slide["refs"], known)
         slides.append(slide)

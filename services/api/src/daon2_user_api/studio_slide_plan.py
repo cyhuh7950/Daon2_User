@@ -103,23 +103,29 @@ def _diagram_extras(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, 
     return slide
 
 
+def _keep_values(slide: dict[str, Any], planned: str) -> dict[str, Any]:
+    """도식(planned)이 값을 그리지 않는 구성으로 바뀌었으면 값을 이름표로 옮긴다. 생성에서는 근거 검사 뒤에 부른다."""
+    if planned not in DIAGRAM_VISUALS or slide["visual"] in DIAGRAM_VISUALS:
+        return slide
+    return {**slide, "items": [P.value_in_title(item) for item in slide["items"]]}
+
+
 def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
     known = pack.by_ref()
     return P._numbers("\n".join(known[r].text for r in refs if r in known))
 
 
 def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w: Warnings, path: str) -> dict[str, Any] | None:
-    """kpi·도식 값과 chart 숫자가 refs 원문에 없으면 지운다. 지운 뒤 담을 것이 없으면 None(슬라이드를 뺀다)."""
+    """항목 값(모든 구성)과 chart 숫자가 refs 원문에 없으면 지운다. 지운 뒤 담을 것이 없으면 None(슬라이드를 뺀다)."""
     allowed = _source_numbers(refs, pack)
-    if slide["visual"] in ("kpi", *DIAGRAM_VISUALS):  # funnel·before_after는 값을 크게 그린다. 도식은 모두 같은 근거 검사
-        items = []
-        for item in slide["items"]:
-            value = item.get("value")
-            if value and not P._numbers(value) <= allowed:
-                w.add("UNVERIFIED_CLAIM", path)
-                value = None
-            items.append({**item, "value": value})
-        slide = {**slide, "items": items}
+    items = []
+    for item in slide["items"]:  # 값을 그리지 않는 구성도 항목 목록·글 내보내기에는 값이 나간다
+        value = item.get("value")
+        if value and not P._numbers(value) <= allowed:
+            w.add("UNVERIFIED_CLAIM", path)
+            value = None
+        items.append({**item, "value": value})
+    slide = {**slide, "items": items}
     chart = slide.get("chart")
     if chart:
         numbers = {P._number_text(v) for series in chart.get("series", []) for v in series.get("values", [])}
@@ -149,6 +155,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":
             slide = {**slide, "visual": "cards"}
         original = P._unescaped(raw_list[number - 1]) if 0 < number <= len(raw_list) and isinstance(raw_list[number - 1], Mapping) else {}
+        planned = slide["visual"]
         slide = _diagram_extras(slide, original)
         slide["headline"] = text_field(slide["headline"], headline_max)
         if not slide["headline"]:
@@ -157,6 +164,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         checked = _check_numbers(slide, refs, pack, w, path)
         if checked is None:
             continue
+        checked = _keep_values(checked, planned)
         text = "\n".join([checked["headline"], *(f"{i['title']} {i['text']}" for i in checked["items"])])
         check_anchors(text, refs, pack, w, path)
         used += refs
