@@ -21,8 +21,8 @@ from .template_maker import clean_sheets
 
 BLANK_MAX = 0.25
 LEAST_CHOICES = 3
-SERVER_ROLES = frozenset({"chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed"})
-_ROLE = {"key_message": "핵심 메시지(문장)", "headline": "소제목", "heading": "구역 제목"}
+SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed"})
+_ROLE = {"key_message": "핵심 메시지(문장)", "heading": "구역 제목"}
 
 
 @dataclass
