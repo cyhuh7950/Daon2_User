@@ -25,6 +25,7 @@ from .template_source import is_template_filename
 from .text_document_understanding import TEXT_UNDERSTANDING_MAX_BYTES as TEXT_SOURCE_MAX_BYTES  # 텍스트 소스 원문 상한(NB4-F1b, 2 MiB)
 from .document_understanding_adapter import DocumentUnderstandingError
 from .question_answering import GroundedTextResult, TextModelSelection
+from .schema_revisions import since
 from .operations_telemetry import make_cost_receipt, TelemetryUnavailable
 from .operations_telemetry_postgres import record_cost_in_transaction
 
@@ -1327,12 +1328,12 @@ class PostgresQuestionAnsweringRepository:
             raise QuestionRepositoryError('QUESTION_DATABASE_UNAVAILABLE',status=503)
         revision=rows[0][0]
         if revision in {'0062','0063','0064','0066','0067','0068','0069','0070'}:return
-        if revision not in {'0071','0072','0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092','0093'}:
+        if revision not in since("0071"):
             raise QuestionRepositoryError('QUESTION_DATABASE_UNAVAILABLE',status=503)
         try:
             receipt=None if result is None else result.price_card_receipt
             if receipt is not None:
-                if (revision not in {'0073','0074','0075','0076','0077','0078','0079','0080','0081','0082','0083','0084','0085','0086','0087','0088','0089','0090','0091','0092','0093'} or selection.provider_code!='UPSTAGE'
+                if (revision not in since("0073") or selection.provider_code!='UPSTAGE'
                     or selection.base_url!='https://api.upstage.ai/v1' or selection.model_id!='solar-pro4'
                     or receipt.provider_connection_id!=selection.connection_id or receipt.basis!='price_card'
                     or model_attempt_id is None):raise ValueError('RUN_COST_RECEIPT_BINDING_INVALID')

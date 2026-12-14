@@ -61,16 +61,17 @@ def test_notification_dispatch_requires_current_ready_0072_before_discovery():
     """현재 DB를 옛 revision으로 오인해 실제 알림 발견을 막는 회귀를 잡는다."""
     import pytest
     from daon2_user_api.notification import NotificationError
+    from daon2_user_api.schema_revisions import SUPPORTED, since
 
     class DiscoveryReached(RuntimeError):
         pass
 
-    for ready,revision in ((True,'0072'),(True,'0069'),(True,'0071'),(True,'0073'),(True,'0074'),(True,'0079','0080'),(False,'0072'),(False,'0073')):
+    for ready,revision in ((True,'0072'),(True,'0069'),(True,'0071'),(True,'0073'),(True,'0074'),(True,'0079'),(True,'0080'),(True,SUPPORTED[-1]),(True,'9999'),(False,'0072'),(False,'0073')):
         cloud=SimpleNamespace(_notification_inbox_enabled=True,_dsn='postgresql://unused.invalid/unused',
             readiness=lambda:SimpleNamespace(ready=ready,schema_revision=revision))
         dependencies=SimpleNamespace(settings=SimpleNamespace(notification_inbox_enabled=True),cloud_store=cloud)
         with patch('psycopg.connect',side_effect=DiscoveryReached) as connect:
-            if ready and revision in {'0072','0073','0074','0075','0076','0077','0078','0079','0080'}:
+            if ready and revision in since('0072'):
                 with pytest.raises(DiscoveryReached):
                     runtime._notification_dispatch_tick(dependencies,stop=Event(),limit=1)
                 assert connect.call_count==1
