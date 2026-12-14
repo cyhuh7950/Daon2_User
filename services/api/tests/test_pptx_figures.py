@@ -201,7 +201,8 @@ def test_reversed_bars_reveal_in_item_order_without_early_badge() -> None:
     assert "340가구" in _all_text(first) and "120가구" not in _all_text(first) and _badge(first) is None
 
 
-@pytest.mark.parametrize("title", ["처리 시간 단축", "민원 감소율", "매출 증가율", "비용 절감", "물가 상승률", "불량 하락", "성장률", "업무 개선율"])
+@pytest.mark.parametrize("title", ["처리 시간 단축", "민원 감소율", "매출 증가율", "비용 절감", "물가 상승률", "불량 하락", "성장률", "업무 개선율",
+                                   "임금 인상률", "요금 인상", "매출 신장률", "신장 폭", "전년 대비", "전년대비 이용", "할인율"])
 def test_change_rate_is_not_a_donut(title) -> None:  # type: ignore[no-untyped-def]
     assert figure_kind([_item(title, "35%")]) is None and figure_kind([_item("", "35%", title)]) is None
     slide, fits = _render(_kpi([_item(title, "35%")]))

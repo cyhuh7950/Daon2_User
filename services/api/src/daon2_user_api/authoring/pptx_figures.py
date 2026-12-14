@@ -46,7 +46,7 @@ _DAYS = {"년": 360, "개월": 30, "주": 7, "일": 1}
 _COMPARABLE = ({"ago", "now", "later"}, {"before", "later"}, {"ago", "after"}, {"before", "after"}, {"before", "nth"},
                {"first", "year"}, {"first", "now", "later"}, {"first", "nth"})
 # 변화율 낱말: 전체 가운데 몫이 아니므로 도넛으로 그리지 않는다
-_CHANGE_WORDS = re.compile(r"감소|증가|증감|절감|감축|축소|상승|하락|인하|성장|향상|개선율|단축")
+_CHANGE_WORDS = re.compile(r"감소|증가|증감|절감|감축|축소|상승|하락|인하|인상|할인율|성장|신장|향상|개선율|단축|전년\s?대비")
 _VALUE = re.compile(r"^\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d\s][^\d]*)?\s*$")
 MINUS = "\u2212"  # 줄어든 값 표식의 빼기 기호(−)
 _BAR_W = 62  # 막대 폭 = 칸 폭의 62%
