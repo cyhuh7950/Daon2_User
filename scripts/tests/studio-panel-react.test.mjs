@@ -1189,7 +1189,7 @@ test("설정이 「기본형」이거나 그림을 그릴 수 없으면 만들�
       assert.equal(dialog.textContent.includes("그림 모델 없음"), notice);
       const tip = byLabel(dialog, "그림 모델 없음 도움말");
       assert.equal(Boolean(tip), notice);
-      if (notice) assert.ok(tip.parentNode.textContent.includes("LLM 설정에서 이미지 생성 모델을 연결해야 합니다"));
+      if (notice) assert.ok(tip.parentNode.textContent.includes("설정의 「그림 모델」에서 모델을 고르거나, LLM 설정에서 이미지 생성 모델을 연결해야 합니다"));
       assert.equal(Boolean(reactProps(findElements(dialog, (n) => n.tagName === "BUTTON" && reactProps(n)?.type === "submit")[0]).disabled), false);
       assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).disabled, false);
       await submitForm(view);
