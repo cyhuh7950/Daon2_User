@@ -35,7 +35,7 @@ import io
 import json
 import math
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from pptx import Presentation
 
@@ -164,6 +164,7 @@ SHORTEN_SCHEMA = {"type": "object", "properties": {"items": {"type": "array", "i
     "id": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "text"]}}}, "required": ["items"]}
 
 Shorten = Callable[[StudioPrompt], Mapping[str, Any] | None]
+View = Callable[[list[dict[str, Any]]], list[dict[str, Any]]]  # 저장 장표 → 실제로 그릴 장표(같은 장 수·순서)
 
 
 # ---------------------------------------------------------------- 모양 다듬기
@@ -831,9 +832,12 @@ def measure(slides: list[dict[str, Any]], template: bytes | None) -> dict[int, d
     return _measure(slides, template)[0]
 
 
-def _measure(slides: list[dict[str, Any]], template: bytes | None) -> tuple[dict[int, dict[str, int | None]], list[str]]:
-    """(measure 결과, 슬라이드마다 그린 방식 `RenderResult.used`)."""
-    result: RenderResult = render_deck(template, slides, title="", closing_note="")
+def _measure(slides: list[dict[str, Any]], template: bytes | None, *, view: View | None = None,
+             figures: bool = False, shrink_title: bool = False) -> tuple[dict[int, dict[str, int | None]], list[str]]:
+    """(measure 결과, 슬라이드마다 그린 방식 `RenderResult.used`). view·figures·shrink_title은 `fit_plan` 참고."""
+    if view is not None:
+        slides = view(slides)
+    result: RenderResult = render_deck(template, slides, title="", closing_note="", shrink_title=shrink_title, figures=figures)
     found: dict[int, dict[str, int | None]] = {}
     prs = Presentation(io.BytesIO(result.content))
     fonts = theme_fonts(prs)
@@ -994,6 +998,28 @@ def _upgrade(slide: dict[str, Any]) -> list[dict[str, Any]] | None:
     return _regroup(_as(slide, target)) or None
 
 
+def _whole_to_cards(slides: list[dict[str, Any]], found: Mapping[int, Mapping[str, int | None]], whole: Collection[str]) -> bool:
+    """본문이 넘친 whole 유형(도식) 장표를 그 자리에서 cards로 바꾼다(나누지 않음, 항목 글·아이콘 유지). 바꾼 것이 있으면 True."""
+    changed = False
+    for index, slots in found.items():
+        slide = slides[index]
+        if slide["visual"] not in whole or not set(slots) - {"headline"}:
+            continue
+        cards = {key: value for key, value in _as(slide, "cards").items() if key not in ("center", "axes")}
+        cards["items"] = [{**item, "icon": old.get("icon")} for item, old in zip(cards["items"], slide["items"])]
+        slides[index] = cards
+        changed = True
+    return changed
+
+
+def keep_whole(slides: list[dict[str, Any]], *, view: View, figures: bool, shrink_title: bool, whole: Collection[str]) -> list[dict[str, Any]]:
+    """넘친 whole 유형(도식)만 cards로 바꾼 장표(장 수 그대로, 줄이기 없음). 도식이 없으면 그리지 않는다(동영상 장면용)."""
+    slides = list(slides)
+    if any(slide["visual"] in whole for slide in slides):
+        _whole_to_cards(slides, _measure(slides, None, view=view, figures=figures, shrink_title=shrink_title)[0], whole)
+    return slides
+
+
 def _table_rows_fit(slide: dict[str, Any], template: bytes | None) -> int:
     """이 표 슬라이드(같은 헤드라인·틀)에 넘치지 않고 들어가는 가장 많은 행 수(`TABLE_MIN_ROWS` 이상, 전체 행 수 미만).
     `TABLE_MIN_ROWS`행도 넘치면 `TABLE_MIN_ROWS`(그 장은 남은 넘침으로 보고)."""
@@ -1085,11 +1111,21 @@ def _compact_agenda(slides: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: Shorten | None = None,
              keep: Callable[[list[dict[str, Any]]], None] | None = None,
              cancel_check: Callable[[], None] | None = None,
-             split: bool = True) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
+             split: bool = True, view: View | None = None, figures: bool = False,
+             shrink_title: bool = False, whole: Collection[str] = ()) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
     """(맞춘 슬라이드, 그래도 넘치는 (슬라이드 번호 1부터, 칸) 목록). 줄이기 요청은 넘침이 있을 때 한 번만.
     cancel_check가 있으면 처음과 라운드마다 부른다(취소면 그 예외가 그대로 올라간다).
     split이 False면(목차 PPT 세션, 장수 고정) 줄이기·내장 틀 바꾸기(본문이 넘친 패턴 장표 모두)만 하고 나누기·더 큰
-    유형(`_relieve`)·연속 깨기(`_break_runs`)를 하지 않는다 — 슬라이드 수가 그대로다."""
+    유형(`_relieve`)·연속 깨기(`_break_runs`)를 하지 않는다 — 슬라이드 수가 그대로다.
+
+    스튜디오 전용 선택 인자(기본값이면 문서 작성의 이전 동작 그대로):
+    - view: 넘침을 잴 때 실제로 그릴 장표로 바꾸는 함수(노트로 옮길 설명을 뺀다). 장에 없는 글은 줄이지 않는다.
+    - figures: 숫자 그림(막대·도넛)을 켜고 잰다.
+    - shrink_title: 긴 제목을 줄여 그리는 렌더. 제목 줄이기 요청은 그대로 하고, 그 뒤에는 줄여 그린 모양으로 잰다.
+    - whole: 나누면 뜻이 깨지는 유형(도식). 넘치면 나누지 않고 cards로 바꾼다(그 뒤는 cards와 같은 맞추기)."""
+    def sized(deck: list[dict[str, Any]], shrink: bool = shrink_title) -> tuple[dict[int, dict[str, int | None]], list[str]]:
+        return _measure(deck, template, view=view, figures=figures, shrink_title=shrink)
+
     def check() -> None:
         if cancel_check is not None:
             cancel_check()
@@ -1097,31 +1133,40 @@ def fit_plan(slides: list[dict[str, Any]], template: bytes | None, *, shorten: S
     slides = [_kpi_with_numbers(_lift_refs(slide)) for slide in copy.deepcopy(list(slides))]
     if split:
         slides = _compact_agenda(_limit_sections(slides))
-    found, used = _measure(slides, template)
+    found, used = sized(slides, False)
+    unshrunk = shrink_title
     if found and shorten is not None:
-        requests = _shorten_requests(slides, found)
+        requests = _shorten_requests(slides if view is None else view(slides), found)
         if requests:
             _apply_shortened(slides, requests, shorten(shorten_prompt(requests)))
             if keep is not None:  # 뒤에서 실패해도 줄인 글은 남긴다(고정 테마로 다시 그릴 때 씀)
                 keep(copy.deepcopy(slides))
-            found, used = _measure(slides, template)
+            found, used = sized(slides)
+            unshrunk = False
+    if found and unshrunk:
+        found, used = sized(slides)
     if _to_builtin(slides, found, used, split=split):  # 줄인 뒤에도 헤드라인이 넘친 패턴·틀 레이아웃 슬라이드는 내장 틀로
-        found, used = _measure(slides, template)
+        found, used = sized(slides)
+    if whole and not split and _whole_to_cards(slides, found, whole):  # 장 수 고정: 한 장 그대로 cards로
+        found, used = sized(slides)
     for _ in range(FIT_ROUNDS if split else 0):
         if not found:
             break
         check()
         changed = False
         for index in sorted(found, reverse=True):
-            parts = _relieve(slides[index], found[index], template, measured=True)
+            if slides[index]["visual"] in whole:
+                parts = _regroup(slides[index]) if _whole_to_cards(slides, {index: found[index]}, whole) else None
+            else:
+                parts = _relieve(slides[index], found[index], template, measured=True)
             if parts is not None:
                 slides[index:index + 1] = parts
                 changed = True
         if not changed:
             break
         # 나누고 바꾼 뒤에도 같은 visual 3장 넘게 연속 금지(대체 유형은 넘치지 않는 것만)
-        _break_runs(slides, [], accept=lambda group: not measure(group, template))
-        found = measure(slides, template)
+        _break_runs(slides, [], accept=lambda group: not sized(group)[0])
+        found = sized(slides)[0]
     return slides, [(index + 1, slot) for index in sorted(found) for slot in sorted(found[index])]
 
 

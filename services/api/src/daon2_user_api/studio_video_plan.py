@@ -10,7 +10,8 @@ from typing import Any, Mapping
 
 from .authoring import slide_plan as P
 from .studio_context_builder import ContextPack
-from .studio_slide_plan import plan_prompt as _slide_plan_prompt, validate_v2
+from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, validate_v2
+from .studio_slide_render import FIT
 from .studio_validation import Warnings, check_anchors, ensure_size, text_field
 from .studio_workspace import StudioError
 
@@ -43,9 +44,9 @@ def clip_at_sentence(text: str, limit: int) -> tuple[str, bool]:
 
 
 def _video_schema() -> dict[str, Any]:
-    """슬라이드 계획 스키마의 slide 항목에 narration·speech를 더한 것(narration만 필수)."""
+    """스튜디오 슬라이드 계획 스키마(도식·icon·center·axes 포함)의 slide 항목에 narration·speech를 더한 것(narration만 필수)."""
     import copy
-    schema = copy.deepcopy(P.SLIDE_PLAN_SCHEMA)
+    schema = copy.deepcopy(STUDIO_SLIDE_SCHEMA)
     slide = schema["properties"]["slides"]["items"]
     slide["properties"]["narration"] = {"type": "string"}
     slide["properties"]["speech"] = {"type": "string"}
@@ -114,6 +115,7 @@ def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
     w = Warnings()
     w.items.extend(warnings)
     rows = _paired_rows(raw, body["slides"])
+    body["slides"] = P.keep_whole(body["slides"], **FIT)  # 넘치는 도식은 cards로(장면 수·원문 유지, 유료 호출 없음)
     scenes: list[dict[str, Any]] = []
     for index, (slide, row) in enumerate(zip(body["slides"], rows)):
         narration = text_field(row.get("narration"), NARRATION_MAX)

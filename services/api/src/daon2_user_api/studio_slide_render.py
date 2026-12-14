@@ -58,6 +58,10 @@ def labels_only(slides: Any) -> list[dict[str, Any]]:
     return out
 
 
+# 넘침을 잴 때 deck_pptx가 실제로 그리는 모양과 맞추는 fit_plan·keep_whole 인자. 도식은 나누지 않는다
+FIT: dict[str, Any] = {"view": labels_only, "figures": True, "shrink_title": True, "whole": DIAGRAM_VISUALS}
+
+
 def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[dict[str, Any]]:
     """장 사양 사본에 삽화(선택 키 `illustration`)를 채운다. 저장 본문에는 넣지 않고 렌더 직전에만 쓴다."""
     out = [dict(slide) for slide in slides or []]

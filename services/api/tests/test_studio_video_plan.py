@@ -124,3 +124,33 @@ def test_scenes_from_slides_clips_long_notes_at_sentence_boundary():
     assert len(narration) <= 600 and narration.endswith("입니다.")
     assert [w for w in warnings if w["code"] == "NARRATION_TRUNCATED"] == [{"code": "NARRATION_TRUNCATED", "path": "scenes[0]"}]
     assert body["scenes"][1]["narration"] == "짧은 노트." and len(warnings) == 1
+
+
+def _ring(visual, title="단계", **extra):
+    items = [{"title": f"{title} {i + 1}", "text": "청구서류 접수일부터 보험금을 지급하고 바로 알린다", "value": None, "icon": "clock"} for i in range(5)]
+    return {**scene(visual, "가", items=items), "center": "보험금", **extra}
+
+
+def test_video_schema_offers_diagrams_icons_center_and_axes():
+    """지시문이 청하는 도식 7종·icon·center·axes가 스키마에도 있어야 한다."""
+    props = VIDEO_PLAN_SCHEMA["properties"]["slides"]["items"]["properties"]
+    assert {"cycle", "hub", "matrix", "funnel", "before_after"} <= set(props["visual"]["enum"])
+    assert "icon" in props["items"]["items"]["properties"] and {"center", "axes", "narration"} <= set(props)
+
+
+def test_video_plan_keeps_diagram_fields():
+    matrix = {**scene("matrix", "나", items=_ring("cycle")["items"][:4]), "axes": ["효과", "비용"]}
+    data = {"title": "T", "slides": [scene("cover", "표지"), _ring("cycle"), matrix]}
+    body, _, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
+    cycle, grid = body["scenes"][1:]
+    assert cycle["visual"] == "cycle" and cycle["center"] == "보험금" and cycle["items"][0]["icon"] == "clock"
+    assert grid["visual"] == "matrix" and grid["axes"] == ["효과", "비용"]
+
+
+def test_video_plan_turns_overflowing_diagram_into_cards():
+    """동영상도 실제로 그릴 모양으로 재서 들어가는 도식은 그대로, 정말 넘치는 도식만 카드로(장면 수·원문 유지)."""
+    long = _ring("hub", title="아주 긴 이름표라서 둘레 자리에 도저히 들어가지 않는 글 " * 2)
+    data = {"title": "T", "slides": [scene("cover", "표지"), _ring("hub"), {**long, "headline": "나"}]}
+    body, _, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
+    assert [s["visual"] for s in body["scenes"]] == ["cover", "hub", "cards"]
+    assert [i["text"] for i in body["scenes"][2]["items"]] == [i["text"] for i in long["items"]]

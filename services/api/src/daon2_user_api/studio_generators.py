@@ -447,7 +447,7 @@ class SlidesGenerator(_Base):
 
         # validate_v2가 continued를 빼지만 fit_plan(연속 깨기)은 읽으므로 기본값을 채워 넘기고, 끝나면 거짓 값은 다시 뺀다
         slides, _ = fit_plan([{**s, "continued": bool(s.get("continued"))} for s in body["slides"]], None, shorten=shorten,
-                             cancel_check=ctx.cancel_check, split=split)
+                             cancel_check=ctx.cancel_check, split=split, **slide_render.FIT)
         slides = [s if s.get("continued") else {k: v for k, v in s.items() if k != "continued"} for s in slides]
         if headlines is not None:  # 사용자가 확정한 제목은 줄이기가 바꾸지 못한다(split=False라 장 수가 같다)
             slides = [{**slide, "headline": title} for slide, title in zip(slides, headlines)]
