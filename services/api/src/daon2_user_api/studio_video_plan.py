@@ -12,7 +12,7 @@ from .authoring import slide_plan as P
 from .studio_context_builder import ContextPack
 from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, validate_v2
 from .studio_slide_render import FIT
-from .studio_spoken import without_rules
+from .studio_spoken import paired_without_rules
 from .studio_validation import Warnings, check_anchors, ensure_size, text_field
 from .studio_workspace import StudioError
 
@@ -122,13 +122,14 @@ def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
     body["slides"] = P.keep_whole(body["slides"], **FIT)  # 넘치는 도식은 cards로(장면 수·원문 유지, 유료 호출 없음)
     scenes: list[dict[str, Any]] = []
     for index, (slide, row) in enumerate(zip(body["slides"], rows)):
-        narration = text_field(without_rules(row.get("narration"), said), NARRATION_MAX)
+        shown, read = paired_without_rules(row.get("narration"), row.get("speech"), said)
+        narration = text_field(shown, NARRATION_MAX)
         if not narration:
             narration = _fallback_narration(slide)
             w.add("NARRATION_FALLBACK", f"scenes[{index}]")
         check_anchors(narration, slide["refs"], pack, w, f"scenes[{index}].narration")
         scene = {**slide, "narration": narration}
-        speech = text_field(without_rules(row.get("speech"), said), NARRATION_MAX)
+        speech = text_field(read, NARRATION_MAX)
         if speech and speech != narration:
             scene["speech"] = speech
         scenes.append(_compat(scene))

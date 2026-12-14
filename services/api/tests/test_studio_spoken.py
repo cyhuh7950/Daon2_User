@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daon2_user_api.studio_spoken import REMINDER, THIN_REMINDER, better_plan, spoken_notes, without_rules
+from daon2_user_api.studio_spoken import REMINDER, THIN_REMINDER, better_plan, paired_without_rules, spoken_notes, without_rules
 
 TOLD = ["나눔은 순환이라고 말합니다.", "효과가 크다고 덧붙입니다.", "깔때기 모양이라는 점을 짚어 줍니다."]
 PLAIN = ["나눔은 순환입니다.", "효과가 큽니다.", "깔때기 모양입니다."]
@@ -132,3 +132,63 @@ def test_노트에_섞인_지시문_말은_뺀다(leaked):
                                    "맨 아래 바탕을 1로 보면 위원회는 그 위, 세 팀은 같은 층에 놓입니다.", "두 시점에 잰 숫자로 보면 함께 먹는 경험이 늘었습니다."])
 def test_지시문과_비슷한_보통_말은_빼지_않는다(plain):
     assert without_rules(f"늘었습니다. {plain}") == f"늘었습니다. {plain}"
+
+
+def test_항목이_늘지_않은_답은_모자란_장이_사라졌어도_쓰지_않는다():
+    """2026-12-15 독립 검토: 모자란 장을 없애거나 이름만 바꾸고 다른 장의 항목을 줄인 답이 쓰였다."""
+    first = picture(1, 4, 6, 4)
+    relabelled, emptied = picture(1, 4, 6, 4), picture(0, 4, 6, 4)
+    relabelled["slides"][1]["visual"] = "text"
+    emptied["slides"][1]["chart"] = {"categories": [], "series": []}
+    for again in (picture(2, 2, 2, 2), relabelled, emptied, picture(4, 6, 4)):
+        assert asked(first, again)[0] == first
+    assert asked(first, picture(5, 4, 6, 4))[0] == picture(5, 4, 6, 4)
+
+
+def test_빈_표나_차트는_내용으로_치지_않는다():
+    plan = picture(1, 5, 5)
+    plan["slides"][1] |= {"table": {"columns": [], "rows": []}, "chart": {"categories": [], "series": []}}
+    assert len(asked(plan, plan)[1]) == 2
+
+
+def test_항목이_늘어도_이르는_말투가_더_많아진_답은_쓰지_않는다():
+    first, again = picture(1, 5, 4, 4, note=TOLD[0]), picture(5, 5, 4, 4, note="숫자를 그대로 말씀하시면 됩니다.")
+    for row in first["slides"][:2]:
+        row["notes"] = PLAIN[0]
+    assert asked(first, again)[0] == first
+
+
+def test_확정한_구성에서_요지가_하나뿐이거나_빈_장은_다시_묻지_않는다():
+    titles = ["표지", "제목 0", "제목 1"]
+    assert asked(picture(1, 5), titles=titles, few=["제목 0"])[1] == [""]
+    assert asked(picture(0, 5), titles=titles)[1] == [""]  # 빈 장은 확정한 요지로 채운다
+    assert len(asked(picture(1, 5), picture(1, 5), titles=titles)[1]) == 2
+
+
+@pytest.mark.parametrize("said, plain", [("Application Layer 방어", "application layer는 공격의 70%를 막습니다."), ("", "confusion matrix는 오답 12건을 보여 줍니다."),
+                                         ("T cell", "T cells가 30% 늘었습니다."), ("", "앞 장과 달리 올해는 비용이 30억 원 늘었습니다."), ("KPI 장을 봅니다", "kpi 장은 넷입니다.")])
+def test_사실을_담은_보통_말은_지시문_낱말과_같아도_둔다(said, plain):
+    assert without_rules(f"늘었습니다. {plain}", said) == f"늘었습니다. {plain}"
+
+
+def test_내레이션과_읽는_글은_같은_문장을_함께_뺀다():
+    base, rule, read = "안전은 바탕부터 쌓습니다.", "맨 아래 바탕을 1로 하여 네 층입니다.", "맨 아래 바탕을 일로 하여 네 층입니다."
+    assert paired_without_rules(f"{base} {rule}", f"{base} {read}") == (base, base)
+    assert paired_without_rules(f"{base} 레이어는 번호입니다.", f"{base} layer는 번호입니다.") == (base, base)
+    assert paired_without_rules(f"{base} {rule}", f"{base} {read} 끝입니다.") == (base, "")  # 문장 수가 다르면 읽는 글을 버린다
+    assert paired_without_rules(base, "안전은 바탕부터 싸습니다. 끝.") == (base, "안전은 바탕부터 싸습니다. 끝.")
+    assert paired_without_rules(rule, read) == (rule, read) and paired_without_rules(None, 3) == ("", "")
+
+
+def test_모자란_장이_나아졌으면_다른_장의_항목이_조금_적은_것은_받는다():
+    assert asked(picture(1, 6, 6, 6), picture(4, 5, 4, 4))[0] == picture(4, 5, 4, 4)
+
+
+def test_모자랐던_그림이_채워졌으면_전체_장이_하나_적어도_받는다():
+    first, again = picture(1, 4, 4, 4, 4, 4), picture(5, 4, 4, 4, 4)
+    for plan in (first, again):
+        for row, visual in zip(plan["slides"][2:], ("cycle", "funnel", "matrix", "pyramid", "steps")):
+            row["visual"] = visual
+    assert asked(first, again)[0] == again
+    again["slides"][1]["visual"] = "steps"  # 모자랐던 hub가 사라졌다
+    assert asked(first, again)[0] == first

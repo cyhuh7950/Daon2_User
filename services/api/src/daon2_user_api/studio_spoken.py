@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Mapping, Sequence
+from collections import Counter
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 _END = re.compile(r"(?<=[.!?。])\s+")
 _ABOUT_SLIDE = re.compile(
@@ -25,9 +26,9 @@ _CLAIMS = re.compile(r"주장|증언|진술|원고|피고|따르면|[라다]고 
 # 지시문·답 형식의 말이 노트로 샌 것(「layer는 맨 아래 바탕을 1로 한 층 번호」, 「앞의 kpi 장과 숫자가 겹치지만」). 청중에게 할 내용이 아니므로
 # 문장째 뺀다. 소문자만 본다: 「KPI는 매출」은 보통 말이다.
 _RULES = re.compile(
-    r"(?<![A-Za-z])(?:layer|headline|narration|before_after|levels|cells|axes|refs)(?![A-Za-z])"
-    r"|(?<![A-Za-z])(?:kpi|matrix|funnel|pyramid|hierarchy)(?=로|은|는|의| ?장(?:과|은|에|이|의))"
-    r"|두 시점에 잰 숫자는|시점마다 항목|바탕을 1로 (?:한 층|하여)|첫 항목이 (?:맨 위 )?꼭대기|한 장에는? 한 가지 변화만|둘이면 장을 나누|앞의? 장과 달리")
+    r"(?<![A-Za-z])(?:headline|narration|before_after)(?![A-Za-z])|(?<![A-Za-z])(?<![A-Za-z] )layer(?=은|는)"
+    r"|(?<![A-Za-z])(?<![A-Za-z] )(?:kpi|matrix|funnel|pyramid|hierarchy)(?=로|은|는|의| ?장(?:과|은|에|이|의))"
+    r"|두 시점에 잰 숫자는|시점마다 항목|바탕을 1로 (?:한 층|하여)|첫 항목이 (?:맨 위 )?꼭대기|한 장에는? 한 가지 변화만|둘이면 장을 나누|앞의? 장과 달리 이번 장")
 _MANY = {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"}
 
 THIN_REMINDER = (" 앞서 쓴 답은 items에 항목을 하나만 쓴 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
@@ -36,10 +37,34 @@ REMINDER = (" 앞서 쓴 답은 notes·narration이 발표자에게 이르는 �
             "'순환이라고 말합니다'가 아니라 '순환입니다'처럼 청중에게 하는 말로만 씁니다. 소스에 나온 사람이나 자료의 말은 누가 한 말인지 그대로 밝힙니다.")
 
 
+def _sentences(text: object) -> list[str]:
+    return _END.split(text.strip()) if isinstance(text, str) and text.strip() else []
+
+
+def _leaked(sentences: Sequence[str], source: str) -> set[int]:
+    """지시문의 말이 샌 문장 번호. 그 말이 소스에도 있으면(대소문자 무시) 내용으로 본다."""
+    said = source.lower()
+    return {i for i, one in enumerate(sentences) if any(found.lower() not in said for found in _RULES.findall(one))}
+
+
 def without_rules(text: object, source: str = "") -> str:
-    """지시문의 말이 샌 문장을 뺀다. 그 말이 소스에도 있으면 내용이므로 두고, 남는 문장이 없으면 빼지 않는다."""
-    text = text.strip() if isinstance(text, str) else ""
-    return " ".join(one for one in _END.split(text) if all(found in source for found in _RULES.findall(one))) or text
+    """지시문의 말이 샌 문장을 뺀다. 남는 문장이 없으면 빼지 않는다."""
+    sentences = _sentences(text)
+    leaked = _leaked(sentences, source)
+    return " ".join(one for i, one in enumerate(sentences) if i not in leaked) or " ".join(sentences)
+
+
+def paired_without_rules(narration: object, speech: object, source: str = "") -> tuple[str, str]:
+    """내레이션(자막)과 소리로 읽는 글에서 지시문이 샌 같은 차례의 문장을 함께 뺀다. 「1로」·「일로」처럼 적는 법이 달라 한쪽에서만
+    걸려도 둘 다 뺀다. 문장 수가 달라 짝을 맞출 수 없으면 읽는 글을 버린다(내레이션을 읽는다)."""
+    shown, read = _sentences(narration), _sentences(speech)
+    leaked, leaked_read = _leaked(shown, source), _leaked(read, source)
+    if not read or not leaked and not leaked_read:
+        return without_rules(narration, source), " ".join(read)
+    if len(shown) != len(read):
+        return without_rules(narration, source), ""
+    kept = [i for i in range(len(shown)) if i not in leaked | leaked_read] or range(len(shown))
+    return " ".join(shown[i] for i in kept), " ".join(read[i] for i in kept)
 
 
 def spoken_notes(notes: object, source: str = "") -> str:
@@ -68,10 +93,34 @@ def _told(data: Mapping[str, Any], source: str = "") -> tuple[int, bool]:
     return told, coached > 0 or told >= 2 and told * 2 >= len(texts) and not _CLAIMS.search(source)
 
 
-def _thin(data: Mapping[str, Any]) -> int:
-    """항목이 여럿이어야 하는데 하나 이하로 적은 장 수(표지·표·차트·숫자·글 장은 빼고)."""
-    return sum(row.get("visual") in _MANY and not row.get("table") and not row.get("chart")
-               and (not isinstance(row.get("items"), list) or len(row["items"]) < 2) for row in _rows(data)[1:])
+def _count(row: Mapping[str, Any]) -> int:
+    return len(row["items"]) if isinstance(row.get("items"), list) else 0
+
+
+def _charted(row: Mapping[str, Any]) -> bool:
+    """줄이 있는 표나 계열이 있는 차트가 있다(빈 껍데기는 치지 않는다)."""
+    return any(isinstance(row.get(key), Mapping) and bool(row[key].get(body)) for key, body in (("table", "rows"), ("chart", "series")))
+
+
+def _thin(data: Mapping[str, Any], few: Collection[str] = (), filled: bool = False) -> int:
+    """항목이 여럿이어야 하는데 하나 이하로 적은 장 수(표지·표·차트·숫자·글 장은 빼고). few는 하나여도 되는 장의 제목이고,
+    filled면 빈 장은 뒤에서 채우므로 세지 않는다."""
+    return sum(row.get("visual") in _MANY and not _charted(row) and _count(row) < 2 and not (filled and not _count(row))
+               and str(row.get("headline")) not in few for row in _rows(data)[1:])
+
+
+def _rich(data: Mapping[str, Any]) -> Counter[str]:
+    """항목이 둘 이상이거나 표·차트가 있는 장을 그림 유형마다 센 수."""
+    return Counter(str(row.get("visual")) for row in _rows(data) if _charted(row) or _count(row) > 1)
+
+
+def _refilled(first: Mapping[str, Any], again: Mapping[str, Any], share: float) -> bool:
+    """모자란 장이 실제로 채워졌다: 여럿인 장이 늘었거나 새로 채운 그림 유형이 첫 답에서 모자랐던 것이고, 전체 항목도 첫 답만큼 있다.
+    (모자란 장을 빼거나 다른 유형으로 이름만 바꾼 답은 아니다.)"""
+    old, new = _rich(first), _rich(again)
+    poor = {str(row.get("visual")) for row in _rows(first)[1:] if not _charted(row) and _count(row) < 2} & _MANY
+    return (new.total() > old.total() or any(new[one] > old[one] for one in poor)) \
+        and sum(map(_count, _rows(again))) >= sum(map(_count, _rows(first))) * share
 
 
 def _filled(data: Mapping[str, Any]) -> list[int]:
@@ -82,13 +131,13 @@ def _filled(data: Mapping[str, Any]) -> list[int]:
 
 
 def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: type[Exception], *,
-                source: str = "", titles: Sequence[str] = ()) -> Mapping[str, Any]:
+                source: str = "", titles: Sequence[str] = (), few: Collection[str] = ()) -> Mapping[str, Any]:
     """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐인 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
     다시 묻기가 실패하면 첫 답을 쓴다. 말투나 항목 때문에 다시 물은 답은 장·제목·말하는 글·근거·본문이 첫 답만큼 있을 때만 쓴다. 장이 한둘 적은 것은 받지만,
-    확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다."""
+    확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다. few는 확정한 요지가 하나 이하라 항목이 하나여도 되는 장의 제목이다."""
     first = ask("")
     told, retell = _told(first, source)
-    thin, short = _thin(first), len(_rows(first)) * 3 < wanted
+    thin, short = _thin(first, few, bool(titles)), len(_rows(first)) * 3 < wanted
     if not short and not retell and not thin:
         return first
     try:
@@ -101,7 +150,7 @@ def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: ty
     whole = all(new >= old * share for new, old in zip(_filled(again), _filled(first)))
     kept = {str(row.get("headline")) for row in _rows(first)} & set(titles) <= {str(row.get("headline")) for row in _rows(again)}
     told_again, retell_again = _told(again, source)
-    thin_again = _thin(again)
-    worse = thin_again > thin or retell_again and not retell
-    better = thin_again < thin or retell and told_again < told
+    thin_again = _thin(again, few, bool(titles))
+    worse = thin_again > thin or retell_again and told_again > told
+    better = thin_again < thin and _refilled(first, again, share) or retell and told_again < told
     return again if better and not worse and whole and kept else first
