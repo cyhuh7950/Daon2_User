@@ -216,9 +216,11 @@ class Written:
 
 
 _TOOL_WORDS = re.compile(r"(?<![A-Za-z])(?:requirements?|storyline|slide_no|refs|past_proposal|author_input|key\s*message)(?![A-Za-z])"
-                         r"|글자\s*수\s*(?:제한|이내|한도)|완결(?:된)?\s*문장|개조식", re.I)
+                         r"|글자\s*수\s*(?:제한|이내|한도)|완결(?:된)?\s*문장|개조식|(?<![가-힣])칸을\s*(?:남기|비우)", re.I)
 _BLANK_NAME = re.compile(r"(?<![A-Za-z])(?:Layer|Module|Group)\s+[A-Z](?![A-Za-z])"
                          r"|^(?:\d+\.\s*)?(?:[가-힣]+\s)?(?:원칙|이슈|항목|모듈|요소|계층|방안|전략)\s*(?:하나|둘|셋|넷|다섯|[A-F])$|^역할\s*[가나다라마바]$", re.M)
+_HANJA = re.compile(r"[\u4e00-\u9fff]{2,}")  # 한 글자(現·前)는 제안서에서 흔히 쓴다
+_CONCLUSION = re.compile(r"^핵심\s*결론\s*[:：]\s*")
 _NOTE_TALK = re.compile(r"(?<![A-Za-z])[ct]\d{1,3}(?!\d)|(?<![A-Za-z])(?:refs|bars)(?![A-Za-z])|(?:지난|이전|과거|이번)\s*응답|글자\s*수|\d+자[·\s]|예시\s*(?:문구|글)"
                         r"|예시는")
 _BAR_TEXT = re.compile(r"^\[?\s*(\d+)\s*[,~]\s*(\d+)\s*\]?$")
@@ -323,6 +325,7 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         text = _plain(entry.get("text"))
         if "\n" in known[name].text:  # 예시의 줄 나눔을 「 / 」로 보여 줬더니 그대로 쓴 글
             text = _SLASH.sub("\n", text)
+        text = _CONCLUSION.sub("", text)
         if known[name].role == "key_message":
             text = _NAMED.sub("", text)
         text, copied = _without_copies(text, known[name])
@@ -381,14 +384,18 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
     names = list(dict.fromkeys(match.group(0).strip() for text in cells.values() for match in _BLANK_NAME.finditer(text)))
     if names:
         issue(f"임시 이름({', '.join(names)})이 있습니다. 내용을 알 수 있는 이름으로 쓰세요")
-    if words or names:
+    pool = "\n".join([*evidence.allowed, *texts.values()])
+    hanja = list(dict.fromkeys(match.group(0) for match in _HANJA.finditer(body) if match.group(0) not in pool))
+    if hanja:
+        issue(f"한자({', '.join(hanja)})가 있습니다. 한글로 쓰세요")
+    if words or names or hanja:
         flags.append(WORDING_FLAG)
     if kind == COMMON and not evidence.past:
         flags.append(NO_PAST_FLAG)
     if sparse:
         issue("칸의 절반 이상이 비었습니다. 근거에 있는 내용으로 더 채우세요")
     return Written(index, values, slide, flags, issues, sparse, any("예시 글을" in text for text in issues), long,
-                   bool(carried or unknown or strange or words or names))
+                   bool(carried or unknown or strange or words or names or hanja))
 
 
 def _more_refs(body: str, refs: Sequence[str], texts: Mapping[str, str]) -> list[str]:
