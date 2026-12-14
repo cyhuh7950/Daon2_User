@@ -176,14 +176,15 @@ class _Base:
                 prompts = {}  # 설명이 없으면 장 제목으로 만든 기본 설명으로 그린다
         style = plan.custom if plan.style == "custom" and plan.custom else IL.STYLE_TEXT.get(plan.style, IL.STYLE_TEXT["clean"])
         items = [(i, prompts.get(i) or f"A scene symbolizing: {slides[i].get('headline') or ''}. {style}. "
-                                         "No text, no letters, no numbers, no logos, no real people.") for i in indexes]
+                                         "No real people.") for i in indexes]
         low, high = span
 
         def progress(done: int, total: int) -> None:
             ctx.progress(low + (high - low) * done // max(total, 1), f"그림 {done}/{total}")
         result = IL.draw_with_client(client, code, items, inspect=plan.settings.inspect, progress=progress,
                                      cancel_check=ctx.cancel_check)
-        warnings = [*warnings, *IL.apply_failure_policy(result, len(items), plan.settings.on_failure)]
+        warnings = [*warnings, *IL.apply_failure_policy(result, len(items), plan.settings.on_failure),
+                    *IL.inspection_warnings(result)]
         info: dict[str, object] = {"provider": result.info.get("provider", ""), "model": result.info.get("model", ""),
                                    "connection": result.info.get("connection", ""), "style": plan.style,
                                    "prompts": [prompt[:PROMPT_RECORD_CHARS] for _, prompt in items[:PROMPTS_RECORDED]]}
@@ -413,8 +414,18 @@ class SlidesGenerator(_Base):
             # 모든 장에 그리면 장 수만큼이므로 계획 전에 알 수 있다: 구성 확인에서 처리를 고르게 하고 멈춘다(통제 B).
             return self._outline_review(ctx, pack, count, plan=plan)
         ctx.progress(15, "슬라이드 구성")
-        data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SP.STUDIO_SLIDE_SCHEMA, pack,
-                         tokens=min(6000, 450 * count + 600))
+        def plan_deck() -> Mapping[str, object]:
+            return self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SP.STUDIO_SLIDE_SCHEMA, pack,
+                             tokens=min(6000, 450 * count + 600))
+
+        data = plan_deck()
+        if len(V.as_list(data.get("slides"), count)) * 3 < count:  # 모델이 표지 등 한두 장만 쓰고 끝낸 답: 한 번만 다시 묻고 긴 쪽을 쓴다
+            try:
+                again = plan_deck()
+            except StudioError:
+                again = {}  # 첫 답은 쓸 수 있으므로 그대로 쓴다(취소는 StudioCancelled라 그대로 멈춘다)
+            if len(V.as_list(again.get("slides"), count)) > len(V.as_list(data.get("slides"), count)):
+                data = again
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
 

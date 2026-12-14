@@ -322,3 +322,13 @@ select, select option, select optgroup { background-color: var(--daon-color-surf
 .manual-settings-page { --workspace-text: var(--daon-color-text-primary); --workspace-muted: var(--daon-color-text-secondary); --workspace-canvas: var(--daon-color-canvas); --workspace-surface: var(--daon-color-surface); --workspace-surface-soft: var(--daon-color-muted-surface); --workspace-border: var(--daon-color-border); --workspace-violet: var(--daon-color-accent); --workspace-violet-soft: color-mix(in srgb, var(--daon-color-accent) 14%, var(--daon-color-surface)); display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
 .manual-settings-page .common-settings-header { flex: none; width: 100%; margin-bottom: 12px; }
 .manual-settings-page .manual-hub { flex: 1 1 auto; width: 100%; max-width: 1240px; height: auto; min-height: 0; margin: 0 auto; }/* ⓘ 풍선 도움말(PMO 디자인 표준 §8.1): 본문 설명문 대신 쓴다. 마우스 올림·키보드 초점·누름으로 연다. */
+
+/* 설정의 「그림」·「자료 작성」 묶음: 이름과 고르는 칸을 같은 세로줄에 맞춘다. */
+.studio-image-preferences { display: grid; gap: 8px; padding: 10px 12px; }
+.studio-image-preference-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; }
+.studio-image-preference-row label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.studio-image-preference-row label:has(> select, > input[type="number"]) { display: inline-grid; grid-template-columns: 160px minmax(0, auto); }
+.studio-image-preference-row :is(select, input[type="number"]) { min-height: 32px; max-width: 100%; padding: 0 8px; border: 1px solid var(--daon-color-border); border-radius: 8px; background: var(--daon-color-surface); color: var(--daon-color-text-primary); font: inherit; }
+.studio-image-preference-row input[type="number"] { width: 88px; box-sizing: border-box; }
+.studio-image-preference-row input[type="checkbox"] { accent-color: var(--daon-color-accent); }
+.studio-image-preference-status { min-height: 18px; color: var(--daon-color-text-secondary); font-size: 12px; }

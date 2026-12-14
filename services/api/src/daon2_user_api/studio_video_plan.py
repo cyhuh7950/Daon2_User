@@ -94,6 +94,8 @@ def _paired_rows(raw: list[Any], kept: list[dict[str, Any]]) -> list[Mapping[str
     shaped = P._shaped(raw, [])
     pool = [(raw[number - 1], P._unescaped(raw[number - 1])) for number, _ in shaped]
     heads = [(text_field(slide["headline"], HEADLINE_MAX)) for _, slide in shaped]
+    if heads and not heads[0] and kept and kept[0]["visual"] == "cover":
+        heads[0] = kept[0]["headline"]  # 빈 표지 제목은 validate_v2가 채운다
     used: set[int] = set()
     rows: list[Mapping[str, Any]] = []
     for scene in kept:

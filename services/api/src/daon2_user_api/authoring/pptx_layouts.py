@@ -592,8 +592,8 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
         ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
-        if lead:
-            _icon_disc(ctx, cx + PAD, cy + PAD, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3]))
+        if lead and not _icon_disc(ctx, cx + PAD, cy + PAD, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3])):
+            _circle(ctx, cx + PAD, cy + PAD, str(index + 1), d)  # 아이콘이 섞인 장에서 빈자리를 남기지 않는다
         _stack(ctx, cx + PAD, cy + PAD + lead, cw - 2 * PAD, item, title_color=ctx.accent_on(fill),
                text_color=ctx.ink(fill))
     ctx.part = None

@@ -26,6 +26,9 @@ INSPECT_MAX_SIDE = 768
 PROVIDER_ERROR = "IMAGE_PROVIDER_ERROR"
 DRAW_TIMEOUT_S = 120
 PROMPT_MAX_CHARS = 400
+# 그리는 요청마다 붙인다. 그림 설명은 글 모델이 쓰므로 금지 문구가 빠지거나 「도표」를 묘사할 수 있다.
+NO_TEXT = ("Purely pictorial scene. Absolutely no text, letters, words, labels, captions, numbers, logos or watermarks anywhere; "
+           "leave signs, screens, papers and packages blank.")
 STYLE_TEXT = {
     "clean": "clean flat vector illustration, soft colors",
     "watercolor": "soft watercolor illustration",
@@ -77,14 +80,15 @@ def prompt_request(slides: Sequence[Mapping[str, Any]], indexes: Sequence[int], 
     style_text = custom if style == "custom" and custom else STYLE_TEXT.get(style, STYLE_TEXT["clean"])
     lines = []
     for index in indexes:
-        slide = slides[index]
-        items = "; ".join(str(item.get("title") or "") for item in (slide.get("items") or ()) if isinstance(item, Mapping))
-        lines.append(f"[{index}] {slide.get('headline') or ''}" + (f" ({items})" if items else ""))
+        # 항목 이름을 함께 넘기면 모델이 항목마다 아이콘을 늘어놓은 도표를 묘사한다. 도표는 장이 이미 그리므로 주제만 넘긴다.
+        lines.append(f"[{index}] {slides[index].get('headline') or ''}")
     system = (
         "You write prompts for an image generation model. For each slide, write one English prompt "
         f"(at most {PROMPT_MAX_CHARS} characters) describing a scene or object that symbolizes the slide's topic. "
         "그림 안에 글자·숫자·로고·실존 인물 금지: no text, no letters, no numbers, no logos, no real people. "
         "장의 주제를 상징하는 장면·사물 (a scene or object symbolizing the slide's topic). "
+        "Never describe a diagram, chart, grid, infographic, flow, icon set, poster or user interface, and avoid things that usually "
+        "carry writing (signs, books, screens, calendars, labels): the slide itself already shows the diagram and the words. "
         f"Style: {style_text}."
     )
     schema = {"type": "object", "additionalProperties": False, "required": ["illustrations"], "properties": {
@@ -92,7 +96,7 @@ def prompt_request(slides: Sequence[Mapping[str, Any]], indexes: Sequence[int], 
                                                      "required": ["index", "prompt"], "properties": {
             "index": {"type": "integer"}, "prompt": {"type": "string", "maxLength": PROMPT_MAX_CHARS}}}}}}
     return StudioPrompt(system=system, user="\n".join(lines), json_schema=schema, schema_name="studio_illustrations",
-                        prompt_version="studio-illustrations-v1")
+                        prompt_version="studio-illustrations-v2")
 
 
 @dataclass(slots=True)
@@ -100,6 +104,7 @@ class DrawResult:
     images: dict[int, bytes] = field(default_factory=dict)
     missing: list[int] = field(default_factory=list)
     calls: int = 0
+    uninspected: int = 0  # 검사를 켰는데 하지 못하고 남긴 그림 수(외부 전송 정책·호출 실패)
     last_error: str | None = None
     info: dict[str, str] = field(default_factory=dict)  # 그린 모델의 공급자·모델·연결 이름(비밀값 아님)
 
@@ -133,34 +138,41 @@ def inspect_copy(png: bytes) -> bytes:
         return png
 
 
-def _inspect_flagged(client: ImageClient, png: bytes) -> bool:
-    """검사 호출이 어떤 이유로든 실패하면 통과로 본다(이미 값을 치른 그림을 버리지 않는다)."""
+def _inspect_flagged(client: ImageClient, png: bytes) -> bool | None:
+    """글자·숫자·로고가 있으면 True, 없으면 False, 검사하지 못했으면 None.
+    하지 못한 그림은 통과로 본다(이미 값을 치른 그림을 버리지 않는다). 대신 장수를 세어 사용자에게 알린다."""
     try:
-        return _flagged(client.inspect(inspect_copy(png), INSPECT_QUESTION))
+        verdict = client.inspect(inspect_copy(png), INSPECT_QUESTION)
     except Exception as exc:  # noqa: BLE001
         _log.warning("illustration inspect skipped: %s", type(exc).__name__)
-        return False
+        return None
+    if not isinstance(verdict, Mapping):
+        _log.warning("illustration inspect skipped: not allowed or no answer")
+        return None
+    return _flagged(verdict)
 
 
-def _draw_one(client: ImageClient, index: int, prompt: str, inspect: bool) -> tuple[int, bytes | None, int, str | None]:
+def _draw_one(client: ImageClient, index: int, prompt: str, inspect: bool) -> tuple[int, bytes | None, int, str | None, bool]:
+    """(장 번호, 그림 또는 None, 호출 수, 실패 코드, 검사하지 못한 그림인지)."""
     calls = 0
     error: str | None = None
     try:
         for attempt in range(2):  # 검사에 걸리면 한 번만 다시 그린다
             calls += 1
-            png = client.draw(prompt, timeout_s=DRAW_TIMEOUT_S)
+            png = client.draw(f"{prompt} {NO_TEXT}", timeout_s=DRAW_TIMEOUT_S)
             if not inspect:
-                return index, png, calls, None
+                return index, png, calls, None, False
             calls += 1
-            if not _inspect_flagged(client, png):
-                return index, png, calls, None
+            flagged = _inspect_flagged(client, png)
+            if not flagged:
+                return index, png, calls, None, flagged is None
             error = "ILLUSTRATION_INSPECTION_FAILED"
     except ImageUnavailable as exc:
         error = exc.code
     except Exception as exc:  # noqa: BLE001 - 재시도 때 전체를 다시 사지 않도록 그 장만 그림 없음으로 둔다. 메시지는 남기지 않는다
         _log.warning("illustration draw failed: %s", type(exc).__name__)
         error = PROVIDER_ERROR
-    return index, None, calls, error
+    return index, None, calls, error, False
 
 
 def draw_all(client: ImageClient, items: list[tuple[int, str]], *, inspect: bool,
@@ -182,8 +194,9 @@ def draw_all(client: ImageClient, items: list[tuple[int, str]], *, inspect: bool
             finished, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in finished:
                 running.pop(future)
-                index, png, calls, error = future.result()
+                index, png, calls, error, uninspected = future.result()
                 result.calls += calls
+                result.uninspected += uninspected
                 outcomes[index] = png
                 if png is None:
                     result.last_error = error
@@ -242,6 +255,11 @@ def apply_failure_policy(result: DrawResult, total: int, on_failure: str) -> lis
         raise StudioError("ILLUSTRATION_FAILED", 502)
     return [{"code": "ILLUSTRATIONS_MISSING", "path": "", "count": len(result.missing),
              "reason": result.last_error or ""}]
+
+
+def inspection_warnings(result: DrawResult) -> list[dict[str, Any]]:
+    """「그림 검사 켬」인데 검사하지 못한 장수. 정책이 그림 전송을 막으면 글자가 든 그림이 걸러지지 않으므로 숨기지 않는다."""
+    return [{"code": "ILLUSTRATIONS_UNINSPECTED", "path": "", "count": result.uninspected}] if result.uninspected else []
 
 
 def missing_warning(warnings: Sequence[Mapping[str, Any]], count: int, reason: str) -> list[dict[str, Any]]:

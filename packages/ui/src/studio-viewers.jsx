@@ -47,10 +47,16 @@ export function illustrationMissing(warnings) {
   return { n, reason };
 }
 
-/** 결과 머리의 짧은 상태 「그림 없음 n장」. 설명은 ⓘ 풍선에만 둔다. */
+/** 결과 머리의 짧은 상태 「그림 없음 n장」·「그림 검사 안 됨 n장」. 설명은 ⓘ 풍선에만 둔다. */
 export function IllustrationNotice({ warnings }) {
   const missing = illustrationMissing(warnings);
-  if (!missing) return null;
+  const skipped = Number(Array.isArray(warnings) ? warnings.find((w) => w?.code === "ILLUSTRATIONS_UNINSPECTED")?.count : 0);
+  return <>{missing && <MissingNotice missing={missing} />}
+    {Number.isInteger(skipped) && skipped > 0 && <span className="studio-warning">{msg("studio.illustration.uninspected", { n: skipped })}
+      <InfoTip label={msg("studio.illustration.uninspected", { n: skipped })}>{msg("studio.illustration.uninspected.tip", { n: skipped })}</InfoTip></span>}</>;
+}
+
+function MissingNotice({ missing }) {
   return <span className="studio-warning">{msg("studio.illustration.missing", { n: missing.n })}
     <InfoTip label={msg("studio.illustration.missing", { n: missing.n })}>{missing.reason
       ? msg("studio.illustration.missing.tip_reason", { n: missing.n, reason: missing.reason }) : msg("studio.illustration.missing.tip", { n: missing.n })}</InfoTip></span>;
@@ -283,25 +289,40 @@ export function QuizViewer({ content, evidence, onOpenEvidence, onAttempt }) {
 }
 
 const SLIDES_V2 = "studio.slides.v2";
+// 편집 저장 뒤 서버가 그림을 따로 그리는 동안 다시 불러오는 간격과 횟수(약 1분 30초).
+const PICTURE_RETRY_MS = 3000;
+const PICTURE_RETRIES = 30;
 
 // v2 슬라이드(디자인 1단계): 장별 그림을 세로로 이은 PNG 하나에서 현재 장을 배경 위치로 잘라 보이고, 아래에 글을 둔다.
 // 그림이 없거나 불러오지 못하면 글 카드만 보인다.
-function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision }) {
+function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision, edited }) {
   const slides = content.body?.slides ?? [];
   const [index, setIndex] = useState(0);
   const [notes, setNotes] = useState(false);
   const [picture, setPicture] = useState(null);
+  const [pending, setPending] = useState(false);
   useEffect(() => {
     let alive = true;
     let objectUrl = null;
+    let timer = null;
     setPicture(null);
-    Promise.resolve(onLoadSlidesPreview?.()).then((file) => {
-      if (!alive || !file) return;
+    setPending(false);
+    // 만들기·다시 만들기는 그림과 함께 저장되므로 없으면 기다리지 않는다. 편집한 판만 그림이 뒤따라온다.
+    const load = (left) => Promise.resolve().then(() => onLoadSlidesPreview?.()).then((file) => {
+      if (!alive) return;
+      setPending(false);
+      if (!file) return;
       objectUrl = globalThis.URL.createObjectURL(new Blob([file.bytes], { type: file.contentType || "image/png" }));
       setPicture(objectUrl);
-    }).catch(() => { if (alive) setPicture(null); });
-    return () => { alive = false; if (objectUrl) globalThis.URL.revokeObjectURL(objectUrl); };
-  }, [onLoadSlidesPreview, revision]);
+    }).catch((error) => {
+      if (!alive) return;
+      const wait = left > 0 && error?.code === "RESOURCE_UNAVAILABLE";
+      setPending(wait);
+      if (wait) timer = globalThis.setTimeout(() => { void load(left - 1); }, PICTURE_RETRY_MS);
+    });
+    void load(edited ? PICTURE_RETRIES : 0);
+    return () => { alive = false; globalThis.clearTimeout(timer); if (objectUrl) globalThis.URL.revokeObjectURL(objectUrl); };
+  }, [onLoadSlidesPreview, revision, edited]);
   const slide = slides[index];
   if (!slide) return <p>{msg("viewer.slides.none")}</p>;
   const count = slides.length;
@@ -314,6 +335,7 @@ function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesP
         backgroundSize: `100% ${count * 100}%`, backgroundPosition: `0% ${count > 1 ? (index / (count - 1)) * 100 : 0}%`,
         borderRadius: 8, border: "1px solid var(--studio-border, #8883)",
       }} />}
+      {pending && <p className="studio-slide-pending" role="status">{msg("viewer.slides.picture_pending")}</p>}
       <div className="studio-slide" style={!picture && slide.visual === "cover" ? { display: "flex", flexDirection: "column", justifyContent: "safe center", textAlign: "center" } : undefined}>
         <h4>{slide.headline}</h4>
         {items.length > 0 && <ul style={{ listStyle: "none", padding: 0 }}>{items.map((item, i) => <li key={i}>
@@ -332,8 +354,8 @@ function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesP
   </div>;
 }
 
-export function SlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision }) {
-  if (content.schema === SLIDES_V2) return <DesignedSlidesViewer content={content} evidence={evidence} onOpenEvidence={onOpenEvidence} onLoadSlidesPreview={onLoadSlidesPreview} revision={revision} />;
+export function SlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision, edited }) {
+  if (content.schema === SLIDES_V2) return <DesignedSlidesViewer content={content} evidence={evidence} onOpenEvidence={onOpenEvidence} onLoadSlidesPreview={onLoadSlidesPreview} revision={revision} edited={edited} />;
   const slides = content.body?.slides ?? [];
   const [index, setIndex] = useState(0);
   const [notes, setNotes] = useState(false);
@@ -569,7 +591,7 @@ export function StudioViewer({ output, research = false, onConfirmOutline, onCan
     case "mind_map": return <MindMapViewer {...common} onAskAboutNode={onAskAboutNode} />;
     case "flashcards": return <FlashcardsViewer {...common} onAttempt={(payload) => onAttempt?.("flashcard", payload)} />;
     case "quiz": return <QuizViewer {...common} onAttempt={(payload) => onAttempt?.("quiz", payload)} />;
-    case "slides": return <SlidesViewer {...common} onLoadSlidesPreview={onLoadSlidesPreview} revision={output.current_revision} />;
+    case "slides": return <SlidesViewer {...common} onLoadSlidesPreview={onLoadSlidesPreview} revision={output.current_revision} edited={output.revision.revision_type === "user_edit"} />;
     case "infographic": return <InfographicViewer {...common} onLoadImage={onLoadImage} />;
     case "audio_overview": return <AudioViewer {...common} onLoadAudio={onLoadAudio} />;
     case "video_overview": return <VideoViewer {...common} onLoadVideo={onLoadVideo} onLoadCaptions={onLoadCaptions} confirmedOutline={Boolean(output.settings?.confirmed_outline)} />;

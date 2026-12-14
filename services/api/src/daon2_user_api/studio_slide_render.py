@@ -46,6 +46,8 @@ def labels_only(slides: Any) -> list[dict[str, Any]]:
                 value = str(item.get("value") or "").strip()
                 # 이름표(제목, kpi는 값도)가 장에 남는 항목만 설명을 노트로 옮긴다. 아니면 빈 상자가 되므로 글을 둔다
                 shows = bool(title) or (slide.get("visual") == "kpi" and bool(value))
+                if slide.get("visual") == "before_after" and not value:
+                    shows = False  # 값 없는 전후 비교에서 설명까지 옮기면 무엇이 달라졌는지 장에 남지 않는다
                 if text and shows:
                     moved.append(f"· {title}: {text}" if title else f"· {text}")
                     item["text"] = ""
