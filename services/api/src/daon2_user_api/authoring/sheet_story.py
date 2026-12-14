@@ -234,7 +234,12 @@ def _without_pending(text: str, pending: list[str]) -> str:
 
 
 _NAMED = re.compile(r"^(?:핵심\s*메시지|key\s*message)\s*(?:[:：]\s*|\n|$)", re.I)  # 글 앞에 칸 이름을 쓴 것
+COPIED_LABELS = 6  # 한 장에서 템플릿과 같은 이름표가 이만큼이면 옮겨 쓴 것으로 본다
 _SLASH = re.compile(r"\s+/\s*|\s*/\s+")
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]", "", text).lower()
 
 
 def _without_copies(text: str, cell: Any) -> tuple[str, str]:
@@ -309,6 +314,11 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         text = _without_pending(text, pending)
         if text:
             cells[name] = text
+    same = [name for name, text in cells.items() if known[name].role not in ("heading", "key_message") and known[name].hint
+            and len(_letters(text)) >= 3 and _letters(text) == _letters(known[name].text)]
+    if len(same) >= COPIED_LABELS:  # 이름표 한두 개는 템플릿과 같아도 되지만, 구조도를 통째로 옮기면 이 사업의 내용이 아니다
+        issue(f"칸 {', '.join(same)}에 예시 글을 그대로 옮겼습니다. 예시는 모양만 보고, 이 사업의 구성 요소 이름으로 새로 쓰세요")
+        samples.update({name: cells[name] for name in same})
     values = {"cells": cells, "tables": full_rows(sheet, _tables(item, sheet, issue, pending))}
     sparse = _filled(values) * 2 < _size(book, index)
     if samples:  # 다시 써도 남으면 빈 상자보다 템플릿 글이 낫다. 작성자가 보게 표시한다

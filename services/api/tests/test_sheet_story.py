@@ -295,3 +295,18 @@ def test_key_message_drops_its_own_name_and_a_cut_heading_is_completed():
         cell["text"] = {heading.id: heading.text[:5] + "…", message.id: "핵심 메시지\n요구를 모두 답한다"}.get(cell["id"], cell["text"])
     cells = check(data, book=book).values["cells"]
     assert cells[heading.id] == heading.text and cells[message.id] == "요구를 모두 답한다"
+
+
+def copied_labels(count):
+    labels = {cell.id: cell.text for cell in BOOK.cells(LAYERS) if cell.text.startswith(("역할", "1. 계", "2. 계", "3. 계", "4. 계"))}
+    data = filled(LAYERS)
+    for cell in data["slides"][0]["cells"]:
+        if cell["id"] in list(labels)[:count]:
+            cell["text"] = labels[cell["id"]].replace("\n", " / ")  # 띄어쓰기·기호만 바꿔 옮긴 것도 같다
+    return check(data, LAYERS)
+
+
+def test_a_structure_copied_from_the_template_is_written_again():
+    result = copied_labels(8)
+    assert result.copied and "구성 요소 이름으로" in result.issues[0] and SAMPLE_FLAG in result.flags
+    assert not copied_labels(3).issues  # 이름표 몇 개는 템플릿과 같아도 된다

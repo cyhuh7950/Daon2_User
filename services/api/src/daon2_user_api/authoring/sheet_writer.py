@@ -178,8 +178,8 @@ class SheetWriter:
         return done, terms, provider
 
 
-def _worse(found: Written) -> tuple[bool, int, int]:
-    return found.sparse, len(found.issues), found.long
+def _worse(found: Written) -> tuple[bool, bool, int, int]:
+    return found.sparse, found.copied, len(found.issues), found.long
 
 
 def _terms(data: Any) -> list[Any]:
