@@ -218,7 +218,7 @@ class Written:
 _TOOL_WORDS = re.compile(r"(?<![A-Za-z])(?:requirements?|storyline|slide_no|refs|past_proposal|author_input|key\s*message)(?![A-Za-z])"
                          r"|글자\s*수\s*(?:제한|이내|한도)|완결(?:된)?\s*문장|개조식", re.I)
 _BLANK_NAME = re.compile(r"(?<![A-Za-z])(?:Layer|Module|Group)\s+[A-Z](?![A-Za-z])"
-                         r"|^(?:\d+\.\s*)?(?:[가-힣]+\s)?(?:원칙|이슈|항목|모듈|요소|계층|방안|전략)\s*(?:하나|둘|셋|넷|다섯|[A-F])$", re.M)
+                         r"|^(?:\d+\.\s*)?(?:[가-힣]+\s)?(?:원칙|이슈|항목|모듈|요소|계층|방안|전략)\s*(?:하나|둘|셋|넷|다섯|[A-F])$|^역할\s*[가나다라마바]$", re.M)
 _NOTE_TALK = re.compile(r"(?<![A-Za-z])[ct]\d{1,3}(?!\d)|(?<![A-Za-z])(?:refs|bars)(?![A-Za-z])|(?:지난|이전|과거|이번)\s*응답|글자\s*수|\d+자[·\s]|예시\s*(?:문구|글)"
                         r"|예시는")
 _BAR_TEXT = re.compile(r"^\[?\s*(\d+)\s*[,~]\s*(\d+)\s*\]?$")
@@ -326,7 +326,7 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         if known[name].role == "key_message":
             text = _NAMED.sub("", text)
         text, copied = _without_copies(text, known[name])
-        if copied:
+        if copied and not (text and len(_norm(copied)) < COPY_LEAST):  # 새 글 옆에 남은 짧은 이름표(「모듈 A0」)는 빼기만 하면 된다
             issue(f"칸 {name}에 예시 글을 그대로 옮겼습니다. 이 사업의 내용으로 새로 쓰세요")
             if not text and not copied.rstrip().endswith("…") and not re.search(r"\d", copied) and not GUIDE.search(known[name].text):
                 samples[name] = copied

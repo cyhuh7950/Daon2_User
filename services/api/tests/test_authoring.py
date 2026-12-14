@@ -222,7 +222,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(ruleset["status"], "done")
         self.assertEqual(len(ruleset["results"]), 7)
         self.assertEqual(document["notice"], "AI 작성 초안, 전문가 검토 필요")
-        self.assertTrue(any("proposer_profile" in item for item in document["open_items"]))
+        self.assertTrue(any("제안사 정보" in item for item in document["open_items"]))
         origins = {e["ref_id"]: e["origin"] for e in result.evidence}
         self.assertEqual(origins["S2"], "notebook_source")
         self.assertEqual(origins["K1"], "mcp_daon_rag")

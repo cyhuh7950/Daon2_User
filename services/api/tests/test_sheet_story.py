@@ -372,13 +372,13 @@ def test_unknown_identifiers_include_dates():
 
 
 @pytest.mark.parametrize("text", ["이 requirements 를 정리한다", "마지막 요약은 완결 문장으로 닫는다", "slide_no 1에 맞춘다", "글자 수 제한을 지켰다",
-                                  "통합 계층 Layer A", "원칙 하나"])
+                                  "통합 계층 Layer A", "원칙 하나", "역할 가"])
 def test_tool_words_and_placeholder_names_are_written_again(text):
     result = check(filled(RESPONSE, text))
     assert any("내용이 아닌 말" in issue or "임시 이름" in issue for issue in result.issues)
 
 
-@pytest.mark.parametrize("text", ["요구사항을 정리", "API 연계", "Phase 1 분석", "원칙 준수", "1단계 분석", "문장 뜻 검색"])
+@pytest.mark.parametrize("text", ["요구사항을 정리", "API 연계", "Phase 1 분석", "원칙 준수", "1단계 분석", "문장 뜻 검색", "역할 가이드"])
 def test_ordinary_words_are_not_tool_words(text):
     assert check(filled(RESPONSE, text)).issues == []
 
@@ -393,3 +393,19 @@ def test_prompt_asks_for_the_learned_sentence_ending():
     options = dict(unit=UNIT, label="품질", overview="", glossary=[], evidence=evidence(), kind=COMMON)
     assert "'~니다'" in sheet_write_prompt([row_of(RESPONSE)], BOOK, ending="nida", **options).user
     assert "[문장 끝]" not in sheet_write_prompt([row_of(RESPONSE)], BOOK, **options).user
+
+
+def test_list_numbers_are_not_amounts_or_scores():
+    assert unknown_numbers("1. 원칙\n2. 점검 활동\n3. 분석", ["근거"]) == []
+    assert carried_facts("1. 원가 관리", ["1. 원가 관리"], ["새 사업"]) == []
+    assert unknown_numbers("총 1,500원, 99.5% 유지", ["근거"]) == ["1,500원", "99.5%"]
+
+
+@pytest.mark.parametrize("written, kept, again", [("모듈 A0 / 낱말 검색", "낱말 검색", False), ("모듈 A0", None, True)])
+def test_a_placeholder_label_beside_new_text_is_just_dropped(written, kept, again):
+    book, cell = sampled("모듈 A0\n(OO 기능)")
+    data = filled(RESPONSE)
+    next(item for item in data["slides"][0]["cells"] if item["id"] == cell.id)["text"] = written
+    result = check(data, book=book)
+    assert result.values["cells"].get(cell.id) == kept
+    assert any("예시 글을" in issue for issue in result.issues) is again
