@@ -5,7 +5,6 @@ import pytest
 
 from daon2_user_api.studio_context_builder import ContextPack, Passage
 from daon2_user_api.studio_slide_plan import SCHEMA_NAME, is_v2, plan_prompt, validate_v2
-from daon2_user_api.studio_spoken import spoken
 from daon2_user_api.studio_workspace import StudioError
 
 
@@ -373,52 +372,6 @@ def _named(*titles, text="무인 대출 기기"):
     return [{"title": t, "text": text, "value": None, "icon": None} for t in titles]
 
 
-NOUNS = "나눔은 순환이다. 부엌 넓히기. 깔때기 모양이다. 어린이를 돕는다. 곰팡이가 생긴다. 쓰레기를 줄이는 일. 물을 마시는 시간. 온실효과. 계약은 무효. "
-TOLD = ["나눔은 다섯 단계가 되풀이되는 순환이라고 말합니다.", "이웃이 함께 요리하고 도시락으로 전한다고 설명합니다."]
-
-
-@pytest.mark.parametrize("said, kept", [
-    ("나눔은 되풀이되는 순환이라고 말합니다.", "나눔은 되풀이되는 순환입니다."),
-    ("효과가 큰 일은 부엌 넓히기라고 설명합니다.", "효과가 큰 일은 부엌 넓히기입니다."),
-    ("만든 음식을 도시락으로 전한다고 덧붙입니다.", "만든 음식을 도시락으로 전합니다."),
-    ("가구가 늘었다고 이어 말합니다.", "가구가 늘었습니다."),
-    ("가운데에 부엌이 있다고 말합니다.", "가운데에 부엌이 있습니다."),
-    ("효과가 크다고 덧붙입니다.", "효과가 큽니다."),
-    ("이웃이 음식을 만든다고 말합니다.", "이웃이 음식을 만듭니다."),
-    ("이웃이 함께 먹는다고 말합니다.", "이웃이 함께 먹습니다."),
-    ("사람이 줄어드는 깔때기 모양이라는 점을 짚어 줍니다.", "사람이 줄어드는 깔때기 모양입니다."),
-    ("기관마다 역할을 나누어 가진다는 점을 강조합니다.", "기관마다 역할을 나누어 가집니다."),
-    ("오늘의 주인공은 어린이라고 말합니다.", "오늘의 주인공은 어린이입니다."),
-    ("이용자 만족도는 87%라고 덧붙입니다.", "이용자 만족도는 87%입니다."),
-    ("꾸준히 나온 사람은 150명이라고 이어 말합니다.", "꾸준히 나온 사람은 150명입니다."),
-    ("이것은 끝이 아니라고 덧붙입니다.", "이것은 끝이 아닙니다."),
-])
-def test_노트가_전하는_말투면_바로_말하는_문장으로_바꾼다(said, kept):
-    slides = [s("cover", "표지"), *({**s("cards", h), "notes": n} for h, n in zip("가나다", [said, *TOLD]))]
-    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"], NOUNS))
-    assert body["slides"][1]["notes"] == kept
-    assert body["slides"][2]["notes"] == "나눔은 다섯 단계가 되풀이되는 순환입니다."
-
-
-def test_남의_말을_옮긴_문장은_그대로_둔다():
-    quoted = "보고서는 이용이 늘었다고 말합니다."
-    body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), {**s("cards", "가"), "notes": quoted}, s("cards", "나"), s("cards", "다")]}, pack(["S1"]))
-    assert body["slides"][1]["notes"] == quoted  # 한 장뿐이면 소스의 말일 수 있다
-    slides = [s("cover", "표지"), *({**s("cards", h), "notes": n} for h, n in zip("가나다", [quoted, *TOLD]))]
-    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
-    assert body["slides"][1]["notes"] == quoted
-
-
-def test_발표자에게_이르는_문장은_한_장이어도_고친다():
-    note = "참여와 만족이 함께 늘었다는 점을 그대로 읽어서 전달하시면 됩니다."
-    assert _one({**s("cards", "가"), "notes": note})["notes"] == "참여와 만족이 함께 늘었습니다."
-
-
-def test_발표자에게_이르기만_하는_문장은_뺀다():
-    note = "참여가 12%입니다. 숫자와 단위를 그대로 말씀하시면 됩니다."
-    assert _one({**s("cards", "가"), "notes": note})["notes"] == "참여가 12%입니다."
-
-
 def test_hub_가운데_글도_낱말_중간에서_자르지_않는다():
     assert _one(s("hub", "협력"), center="우리동네 공유부엌")["center"] == "공유부엌"
 
@@ -469,31 +422,6 @@ def test_지시문은_전하는_말투와_순환_가운데_글을_일러_준다(
     assert "라고 말합니다" in text and "다시 시작" in text
 
 
-@pytest.mark.parametrize("said", [
-    "순자는 사람의 본성이 악하다고 말합니다.", "피고는 계약이 무효라고 말합니다.", "피고는 돈을 갚았다고 말합니다.", "주민들은 공기가 나빠졌다고 말합니다.",
-    "일부는 백신이 위험하다고 말합니다.", "많은 사람이 지구가 평평하다고 말합니다.", "WHO는 하루 소금 5g 이하가 좋다고 안내합니다.",
-    "119에 전화해 불이 났다고 말하면 됩니다.", "길을 잃으면 도와 달라고 말하면 됩니다.", "고객에게 환불이 가능하다고 안내하시면 됩니다.",
-    "물을 마시라고 안내합니다.", "창문을 열라고 안내합니다.", "불을 끄라고 안내합니다.", "짜게 먹지 말라고 강조합니다.", "꼭 참석해 달라고 말씀드립니다.",
-    "모두 쓰레기를 줄이라고 말합니다.", "원인은 떡볶이라고 말합니다.", "이 현상을 온실효과라고 설명합니다.", "세종은 백성이 글을 몰라 어려움을 겪는다고 말합니다.", "반대하는 쪽은 비용이 너무 크다고 말합니다.",
-    "우리는 이 과정을 발효라고 말합니다.", "곧 끝날 거라고 말합니다.",
-])
-def test_옮긴_말과_시키는_말과_모르는_낱말은_그대로_둔다(said):
-    assert spoken(said, True, source="나눔은 순환이다.", known=NOUNS)[0] == said
-
-
-def test_명사_끝의_이는_소스로_가린다():
-    assert spoken("원인은 곰팡이라고 말합니다.", True, known=NOUNS)[0] == "원인은 곰팡이입니다."
-
-
-def test_소스가_남의_말이나_절차를_적은_대목이면_고치지_않는다():
-    said = "본성은 악하다고 말합니다."
-    assert spoken(said, True, source="순자는 본성이 악하다고 보았다.")[0] == said
-    steps = "민원 전화를 겁니다. 접수 번호를 그대로 말씀하시면 됩니다."
-    assert spoken(steps, source="접수 번호를 그대로 말한다.")[0] == steps
-    steps = "민원 전화를 겁니다. 접수 번호를 그대로 말하면 됩니다."
-    assert spoken(steps)[0] == steps
-
-
 def test_matrix_글에서_다른_속성의_크기나_부정문을_읽지_않는다():
     def visual(*texts):
         items = [{**i, "text": t} for i, t in zip(_named("가", "나", "다", "라"), texts)]
@@ -502,3 +430,19 @@ def test_matrix_글에서_다른_속성의_크기나_부정문을_읽지_않는�
     assert visual(*texts)["visual"] == "grid"
     assert [i["title"] for i in visual("중요도가 높고 긴급도가 높은 일", "중요도가 높고 긴급도가 낮은 일", *texts[2:])["items"]] == ["라", "가", "다", "나"]
     assert visual(*(f"중요도가 {a} 편이 아니고 긴급도가 {b} 일" for a in ("큰", "작은") for b in ("큰", "작은")))["visual"] == "grid"
+    assert visual(*(f"중요도가 {a} 편이고 처리 긴급도가 {b} 일" for a in ("큰", "작은") for b in ("큰", "작은")))["visual"] == "matrix"
+
+
+def test_matrix_기준_이름이_두_낱말이면_끝_낱말만_같은_다른_기준은_받지_않는다():
+    items = [{**i, "text": f"효과가 {a} 비용 부담이 {b} 일"} for i, (a, b) in
+             zip(_named("가", "나", "다", "라"), [("크고", "작은"), ("크고", "큰"), ("작고", "작은"), ("작고", "큰")])]
+    assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])["visual"] == "grid"
+
+
+@pytest.mark.parametrize("note", ["피고는 계약이 무효라고 말합니다.", "임대인 이씨는 보증금을 이미 돌려주었다고 말합니다.", "산불이 나면 바로 떠나라고 안내합니다.",
+                                  "민원 전화를 겁니다. 접수 번호를 그대로 말씀하시면 됩니다."])
+def test_노트의_말은_고쳐_쓰지_않는다(note):
+    """규칙으로 고쳐 쓰면 남의 말이 사실이 된다(2026-12-15 독립 검토). 말투는 모델에게 다시 묻는다(studio_spoken)."""
+    slides = [s("cover", "표지"), *({**s("cards", h), "notes": note} for h in "가나다")]
+    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
+    assert [x["notes"] for x in body["slides"][1:]] == [note] * 3

@@ -13,7 +13,7 @@ from .authoring import icons
 from .authoring import slide_plan as P
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
-from .studio_spoken import names_of, spoken, told_style
+from .studio_spoken import spoken
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
@@ -142,9 +142,12 @@ def _same_axis(a: str, b: str) -> int:
 
 
 def _ends_with(name: str, axis: str) -> bool:
-    """설명에서 찾은 「그리고 준비 부담이」가 기준 이름 「준비 부담」의 끝 낱말로 끝나는가."""
+    """설명에서 찾은 「준비 부담이」·「부담도」가 기준 이름 「준비 부담」을 가리키는가(「비용 부담」은 아니다)."""
     words, wanted = name.lower().split(), axis.lower().split()
-    return bool(words and wanted) and wanted[-1] in (words[-1], re.sub(r"(?<=.)[이가은는도]$", "", words[-1]))
+    if not words or not wanted:
+        return False
+    size = min(len(words), len(wanted))
+    return any([*words[:-1], last][-size:] == wanted[-size:] for last in (words[-1], re.sub(r"(?<=.)[이가은는도]$", "", words[-1])))
 
 
 def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
@@ -277,12 +280,6 @@ def _keep_values(slide: dict[str, Any], planned: str) -> dict[str, Any]:
     return {**slide, "items": [P.value_in_title(item) for item in slide["items"]]}
 
 
-def source_text(refs: list[str], pack: ContextPack) -> str:
-    """그 장의 근거 원문. refs가 없으면(표지 등) 소스 전체."""
-    texts = pack.by_ref()
-    return "\n".join(texts[r].text for r in (refs or texts) if r in texts)
-
-
 def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
     known = pack.by_ref()
     return P._numbers("\n".join(known[r].text for r in refs if r in known))
@@ -318,8 +315,6 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     w = Warnings()
     raw = data.get("slides") if isinstance(data, Mapping) else None
     raw = [_tidied(one) for one in raw] if isinstance(raw, list) else None
-    told = told_style(one.get("notes") for one in raw or [] if isinstance(one, Mapping))
-    known = f"{names_of(raw or [])}\n{source_text([], pack)}"
     shaped = P._shaped(list(raw)[:max_slides] if isinstance(raw, list) else [], [])
     used: list[str] = []
     slides: list[dict[str, Any]] = []
@@ -350,7 +345,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         check_anchors(text, refs, pack, w, path)
         used += refs
         checked.pop("continued", None)
-        checked["notes"] = text_field(spoken(checked["notes"], told, source=source_text(refs, pack), known=known)[0], 1500)
+        checked["notes"] = text_field(spoken(checked["notes"])[0], 1500)
         slides.append({**checked, "refs": refs})
     if len(slides) < min_slides:
         raise StudioError("STUDIO_VALIDATION_FAILED", 502)

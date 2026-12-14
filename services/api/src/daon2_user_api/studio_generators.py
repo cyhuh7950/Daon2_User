@@ -17,6 +17,7 @@ from . import studio_illustrations as IL
 from .studio_image_settings import DEFAULT_ON_FAILURE, DEFAULT_INSPECT, DEFAULT_ORG_MAX, DEFAULT_USER_MAX, ImageSettings, effective
 from .studio_knowledge import UNIT_EVIDENCE_LIMIT
 from .studio_source_reader import StudioSourceReader
+from .studio_spoken import better_plan
 from .studio_workspace import StudioContext, StudioError
 from .studio_text_generation import StudioPrompt, StudioTextGenerator
 from .studio_web_page import WebPageCheckFailed, finalize_html, validate_web_page, verified_body, verified_text
@@ -414,18 +415,8 @@ class SlidesGenerator(_Base):
             # 모든 장에 그리면 장 수만큼이므로 계획 전에 알 수 있다: 구성 확인에서 처리를 고르게 하고 멈춘다(통제 B).
             return self._outline_review(ctx, pack, count, plan=plan)
         ctx.progress(15, "슬라이드 구성")
-        def plan_deck() -> Mapping[str, object]:
-            return self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SP.STUDIO_SLIDE_SCHEMA, pack,
-                             tokens=min(6000, 450 * count + 600))
-
-        data = plan_deck()
-        if len(V.as_list(data.get("slides"), count)) * 3 < count:  # 모델이 표지 등 한두 장만 쓰고 끝낸 답: 한 번만 다시 묻고 긴 쪽을 쓴다
-            try:
-                again = plan_deck()
-            except StudioError:
-                again = {}  # 첫 답은 쓸 수 있으므로 그대로 쓴다(취소는 StudioCancelled라 그대로 멈춘다)
-            if len(V.as_list(again.get("slides"), count)) > len(V.as_list(data.get("slides"), count)):
-                data = again
+        data = better_plan(lambda reminder: self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요") + reminder, SP.STUDIO_SLIDE_SCHEMA,
+                                                      pack, tokens=min(6000, 450 * count + 600)), count, StudioError)
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
 
@@ -515,7 +506,8 @@ class SlidesGenerator(_Base):
         ctx.progress(15, "확정한 구성으로 슬라이드 작성")
         task = (f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서는 바꾸지 않고, "
                 f"각 장의 headline은 확정한 제목을 그대로 씁니다\n[확정한 구성 — 사용자 지시]\n{plan}\n")
-        data = self._ask(ctx, SP.plan_prompt(task), SP.STUDIO_SLIDE_SCHEMA, pack, tokens=min(9000, 450 * len(items) + 600))
+        data = better_plan(lambda reminder: self._ask(ctx, SP.plan_prompt(task) + reminder, SP.STUDIO_SLIDE_SCHEMA, pack,
+                                                      tokens=min(9000, 450 * len(items) + 600)), len(items), StudioError)
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}
