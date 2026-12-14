@@ -128,7 +128,7 @@ class PostgresUserProviderCredentialService:
                 bool(provider[4]), 1,
             )
             try:
-                if provider_code in {"CUSTOM", "OMNIROUTE"}:
+                if provider_code in {"CUSTOM", "OMNIROUTE", "EOUL_GATEWAY"}:
                     allowed = connection.execute(
                         "SELECT model_id FROM system_provider_allowed_models "
                         "WHERE connection_id=%s ORDER BY model_id",

@@ -2553,3 +2553,67 @@ def test_admin_can_set_image_generation_capability() -> None:
     assert item["effective_capabilities"] == ["image_generation"] and item["override_applied"] is True
     assert "override_applied=true" in calls[0][0] and calls[0][1][0] == ["image_generation"]
     assert "catalog_status,catalog_version,catalog_origin" in calls[0][0]  # _model_view가 catalog_origin 열을 읽는다
+
+
+def _eoul_service(monkeypatch, *, listed=("assistant-default", "auto")):
+    transport = FixtureTransport()
+    transport.responses["https://eoul.example/v1/models"] = TransportResponse(
+        200, {"object": "list", "data": [{"id": item, "object": "model", "type": "model"} for item in listed]})
+    transport.responses["https://eoul.example/v1/chat/completions"] = TransportResponse(
+        200, {"choices": [{"message": {"content": "ok"}}]})
+    service, database = compatible_service(monkeypatch, transport)
+    created, _ = service.create_connection(context(), ProviderConnectionCreateCommand(
+        connection_id="eoul-1", provider_code="EOUL_GATEWAY", display_name="Eoul",
+        base_url="https://eoul.example/v1", credential="fixture-eoul-key",
+        logical_model_ids=(), enabled=True, expected_version=0, access_mode="public",
+        credential_requirement="required", short_code="EG", adapter_type="EOUL_GATEWAY",
+        allowed_model_ids=(), provider_name="Eoul",
+    ), "eoul-create-001")
+    assert created["verification_status"] == "verified"
+    transport.requests.clear()
+    return service, database, transport
+
+
+def _eoul_select(service, model_ids, *, version):
+    return service.update_connection(context(), "eoul-1", ProviderConnectionUpdateCommand(
+        display_name="Eoul", base_url="https://eoul.example/v1", credential=None,
+        logical_model_ids=model_ids, enabled=True, expected_version=version, access_mode="public",
+        credential_requirement="required", short_code="EG", adapter_type="EOUL_GATEWAY",
+        allowed_model_ids=model_ids, provider_name="Eoul", skip_verification=True,
+    ), f"eoul-select-{version}")[0]
+
+
+def _eoul_test(service):
+    return service.test_connection(context(), connection_id="eoul-1", provider_code=None, adapter_type="EOUL_GATEWAY",
+                                   base_url=None, credential=None, model_ids=(), persist=False)
+
+
+def test_eoul_gateway_without_models_can_be_tested_then_listed_then_selected(monkeypatch) -> None:
+    service, _database, transport = _eoul_service(monkeypatch)
+
+    assert _eoul_test(service)["ok"] is True
+    assert {request[0] for request in transport.requests} == {"GET"}
+
+    listed, _ = service.refresh_catalog(context(), "eoul-1", 1, "eoul-refresh-001")
+    assert [item["model_id"] for item in listed["models"]] == ["assistant-default", "auto"]
+    assert listed["allowed_model_ids"] == []
+
+    saved = _eoul_select(service, ("auto",), version=2)
+    assert saved["allowed_model_ids"] == ["auto"]
+    assert {item["model_id"]: item["catalog_status"] for item in saved["models"]} == {
+        "assistant-default": "ready", "auto": "ready"}
+
+    transport.requests.clear()
+    _eoul_test(service)
+    assert [request[3]["model"] for request in transport.requests if request[0] == "POST"] == ["auto"]
+
+
+def test_eoul_gateway_relisting_ignores_models_that_disappeared(monkeypatch) -> None:
+    service, _database, transport = _eoul_service(monkeypatch)
+    service.refresh_catalog(context(), "eoul-1", 1, "eoul-refresh-001")
+    transport.responses["https://eoul.example/v1/models"] = TransportResponse(200, {"data": [{"id": "new-model"}]})
+
+    listed, _ = service.refresh_catalog(context(), "eoul-1", 2, "eoul-refresh-002")
+
+    assert {item["model_id"]: item["catalog_status"] for item in listed["models"]} == {
+        "assistant-default": "stale", "auto": "stale", "new-model": "ready"}

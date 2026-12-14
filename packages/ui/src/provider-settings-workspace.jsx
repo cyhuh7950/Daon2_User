@@ -132,6 +132,7 @@ const PROVIDER_CAUSE_MESSAGES = Object.freeze({
   PROVIDER_CONNECTION_FAILED: "Provider에 연결하지 못했습니다. Endpoint 주소와 서버·네트워크 상태를 확인하세요.",
   PROVIDER_CATALOG_UNAVAILABLE: "Provider가 시간 안에 응답하지 않았거나 오류(5xx)를 돌려주었습니다. 일시적일 수 있으니 잠시 후 '연결 시험'을 다시 누르세요. 반복되면 서버에서 해당 Endpoint로 나갈 수 있는지(방화벽·프록시)와 Endpoint 주소를 확인하세요.",
   PROVIDER_CATALOG_RESPONSE_INVALID: "Provider가 예상과 다른 모델 목록을 돌려주었습니다. Endpoint가 맞는 API인지 확인하세요.",
+  PROVIDER_CATALOG_EMPTY: "이 Key로 쓸 수 있는 모델이 없습니다. 게이트웨이에서 이 Key에 모델을 열어 준 뒤 다시 시험하세요.",
   PROVIDER_PROBE_RESPONSE_INVALID: "연결 시험 응답이 예상과 달라 확인하지 못했습니다. Endpoint와 모델 ID를 확인하세요.",
   PROVIDER_RATE_LIMITED: "Provider가 요청 한도를 초과했다고 응답했습니다. 잠시 후 다시 시도하세요.",
   PROVIDER_CAPABILITY_UNSUPPORTED: "선택한 모델이 이 기능을 지원하지 않습니다. 다른 모델을 선택하세요.",

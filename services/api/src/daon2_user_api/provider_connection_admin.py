@@ -496,7 +496,7 @@ class PostgresProviderConnectionService:
                 row = self._load(connection, connection_id)
             except ProviderConnectionAdminError:
                 row = None
-            if row is not None and str(row[1]) in {"CUSTOM", "OMNIROUTE"}:
+            if row is not None and str(row[1]) in {"CUSTOM", "OMNIROUTE", "EOUL_GATEWAY"}:
                 allowed = tuple(str(item[0]) for item in connection.execute(
                     "SELECT model_id FROM system_provider_allowed_models WHERE connection_id=%s ORDER BY model_id",
                     (connection_id,)).fetchall())
@@ -776,13 +776,13 @@ class PostgresProviderConnectionService:
                     adapter.verify(profile, raw)
                     models = (
                         ProviderCatalog.from_logical_models(connection_id, provider_code, logical_model_ids)
-                        if provider_code == "OMNIROUTE" and logical_model_ids else ()
+                        if provider_code in {"OMNIROUTE", "EOUL_GATEWAY"} and logical_model_ids else ()
                     )
             elif provider_code in {"OMNIROUTE", "EOUL_GATEWAY", "SENTENCE_TRANSFORMERS"} and logical_model_ids:
                 # Explicit logical selections are cataloged without a remote lookup.
                 models = (
                     ProviderCatalog.from_logical_models(connection_id, provider_code, logical_model_ids)
-                    if provider_code == "OMNIROUTE" else adapter.discover_models(profile, raw)
+                    if provider_code in {"OMNIROUTE", "EOUL_GATEWAY"} else adapter.discover_models(profile, raw)
                 )
             else:
                 # Saving a connection must not delete a previously discovered
@@ -1187,7 +1187,8 @@ class PostgresProviderConnectionService:
                 self._replace_models(
                     connection, context, connection_id, models, int(row[0]),
                     preserve_existing_upstream=profile.base_url == str(current[3]),
-                    mark_missing_stale=not partial_probe,
+                    # 게이트웨이에서 일부 모델만 골라 저장해도 조회해 둔 나머지 목록은 그대로 둔다.
+                    mark_missing_stale=not partial_probe and str(current[1]) != "EOUL_GATEWAY",
                 )
             elif auto_model_id and not connection.execute(
                 "SELECT model_id FROM system_provider_models WHERE connection_id=%s AND model_id=ANY(%s)",
@@ -1326,7 +1327,7 @@ class PostgresProviderConnectionService:
                 raise ProviderConnectionAdminError("PROVIDER_PERSONAL_SYSTEM_KEY_FORBIDDEN", 409)
             model_rows = connection.execute(
                 "SELECT model_id FROM " + (
-                    "system_provider_allowed_models" if str(current[1]) in {"CUSTOM", "OMNIROUTE"} else "system_provider_models"
+                    "system_provider_allowed_models" if str(current[1]) in {"CUSTOM", "OMNIROUTE", "EOUL_GATEWAY"} else "system_provider_models"
                 ) + " WHERE connection_id=%s ORDER BY model_id",
                 (connection_id,),
             ).fetchall()
@@ -1387,7 +1388,9 @@ class PostgresProviderConnectionService:
             profile, _sealed_value, models = self._prepare(
                 connection_id=connection_id, provider_code=str(current[1]), display_name=str(current[2]),
                 base_url=str(current[3]), credential=None,
-                logical_model_ids=[str(row[0]) for row in model_rows], enabled=bool(current[9]),
+                # 게이트웨이 목록 조회는 앞서 등록된 모델과 상관없이 지금 목록을 읽는다.
+                logical_model_ids=[] if str(current[1]) == "EOUL_GATEWAY" else [str(row[0]) for row in model_rows],
+                enabled=bool(current[9]),
                 version=expected_version + 1, previous_sealed=self._sealed(current),
                 adapter_type=str(current[16]), rejected_model_ids=rejected_model_ids,
                 readiness_probe_sink=readiness_probes.append if bool(current[9]) else None,
