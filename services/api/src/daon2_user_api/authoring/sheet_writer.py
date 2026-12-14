@@ -66,6 +66,7 @@ class SheetWriter:
         texts = {str(row["id"]): str(row.get("text") or "") for row in current.get("requirements") or []}
         needs = [(str(name), texts[str(name)]) for name in unit.get("requirement_ids") or [] if str(name) in texts]
         sheets, used = sheet_neighbours(current, unit)
+        book = self.book.for_topic([label, unit.get("title") or ""])
         chunks = storyline_chunks(n)
         rows: list[dict[str, Any]] = []
         for start, size in chunks:
@@ -75,7 +76,7 @@ class SheetWriter:
             best: tuple[list[dict[str, Any]], list[str]] | None = None
             failure: StudioError | None = None
             for _ in range(2):
-                prompt = sheet_plan_prompt(unit, size, self.book, label=label, overview=overview, glossary=glossary, requirements=share,
+                prompt = sheet_plan_prompt(unit, size, book, label=label, overview=overview, glossary=glossary, requirements=share,
                                            violations=best[1] if best else (), part=(start + 1, start + size, n) if len(chunks) > 1 else None, **options)
                 try:
                     data = self._ask(prompt).data
@@ -84,7 +85,7 @@ class SheetWriter:
                         failure = error
                         continue
                     data = None
-                found = validate_sheet_plan(data, size, self.book, **check)
+                found = validate_sheet_plan(data, size, book, **check)
                 if best is None or len(found[1]) < len(best[1]):
                     best = found
                 if not found[1]:
@@ -152,7 +153,7 @@ class SheetWriter:
                 again.append(row)
                 issues.append(f"{row['slide_no']}번 장표가 없습니다")
             elif found.issues:
-                smaller = smaller_sheet(self.book, found) if found.sparse else None
+                smaller = smaller_sheet(self.book.for_topic([label, unit.get("title") or ""]), found) if found.sparse else None
                 again.append(row if smaller is None else {**row, "sheet": smaller})
                 issues += found.issues if smaller is None else \
                     [f"{row['slide_no']}번 장표: 내용이 적어 칸이 더 적은 장표로 바꿨습니다. 새 spec의 칸에 맞춰 다시 쓰세요"]

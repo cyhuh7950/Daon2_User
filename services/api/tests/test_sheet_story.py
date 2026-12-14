@@ -76,8 +76,8 @@ def evidence(**more):
     return Evidence(**{"rfp": [("S1", "응답 시간 3초 이내. 기간 5개월")], "allowed": ["응답 시간 3초 이내. 기간 5개월"], **more})
 
 
-def check(data, sheet=RESPONSE, given=None, kind=BUSINESS):
-    return check_sheets(data, [row_of(sheet)], BOOK, given or evidence(), kind=kind)[1]
+def check(data, sheet=RESPONSE, given=None, kind=BUSINESS, book=BOOK):
+    return check_sheets(data, [row_of(sheet)], book, given or evidence(), kind=kind)[1]
 
 
 @pytest.mark.parametrize("sheet", [LAYERS, RESPONSE, SCHEDULE])
@@ -144,7 +144,7 @@ def test_half_empty_sheet_moves_to_a_smaller_one():
     data = filled(LAYERS)
     data["slides"][0]["cells"] = data["slides"][0]["cells"][:4]
     result = check(data, LAYERS)
-    assert result.sparse and smaller_sheet(BOOK, result) == SCHEDULE
+    assert result.sparse and smaller_sheet(BOOK, result) != SCHEDULE  # 일정 장표는 일정을 쓸 때만
 
 
 def test_wrong_table_width_keeps_the_shape():
@@ -189,3 +189,45 @@ def test_content_kind(title, kind):
 def test_past_proposal_by_title():
     assert is_past_proposal("2023 A사업 제안서.pdf") and is_past_proposal("기술 제안서")
     assert not any(map(is_past_proposal, ("제안요청서.hwp", "과업내용서", "A사업 RFP 제안서 작성 안내", "품질 매뉴얼")))
+
+
+def test_spec_keeps_its_lines():
+    options = {"unit": UNIT, "label": "구성", "overview": "", "glossary": [], "evidence": evidence(), "kind": BUSINESS}
+    user = sheet_write_prompt([row_of(RESPONSE)], BOOK, **options).user
+    assert all(f"\n{line}" in user for line in BOOK.spec(RESPONSE).split("\n") if "<" not in line and "&" not in line)
+
+
+def test_copied_sample_sentences_are_dropped_but_short_names_stay():
+    book = read_book(template())
+    cell, short = [cell for cell in book.cells(RESPONSE) if cell.role != "heading"][:2]
+    cell.text = "• 착수 후 10일 이내 행정요건을 완비하고 일정 관리로 공정을 지킵니다\n• 두 번째"
+    cell.hint = "• 착수 후 10일 이내 행정요건을 완비하고 일정 관리로 / 공"
+    short.text = short.hint = "문제점"
+    data = filled(RESPONSE)
+    cells = {item["id"]: item for item in data["slides"][0]["cells"]}
+    cells[cell.id]["text"] = "착수 후 10일 이내 행정요건을 완비하고 일정 관리로 / 공\n상담 이력 통합"
+    cells[short.id]["text"] = "문제점"
+    result = check(data, book=book)
+    assert result.values["cells"][cell.id] == "상담 이력 통합" and result.values["cells"][short.id] == "문제점"
+    assert any(cell.id in text and "예시" in text for text in result.issues)
+
+
+def test_table_named_in_cells_is_not_an_error():
+    data = filled(RESPONSE)
+    data["slides"][0]["cells"].append({"id": BOOK.sheets[RESPONSE].tables[0].id, "text": ""})
+    assert check(data).issues == []
+
+
+def test_header_loses_the_letter_count_and_refs_are_read_loosely():
+    data = filled(RESPONSE, refs=["[S1]", "rfp_S1", "author_input"])
+    data["slides"][0]["tables"][0]["columns"] = ["구분(9자)", "요구 (20자)", "대응"]
+    result = check(data)
+    assert next(iter(result.values["tables"].values()))["columns"] == ["구분", "요구", "대응"]
+    assert result.slide["refs"] == ["S1"] and "UNKNOWN_REF" not in result.flags
+
+
+def test_years_without_evidence_are_reported():
+    data = filled(RESPONSE)
+    data["slides"][0]["cells"][1]["text"] = "2023년 인증"
+    assert NUMBER_FLAG in check(data).flags
+    assert NUMBER_FLAG not in check(data, given=evidence(allowed=["2023년 설립, 응답 3초"])).flags

@@ -32,7 +32,7 @@ def test_unreadable_or_bodyless_file_is_none():
 def test_spec_shows_hints_only_for_guide_form():
     book = read_book(template())
     index = next(sheet.index for sheet in book.sheets if sheet.tables and sheet.kind == "body" and not sheet.tables[0].period)
-    assert "항목별 대응 방안" in book.spec(index) and "대응 방안(" in book.spec(index)
+    assert "항목별 대응 방안" in book.spec(index) and "| 대응 방안" in book.spec(index)
     real = read_book(filled_template())
     assert not real.guide
     assert "한빛" not in real.menu() + "".join(real.spec(i) for i in real.choices)
@@ -126,3 +126,19 @@ class Context:
     ({"origin": "none", "format": "pptx"}, None), (None, None)])
 def test_load_sheets_reads_the_original(choice, expected):
     assert load_sheets(Context(), choice, store=Store(), reader=Reader()) == expected
+
+
+def test_company_sheets_are_only_for_company_items():
+    book = read_book(template())
+    cell = next(cell for cell in book.sheets[book.choices[0]].cells if cell.role == "headline")
+    cell.text = "가. 제안사 연혁 및 일반 현황"
+    assert book.for_topic(["추진 배경과 목표"]).choices == book.choices[1:]
+    assert book.for_topic(["제안사 일반 현황"]).choices == book.choices
+
+
+def test_form_table_asks_for_values_in_the_header():
+    book = read_book(template())
+    index = next(sheet.index for sheet in book.sheets if sheet.tables and sheet.kind == "body" and not sheet.tables[0].period)
+    book.sheets[index].tables[0].columns = ["회사명", "제안사명을 입력하세요", "대표자"]
+    spec = book.spec(index)
+    assert "회사명 | (값) | 대표자" in spec and "이름과 값" in spec and "회사명(" not in spec

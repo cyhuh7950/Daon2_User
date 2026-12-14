@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import io
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 from pptx import Presentation
@@ -15,13 +16,15 @@ from pptx import Presentation
 from .pptx_clone import clone_slide
 from .pptx_render import _delete_slide
 from .pptx_sheet_fill import FillResult, fill_sheet
-from .pptx_sheets import Block, Cell, Sheet, read_sheets
+from .pptx_sheets import GUIDE, Block, Cell, Sheet, read_sheets
 from .slide_plan import slide_shape
 from .template_maker import clean_sheets
 
 BLANK_MAX = 0.25
 LEAST_CHOICES = 3
 SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed"})
+_COMPANY = re.compile(r"일반\s*현황|연혁|(?:회사|제안사)\s*(?:소개|개요|현황)|재무\s*현황|(?:수행|유사|주요)\s*실적")
+_COMPANY_TOPIC = re.compile(_COMPANY.pattern + r"|제안사|회사|업체|기업|사업자")
 _ROLE = {"key_message": "핵심 메시지(문장)", "heading": "구역 제목"}
 
 
@@ -34,6 +37,16 @@ class SheetBook:
     guide: bool
     matrix: Sheet | None = None
     _prs: Any = field(default=None, repr=False)
+
+    def for_topic(self, texts: Iterable[str]) -> SheetBook:
+        """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를 설명하는 항목에서만 고른다."""
+        if any(_COMPANY_TOPIC.search(str(text)) for text in texts):
+            return self
+        left = [index for index in self.choices if not self.company(index)]
+        return replace(self, choices=left) if left and len(left) < len(self.choices) else self
+
+    def company(self, index: int) -> bool:
+        return any(_COMPANY.search(cell.text) for cell in self.sheets[index].cells if cell.role in ("headline", "section_title"))
 
     def menu(self) -> str:
         return "\n".join(f"- 장표 {index}: {_summary(self.sheets[index])}" for index in self.choices)
@@ -151,9 +164,14 @@ def _spec(sheet: Sheet) -> str:
         out += _block_spec(block, 0)
     for table in sheet.tables:
         text = [index for index in range(len(table.limits)) if index not in table.period]
-        names = " | ".join(f"{table.columns[index] or f'열 {index + 1}'}({table.limits[index]}자)" for index in text)
+        form = [index for index in text if GUIDE.search(table.columns[index])]
+        names = " | ".join("(값)" if index in form else table.columns[index] or f"열 {index + 1}" for index in text)
+        limits = "·".join(str(table.limits[index]) for index in text)
         rows = f"행은 꼭 {table.rows}개" if table.merged else f"행 {min(3, table.max_rows)}~{table.max_rows}개"
-        out.append(f"- 표 {table.id}: 열 {len(text)}개 {names}, {rows}")
+        out.append(f"- 표 {table.id}: 열 {len(text)}개, 칸 글자 수 {limits}자 이하, {rows}")
+        out.append(f"  머리 글(columns): {names}")
+        if form:
+            out.append("  이름과 값이 번갈아 놓인 표입니다. columns의 (값) 자리에도 실제 값을 쓰고, rows에는 그다음 줄부터 씁니다")
         if table.period:
             out.append(f"  일정 열 {len(table.period)}개({', '.join(table.columns[index] or str(number) for number, index in enumerate(table.period, 1))}): "
                        f"행마다 bars에 [시작, 끝](0~{len(table.period) - 1})")
