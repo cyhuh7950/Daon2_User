@@ -468,3 +468,13 @@ def test_막대_위_값은_서버_글꼴이_조금_넓어도_한_줄에_든다()
     ctx = SimpleNamespace(measure=lambda text, size, width, major=False: 1)
     assert figures._fit_pt(ctx, "340가구", tight, [pt, 24.0]) == 24.0
     assert figures._fit_pt(ctx, "340가구", tight * 2, [pt, 24.0]) == pt
+
+
+def test_긴_값도_막대로_그리고_값은_꺾이지_않는다():
+    """여유 어림에 맞는 크기가 없어도 가장 작은 크기로 막대를 그린다. 값 글 상자는 줄을 바꾸지 않아 제목으로 올라가지 않는다."""
+    items = [_item(f"{year}년 이용", value) for year, value in ((2023, "1,200,000원"), (2024, "2,400,000원"), (2025, "3,600,000원"))]
+    slide, fits = _render(_kpi([*items, _item("만족도", "87%")]))
+    assert fits
+    boxes = [s for s in slide.shapes if s.has_text_frame and s.text_frame.text.endswith("원")]
+    assert len(boxes) == 3 and all(s.text_frame.word_wrap is False for s in boxes)
+    assert sum(_prst(s) == "rect" and not _is_textbox(s) for s in slide.shapes) >= 3

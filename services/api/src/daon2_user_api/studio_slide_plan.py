@@ -93,18 +93,25 @@ def plan_prompt(task: str) -> str:
             "'비교해 보여 줍니다', '이 슬라이드는', '표지입니다')과 visual 이름(before_after, kpi 등)은 쓰지 않습니다.")
 
 
-_LEVEL = re.compile(r"([^,·;/()]*?)\s*(큼|크고|크다|큰|높음|높고|많음|많고|작음|작고|작다|작은|낮음|낮고|적음|적고)")
-_BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "많음", "많고")
+_BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "많음", "많고", "high", "large", "big")
+_SMALL = ("작음", "작고", "작다", "작은", "낮음", "낮고", "적음", "적고", "low", "small")
+_LEVEL_WORD = "|".join(_BIG + _SMALL)
+_LEVEL = re.compile(rf"([^,·;/]*?)\s*(?<![a-z])({_LEVEL_WORD})(?![a-z])")
+_AXIS_SCALE = re.compile(rf"\s*[:(\[]?\s*(?<![a-z])({_LEVEL_WORD})\s*[/↔~·→-].*$", re.I)
+_TURNED = re.compile("절감|감소|단축|절약|완화")
 
 
 def _levels(text: object) -> list[tuple[str, bool]]:
     """「효과 큼, 준비 부담 작음」 → [("효과", True), ("준비 부담", False)]."""
-    return [(name.strip(), word in _BIG) for name, word in _LEVEL.findall(text)] if isinstance(text, str) else []
+    if not isinstance(text, str):
+        return []
+    plain = re.sub(r"[:=()\[\]'\"「」]", " ", text.lower())
+    return [(" ".join(name.split()), word in _BIG) for name, word in _LEVEL.findall(plain)]
 
 
 def _axis_name(text: object) -> str:
-    """이름표에 붙은 「(작음↔큼)」, 「큼/작음」을 뗀 기준 이름."""
-    return re.sub(r"\s*(\(.*|(큼|작음|높음|낮음)\s*[/↔~·→-].*)$", "", text).strip() if isinstance(text, str) else ""
+    """이름표에 붙은 「(작음↔큼)」, 「: 큼/작음」을 뗀 기준 이름."""
+    return _AXIS_SCALE.sub("", text).strip() if isinstance(text, str) else ""
 
 
 def _with_matrix_axes(raw: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -118,8 +125,14 @@ def _with_matrix_axes(raw: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**raw, "axes": axes}
 
 
-def _same_words(a: str, b: str) -> int:
-    """두 기준 이름이 함께 쓰는 낱말 수(조사 「이·가·은·는」은 뗀다)."""
+def _same_axis(a: str, b: str) -> int:
+    """두 기준 이름이 닮은 정도: 띄어쓰기·대소문자를 빼고 같으면 100, 아니면 함께 쓰는 낱말 수(조사는 뗀다).
+    한쪽에만 「절감」처럼 크고 작음을 뒤집는 낱말이 있으면 0."""
+    a, b = a.lower(), b.lower()
+    if bool(_TURNED.search(a)) != bool(_TURNED.search(b)):
+        return 0
+    if "".join(a.split()) == "".join(b.split()):
+        return 100
     words = [{re.sub(r"(?<=..)[이가은는]$", "", w) for w in text.split()} for text in (a, b)]
     return len(words[0] & words[1])
 
@@ -137,9 +150,10 @@ def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, A
         if len(found) != 2:
             continue
         (a, a_big), (b, b_big) = found
-        straight, crossed = _same_words(across, a) + _same_words(up, b), _same_words(across, b) + _same_words(up, a)
-        if straight != crossed:
-            cells[(a_big, b_big) if straight > crossed else (b_big, a_big)] = item
+        straight, crossed = (_same_axis(across, a), _same_axis(up, b)), (_same_axis(across, b), _same_axis(up, a))
+        turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
+        if sum(straight) != sum(crossed) and sorted(turned[:2]) == sorted(turned[2:]):
+            cells[(a_big, b_big) if sum(straight) > sum(crossed) else (b_big, a_big)] = item
     if len(cells) == 4:
         return {**slide, "items": [cells[cell] for cell in ((False, True), (True, True), (False, False), (True, False))]}
     return {**{k: v for k, v in slide.items() if k != "axes"}, "visual": "grid"}
@@ -150,16 +164,20 @@ def _stacked_pyramid(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str,
     rows = raw.get("items") if isinstance(raw.get("items"), list) else []
     if slide["visual"] != "pyramid" or len(rows) != len(slide["items"]):
         return slide
-    layers = [row.get("layer") if isinstance(row, Mapping) else None for row in rows]
+    pairs = [(row.get("layer") if isinstance(row, Mapping) else None, item) for row, item in zip(rows, slide["items"])
+             if item["title"] or item["text"] or item["value"]]
+    layers = [layer for layer, _ in pairs]
     if any(type(n) is not int for n in layers) or len(set(layers)) != len(layers):
         return slide
-    return {**slide, "items": [item for _, item in sorted(zip(layers, slide["items"]), key=lambda pair: -pair[0])]}
+    return {**slide, "items": [item for _, item in sorted(pairs, key=lambda pair: -pair[0])]}
 
 
 _ABOUT_SLIDE = re.compile(
-    r"^이 (슬라이드|장|장면|그림|도식|표지|네 칸)(은|는|이|가|에서는) .*(보여 ?(줍|주|드)|설명|소개|정리|비교|안내|표지)"
-    r"|^(이 ?장은 |첫 장은 )?표지(입니다|로 시작)|(?<![A-Za-z])(before_after|icon_\w+)(?![A-Za-z])"
-    r"|(?<![A-Za-z])(kpi|matrix|funnel|pyramid|hierarchy)(?![A-Za-z]).*(보여 ?(줍|주|드)|배치|나누어)")
+    r"^(이|이번|본) ?(슬라이드|장|장면|그림|도식|표지|표|네 칸)(은|는|이|가|에서는|에서) "
+    r".*(보여 ?(줍니다|드립니다)|설명합니다|소개합니다|정리합니다|비교합니다|안내합니다|표지입니다)[.!]?$"
+    r"|^(첫 장은 )?표지(입니다|로 시작합니다)[.!]?$|(?<![A-Za-z])(before_after|icon_\w+)(?![A-Za-z])"
+    r"|(?<![A-Za-z])(kpi|matrix|funnel|pyramid|hierarchy) ?(항목|도식|그림|구성)", re.I)
+_QUANTITY = re.compile(r"\d|[두세네]\s?배|절반")
 
 
 def _spoken_notes(notes: object) -> str:
@@ -167,7 +185,7 @@ def _spoken_notes(notes: object) -> str:
     남는 문장이 없으면 원래 글을 둔다."""
     text = str(notes or "").strip()
     sentences = re.split(r"(?<=[.!?。])\s+", text)
-    kept = [one for one in sentences if any(c.isdigit() for c in one) or not _ABOUT_SLIDE.search(one)]
+    kept = [one for one in sentences if _QUANTITY.search(one) or not _ABOUT_SLIDE.search(one)]
     return " ".join(kept) if kept and len(kept) < len(sentences) else text
 
 
