@@ -201,13 +201,13 @@ def _text_w(text: str, pt: float) -> int:
 
 
 def _value_w(text: str, pt: float) -> int:
-    """큰 굵은 값 한 줄 폭 어림(한글 1, 숫자·기호 0.7, 여유 10%). `_units`의 0.55는 큰 굵은 숫자·「%」에서 좁아
+    """큰 굵은 값 한 줄 폭 어림(한글·「%」 1, 숫자·기호 0.7, 여유 10%). `_units`의 0.55는 큰 굵은 숫자·「%」에서 좁아
     LibreOffice가 「87%」를 두 줄로 꺾었다(Task 7 견본 비교)."""
     return int(_value_units(text) * pt * _EMU_PT) + 2 * _INSET_LR
 
 
 def _value_units(text: str) -> float:
-    return sum(1.0 if L._is_wide(ch) else 0.7 for ch in text) * 1.1
+    return sum(1.0 if L._is_wide(ch) or ch == "%" else 0.7 for ch in text) * 1.1
 
 
 def _one_line(ctx: Any, text: str, pt: float, width: int) -> bool:
@@ -215,8 +215,10 @@ def _one_line(ctx: Any, text: str, pt: float, width: int) -> bool:
 
 
 def _fit_pt(ctx: Any, text: str, width: int, sizes: list[float]) -> float | None:
-    """sizes(큰 것부터) 가운데 text가 width 한 줄에 드는 가장 큰 크기."""
-    return next((pt for pt in sizes if _one_line(ctx, text, pt, width)), None)
+    """sizes(큰 것부터) 가운데 text가 width 한 줄에 드는 가장 큰 크기. 변환기가 숫자와 한글 사이에 틈을 넣으므로
+    여유를 둔 어림(`_value_w`)으로도 드는 크기를 고르고, 그런 크기가 없으면 측정으로 드는 가장 작은 크기를 쓴다."""
+    fitting = [pt for pt in sizes if _one_line(ctx, text, pt, width)]
+    return next((pt for pt in fitting if _value_w(text, pt) <= width), fitting[-1] if fitting else None)
 
 
 def _value_sizes(ctx: Any) -> list[float]:
@@ -393,7 +395,8 @@ def _draw_bars(ctx: Any, bars: list[dict], parts: list[int], plan: dict, x: int,
         value_color = _on_bg(ctx, high) if i == n - 1 else value_ink
         vw = diagonal["value_w"][i] if diagonal else slot
         L._text(ctx, sx + (slot - vw) // 2, base - bar_h - plan["value_h"], vw, plan["value_h"], item["value"],
-                plan["vpt"], value_color, bold=True, major=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.BOTTOM)
+                plan["vpt"], value_color, bold=True, major=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.BOTTOM,
+                wrap=False)  # 글꼴이 어림보다 넓어도 두 줄로 꺾여 제목 쪽으로 올라가지 않게
         L._text(ctx, sx, base, slot, plan["label_h"], plan["labels"][i], ctx.body, ctx.bg_ink(),
                 align=PP_ALIGN.CENTER)
     if plan["caption"]:
@@ -490,7 +493,7 @@ def _draw_donut(ctx: Any, item: dict, part: int, plan: dict, x: int, y: int, wid
     sx, sy = rx + (d - side) // 2, y + (d - inner) // 2
     value_color = _readable(accent, fill, ctx.ink(fill))
     L._text(ctx, sx, sy, side, plan["value_h"], item["value"], plan["vpt"], value_color, bold=True,
-            major=True, align=PP_ALIGN.CENTER)
+            major=True, align=PP_ALIGN.CENTER, wrap=False)
     if plan["title"] and plan["inside"]:
         L._text(ctx, sx, sy + plan["value_h"], side, plan["title_h"], plan["title"], ctx.label_pt, ctx.ink(fill),
                 align=PP_ALIGN.CENTER)

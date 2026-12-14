@@ -246,8 +246,8 @@ def _set_run(run: Any, pt: float, color: str, *, bold: bool, major: bool) -> Non
 
 
 def _write(frame: Any, text: str, pt: float, color: str, *, bold: bool = False, major: bool = False,
-           align: Any = PP_ALIGN.LEFT, anchor: Any = MSO_ANCHOR.TOP) -> None:
-    frame.word_wrap = True
+           align: Any = PP_ALIGN.LEFT, anchor: Any = MSO_ANCHOR.TOP, wrap: bool = True) -> None:
+    frame.word_wrap = wrap
     frame.auto_size = MSO_AUTO_SIZE.NONE
     frame.vertical_anchor = anchor
     lines = (text or "").replace("\r\n", "\n").replace("\v", "\n").split("\n")

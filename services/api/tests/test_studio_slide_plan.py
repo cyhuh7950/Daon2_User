@@ -67,10 +67,10 @@ def _four(icon=None):
     return [{"title": n, "text": "무인 대출 기기", "value": None, "icon": icon} for n in names]
 
 
-def _placed(items):
+def _placed(items, axes=("효과", "비용")):
     """matrix 네 항목에 그리는 순서대로 칸 기준을 붙인다."""
     cells = [("작음", "큼"), ("큼", "큼"), ("작음", "작음"), ("큼", "작음")]
-    return [{**item, "x_level": x, "y_level": y} for item, (x, y) in zip(items, cells)]
+    return [{**item, "levels": f"{axes[0]} {x}, {axes[1]} {y}"} for item, (x, y) in zip(items, cells)]
 
 
 def _diagram(visual, items=None, **extra):
@@ -193,10 +193,10 @@ def test_value_is_checked_on_every_visual(visual, count):
 
 # ---- 실제 화면 시험(2026-12-14)에서 찾은 결함
 
-def _flagged_matrix(flags):
+def _flagged_matrix(flags, axes=("효과", "준비 부담"), levels="효과 {}, 준비 부담 {}"):
     names = ["도시락 나눔", "부엌 넓히기", "소식지 만들기", "야외 잔치"]
-    items = [{"title": n, "text": "", "value": None, "icon": None, "x_level": f[0], "y_level": f[1]} for n, f in zip(names, flags)]
-    slide = {**s("matrix", "네 칸"), "items": items, "axes": ["효과", "준비 부담"]}
+    items = [{"title": n, "text": "", "value": None, "icon": None, "levels": levels.format(*f) if all(f) else None} for n, f in zip(names, flags)]
+    slide = {**s("matrix", "네 칸"), "items": items, "axes": axes and list(axes)}
     body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), slide]}, pack(["S1"]))
     return body["slides"][1]
 
@@ -206,7 +206,7 @@ def test_matrix_항목은_두_기준의_크고_작음에_맞는_칸_순서로_�
     assert slide["visual"] == "matrix"
     # 그리는 순서: 왼쪽 위(가로 작음·세로 큼), 오른쪽 위, 왼쪽 아래, 오른쪽 아래(가로 큼·세로 작음)
     assert [i["title"] for i in slide["items"]] == ["야외 잔치", "부엌 넓히기", "소식지 만들기", "도시락 나눔"]
-    assert all("x_level" not in i and "y_level" not in i for i in slide["items"])
+    assert all("levels" not in i for i in slide["items"])
 
 
 @pytest.mark.parametrize("flags", [[("큼", "큼")] * 4, [(None, None)] * 4, [("큼", "작음"), ("큼", "큼"), ("작음", "작음"), ("작음", None)]])
@@ -226,7 +226,7 @@ def test_목록에_없는_아이콘_이름은_비슷한_이름이나_제목_낱�
 
 def test_요청문은_칸_기준과_전후_숫자를_묻는다():
     text = plan_prompt("발표 자료 슬라이드 6장")
-    assert "x_level" in text and "y_level" in text
+    assert "levels" in text and "효과 큼, 준비 부담 작음" in text
     assert "pyramid는 첫 항목이 맨 위" in text
     assert "before_after" in text and "500kg" in text
 
@@ -280,3 +280,84 @@ def test_숫자_없는_전후_값은_지우지_않고_다른_도식의_값은_�
     items = [{"title": t, "text": "", "value": v, "icon": None} for t, v in (("농가", "농가"), ("학교", "급식"), ("시장", None))]
     body, _, _ = _validated(_diagram("hub", items, center="부엌"))
     assert [(i["value"], i["text"]) for i in body["slides"][1]["items"]] == [(None, ""), (None, "급식"), (None, "")]
+
+
+@pytest.mark.parametrize("layers, order", [((1, 2, 3, 4), "라다나가"), ((4, 3, 2, 1), "가나다라"), ((None, 1, 2, 3), "가나다라"), ((1, 1, 2, 3), "가나다라")])
+def test_피라미드는_층_번호가_작은_항목을_아래에_놓는다(layers, order):
+    """모델이 바탕부터 적으면 위아래가 뒤집혔다(2026-12-14 실제 화면). 층 번호를 믿을 수 없으면 적힌 순서를 둔다."""
+    items = [{"title": t, "text": "무인 대출 기기", "value": None, "icon": None, "layer": n} for t, n in zip("가나다라", layers)]
+    body, _, _ = _validated(_diagram("pyramid", items))
+    assert "".join(i["title"] for i in body["slides"][1]["items"]) == order
+    assert all("layer" not in i for i in body["slides"][1]["items"])
+
+
+def test_노트는_청중에게_말할_문장으로_요청한다():
+    """노트는 동영상 내레이션으로 그대로 읽힌다. 「~을 설명합니다」식 장 소개를 쓰지 말라고 한다."""
+    text = plan_prompt("6장")
+    assert "소리 내어" in text and "layer" in text and "설명합니다" in text.split("6) ")[1]
+
+
+RIGHT = [("큼", "작음"), ("큼", "큼"), ("작음", "작음"), ("작음", "큼")]  # 도시락 나눔은 효과가 크고 부담이 작다
+
+
+@pytest.mark.parametrize("axes, shown, levels", [
+    (("효과", "준비 부담"), ["효과", "준비 부담"], "효과 {}, 준비 부담 {}"),
+    (("효과 큼/작음", "부담(작음↔큼)"), ["효과", "부담"], "효과 {}, 준비 부담 {}"),
+    (("사업 효과", "사업 부담"), ["사업 효과", "사업 부담"], "사업 효과 {} / 사업 부담 {}"),
+    (None, ["효과", "준비 부담"], "효과 {}, 준비 부담 {}"),
+    (("효과: 작음/큼", "비용 (만 원)"), ["효과", "비용 (만 원)"], "효과: {}, 비용: {}"),
+    (("사업효과", "비용 적음↔많음"), ["사업효과", "비용"], "사업 효과({}), 비용({})"),
+])
+def test_matrix는_기준_이름으로_칸을_찾는다(axes, shown, levels):
+    """모델이 축 순서와 항목의 크고 작음 순서를 다르게 적어 틀린 칸에 놓이는 답이 있었다(2026-12-14 실측 16회 중 4회)."""
+    slide = _flagged_matrix(RIGHT, axes, levels)
+    assert slide["visual"] == "matrix" and slide["axes"] == shown
+    assert [i["title"] for i in slide["items"]] == ["야외 잔치", "부엌 넓히기", "소식지 만들기", "도시락 나눔"]
+
+
+def test_matrix_축_순서가_반대여도_뜻에_맞는_칸에_놓는다():
+    slide = _flagged_matrix(RIGHT, ("준비 부담", "효과"))
+    assert slide["axes"] == ["준비 부담", "효과"]
+    assert [i["title"] for i in slide["items"]] == ["도시락 나눔", "부엌 넓히기", "소식지 만들기", "야외 잔치"]
+
+
+def test_matrix_기준_이름이_축과_안_맞으면_grid로_바꾼다():
+    assert _flagged_matrix(RIGHT, ("비용", "기간"))["visual"] == "grid"
+
+
+@pytest.mark.parametrize("notes, kept", [
+    ("이 슬라이드는 운영 체계를 보여 줍니다. 맨 위에는 운영 위원회가 있습니다.", "맨 위에는 운영 위원회가 있습니다."),
+    ("표지입니다. 무인 대출 기기를 운영합니다.", "무인 대출 기기를 운영합니다."),
+    ("대출이 늘었습니다. 두 수치는 kpi 항목으로 보여 드립니다.", "대출이 늘었습니다."),
+    ("이 그림은 참여율 12%를 보여 줍니다. 대출이 늘었습니다.", "이 그림은 참여율 12%를 보여 줍니다. 대출이 늘었습니다."),  # 숫자는 남긴다
+    ("이 슬라이드는 운영 체계를 보여 줍니다.", "이 슬라이드는 운영 체계를 보여 줍니다."),  # 다 빼면 비므로 둔다
+    ("부서마다 kpi를 정했습니다. 대출이 늘었습니다.", "부서마다 kpi를 정했습니다. 대출이 늘었습니다."),  # 소스의 낱말일 수 있다
+    ("이 그림은 대출이 두 배로 늘었음을 보여 줍니다. 감사합니다.", "이 그림은 대출이 두 배로 늘었음을 보여 줍니다. 감사합니다."),
+    ("이 슬라이드는 체계를 보여 주며 맨 위에는 위원회가 있습니다. 매주 모입니다.", "이 슬라이드는 체계를 보여 주며 맨 위에는 위원회가 있습니다. 매주 모입니다."),
+    ("부서마다 kpi를 나누어 관리합니다. 대출이 늘었습니다.", "부서마다 kpi를 나누어 관리합니다. 대출이 늘었습니다."),
+    ("이 장은 안 쓰는 물건을 정리하는 날입니다. 누구나 옵니다.", "이 장은 안 쓰는 물건을 정리하는 날입니다. 누구나 옵니다."),
+    ("표지로 시작하는 책은 사람을 끕니다. 대출이 늘었습니다.", "표지로 시작하는 책은 사람을 끕니다. 대출이 늘었습니다."),
+    ("이번 슬라이드에서는 운영 체계를 설명합니다. 매주 모입니다.", "매주 모입니다."),
+    ("이 장비는 무인 대출 기기입니다. 이 장은 매주 열립니다.", "이 장비는 무인 대출 기기입니다. 이 장은 매주 열립니다."),
+])
+def test_노트에서_장을_소개하는_문장은_내용_문장이_있으면_뺀다(notes, kept):
+    """지시문으로도 덱 하나 정도는 장마다 「이 슬라이드는 …을 보여 줍니다」로 시작했다(2026-12-14 실측 139장 중 18장)."""
+    body, _, _ = _validated({**s("cards", "가"), "notes": notes})
+    assert body["slides"][1]["notes"] == kept
+
+
+def test_matrix는_영어_기준과_high_low도_알아듣는다():
+    flags = [("high", "low"), ("high", "high"), ("low", "low"), ("low", "high")]
+    slide = _flagged_matrix(flags, ("Impact", "Effort"), "impact {}, effort {}")
+    assert [i["title"] for i in slide["items"]] == ["야외 잔치", "부엌 넓히기", "소식지 만들기", "도시락 나눔"]
+
+
+def test_matrix_기준의_방향이_다르면_grid로_바꾼다():
+    """「비용이 큼」은 「비용 절감이 큼」이 아니다."""
+    assert _flagged_matrix(RIGHT, ("비용 절감", "기간"), "비용 {}, 기간 {}")["visual"] == "grid"
+
+
+def test_피라미드는_빈_항목이_섞여도_층_번호를_따른다():
+    items = [{"title": t, "text": "무인 대출 기기" if t else "", "value": None, "icon": None, "layer": n} for t, n in zip(["", "가", "나", "다"], [None, 1, 2, 3])]
+    body, _, _ = _validated(_diagram("pyramid", items))
+    assert [i["title"] for i in body["slides"][1]["items"] if i["title"]] == ["다", "나", "가"]
