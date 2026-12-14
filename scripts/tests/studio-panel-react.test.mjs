@@ -1172,10 +1172,11 @@ const assertNoExpressionChoice = (dialog) => {
   assert.equal(findElements(dialog, (n) => n.tagName === "INPUT" && reactProps(n)?.type === "radio").length, 0);
 };
 
-test("설정이 「기본형」이거나 그림을 그릴 수 없으면 만들기 창에 그림 칸이 없고 그림 설정을 보내지 않는다", async () => {
+test("설정이 「기본형」이거나 그림을 그릴 수 없으면 만들기 창에 그림 칸이 없고 그림 설정을 보내지 않는다. 그림을 켰는데 모델이 없을 때만 「그림 모델 없음」과 ⓘ를 보인다", async () => {
   // 지난 산출물이 편집형이어도 지금 사용자 설정을 따른다.
   const recent = item({ output_id: OID("r"), type_id: "slides", format_id: null, title: "슬라이드 최근" });
-  for (const illustration of [{ ...WITH_IMAGES, expression: "basic" }, { ...WITH_IMAGES, available: false, inspectAvailable: false }]) {
+  const noModel = { available: false, inspectAvailable: false };
+  for (const [illustration, notice] of [[{ ...WITH_IMAGES, expression: "basic" }, false], [{ ...WITH_IMAGES, ...noModel, expression: "basic" }, false], [{ ...WITH_IMAGES, ...noModel }, true]]) {
     const studio = illustrationStudio({ illustration, outputs: [recent] });
     studio.getOutput = async (id) => ({ ...recent, output_id: id, settings: { expression: "editable", illustrate: "pick" }, evidence: [], assets: [], revision: null });
     const view = await mount(studio);
@@ -1185,12 +1186,45 @@ test("설정이 「기본형」이거나 그림을 그릴 수 없으면 만들�
       await wait(view);
       assertNoExpressionChoice(dialog);
       for (const word of ["화풍", "그림 넣을 장", "그림 최대"]) assert.equal(dialog.textContent.includes(word), false, word);
+      assert.equal(dialog.textContent.includes("그림 모델 없음"), notice);
+      const tip = byLabel(dialog, "그림 모델 없음 도움말");
+      assert.equal(Boolean(tip), notice);
+      if (notice) assert.ok(tip.parentNode.textContent.includes("LLM 설정에서 이미지 생성 모델을 연결해야 합니다"));
+      assert.equal(Boolean(reactProps(findElements(dialog, (n) => n.tagName === "BUTTON" && reactProps(n)?.type === "submit")[0]).disabled), false);
       assert.equal(reactProps(boxLabeled(dialog, "만들기 전에 구성 확인")).disabled, false);
       await submitForm(view);
       const [, args] = studio.calls.find((c) => c[0] === "create");
       assert.deepEqual(args.settings, {});
     } finally { await view.close(); }
   }
+});
+
+test("삽화를 받지 않는 유형과 슬라이드에서 만든 동영상의 창에는 「그림 모델 없음」을 보이지 않는다", async () => {
+  const video = item({ output_id: OID("v"), type_id: "video_overview", format_id: null, title: "동영상 1" });
+  const studio = fakeStudio([video]);
+  const types = videoTypes().map((t) => (t.type_id === "video_overview" ? { ...t, settings_schema: { ...t.settings_schema, properties: { ...t.settings_schema.properties, ...ILLUSTRATION_PROPS } } } : t));
+  studio.listTypes = async () => Object.assign(types, { illustration: { ...WITH_IMAGES, available: false, inspectAvailable: false } });
+  let settings = { from_slides_output_id: OID("s") };
+  studio.getOutput = async (id) => ({ ...video, output_id: id, settings, evidence: [], assets: [], revision: null });
+  const view = await mount(studio);
+  const dialog = () => findElements(view.container, (n) => n.getAttribute?.("role") === "dialog")[0];
+  const reopen = async () => {
+    await view.click(byLabel(view.container, "더보기: 동영상 1"));
+    await view.click(menuItemNamed(view.container, "설정 변경 후 다시 생성"));
+    await wait(view);
+  };
+  try {
+    await wait(view);
+    await reopen();
+    assert.equal(dialog().textContent.includes("그림 모델 없음"), false, "슬라이드에서 만든 동영상");
+    await view.click(buttonByText(dialog(), "취소"));
+    settings = {};
+    await reopen();
+    assert.equal(dialog().textContent.includes("그림 모델 없음"), true, "일반 동영상은 삽화를 받는다");
+    await view.click(buttonByText(dialog(), "취소"));
+    await view.click(byLabel(view.container, "보고서 설정 변경 후 만들기"));
+    assert.equal(dialog().textContent.includes("그림 모델 없음"), false, "보고서");
+  } finally { await view.close(); }
 });
 
 test("설정이 「기본형 + 그림」이면 화풍·직접 입력·그림 넣을 장·견적이 바로 보이고, 「장마다 고르기」는 구성 확인을 켜 두고 회색으로 고정한다", async () => {

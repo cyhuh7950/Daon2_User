@@ -63,6 +63,7 @@ export function ConfirmDeleteDialog({ onConfirm, onCancel }) {
 // fromSlidesOutputId: 「이 슬라이드로 동영상 만들기」. 내용·소스는 슬라이드에서 오므로 음성·움직임만 보이고 from_slides_output_id를 함께 보낸다.
 // illustration: /types의 삽화 정보({ available, inspectAvailable, maxImages, expression }). 없으면 쓸 수 없음으로 본다.
 // 그림을 쓸지는 사용자 설정(expression)에서만 고르므로 창에는 선택 칸이 없고, 쓸 때만 화풍·그림 넣을 장·견적을 보인다.
+// 그림을 켰는데 그릴 모델이 없으면 짧은 상태 「그림 모델 없음」만 보이고 만들기는 막지 않는다(서버가 그림 없이 완성한다).
 export function SettingsDialog({ type, typeLabel, initial = {}, loading = false, fromSlidesOutputId = null, illustration = NO_ILLUSTRATION, onSubmit, onCancel }) {
   const allProperties = type?.settings_schema?.properties ?? {};
   const fromSlides = Boolean(fromSlidesOutputId);
@@ -101,7 +102,8 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
     setIllustrate(ILLUSTRATE.includes(initial.illustrate) ? initial.illustrate : "cover_section");
   }, [initial.art_style, initial.art_style_custom, initial.illustrate]);
   const touchIllustration = (set) => (value) => { illustrationTouched.current = true; set(value); };
-  const editable = Boolean(properties.expression) && illustration.available && illustration.expression === "editable";
+  const wantsImages = Boolean(properties.expression) && illustration.expression === "editable";
+  const editable = wantsImages && illustration.available;
   // 장마다 고르기는 구성 확인 단계에서 장별로 고르므로 구성 확인을 켜 두고 바꿀 수 없다.
   const outlineForced = Boolean(properties.confirm_outline) && editable && illustrate === "pick";
   const estimate = illustrationEstimate({ illustrate, length, maxImages: illustration.maxImages, inspect: illustration.inspectAvailable });
@@ -141,6 +143,7 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
         <label><input type="checkbox" checked={confirmOutline || outlineForced} disabled={outlineForced} onChange={(event) => setConfirmOutline(event.target.checked)} /> {msg(type?.type_id === "report" ? "studio.dialog.settings.confirm_outline" : "studio.dialog.settings.confirm_outline_make")}</label>
         {outlineForced && <InfoTip label={msg("studio.dialog.settings.confirm_outline_make")}>{msg("studio.dialog.illustrate.pick.help")}</InfoTip>}
       </span>}
+      {wantsImages && !illustration.available && <small role="status">{msg("studio.dialog.illustration.no_model")}<InfoTip label={msg("studio.dialog.illustration.no_model")}>{msg("studio.dialog.illustration.no_model.help")}</InfoTip></small>}
       {editable && <>
         <label htmlFor="studio-art-style">{msg("studio.dialog.art_style")}</label>
         <select id="studio-art-style" value={artStyle} onChange={(event) => touchIllustration(setArtStyle)(event.target.value)}>

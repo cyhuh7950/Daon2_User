@@ -144,6 +144,8 @@ export const STUDIO_MESSAGES = Object.freeze({
   "studio.card.focused": "방금 시작한 산출물",
   "studio.dialog.settings.confirm_outline": "작성 전에 구성 확인",
   // 삽화(3단계): 화풍·그림 넣을 장. 그림을 쓸지(표현)는 사용자 설정의 「그림」 묶음에서 고른다.
+  "studio.dialog.illustration.no_model": "그림 모델 없음",
+  "studio.dialog.illustration.no_model.help": "LLM 설정에서 이미지 생성 모델을 연결해야 합니다",
   "studio.dialog.art_style": "화풍",
   "studio.dialog.art_style.clean": "깔끔한 일러스트",
   "studio.dialog.art_style.watercolor": "수채화",

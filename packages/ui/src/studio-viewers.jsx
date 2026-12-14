@@ -41,7 +41,8 @@ export function illustrationMissing(warnings) {
   if (!warning || !Number.isInteger(n) || n < 1) return null;
   const code = typeof warning.reason === "string" ? warning.reason : "";
   const reason = !code ? "" : code.startsWith("EGRESS_") ? msg("studio.illustration.reason.egress")
-    : code === "IMAGE_MODEL_UNAVAILABLE" ? msg("studio.illustration.reason.no_model")
+    // 고른 모델이 없거나, 고르지 않았는데 Workspace 기본 모델도 없는 경우. 일시 장애(…RESOLUTION_UNAVAILABLE)는 연결 오류로 둔다.
+    : code === "IMAGE_MODEL_UNAVAILABLE" || code === "WORKSPACE_MODEL_DEFAULT_UNAVAILABLE" ? msg("studio.illustration.reason.no_model")
     : code === "ILLUSTRATION_INSPECTION_FAILED" ? msg("studio.illustration.reason.inspection") : msg("studio.illustration.reason.error");
   return { n, reason };
 }

@@ -33,7 +33,8 @@ test("경고 count 3이면 「그림 없음 3장」과 ⓘ 문구를 보인다",
 test("원인 코드는 짧은 이유로 바뀐다", async () => {
   const { IllustrationNotice } = await bundle("studio-viewers.jsx", "viewers");
   const cases = [["EGRESS_DESTINATION_DENIED", "외부 전송 정책"], ["EGRESS_POLICY_UNAVAILABLE", "외부 전송 정책"], ["IMAGE_PROVIDER_ERROR", "연결 오류"],
-    ["IMAGE_RESPONSE_TOO_LARGE", "연결 오류"], ["ILLUSTRATION_INSPECTION_FAILED", "검사 실패"], ["IMAGE_MODEL_UNAVAILABLE", "그림 모델 없음"]];
+    ["IMAGE_RESPONSE_TOO_LARGE", "연결 오류"], ["ILLUSTRATION_INSPECTION_FAILED", "검사 실패"], ["IMAGE_MODEL_UNAVAILABLE", "그림 모델 없음"],
+    ["WORKSPACE_MODEL_DEFAULT_UNAVAILABLE", "그림 모델 없음"], ["WORKSPACE_MODEL_RESOLUTION_UNAVAILABLE", "연결 오류"]];
   for (const [reason, label] of cases) {
     const html = renderToStaticMarkup(createElement(IllustrationNotice, { warnings: [missing(2, reason)] }));
     assert.ok(html.includes(`2장은 그림 없이 만들었습니다 (${label})`), reason);
