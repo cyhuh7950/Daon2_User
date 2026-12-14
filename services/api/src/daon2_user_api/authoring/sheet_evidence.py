@@ -60,15 +60,20 @@ def _tight(text: str) -> str:
     return re.sub(r"[\s,]", "", text)
 
 
+def _has(pool: str, fact: str) -> bool:
+    """공백·쉼표를 뺀 글에 fact가 있는가. 「12명」을 「112명」에서 찾지 않는다."""
+    return re.search(r"(?<![\d.])" + re.escape(_tight(fact)) if fact[:1].isdigit() else re.escape(_tight(fact)), pool) is not None
+
+
 def carried_facts(text: str, old: Sequence[str], allowed: Sequence[str]) -> list[str]:
     """text에 나온 고객명·사업명·금액·날짜·기간·인력·실적 중 기존 제안서(old)에는 있고 새 사업 자료(allowed)에는 없는 것."""
     past, fresh, here = _tight("\n".join(old)), _tight("\n".join(allowed)), _tight(text)
     found = [match.group(0).strip() for pattern in (_FACTS, _ORGS) for match in pattern.finditer(text)]
     found += [name for source in old for name in (match.group(1).strip() for match in _NAMED.finditer(source)) if _tight(name) in here]
-    return list(dict.fromkeys(fact for fact in found if _tight(fact) in past and _tight(fact) not in fresh))
+    return list(dict.fromkeys(fact for fact in found if _has(past, fact) and not _has(fresh, fact)))
 
 
 def unknown_numbers(text: str, sources: Sequence[str]) -> list[str]:
     """단위가 붙은 숫자 중 sources 어디에도 없는 것."""
     pool = _tight("\n".join(sources))
-    return list(dict.fromkeys(match.group(0) for match in _METRIC.finditer(text) if _tight(match.group(0)) not in pool))
+    return list(dict.fromkeys(match.group(0) for match in _METRIC.finditer(text) if not _has(pool, match.group(0))))

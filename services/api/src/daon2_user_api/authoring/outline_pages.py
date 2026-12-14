@@ -68,7 +68,7 @@ def _check_format(fmt: str) -> None:
 
 def fixed_pages(outline: Sequence[Mapping[str, Any]], fmt: str, excludes: Mapping[str, bool]) -> dict[str, int]:
     _check_format(fmt)
-    chapters = sum(1 for item in outline if item["level"] == 1)
+    chapters = sum(1 for item in outline if item["level"] == 1 and item.get("fill") != "matrix")  # 대응표는 장 구분 쪽이 없다
     if fmt == "pptx":
         found = {"cover": 1, "toc": max(1, ceil(chapters / AGENDA_PER_SLIDE)), "divider": chapters}
     else:

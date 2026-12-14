@@ -37,7 +37,7 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
     render_options, validate_docx_plan
 from . import docx_plan as docx_plan_module
 from .docx_render import FAITHFUL_STYLES, render_document
-from .pptx_template_source import load_template, points_to_template
+from .pptx_template_source import load_sheets, load_template, points_to_template
 from .stages import reference_stage_count, stage_conflicts
 from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
@@ -46,6 +46,10 @@ from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLA
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
 from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
 from .slide_capacity import WIDE
+from .sheet_catalog import SheetBook, read_book
+from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, matrix_rows
+from .sheet_story import SHEET_BATCH, Written
+from .sheet_writer import SheetWriter
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
     slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
@@ -139,6 +143,9 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
 _LOG = logging.getLogger(__name__)
 SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
 SLIDE_MISMATCH_WARNING = "SLIDE_COUNT_MISMATCH"  # 목차 PPT 세션: 조립한 장 수가 배정 잎 장수 + 고정 쪽(제외 포함)과 다르다
+SHEET_FALLBACK_WARNING = "SHEET_DECK_FALLBACK"  # 제안서 템플릿 장표로 만들지 못해 기본 디자인을 썼다
+SHEET_CODES = {"dropped": ("sheet_dropped", ""), "overflow": ("slide_overflow", "칸보다 긴 글이 남았습니다"), "blank": ("sheet_blank", ""),
+               "matrix_left": ("sheet_matrix_left", "")}  # 덱 조립 표시 → 점검 코드와 설명(빈 값이면 조립이 준 글)
 SLIDE_OVERFLOW_CODE = "slide_overflow"  # 목차 PPT 세션: 장수를 지키느라 나누지 않고 렌더 뒤 끝까지 남은 넘침(③ overflow 대신)
 SLIDE_CUT_CODE = CUT_FLAG  # 줄이다가 문장 중간에서 잘린 장표(문제)
 SLIDE_SHORTENED_CODE = "slide_shortened"  # 목차 PPT 세션: 작성 때 글자 예산을 넘어 줄인 장표(참고, 문제 수에 넣지 않음)
@@ -355,6 +362,7 @@ class AuthoringPipeline:
         self._context_chars = context_chars
         self._size_cache: dict[tuple[str, str], tuple[int, int] | None] = {}  # 목차 PPT 세션: 틀 슬라이드 크기(글자 예산)
         self._pattern_cache: dict[tuple[str, str], dict[str, int]] = {}  # 목차 PPT 세션: 작업마다 틀 패턴 유형 수(잎마다 틀을 다시 읽지 않게)
+        self._book_cache: dict[tuple[str, str], SheetBook | None] = {}  # 제안서 장표 목록(작업마다 템플릿을 다시 읽지 않게)
         self._slide_providers: dict[str, tuple[str, str, str]] = {}
 
     def _connector_ctx(self, ctx: GenerationContext) -> ConnectorContext:
@@ -1028,7 +1036,16 @@ class AuthoringPipeline:
         reference_sources = self._reference_sources(ctx, template, session)
         pack = (self._rfp_pack(ctx, session, budget_chars=self._context_chars // 2 if reference_sources else None)
                 if template.source_input else ContextPack((), False, 0))
+        rfp_sources: Sequence[SourceText] = ()
+        book = self._sheet_book(ctx, session)
+        sheeted = book is not None or has_sheets(session["units"])
+        if sheeted:  # 제안서 장표: 잎마다 제안요청서 전체에서 근거를 다시 고른다. 구간 번호는 전체 기준이라 세션 내내 같다
+            rfp_sources = self._rfp_sources(ctx, session) if template.source_input else ()
+            pack = build_pack(rfp_sources, budget_chars=sum(len(part.text) for source in rfp_sources for part in source.sections) + 1,
+                              stable_ref_offset=0) if rfp_sources else ContextPack((), False, 0)
         ref_offset = len(pack.passages)
+        writer = None if book is None else SheetWriter(ctx, self._llm, book, rfp_sources, reference_sources, ref_offset, self._context_chars,
+                                                       _reference_proposal_passage, {i["key"]: i["question"] for i in template.inputs})
         total = max(1, len(session["units"]))
         current = session
         provider: tuple[str, str, str] = ("", "", "")
@@ -1040,7 +1057,10 @@ class AuthoringPipeline:
             if unit["status"] != "pending":
                 continue
             if _outline_slide_unit(current, unit):  # 목차 PPT 세션(WO-N12 작업 7): 잎마다 장표 기획 → 3장씩 작성·저장
-                current = self._write_outline_slides(ctx, current, template, unit, pack, reference_sources, ref_offset, recent=recent)
+                unit_pack = pack if not sheeted or writer is not None or not rfp_sources else \
+                    build_pack(rfp_sources, budget_chars=self._context_chars // 2, focus=f"{unit['title']} {unit['purpose']}", stable_ref_offset=0)
+                current = self._write_outline_slides(ctx, current, template, unit, unit_pack, reference_sources, ref_offset, recent=recent,
+                                                     writer=writer)
                 provider = self._slide_providers.pop(ctx.output_id, provider)
                 if current.get("pause_requested"):
                     return self._paused(current, "user")
@@ -1158,9 +1178,10 @@ class AuthoringPipeline:
     # ------------------------------------------------------------------ 목차 PPT 세션: 장표 기획·작성(WO-N12 작업 7)
     def _write_outline_slides(self, ctx: GenerationContext, current: dict[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
                               pack: ContextPack, reference_sources: Sequence[SourceText], ref_offset: int, *,
-                              recent: list[float] | None = None) -> dict[str, Any]:
+                              recent: list[float] | None = None, writer: SheetWriter | None = None) -> dict[str, Any]:
         """잎 하나의 장표. 기획이 비었으면 기획(위반이면 1회 다시 묻기, 그래도 안 되면 `fallback_storyline`)하고, 대기 장표를
         3장(`SLIDE_BATCH`)씩 자료 수집 → 작성(위반이면 1회 다시 묻기) → 검사 → 묶음마다 저장(slides·glossary·paragraphs).
+        writer가 있으면 제안서 템플릿의 장표를 골라 칸마다 쓴다(`SheetWriter`). 요구사항 대응표 잎은 서버가 채운다.
         묶음 호출이 실패하면 그 장표만 failed로 두고 다음 묶음을 계속한다. 사용자 멈춤은 묶음 끝에서 받는다. 돌려주는 값은 저장한 세션."""
         key = unit["key"]
         recent = [] if recent is None else recent  # 장표 하나 = 남은 시간 표본 하나(작업 사이에도 세션 progress로 이어 받는다)
@@ -1177,22 +1198,38 @@ class AuthoringPipeline:
         knowledge = copy.deepcopy(current.get("knowledge") or [])
         glossary = list(current.get("glossary") or [])
         rows = copy.deepcopy(unit.get("slides") or [])
-        if not rows:
+        if is_matrix(current.get("outline") or [], unit):
+            return self._save_slides(ctx, current, key, matrix_rows(current, n), glossary, knowledge, None,
+                                     progress=lambda content: self._outline_progress(content, next(u for u in content["units"] if u["key"] == key), recent))
+        if not rows and writer is not None:
+            rows = writer.plan(current, unit, n, label=label, overview=overview, glossary=glossary)
+        elif not rows:
             rows = self._plan_storyline(ctx, current, unit, n, label=label, overview=overview, glossary=glossary,
                                         requirement_texts=requirement_texts, reference_sources=reference_sources)
         pending = [row for row in rows if row.get("status") == "pending"]
         if not pending:  # 기획만 있고 쓸 장표가 없다(다시 열기 뒤 이어 쓰기 등): 상태만 맞춰 저장
             return self._save_slides(ctx, current, key, rows, glossary, knowledge, None)
         error_code = None  # 실패 장표가 남아 있는 동안 앞 묶음의 실패 코드를 뒤 묶음 성공이 덮지 않는다
-        for batch in slide_batches(pending, SLIDE_BATCH):
+        for batch in slide_batches(pending, SLIDE_BATCH if writer is None else SHEET_BATCH):
             ctx.cancel_check()
             try:
-                written, flags, terms, provider = self._write_slide_batch(ctx, current, template, unit, batch, pack, knowledge, reference_sources,
-                                                                          ref_offset, label=label, overview=overview, glossary=glossary,
-                                                                          body_numbers=body_numbers)
+                sheets: dict[int, Written] = {}
+                if writer is not None:
+                    sheets, terms, provider = writer.write(current, unit, batch, label=label, overview=overview, glossary=glossary,
+                                                           gather=lambda topic: self._gather_unit(ctx, {**unit, "purpose": topic}, knowledge))
+                    written, flags = {no: found.slide for no, found in sheets.items()}, {no: found.flags for no, found in sheets.items()}
+                else:
+                    written, flags, terms, provider = self._write_slide_batch(ctx, current, template, unit, batch, pack, knowledge,
+                                                                              reference_sources, ref_offset, label=label, overview=overview,
+                                                                              glossary=glossary, body_numbers=body_numbers)
                 self._slide_providers[ctx.output_id] = provider
                 for row in batch:
                     number = row["slide_no"]
+                    row.pop("values", None)
+                    if number in sheets:
+                        row.update({"sheet": sheets[number].sheet, "values": sheets[number].values})
+                    elif writer is None:
+                        row.pop("sheet", None)
                     if number in written:
                         marks = list(dict.fromkeys([*row.get("flags", []), *flags[number]]))
                         row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done"})
@@ -1381,6 +1418,19 @@ class AuthoringPipeline:
             self._pattern_cache[cache_key] = counts
         return dict(self._pattern_cache[cache_key])
 
+    def _sheet_book(self, ctx: GenerationContext, session: Mapping[str, Any]) -> SheetBook | None:
+        """제안서 목차 PPT 세션이 쓸 템플릿 장표. 템플릿이 없거나 본문 장이 없거나, 앞서 지금 방식으로 쓴 장표가 있으면 None."""
+        if not session.get("outline_meta") or session.get("output_formats") != ["pptx"] or not all_sheets(session):
+            return None
+        choice = session.get("template_choice")
+        cache_key = (str(ctx.output_id), json.dumps(choice, ensure_ascii=False, sort_keys=True, default=str))
+        if cache_key not in self._book_cache:
+            if len(self._book_cache) >= 4:
+                self._book_cache.clear()
+            original = load_sheets(ctx.context, choice, store=self._templates, reader=self._original_reader)
+            self._book_cache[cache_key] = read_book(original) if original else None
+        return self._book_cache[cache_key]
+
     def _save_slides(self, ctx: GenerationContext, session: dict[str, Any], key: str, rows: Sequence[Mapping[str, Any]],
                      glossary: Sequence[Mapping[str, Any]], knowledge: Sequence[Mapping[str, Any]], error_code: str | None, *,
                      progress: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -1551,7 +1601,8 @@ class AuthoringPipeline:
             if unit.get("status") == "flagged":
                 section["flagged_paragraphs"] = flagged_paragraph_indexes(unit)
 
-        coverage = self._check_rfp_coverage(ctx, session, document_sections) if template.analysis == "rfp_requirements" else []
+        answers = [s for s, u in zip(document_sections, session["units"]) if not is_matrix(session.get("outline") or [], u)]  # 대응표는 답이 아니다
+        coverage = self._check_rfp_coverage(ctx, session, answers) if template.analysis == "rfp_requirements" else []
         checks: list[dict[str, Any]] = []
         if references is not None:
             if template.style == "terms":
@@ -1590,7 +1641,13 @@ class AuthoringPipeline:
         if session.get("output_formats") == ["pptx"]:
             ctx.progress(95, "슬라이드 구성")
             compose = self._compose_outline_deck if outline_meta else self._compose_slides  # 목차 세션: 장수 고정 덱 조립(작업 8)
-            slides, slide_checks, slide_warnings = compose(ctx, session, template, document, pack, knowledge, reference_sources)
+            made = self._compose_sheets(ctx, session, template, pack) if outline_meta else None
+            if made is not None:
+                slides, slide_checks, slide_warnings, document["sheet_deck"] = made
+            else:
+                slides, slide_checks, slide_warnings = compose(ctx, session, template, document, pack, knowledge, reference_sources)
+                if has_sheets(session["units"]):
+                    slide_warnings = [*slide_warnings, SHEET_FALLBACK_WARNING]
             if slides is not None:
                 document["slides"] = slides
             checks.extend(slide_checks)
@@ -1700,6 +1757,36 @@ class AuthoringPipeline:
         if loaded is not None:
             checks.append(cleanup_check(info))
         return fitted, checks, slide_warnings
+
+    def _compose_sheets(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, pack: ContextPack
+                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], dict[str, Any]] | None:
+        """제안서 장표 덱: (미리 보기용 장표, 점검, 경고, 내려받기에 쓸 값). 장표로 만들 수 없으면 None(기본 디자인)."""
+        units = session.get("units") or []
+        book = self._sheet_book(ctx, session) if has_sheets(units) and all_sheets(session) else None
+        if book is None:
+            return None
+        sources = name_sources(template.draft_title, pack.passages)
+        business = _business_name(str(session.get("request_text") or ""), list(sources), titles=getattr(sources, "titles", None))
+        today = _today()
+        profile = (session.get("inputs") or {}).get("proposer_profile")
+        cover = cover_of(business, template.draft_title, f"{today.year}. {today.month}. {today.day}", [p.text for p in pack.passages],
+                         profile if isinstance(profile, str) else "")
+        ctx.cancel_check()
+        try:
+            deck, locations = draw(session, book.content, cover, closing_note=NOTICES[template.style])
+        except Exception:  # noqa: BLE001 — 기본 디자인으로 그린다(작성 전체를 실패시키지 않는다)
+            _LOG.warning("AUTHORING_SHEET_DECK_FAILED", exc_info=True)
+            return None
+        outline = session.get("outline") or []
+        slides, _ = assemble_deck(outline, units, title=template.draft_title, business=business)
+        issues = [{"slide": issue["page"], "code": SHEET_CODES[issue["kind"]][0], "detail": SHEET_CODES[issue["kind"]][1] or issue["text"]}
+                  for issue in deck.issues]
+        check = slide_check(slides, issues)
+        check["items"] = [{**item, "location": locations[item["slide"] - 1]} for item in check["items"]]
+        alloc = session.get("outline_alloc") if isinstance(session.get("outline_alloc"), Mapping) else {}
+        expected = sum(int(pages) for pages in alloc.values()) + sum(fixed_pages(outline, "pptx", NO_EXCLUDES).values())
+        warnings = [] if len(locations) == expected else [SLIDE_MISMATCH_WARNING]
+        return slides, [check], warnings, {"sha256": book.sha256, "cover": cover}
 
     def _compose_outline_deck(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
                               document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],

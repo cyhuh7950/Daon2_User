@@ -62,20 +62,29 @@ def read_book(original: bytes) -> SheetBook | None:
     """본문 장표가 하나도 없거나 읽을 수 없으면 None(지금 방식으로 그린다). `content`는 옛 사진·바탕 글을 지운 파일이고
     `sha256`은 원본 값이다(저장한 장표가 같은 템플릿의 것인지 볼 때 쓴다)."""
     try:
-        guide = any(sheet.guide for sheet in read_sheets(Presentation(io.BytesIO(original))))
-        content = clean_sheets(original, pictures=guide)
+        content, digest, guide = _cleaned(original)
         sheets = read_sheets(Presentation(io.BytesIO(content)))
         bodies = [sheet.index for sheet in sheets if sheet.kind == "body" and (writable(sheet) or sheet.tables)]
         if not bodies:
             return None
         matrix = next((sheet for sheet in sheets if sheet.kind == "matrix"), None)
-        book = SheetBook(content, hashlib.sha256(original).hexdigest(), sheets, bodies, guide, matrix)
+        book = SheetBook(content, digest, sheets, bodies, guide, matrix)
         full = [index for index in bodies if book.probe(index, _sample(sheets[index])).blank_ratio <= BLANK_MAX]
     except Exception:  # noqa: BLE001 — 읽지 못하는 파일은 장표로 쓰지 않는다
         return None
     if len(full) >= LEAST_CHOICES or len(full) == len(bodies):
         book.choices = full
     return book
+
+
+def clean_original(original: bytes) -> tuple[bytes, str]:
+    """(옛 사진·바탕 글을 지운 장표 파일, 원본 sha256)."""
+    return _cleaned(original)[:2]
+
+
+def _cleaned(original: bytes) -> tuple[bytes, str, bool]:
+    guide = any(sheet.guide for sheet in read_sheets(Presentation(io.BytesIO(original))))
+    return clean_sheets(original, pictures=guide), hashlib.sha256(original).hexdigest(), guide
 
 
 def writable(sheet: Sheet) -> list[Cell]:

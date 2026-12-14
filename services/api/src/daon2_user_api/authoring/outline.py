@@ -124,6 +124,9 @@ def outline_labels(outline: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     labels: dict[str, str] = {}
     for item in outline:
         level = item["level"]
+        if item.get("fill") == "matrix":  # 요구사항 대응표는 장 번호를 세지 않는다
+            labels[item["key"]] = "0"
+            continue
         counts[level - 1] += 1
         for deeper in range(level, MAX_LEVEL):
             counts[deeper] = 0

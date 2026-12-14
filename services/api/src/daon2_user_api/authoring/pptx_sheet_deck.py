@@ -45,7 +45,8 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
 
     - cover: subtitle, project, date
     - section: chapter(번호)
-    - body: sheet(템플릿 장 번호), chapter, chapter_title, section_title, requirement, values, notes, refs
+    - body: sheet(템플릿 장 번호), chapter, chapter_title, section_title, headline, requirement(장에 보일 번호), requirements(대응표가
+      가리킬 번호들), values, notes, refs
     - matrix: groups [{"title", "rows": [{"no", "name", "place"?, "page"?}]}]
     """
     prs = Presentation(io.BytesIO(template))
@@ -183,6 +184,9 @@ class _Maker:
         values = page.get("values") or {}
         frame = self._frame_values(sheet, index, int(page["chapter"]), str(page.get("chapter_title") or ""),
                                    str(page.get("section_title") or ""), str(page.get("requirement") or ""))
+        headline = sheet.by_role("headline")
+        if headline is not None and page.get("headline"):
+            frame[headline.id] = str(page["headline"])
         return slide, self._fill(index, slide, sheet, {"cells": {**(values.get("cells") or {}), **frame}, "tables": values.get("tables")},
                                  body=True)
 
@@ -216,7 +220,7 @@ class _Maker:
         out: dict[str, dict] = {}
         for index, page in enumerate(pages):
             if page["kind"] == "body":
-                for number in re.split(r"[,\s]+", str(page.get("requirement") or "")):
+                for number in page.get("requirements") or re.split(r"[,\s]+", str(page.get("requirement") or "")):
                     if number:
                         out.setdefault(number, {"place": str(page.get("section_title") or ""), "page": self.labels[index]})
         return out
