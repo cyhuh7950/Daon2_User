@@ -469,6 +469,8 @@ def test_types_illustration_reports_expression(...): ...
 
 ### Task 12: 문서 작성(제안서) PPT에 적용 (2026-12-11 범위 변경, 신산님 확인 뒤)
 
+> **하지 않음(2026-12-14, 신산님 결정).** 일반 PPT만 도식·아이콘·숫자 그림으로 표현한다. 제안서는 템플릿과 기존 제안서를 우선해 최대한 비슷하게 쓴다. 공통 내용(품질 관리 등)은 디자인도 내용도 기존 제안서를 참조하고, 업무 내용은 디자인만 기존 제안서·템플릿에 맞추고 내용은 제안요청서 요구를 쓴다. 이 계획은 1~11단계로 끝나고, 제안서는 별도 설계로 진행한다. 아래는 기록으로만 남긴다.
+
 **Files:**
 - Modify: `authoring/slide_plan.py`(`SLIDE_TYPES` 62행, `_ALTERNATIVES`·`_UPGRADE` 77~82행, `_ITEM_SCHEMA` 134행, `SLIDE_PLAN_SCHEMA`, `_item` 176행, `slide_shape` 237행, `BUDGET_TEXT` 109행, `slide_plan_prompt`, `_split`), `authoring/pptx_layouts.py`(`VISUALS`)
 - Test: `services/api/tests/test_slide_plan.py`, `test_authoring_pipeline_slides.py`, `test_authoring_slide_capacity.py`
