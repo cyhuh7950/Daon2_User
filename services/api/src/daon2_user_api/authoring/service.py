@@ -14,7 +14,8 @@ from .pipeline import AuthoringPipeline
 from .agent import GENERAL_TEMPLATE_ID, reconcile_units, scale_units
 from .export import result_document
 from .storyline import expand_document
-from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline
+from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline, for_format
+from .sheet_evidence import with_kinds
 from .outline_pages import FORMAT_UNIT, estimate, outline_units, session_allocate, source_scale
 from .templates import AuthoringError, TemplateRegistry
 
@@ -32,6 +33,7 @@ def _outline_estimate(content: Mapping[str, Any]) -> dict[str, Any]:
     outline, meta = content["outline"], content["outline_meta"]
     formats = content.get("output_formats") or []
     fmt = formats[0] if len(formats) == 1 and formats[0] in FORMAT_UNIT else "pptx"
+    outline = for_format(outline, fmt)
     target = content.get("target_pages")
     alloc, actual = _outline_allocate(outline, meta, fmt, target)
     requested = target if target is not None else meta.get("page_limit")
@@ -51,6 +53,8 @@ def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, A
     data = {k: content.get(k) for k in keys}
     if content.get("outline") and isinstance(content.get("outline_meta"), Mapping):
         data["outline_estimate"] = _outline_estimate(content)
+        if content["outline_meta"].get("template_sheets"):
+            data["outline"] = with_kinds(content["outline"])
     data["template_options"] = []
     data["format_question"] = O.question(content)
     if isinstance(data["document"], Mapping):
@@ -238,6 +242,9 @@ class AuthoringService:
             choice = TC.selected(option, format_fields["output_formats"][0], {**current, **format_fields})
         if confirm and choice is not None:
             format_fields = {**format_fields, "template_choice": choice}
+        if confirm and outline_meta is not None:
+            outline_fields["outline"] = for_format(outline_fields["outline"], format_fields["output_formats"][0])
+            plan["sections"] = plan_from_outline(outline_fields["outline"])
         if confirm and outline_meta is None:
             assigned = {r for s in plan["sections"] for r in s["requirement_ids"]}
             if ids - assigned and plan["sections"]:

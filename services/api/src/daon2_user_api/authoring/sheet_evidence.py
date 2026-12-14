@@ -1,0 +1,89 @@
+"""제안서 장표의 근거 나누기와 옛 고객 정보 찾기(설계 2026-12-14 제안서 템플릿 장표 §4.6). 순수 함수."""
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass, field
+from typing import Sequence
+
+COMMON, BUSINESS = "common", "business"
+
+_COMMON_WORDS = re.compile(
+    r"품질|(?:사업|프로젝트|일정|진도|위험|리스크|이슈|인력|형상|변경|산출물|문서|의사소통|범위|보안|장애)\s*관리|관리\s*(?:방안|계획|체계)"
+    r"|(?:추진|수행|세부)\s*일정|^일정|추진\s*체계|수행\s*(?:조직|인력|체계)|투입\s*인력|조직\s*(?:구성|및|도)|기밀|비밀|개인정보\s*보호"
+    r"|교육\s*(?:$|훈련|지원|계획|방안|및)|기술\s*(?:이전|지원)|유지\s*(?:보수|관리)|하자|시험|테스트|검수|인수|비상|재해|백업"
+    r"|일반\s*현황|회사\s*(?:소개|현황|연혁)|제안사|연혁|수행\s*실적|주요\s*실적|보고\s*(?:체계|계획)|지원\s*(?:부문|방안|체계)")
+_RFP_NAME = re.compile(r"제안\s*요청|과업|RFP|제안\s*안내|입찰\s*공고", re.IGNORECASE)
+
+
+def content_kind(titles: Sequence[str]) -> str:
+    """제목에 공통 내용(품질·사업 관리, 일정, 교육, 유지보수 등)을 뜻하는 말이 있으면 공통. 작성자가 목차에서 바꿀 수 있다."""
+    return COMMON if any(_COMMON_WORDS.search(str(title or "").strip()) for title in titles) else BUSINESS
+
+
+def with_kinds(outline: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """목차 항목마다 공통/업무를 채운다(정해진 값은 그대로, 요구사항 대응표는 빼고). 윗 항목 제목도 본다."""
+    titles: list[str] = []
+    rows = []
+    for item in outline:
+        titles = [*titles[:item["level"] - 1], str(item["title"])]
+        rows.append(dict(item) if item.get("fill") or item.get("content_kind") else {**item, "content_kind": content_kind(titles)})
+    return rows
+
+
+def is_past_proposal(title: str) -> bool:
+    """승인 지식 문서 중 제안서를 제목으로 가른다. 「제안요청서」·「과업」·「RFP」가 있으면 제안서로 보지 않는다."""
+    return "제안서" in title.replace(" ", "") and not _RFP_NAME.search(title)
+
+
+@dataclass
+class Evidence:
+    """근거 구간 (번호, 글). `allowed`는 숫자·이름을 그대로 써도 되는 글(제안요청서 전체, 작성자 입력 등)."""
+    rfp: list[tuple[str, str]] = field(default_factory=list)
+    past: list[tuple[str, str]] = field(default_factory=list)
+    knowledge: list[tuple[str, str]] = field(default_factory=list)
+    allowed: list[str] = field(default_factory=list)
+    old: list[str] = field(default_factory=list)  # 옛 고객 정보를 가리는 글(이름을 지우지 않은 기존 제안서·템플릿 원문)
+
+    def texts(self) -> dict[str, str]:
+        return dict([*self.rfp, *self.past, *self.knowledge])
+
+    def render(self) -> str:
+        def block(name: str, rows: list[tuple[str, str]]) -> str:
+            body = "\n".join(f'<source id="{ref}">\n{html.escape(text, quote=False)}\n</source>' for ref, text in rows)
+            return f"<{name}>\n{body or '자료 없음'}\n</{name}>"
+        return "\n".join((block("rfp", self.rfp), block("past_proposal", self.past), block("knowledge", self.knowledge)))
+
+
+_FACTS = re.compile(
+    r"\d[\d,.]*\s*(?:조|억|천만|백만|만|천)?\s*원(?!칙)|\d[\d,.]*\s*억"
+    r"|(?:19|20)\d{2}\s*(?:년|[.\-/]\s*\d{1,2})"
+    r"|(?<![\d.])\d{1,2}\s*(?:개월|년)(?!\s*(?:마다|주기|단위|이내|이하|전|후|간격))"
+    r"|\d[\d,]*\s*(?:명|인(?![가-힣]))|\d[\d,.]*\s*(?:M/M|MM\b)|\d[\d,]*\s*건")
+_ORGS = re.compile(r"[가-힣A-Za-z]{2,}(?:공사|공단|재단|진흥원|연구원|병원|대학교|교육청|시청|구청|도청|군청|은행|협회|위원회)"
+                   r"|(?:㈜|\(주\)|주식회사)\s*[가-힣A-Za-z]{2,}")
+_NAMED = re.compile(r"(?:사업명|과업명|용역명|발주\s*기관|주관\s*기관|수요\s*기관|고객사?)\s*[:：]\s*([^\n,/|]{3,60})")
+_METRIC = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)|\d[\d,.]*\s*(?:%|퍼센트|초|시간|건|배|명|원|억|TB|GB|점|개월|분(?![가-힣])|분(?=\s*(?:이내|안|내|이하)))|제\s*\d+\s*조(?:의\s*\d+)?")
+
+
+def _tight(text: str) -> str:
+    return re.sub(r"[\s,]", "", text)
+
+
+def _has(pool: str, fact: str) -> bool:
+    """공백·쉼표를 뺀 글에 fact가 있는가. 「12명」을 「112명」에서 찾지 않는다."""
+    return re.search(r"(?<![\d.])" + re.escape(_tight(fact)) if fact[:1].isdigit() else re.escape(_tight(fact)), pool) is not None
+
+
+def carried_facts(text: str, old: Sequence[str], allowed: Sequence[str]) -> list[str]:
+    """text에 나온 고객명·사업명·금액·날짜·기간·인력·실적 중 기존 제안서(old)에는 있고 새 사업 자료(allowed)에는 없는 것."""
+    past, fresh, here = _tight("\n".join(old)), _tight("\n".join(allowed)), _tight(text)
+    found = [match.group(0).strip() for pattern in (_FACTS, _ORGS) for match in pattern.finditer(text)]
+    found += [name for source in old for name in (match.group(1).strip() for match in _NAMED.finditer(source)) if _tight(name) in here]
+    return list(dict.fromkeys(fact for fact in found if _has(past, fact) and not _has(fresh, fact)))
+
+
+def unknown_numbers(text: str, sources: Sequence[str]) -> list[str]:
+    """단위가 붙은 숫자 중 sources 어디에도 없는 것."""
+    pool = _tight("\n".join(sources))
+    return list(dict.fromkeys(match.group(0) for match in _METRIC.finditer(text) if not _has(pool, match.group(0))))

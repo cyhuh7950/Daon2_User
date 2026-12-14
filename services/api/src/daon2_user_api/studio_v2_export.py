@@ -606,7 +606,7 @@ def _docx_renderer(stem, output):  # type: ignore[no-untyped-def]
     return _bundle(stem, "docx", build_docx(to_elements(output), title, language=str(_content(output).get("language", "ko"))))
 
 
-def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[no-untyped-def]
+def _authored_pptx_renderer(stem, output, template_bytes=None, sheet_bytes=None):  # type: ignore[no-untyped-def]
     from .authoring.export import authored_slides, document_of
     saved = document_of(output).get("slides")
     if isinstance(saved, list) and saved:
@@ -617,6 +617,19 @@ def _authored_pptx_renderer(stem, output, template_bytes=None):  # type: ignore[
 
         from .authoring.pptx_template_source import TEMPLATE_MISSING_NOTE, points_to_template
         wanted = points_to_template((output.get("revision") or {}).get("content", {}).get("template_choice"))
+
+        content = (output.get("revision") or {}).get("content") or {}
+        if document_of(output).get("sheet_deck"):  # 제안서 템플릿 장표: 원본이 그대로면 작성 때와 같은 장표로 그린다
+            from .authoring.sheet_pages import draw_saved
+            try:
+                made = draw_saved(content, sheet_bytes, closing_note=CLOSING_NOTE)
+            except StudioCancelled:
+                raise
+            except Exception:  # noqa: BLE001 — 장표로 그리지 못하면 기본 디자인으로 그린다
+                made = None
+            if made is not None:
+                return _bundle(stem, "pptx", made)
+            template_bytes, wanted = None, True  # 원본이 없거나 바뀌었다: 기본 디자인 + 안내
 
         def draw(template):  # type: ignore[no-untyped-def]
             # 정한 틀을 읽지 못해(지워짐·원본 없음·그리기 실패) 고정 테마로 그리면 마지막 노트 끝에 알린다(§5.3-G).
@@ -750,9 +763,10 @@ def export_asset(stem: str, extension: str, body: bytes) -> StudioV2Export:
 
 
 def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: bool = True, template_bytes: bytes | None = None,
-              template_info: Mapping[str, Any] | None = None) -> StudioV2Export:
+              template_info: Mapping[str, Any] | None = None, sheet_bytes: bytes | None = None) -> StudioV2Export:
     """output은 PostgresStudioV2Repository.get_output() 결과(최신 또는 지정 리비전). template_bytes는 작성 문서 PPTX·DOCX의 정한 틀,
-    template_info는 그 틀 정보(DOCX 스타일 사용 수·제목 서식, 작성 단계와 같은 값)."""
+    template_info는 그 틀 정보(DOCX 스타일 사용 수·제목 서식, 작성 단계와 같은 값).
+    sheet_bytes는 제안서 장표로 만든 PPTX의 템플릿 원본."""
     if not output.get("revision"):
         raise StudioError("RESOURCE_UNAVAILABLE", 404)
     stem = safe_stem(str(output.get("title", "")))
@@ -764,7 +778,7 @@ def export_v2(format_name: str, output: Mapping[str, Any], *, include_sources: b
     if key in _OPTION_RENDERERS:
         return renderer(stem, output, include_sources=include_sources)
     if key == ("pptx", "authored_document"):
-        return renderer(stem, output, template_bytes=template_bytes)
+        return renderer(stem, output, template_bytes=template_bytes, sheet_bytes=sheet_bytes)
     if key == ("docx", "authored_document"):
         return renderer(stem, output, template_bytes=template_bytes, template_info=template_info)
     return renderer(stem, output)

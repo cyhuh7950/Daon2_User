@@ -300,6 +300,7 @@ def redo_unit(session: Mapping[str, Any], key: str) -> dict[str, Any]:
 
 
 def _pending_slide(row: dict[str, Any]) -> None:
+    row.pop("values", None)  # 장표(sheet)는 그대로 두고 칸 글만 다시 쓴다
     row.update({"status": "pending", "slide": None, "flags": [f for f in row.get("flags") or [] if f == "STORYLINE_FALLBACK"]})
 
 
