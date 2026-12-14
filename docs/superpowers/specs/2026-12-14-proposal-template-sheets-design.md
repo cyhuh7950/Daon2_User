@@ -1,6 +1,6 @@
 # 제안서 PPT를 템플릿·기존 제안서 장표로 만들기 설계 (2026-12-14)
 
-상태: 초안. 신산님 승인 전.
+상태: 설계 승인(2026-12-14, 신산님 「네, 진행해」)
 관련: `docs/work_orders/WO-N11-document-style.md`(§5.1a·5.3), `docs/work_orders/WO-N12-large-proposal.md`(§3·5.2)
 
 ## 1. 왜 하는가
