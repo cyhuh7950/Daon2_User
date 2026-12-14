@@ -39,6 +39,11 @@ function ReportEditor({ body, onChange }) {
 
 // v2 슬라이드 편집(디자인 1단계): 헤드라인·항목(제목·설명·수치)·노트. 구성(visual)은 목록에서만 고른다(요구사항 대응표 없음).
 const SLIDE_VISUALS = ["cover", "section", "text", "cards", "grid", "steps", "timeline", "kpi", "compare", "table", "chart"];
+// 도식 7종과 그릴 수 있는 항목 수(서버 studio_slide_plan.DIAGRAM_ITEMS와 같다). 수가 맞지 않으면 서버가 카드 등으로 바꾸므로 고를 수 없게 한다.
+const DIAGRAM_ITEMS = { cycle: [3, 6], funnel: [3, 5], pyramid: [3, 5], hierarchy: [3, 6], hub: [3, 6], matrix: [4, 4], before_after: [2, 2] };
+const CENTER_MAX = 8;
+const AXIS_MAX = 12;
+const VISUAL_CHOICES = [...SLIDE_VISUALS, ...Object.keys(DIAGRAM_ITEMS)];
 
 function DesignedSlidesEditor({ body, onChange }) {
   const slides = body.slides ?? [];
@@ -50,9 +55,16 @@ function DesignedSlidesEditor({ body, onChange }) {
     return <fieldset key={index} style={{ border: "1px solid var(--studio-border, #8883)", margin: "8px 0", padding: 8 }}>
       <legend>{msg("editor.slides.legend", { n })}</legend>
       <input aria-label={msg("editor.slides.headline", { n })} value={slide.headline ?? ""} maxLength={160} onChange={(event) => set(index, { headline: event.target.value })} style={{ width: "100%" }} />
-      <select aria-label={msg("editor.slides.visual", { n })} value={SLIDE_VISUALS.includes(slide.visual) ? slide.visual : "cards"} onChange={(event) => set(index, { visual: event.target.value })}>
-        {SLIDE_VISUALS.map((visual) => <option key={visual} value={visual}>{msg(`editor.slides.visual.${visual}`)}</option>)}
+      <select aria-label={msg("editor.slides.visual", { n })} value={VISUAL_CHOICES.includes(slide.visual) ? slide.visual : "cards"} onChange={(event) => set(index, { visual: event.target.value })}>
+        {VISUAL_CHOICES.map((visual) => {
+          const [low, high] = DIAGRAM_ITEMS[visual] ?? [0, Infinity];
+          const fits = items.length >= low && items.length <= high;
+          return <option key={visual} value={visual} disabled={!fits}>{msg(`editor.slides.visual.${visual}`)}{fits ? "" : msg("editor.slides.visual.needs", { count: low === high ? low : `${low}~${high}` })}</option>;
+        })}
       </select>
+      {(slide.visual === "cycle" || slide.visual === "hub") && <input aria-label={msg("editor.slides.center", { n })} placeholder={msg(slide.visual === "hub" ? "editor.slides.center.required" : "editor.slides.center.short")} value={slide.center ?? ""} maxLength={CENTER_MAX} onChange={(event) => set(index, { center: event.target.value })} />}
+      {slide.visual === "matrix" && [0, 1].map((axis) => <input key={axis} aria-label={msg(`editor.slides.axis.${axis}`, { n })} placeholder={msg(`editor.slides.axis.${axis}.short`)} value={slide.axes?.[axis] ?? ""} maxLength={AXIS_MAX}
+        onChange={(event) => set(index, { axes: [0, 1].map((i) => (i === axis ? event.target.value : slide.axes?.[i] ?? "")) })} />)}
       {items.map((item, itemIndex) => {
         const m = itemIndex + 1;
         return <div key={itemIndex} className="studio-row">

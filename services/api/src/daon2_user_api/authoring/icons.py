@@ -36,6 +36,29 @@ def normalize(name: object) -> str | None:
     return cleaned if cleaned in _NAME_SET else None
 
 
+# 모델이 자주 쓰지만 목록에 없는 이름 → 같은 뜻의 목록 이름
+_ALIASES = {"home": "house", "farm": "wheat", "cook": "utensils", "cooking-pot": "utensils", "chef-hat": "utensils",
+            "kitchen": "utensils", "kitchen-set": "utensils", "lunch-box": "utensils", "box": "package", "cart": "shopping-cart",
+            "money": "coins", "hand-holding-heart": "hand-heart", "medical": "hospital", "delivery": "truck", "chat": "message-circle",
+            "shop": "store", "education": "graduation-cap", "team": "users", "people": "users", "location": "map-pin",
+            "warning": "triangle-alert", "idea": "lightbulb", "time": "clock", "security": "shield", "newspaper": "file-text",
+            "trash": "trash-2", "gear": "settings", "edit": "pencil", "bar-chart": "chart-column", "pie-chart": "chart-pie"}
+
+
+def pick(name: object, title: object = "") -> str | None:
+    """생성 때 아이콘 고르기: 목록 이름 → 비슷한 이름(별칭·단수/복수) → 항목 제목에 든 뜻 낱말(2자 이상, 긴 낱말·앞쪽 낱말 먼저).
+    맞는 것이 없으면 None(번호 원)."""
+    if isinstance(name, str):
+        cleaned = name.strip().lower().replace("_", "-").replace(" ", "-")
+        for candidate in (cleaned, _ALIASES.get(cleaned), cleaned + "s", cleaned.removesuffix("s")):
+            if candidate in _NAME_SET:
+                return candidate
+    text = str(title or "")
+    found = [(-len(word), order, key) for key, words in _CATALOG.items() for order, word in enumerate(words)
+             if len(word) >= 2 and word in text]
+    return min(found, key=lambda f: f[:2])[2] if found else None
+
+
 @lru_cache(maxsize=512)
 def icon_png(name: str, color: str, px: int = 256) -> bytes | None:
     """흰색 원본의 알파를 쓰고 RGB를 color(6자리 hex)로 채운 PNG. 없는 이름이면 None."""

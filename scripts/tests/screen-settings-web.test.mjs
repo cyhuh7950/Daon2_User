@@ -237,3 +237,10 @@ test("authoring preference (missing evidence: continue by default / stop) client
   assert.match(group, /"continue"/);
   assert.match(proxy, /"authoring"[\s\S]{0,200}\/api\/v1\/preferences\/authoring/);
 });
+
+test("「그림」·「자료 작성」 설정 줄에 쓰는 클래스에는 간격 규칙이 있다", async () => {
+  const css = await read("apps/web/app/globals.css");
+  assert.match(css, /\.studio-image-preferences\s*\{[^}]*gap:/u);
+  assert.match(css, /\.studio-image-preference-row label\s*\{[^}]*gap:/u);
+  assert.match(css, /\.studio-image-preference-status\s*\{/u);
+});

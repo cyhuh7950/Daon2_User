@@ -67,6 +67,12 @@ def _four(icon=None):
     return [{"title": n, "text": "무인 대출 기기", "value": None, "icon": icon} for n in names]
 
 
+def _placed(items):
+    """matrix 네 항목에 그리는 순서대로 칸 기준을 붙인다."""
+    cells = [("작음", "큼"), ("큼", "큼"), ("작음", "작음"), ("큼", "작음")]
+    return [{**item, "x_level": x, "y_level": y} for item, (x, y) in zip(items, cells)]
+
+
 def _diagram(visual, items=None, **extra):
     return {**s(visual, "순환으로 이어집니다", items=items if items is not None else _four()), **extra}
 
@@ -86,13 +92,14 @@ def test_validate_keeps_icon_center_axes():
     body, _, _ = _validated(_diagram("cycle", items, center="1년"))
     slide = body["slides"][1]
     assert slide["visual"] == "cycle" and slide["center"] == "1년" and slide["items"][0]["icon"] == "sprout"
-    body, _, _ = _validated(_diagram("matrix", axes=["효과", "비용"]))
+    body, _, _ = _validated(_diagram("matrix", _placed(_four()), axes=["효과", "비용"]))
     assert body["slides"][1]["visual"] == "matrix" and body["slides"][1]["axes"] == ["효과", "비용"]
     assert "center" not in body["slides"][1]
 
 
 def test_unknown_icon_saved_as_none():
-    body, _, _ = _validated(_diagram("cycle", _four("사람"), center="1년"))
+    items = [{**item, "title": title} for item, title in zip(_four("사람"), ["가", "나", "다", "라"])]  # 제목에도 뜻 낱말이 없다
+    body, _, _ = _validated(_diagram("cycle", items, center="1년"))
     assert all(item["icon"] is None for item in body["slides"][1]["items"])
 
 
@@ -156,7 +163,7 @@ def test_diagram_value_not_in_source_is_removed(visual, count, axes):
     """before_after는 값을 크게 그린다. 도식은 모두 funnel처럼 근거 없는 값을 지우고 경고한다."""
     values = ["777일", "12%", None, None][:count]
     items = [{"title": f"항{i}", "text": "무인 대출 기기", "value": v, "icon": None} for i, v in enumerate(values)]
-    body, warnings, _ = _validated(_diagram(visual, items, center="1년", axes=axes))
+    body, warnings, _ = _validated(_diagram(visual, _placed(items) if visual == "matrix" else items, center="1년", axes=axes))
     assert body["slides"][1]["visual"] == visual
     assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
     assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
@@ -182,3 +189,82 @@ def test_value_is_checked_on_every_visual(visual, count):
     body, warnings, _ = _validated(s(visual, "가", items=items))
     assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
     assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+# ---- 실제 화면 시험(2026-12-14)에서 찾은 결함
+
+def _flagged_matrix(flags):
+    names = ["도시락 나눔", "부엌 넓히기", "소식지 만들기", "야외 잔치"]
+    items = [{"title": n, "text": "", "value": None, "icon": None, "x_level": f[0], "y_level": f[1]} for n, f in zip(names, flags)]
+    slide = {**s("matrix", "네 칸"), "items": items, "axes": ["효과", "준비 부담"]}
+    body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), slide]}, pack(["S1"]))
+    return body["slides"][1]
+
+
+def test_matrix_항목은_두_기준의_크고_작음에_맞는_칸_순서로_놓는다():
+    slide = _flagged_matrix([("큼", "작음"), ("큼", "큼"), ("작음", "작음"), ("작음", "큼")])
+    assert slide["visual"] == "matrix"
+    # 그리는 순서: 왼쪽 위(가로 작음·세로 큼), 오른쪽 위, 왼쪽 아래, 오른쪽 아래(가로 큼·세로 작음)
+    assert [i["title"] for i in slide["items"]] == ["야외 잔치", "부엌 넓히기", "소식지 만들기", "도시락 나눔"]
+    assert all("x_level" not in i and "y_level" not in i for i in slide["items"])
+
+
+@pytest.mark.parametrize("flags", [[("큼", "큼")] * 4, [(None, None)] * 4, [("큼", "작음"), ("큼", "큼"), ("작음", "작음"), ("작음", None)]])
+def test_matrix_칸을_정할_수_없으면_축_없는_grid로_바꾼다(flags):
+    slide = _flagged_matrix(flags)
+    assert slide["visual"] == "grid" and not slide.get("axes")
+
+
+def test_목록에_없는_아이콘_이름은_비슷한_이름이나_제목_낱말로_고른다():
+    items = [{"title": "가", "text": "무인 대출 기기", "value": None, "icon": "home"},
+             {"title": "동네 학교", "text": "회원증 인식", "value": None, "icon": None},
+             {"title": "다", "text": "반납함 운영", "value": None, "icon": "hand-coin"},
+             {"title": "라", "text": "반납함 운영", "value": None, "icon": "zzz"}]
+    body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), s("cards", "나", items=items)]}, pack(["S1"]))
+    assert [i["icon"] for i in body["slides"][1]["items"]] == ["house", "school", "hand-coins", None]
+
+
+def test_요청문은_칸_기준과_전후_숫자를_묻는다():
+    text = plan_prompt("발표 자료 슬라이드 6장")
+    assert "x_level" in text and "y_level" in text
+    assert "pyramid는 첫 항목이 맨 위" in text
+    assert "before_after" in text and "500kg" in text
+
+
+def test_도식에_필요한_값은_스키마에서_빼먹을_수_없다():
+    """선택 항목이면 모델이 axes·center를 통째로 빼서 도식이 카드로 바뀐다(2026-12-14 실제 모델 답)."""
+    from daon2_user_api.authoring.slide_plan import SLIDE_PLAN_SCHEMA
+    from daon2_user_api.studio_slide_plan import STUDIO_SLIDE_SCHEMA
+    slide = STUDIO_SLIDE_SCHEMA["properties"]["slides"]["items"]
+    assert {"center", "axes"} <= set(slide["required"])
+    # 항목마다 빈 값까지 적게 하면 모델이 한두 장만 쓰고 끝내는 일이 늘었다(실측 8회 중 2회) → 항목의 추가 값은 선택으로 둔다
+    assert slide["properties"]["items"]["items"]["required"] == ["title", "text", "value"]
+    original = SLIDE_PLAN_SCHEMA["properties"]["slides"]["items"]  # 문서 작성(제안서) 스키마는 그대로
+    assert "axes" not in original["required"] and original["properties"]["items"]["items"]["required"] == ["title", "text", "value"]
+
+
+def test_hub_둘레에_가운데와_같은_항목을_되풀이하지_않는다():
+    items = [{"title": t, "text": "무인 대출 기기", "value": None, "icon": None} for t in ("동네  부엌", "농가", "학교", "시장")]
+    body, _, _ = _validated(_diagram("hub", items, center="동네 부엌"))
+    assert [i["title"] for i in body["slides"][1]["items"]] == ["농가", "학교", "시장"]
+    body, _, _ = _validated(_diagram("hub", items[:3], center="동네 부엌"))  # 빼면 3개에 못 미치면 그대로 둔다
+    assert body["slides"][1]["visual"] == "hub" and len(body["slides"][1]["items"]) == 3
+
+
+def test_요청문은_숫자에_단위를_붙이라고_한다():
+    text = plan_prompt("6장")
+    assert "단위" in text and "가운데 글과 같은 항목" in text
+
+
+def test_표지_제목이_비면_표지를_버리지_않고_항목이나_자료_제목으로_채운다():
+    cover = {**s("cover", "", items=[{"title": "공유부엌", "text": "안내", "value": None}], refs=[])}
+    body, _, _ = validate_v2({"slides": [cover, s("cards", "가")]}, pack(["S1"]))
+    assert body["slides"][0]["visual"] == "cover" and body["slides"][0]["headline"] == "공유부엌"
+    body, _, _ = validate_v2({"title": "동네 안내", "slides": [{**cover, "items": []}, s("cards", "가")]}, pack(["S1"]))
+    assert body["slides"][0]["headline"] == "동네 안내"
+
+
+def test_도식의_숫자_없는_값은_지운다():
+    items = [{"title": t, "text": "무인 대출 기기", "value": v, "icon": None} for t, v in (("농가", "농가"), ("학교", "12%"), ("시장", "맨 위"))]
+    body, _, _ = _validated(_diagram("hub", items, center="부엌"))
+    assert [(i["title"], i["value"]) for i in body["slides"][1]["items"]] == [("농가", None), ("학교", "12%"), ("시장", None)]

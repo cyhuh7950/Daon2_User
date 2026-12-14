@@ -274,7 +274,7 @@ def test_small_or_unreadable_image_sent_as_is():
 def test_generic_draw_exception_only_that_slide_missing(caplog):
     class C(Fake):
         def draw(self, prompt, *, aspect="16:9", timeout_s=120):
-            if prompt == "bad":
+            if prompt.startswith("bad"):
                 raise ValueError("secret-key-123")
             return b"png"
 
@@ -305,3 +305,39 @@ def test_cancellation_still_propagates():
 
     with pytest.raises(StudioCancelled):
         draw_all(Fake(), [(0, "a")], inspect=False, progress=lambda k, n: None, cancel_check=cancel)
+
+
+# ---- 실제 화면 시험(2026-12-14): 배경 그림에 영어 글자가 들어가고, 정책 때문에 검사를 건너뛴 것이 보이지 않았다
+
+def test_글자_금지_문구가_그리는_요청마다_들어간다():
+    from daon2_user_api.studio_illustrations import NO_TEXT
+    prompts = []
+
+    class Recorder(Fake):
+        def draw(self, prompt, *, aspect="16:9", timeout_s=120):
+            prompts.append(prompt)
+            return super().draw(prompt)
+
+    draw_all(Recorder([{"has_text": True}, None]), [(0, "A circular flow diagram")], inspect=True, progress=lambda k, n: None, cancel_check=_noop)
+    assert len(prompts) == 2 and all(p.endswith(NO_TEXT) and "letters" in p for p in prompts)
+
+
+def test_그림_설명은_도표가_아니라_장면을_청한다():
+    system = prompt_request(SLIDES, [0], style="clean", custom="").system
+    assert "diagram" in system and "signs" in system
+
+
+def test_검사를_못_한_장수를_알린다():
+    from daon2_user_api.studio_illustrations import inspection_warnings
+    ok = {"has_text": False, "has_numbers_or_logos": False}
+    result = draw_all(Fake([ok]), [(0, "a")], inspect=True, progress=lambda k, n: None, cancel_check=_noop)
+    assert result.uninspected == 0 and inspection_warnings(result) == []
+    result = draw_all(Fake(), [(0, "a"), (1, "b")], inspect=True, progress=lambda k, n: None, cancel_check=_noop)
+    assert inspection_warnings(result) == [{"code": "ILLUSTRATIONS_UNINSPECTED", "path": "", "count": 2}]
+    result = draw_all(Fake(), [(0, "a")], inspect=False, progress=lambda k, n: None, cancel_check=_noop)
+    assert inspection_warnings(result) == []  # 사용자가 끈 검사는 알리지 않는다
+
+
+def test_그림_설명_요청에는_항목_이름을_넘기지_않는다():
+    user = prompt_request([{"headline": "안전을 쌓습니다", "items": [{"title": "온도 기록"}]}], [0], style="clean", custom="").user
+    assert user == "[0] 안전을 쌓습니다"

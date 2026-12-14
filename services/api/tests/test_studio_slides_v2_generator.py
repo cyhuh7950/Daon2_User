@@ -205,3 +205,15 @@ def test_긴_제목을_줄여_그리면_들어가는_도식은_카드로_바꾸�
     slides, llm = _generated(source, {"items": []})
     assert len(llm.prompts) == 2 and all(r["id"].endswith("headline") for r in json.loads(llm.prompts[1].user))
     assert slides[1]["visual"] == "hub" and render.deck_pptx({"title": "", "slides": slides[1:]})[1] == []
+
+
+def test_답이_청한_장_수의_삼분의_일에_못_미치면_한_번만_다시_묻고_긴_쪽을_쓴다(strip):
+    """모델이 표지 한 장만 쓰고 끝내는 일이 있다(2026-12-14 실제 모델 답)."""
+    short = {"slides": PLAN_3["slides"][:1]}
+    llm = ScriptedLLM(short, PLAN_3)
+    result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "short"})[0])
+    assert len(result.content["body"]["slides"]) == 3 and len(llm.prompts) == 2
+    two = {"slides": PLAN_3["slides"][:2]}
+    llm = ScriptedLLM(two, short)  # 다시 물어도 짧으면 더 묻지 않고 처음 답을 쓴다
+    result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "normal"})[0])
+    assert len(result.content["body"]["slides"]) == 2 and len(llm.prompts) == 2

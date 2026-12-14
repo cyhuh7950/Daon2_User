@@ -206,3 +206,11 @@ def test_labels_only_keeps_text_when_nothing_else_shows():
     assert g["items"][0]["text"] == "설명만" and g["notes"] == ""
     assert kv["items"][0]["text"] == "" and kv["notes"] == "· 값 설명"
     assert kn["items"][0]["text"] == "남김" and kn["notes"] == ""
+
+
+def test_전후_비교는_값이_없으면_설명을_장에_남긴다():
+    from daon2_user_api.studio_slide_render import labels_only
+    items = [{"title": "열기 전", "text": "한 달 500kg", "value": None}, {"title": "지금", "text": "한 달에 버린 양", "value": "150kg"}]
+    out = labels_only([{"visual": "before_after", "headline": "h", "items": items, "notes": ""}])[0]
+    assert out["items"][0]["text"] == "한 달 500kg"
+    assert out["items"][1]["text"] == "" and "한 달에 버린 양" in out["notes"]

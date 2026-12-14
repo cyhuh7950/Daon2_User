@@ -106,6 +106,28 @@ def overlay_subtitle(png: bytes, text: str) -> bytes:
     return out.getvalue()
 
 
+def _above_band(png: bytes) -> bytes:
+    """자막 띠가 내용을 가리지 않게 그림을 띠 위로 줄여 올린다(비율 유지, 가운데). 남는 양옆은 그쪽 가장자리 색으로 채운다."""
+    from PIL import Image
+    picture = Image.open(io.BytesIO(png)).convert("RGB")
+    width, height = picture.size
+    tall = height - BAND_HEIGHT
+    wide = round(width * tall / height)
+
+    def side(x: int) -> tuple[int, ...]:
+        column = sorted(picture.getpixel((x, y)) for y in range(0, height, 8))
+        return column[len(column) // 2]
+
+    inset = width // 160  # 변환 때 가장자리 한두 줄이 흐려지므로 조금 안쪽 색을 쓴다
+    picture = picture.crop((2, 0, width - 2, height))
+    canvas = Image.new("RGB", (width, height), side(inset))
+    canvas.paste(side(width - 4 - inset), (width // 2, 0, width, height))
+    canvas.paste(picture.resize((wide, tall), Image.LANCZOS), ((width - wide) // 2, 0))
+    out = io.BytesIO()
+    canvas.save(out, "PNG")
+    return out.getvalue()
+
+
 def build_frames(scenes: Sequence[dict], scene_spans: Sequence[Mapping[str, int]],
                  sentence_spans: Sequence[Sequence[tuple[int, int]]], cues_by_scene: Sequence[Sequence[Mapping[str, Any]]],
                  motion: Motion, illustrations: Mapping[int, bytes] | None = None) -> tuple[list[Frame], list[dict]]:
@@ -113,6 +135,8 @@ def build_frames(scenes: Sequence[dict], scene_spans: Sequence[Mapping[str, int]
     illustrations는 {장면 번호(0부터): PNG} 삽화 묶음이다. 장면 사양에 채워 슬라이드와 같은 방식으로 그린다."""
     steps = [_reveal_steps(scene, motion) for scene in scenes]
     pictures, warnings = _draw_steps(scenes, steps, illustrations)
+    if motion.subtitles and any(str(cue.get("text") or "").strip() for cues in cues_by_scene for cue in cues):
+        pictures = [[_above_band(png) for png in scene] for scene in pictures]  # 장면마다 크기가 달라지지 않게 전체에 같게 적용
     frames: list[Frame] = []
     for index, scene_steps in enumerate(steps):
         span = scene_spans[index]
