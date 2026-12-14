@@ -13,7 +13,7 @@ from .authoring import icons
 from .authoring import slide_plan as P
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
-from .studio_spoken import spoken, told_style
+from .studio_spoken import names_of, spoken, told_style
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
@@ -97,8 +97,8 @@ def plan_prompt(task: str) -> str:
             "청중에게 하는 말('순환입니다', '늘었습니다')로 씁니다.")
 
 
-_BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "많음", "많고", "high", "large", "big")
-_SMALL = ("작음", "작고", "작다", "작은", "낮음", "낮고", "적음", "적고", "low", "small")
+_BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "높은", "많음", "많고", "많은", "high", "large", "big")
+_SMALL = ("작음", "작고", "작다", "작은", "낮음", "낮고", "낮은", "적음", "적고", "적은", "low", "small")
 _LEVEL_WORD = "|".join(_BIG + _SMALL)
 _LEVEL = re.compile(rf"([^,·;/]*?)\s*(?<![a-z])({_LEVEL_WORD})(?![a-z])")
 _AXIS_SCALE = re.compile(rf"\s*[:(\[]?\s*(?<![a-z])({_LEVEL_WORD})\s*[/↔~·→-].*$", re.I)
@@ -141,6 +141,12 @@ def _same_axis(a: str, b: str) -> int:
     return len(words[0] & words[1])
 
 
+def _ends_with(name: str, axis: str) -> bool:
+    """설명에서 찾은 「그리고 준비 부담이」가 기준 이름 「준비 부담」의 끝 낱말로 끝나는가."""
+    words, wanted = name.lower().split(), axis.lower().split()
+    return bool(words and wanted) and wanted[-1] in (words[-1], re.sub(r"(?<=.)[이가은는도]$", "", words[-1]))
+
+
 def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
     """생성한 matrix의 항목을 levels(기준 이름과 큼·작음)에 맞는 칸 순서(왼쪽 위·오른쪽 위·왼쪽 아래·오른쪽 아래)로 놓는다.
     이름으로 맞추므로 모델이 축 순서를 바꿔 적어도 틀리지 않는다. 네 칸이 하나씩 차지 않으면 축 없는 grid로 바꾼다."""
@@ -153,12 +159,12 @@ def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, A
         found = _levels(row.get("levels")) if isinstance(row, Mapping) else []
         from_text = len(found) != 2  # levels를 빼먹었으면 「효과가 크고 준비 부담이 작은 일」 같은 설명에서 찾는다
         if from_text:
-            found = _levels(item["text"])
+            found = [] if re.search("아니|않|못", item["text"]) else _levels(item["text"])
         if len(found) != 2:
             continue
         (a, a_big), (b, b_big) = found
         straight, crossed = (_same_axis(across, a), _same_axis(up, b)), (_same_axis(across, b), _same_axis(up, a))
-        if from_text and not (all(straight) or all(crossed)):
+        if from_text and not (_ends_with(a, across) and _ends_with(b, up) or _ends_with(a, up) and _ends_with(b, across)):
             continue
         turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
         if sum(straight) != sum(crossed) and sorted(turned[:2]) == sorted(turned[2:]):
@@ -181,32 +187,32 @@ def _stacked_pyramid(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str,
     return {**slide, "items": [item for _, item in sorted(pairs, key=lambda pair: -pair[0])]}
 
 
-_RESTART = re.compile(r"^(다시 ?(시작|처음|첫|반복|순환|돌아|1단계)|(처음|첫째|첫 ?단계|시작)(으로|로)( |$)|(반복|순환|되풀이)$)")
+_RESTART = re.compile(r"^(다시 ?(시작|시작하기|시작함)|(다시 ?)?(처음|첫째|첫 ?단계|1단계)(으로|로)?( ?(돌아가기|돌아감|돌아간다|되돌아가기))?)$")
 
 
 def _tidied(raw: object) -> object:
     """모델이 도식에 잘못 넣은 것을 항목 수를 세기 전에 뺀다: matrix에 다섯째로 섞인 기준 이름, cycle 끝의 「다시 시작」(화살표가 이미
-    처음으로 잇는다), 한 단계의 낱말이거나 visual 이름인 cycle 가운데 글. 긴 가운데 글은 뒤 낱말만 남긴다(「우리동네 공유부엌」 → 「공유부엌」)."""
+    처음으로 잇는다), 한 단계의 낱말이거나 visual 이름인 cycle 가운데 글. 긴 가운데 글은 hub면 뒤 낱말만 남기고(「우리동네 공유부엌」 → 「공유부엌」) cycle이면 비운다."""
     rows = raw.get("items") if isinstance(raw, Mapping) else None
     if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
         return raw
     titles = [" ".join(str(row.get("title") or "").split()) for row in rows]
     if raw.get("visual") == "matrix" and len(rows) > 4:
         axes = _with_matrix_axes(raw)["axes"]
-        rest = [row for row, title in zip(rows, titles) if not any(title and _same_axis(title, axis) == 100 for axis in axes)]
+        rest = [row for row, title in zip(rows, titles) if not any(title and _same_axis(_axis_name(re.sub(r" ?기준$", "", title)), axis) == 100 for axis in axes)]
         return {**raw, "items": rest} if len(rest) == 4 else raw
     if raw.get("visual") not in ("cycle", "hub"):
         return raw
-    center = " ".join(str(raw.get("center") or "").split())
-    while len(center) > CENTER_MAX and " " in center:
-        center = center.split(" ", 1)[1]
-    raw = {**raw, "center": center or None}
+    center = " ".join(raw["center"].split()) if isinstance(raw.get("center"), str) else ""
     if raw["visual"] == "hub":
-        return raw
+        while len(center) > CENTER_MAX and " " in center:
+            center = center.split(" ", 1)[1]
+        return {**raw, "center": center or None}
+    raw = {**raw, "center": center if 0 < len(center) <= CENTER_MAX else None}
     if len(rows) > DIAGRAM_ITEMS["cycle"][0] and (_RESTART.search(titles[-1]) or titles[-1] and titles[-1] == titles[0]):
         raw, titles = {**raw, "items": rows[:-1]}, titles[:-1]
     one_step = re.compile(rf"(^|\s){re.escape(center)}(을|를|이|가)?(\s|$)")
-    if center and (center.lower() in STUDIO_VISUALS or sum(bool(one_step.search(title)) for title in titles) == 1):
+    if center and (center in STUDIO_VISUALS or sum(bool(one_step.search(title)) for title in titles) == 1):
         raw = {**raw, "center": None}
     return raw
 
@@ -271,6 +277,12 @@ def _keep_values(slide: dict[str, Any], planned: str) -> dict[str, Any]:
     return {**slide, "items": [P.value_in_title(item) for item in slide["items"]]}
 
 
+def source_text(refs: list[str], pack: ContextPack) -> str:
+    """그 장의 근거 원문. refs가 없으면(표지 등) 소스 전체."""
+    texts = pack.by_ref()
+    return "\n".join(texts[r].text for r in (refs or texts) if r in texts)
+
+
 def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
     known = pack.by_ref()
     return P._numbers("\n".join(known[r].text for r in refs if r in known))
@@ -307,6 +319,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     raw = data.get("slides") if isinstance(data, Mapping) else None
     raw = [_tidied(one) for one in raw] if isinstance(raw, list) else None
     told = told_style(one.get("notes") for one in raw or [] if isinstance(one, Mapping))
+    known = f"{names_of(raw or [])}\n{source_text([], pack)}"
     shaped = P._shaped(list(raw)[:max_slides] if isinstance(raw, list) else [], [])
     used: list[str] = []
     slides: list[dict[str, Any]] = []
@@ -337,7 +350,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         check_anchors(text, refs, pack, w, path)
         used += refs
         checked.pop("continued", None)
-        checked["notes"] = text_field(spoken(checked["notes"], told)[0], 1500)
+        checked["notes"] = text_field(spoken(checked["notes"], told, source=source_text(refs, pack), known=known)[0], 1500)
         slides.append({**checked, "refs": refs})
     if len(slides) < min_slides:
         raise StudioError("STUDIO_VALIDATION_FAILED", 502)

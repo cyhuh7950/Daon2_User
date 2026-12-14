@@ -5,6 +5,7 @@ import pytest
 
 from daon2_user_api.studio_context_builder import ContextPack, Passage
 from daon2_user_api.studio_slide_plan import SCHEMA_NAME, is_v2, plan_prompt, validate_v2
+from daon2_user_api.studio_spoken import spoken
 from daon2_user_api.studio_workspace import StudioError
 
 
@@ -372,6 +373,7 @@ def _named(*titles, text="무인 대출 기기"):
     return [{"title": t, "text": text, "value": None, "icon": None} for t in titles]
 
 
+NOUNS = "나눔은 순환이다. 부엌 넓히기. 깔때기 모양이다. 어린이를 돕는다. 곰팡이가 생긴다. 쓰레기를 줄이는 일. 물을 마시는 시간. 온실효과. 계약은 무효. "
 TOLD = ["나눔은 다섯 단계가 되풀이되는 순환이라고 말합니다.", "이웃이 함께 요리하고 도시락으로 전한다고 설명합니다."]
 
 
@@ -387,11 +389,13 @@ TOLD = ["나눔은 다섯 단계가 되풀이되는 순환이라고 말합니다
     ("사람이 줄어드는 깔때기 모양이라는 점을 짚어 줍니다.", "사람이 줄어드는 깔때기 모양입니다."),
     ("기관마다 역할을 나누어 가진다는 점을 강조합니다.", "기관마다 역할을 나누어 가집니다."),
     ("오늘의 주인공은 어린이라고 말합니다.", "오늘의 주인공은 어린이입니다."),
+    ("이용자 만족도는 87%라고 덧붙입니다.", "이용자 만족도는 87%입니다."),
+    ("꾸준히 나온 사람은 150명이라고 이어 말합니다.", "꾸준히 나온 사람은 150명입니다."),
     ("이것은 끝이 아니라고 덧붙입니다.", "이것은 끝이 아닙니다."),
 ])
 def test_노트가_전하는_말투면_바로_말하는_문장으로_바꾼다(said, kept):
     slides = [s("cover", "표지"), *({**s("cards", h), "notes": n} for h, n in zip("가나다", [said, *TOLD]))]
-    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
+    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"], NOUNS))
     assert body["slides"][1]["notes"] == kept
     assert body["slides"][2]["notes"] == "나눔은 다섯 단계가 되풀이되는 순환입니다."
 
@@ -429,7 +433,7 @@ def test_matrix에_섞인_기준_이름_항목은_뺀다():
 
 def test_matrix는_levels가_없으면_항목_글에서_칸을_찾는다():
     cells = [("크고", "작은"), ("크고", "큰"), ("작고", "작은"), ("작고", "큰")]
-    items = [{**i, "text": f"효과가 {a} 준비 부담이 {b} 일"} for i, (a, b) in zip(_named("가", "나", "다", "라"), cells)]
+    items = [{**i, "text": f"효과는 {a} 준비 부담도 {b} 일"} for i, (a, b) in zip(_named("가", "나", "다", "라"), cells)]
     slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])
     assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
     items[0]["text"] = "무인 대출 기기"
@@ -442,13 +446,19 @@ def test_cycle에서_처음으로_돌아간다는_항목은_뺀다(last):
     assert slide["visual"] == "cycle" and [i["title"] for i in slide["items"]] == ["가 모으기", "나누기", "요리"]
 
 
+@pytest.mark.parametrize("last", ["반복", "다시 돌아오기", "처음으로 열매 맺기", "다시 반복 개선", "다시 시작하는 용기"])
+def test_cycle의_진짜_마지막_단계는_둔다(last):
+    assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "요리", last)))["items"]) == 4
+
+
 def test_cycle에서_다시로_시작하는_진짜_단계는_둔다():
     assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "요리", "다시 심기")))["items"]) == 4
     assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "다시 시작")))["items"]) == 3
 
 
 @pytest.mark.parametrize("center, shown", [("식재료", None), ("나눔 순환", "나눔 순환"), ("cycle", None), ("순환", "순환"),
-                                           ("우리동네 공유부엌", "공유부엌")])
+                                           ("우리동네 공유부엌", None),
+                                           ({"text": "나눔"}, None), (["나눔 순환"], None), (True, None)])
 def test_cycle_가운데_글이_한_단계의_낱말이면_비운다(center, shown):
     slide = _one(s("cycle", "순환", items=_named("식재료 모으기", "나누기", "요리")), center=center)
     assert slide["visual"] == "cycle" and slide.get("center") == shown
@@ -457,3 +467,38 @@ def test_cycle_가운데_글이_한_단계의_낱말이면_비운다(center, sho
 def test_지시문은_전하는_말투와_순환_가운데_글을_일러_준다():
     text = plan_prompt("만드세요")
     assert "라고 말합니다" in text and "다시 시작" in text
+
+
+@pytest.mark.parametrize("said", [
+    "순자는 사람의 본성이 악하다고 말합니다.", "피고는 계약이 무효라고 말합니다.", "피고는 돈을 갚았다고 말합니다.", "주민들은 공기가 나빠졌다고 말합니다.",
+    "일부는 백신이 위험하다고 말합니다.", "많은 사람이 지구가 평평하다고 말합니다.", "WHO는 하루 소금 5g 이하가 좋다고 안내합니다.",
+    "119에 전화해 불이 났다고 말하면 됩니다.", "길을 잃으면 도와 달라고 말하면 됩니다.", "고객에게 환불이 가능하다고 안내하시면 됩니다.",
+    "물을 마시라고 안내합니다.", "창문을 열라고 안내합니다.", "불을 끄라고 안내합니다.", "짜게 먹지 말라고 강조합니다.", "꼭 참석해 달라고 말씀드립니다.",
+    "모두 쓰레기를 줄이라고 말합니다.", "원인은 떡볶이라고 말합니다.", "이 현상을 온실효과라고 설명합니다.", "세종은 백성이 글을 몰라 어려움을 겪는다고 말합니다.", "반대하는 쪽은 비용이 너무 크다고 말합니다.",
+    "우리는 이 과정을 발효라고 말합니다.", "곧 끝날 거라고 말합니다.",
+])
+def test_옮긴_말과_시키는_말과_모르는_낱말은_그대로_둔다(said):
+    assert spoken(said, True, source="나눔은 순환이다.", known=NOUNS)[0] == said
+
+
+def test_명사_끝의_이는_소스로_가린다():
+    assert spoken("원인은 곰팡이라고 말합니다.", True, known=NOUNS)[0] == "원인은 곰팡이입니다."
+
+
+def test_소스가_남의_말이나_절차를_적은_대목이면_고치지_않는다():
+    said = "본성은 악하다고 말합니다."
+    assert spoken(said, True, source="순자는 본성이 악하다고 보았다.")[0] == said
+    steps = "민원 전화를 겁니다. 접수 번호를 그대로 말씀하시면 됩니다."
+    assert spoken(steps, source="접수 번호를 그대로 말한다.")[0] == steps
+    steps = "민원 전화를 겁니다. 접수 번호를 그대로 말하면 됩니다."
+    assert spoken(steps)[0] == steps
+
+
+def test_matrix_글에서_다른_속성의_크기나_부정문을_읽지_않는다():
+    def visual(*texts):
+        items = [{**i, "text": t} for i, t in zip(_named("가", "나", "다", "라"), texts)]
+        return _one(s("matrix", "기준", items=items), axes=["중요도", "긴급도"])
+    texts = ["중요도가 높고 긴급도가 높은데 비용이 작은 일", "중요도가 높고 긴급도가 낮은데 비용이 큰 일", "중요도가 낮고 긴급도가 낮음", "중요도가 낮고 긴급도가 높음"]
+    assert visual(*texts)["visual"] == "grid"
+    assert [i["title"] for i in visual("중요도가 높고 긴급도가 높은 일", "중요도가 높고 긴급도가 낮은 일", *texts[2:])["items"]] == ["라", "가", "다", "나"]
+    assert visual(*(f"중요도가 {a} 편이 아니고 긴급도가 {b} 일" for a in ("큰", "작은") for b in ("큰", "작은")))["visual"] == "grid"

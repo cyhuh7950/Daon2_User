@@ -10,9 +10,9 @@ from typing import Any, Mapping
 
 from .authoring import slide_plan as P
 from .studio_context_builder import ContextPack
-from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, validate_v2
+from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, source_text, validate_v2
 from .studio_slide_render import FIT
-from .studio_spoken import spoken, told_style
+from .studio_spoken import names_of, spoken, told_style
 from .studio_validation import Warnings, check_anchors, ensure_size, text_field
 from .studio_workspace import StudioError
 
@@ -121,8 +121,9 @@ def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
     body["slides"] = P.keep_whole(body["slides"], **FIT)  # 넘치는 도식은 cards로(장면 수·원문 유지, 유료 호출 없음)
     scenes: list[dict[str, Any]] = []
     told = told_style(row.get("narration") for row in rows)
+    known = f"{names_of(rows)}\n{source_text([], pack)}"
     for index, (slide, row) in enumerate(zip(body["slides"], rows)):
-        said, read = spoken(row.get("narration"), told, read=row.get("speech"))
+        said, read = spoken(row.get("narration"), told, source=source_text(slide["refs"], pack), known=known, read=row.get("speech"))
         narration = text_field(said, NARRATION_MAX)
         if not narration:
             narration = _fallback_narration(slide)

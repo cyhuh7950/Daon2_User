@@ -187,3 +187,18 @@ def test_내레이션에서_장면_소개_문장을_빼면_읽는_글에서도_�
                                       "speech": "이 장면은 변화를 보여 줍니다. 값은 구십 일입니다."}]
     body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
     assert (body["scenes"][1]["narration"], body["scenes"][1]["speech"]) == ("값은 90일입니다.", "값은 구십 일입니다.")
+
+
+@pytest.mark.parametrize("narration", [{"text": "늘었습니다."}, ["첫 문장입니다."], True])
+def test_내레이션이_글이_아니면_대체_내레이션을_쓴다(narration):
+    rows = [scene("cover", "표지"), {**scene("cards", "가", items=ITEMS), "narration": narration, "speech": ["소리"]}]
+    body, warnings, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
+    assert body["scenes"][1]["narration"].startswith("가 빠른 착수") and "speech" not in body["scenes"][1]
+    assert any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
+
+
+def test_읽는_글과_짝이_맞지_않으면_읽는_글을_버린다():
+    said = "참여와 만족이 함께 늘었다는 점을 그대로 읽어서 전달하시면 됩니다."
+    rows = [scene("cover", "표지"), {**scene("cards", "가", f"첫 문장입니다. {said}"), "speech": f"첫 문장이고 {said}"}]
+    body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
+    assert "speech" not in body["scenes"][1] and body["scenes"][1]["narration"].endswith("함께 늘었습니다.")
