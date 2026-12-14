@@ -41,6 +41,7 @@ export function illustrationMissing(warnings) {
   if (!warning || !Number.isInteger(n) || n < 1) return null;
   const code = typeof warning.reason === "string" ? warning.reason : "";
   const reason = !code ? "" : code.startsWith("EGRESS_") ? msg("studio.illustration.reason.egress")
+    : code === "IMAGE_MODEL_UNAVAILABLE" ? msg("studio.illustration.reason.no_model")
     : code === "ILLUSTRATION_INSPECTION_FAILED" ? msg("studio.illustration.reason.inspection") : msg("studio.illustration.reason.error");
   return { n, reason };
 }

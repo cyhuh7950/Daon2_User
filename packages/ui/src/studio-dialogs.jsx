@@ -15,7 +15,10 @@ const MOTION_KEYS = ["scene_transition", "item_reveal", "subtitles"];
 // 삽화(3단계): 화풍 선택지(직접 입력은 글을 쓰면 custom). brand는 회사 양식(5단계) 전까지 「테마 색」으로 보인다.
 const ART_STYLES = ["clean", "watercolor", "whiteboard", "brand"];
 const ILLUSTRATE = ["cover_section", "all", "pick"];
-const NO_ILLUSTRATION = Object.freeze({ available: false, inspectAvailable: false, maxImages: 10 });
+const NO_ILLUSTRATION = Object.freeze({ available: false, inspectAvailable: false, maxImages: 10, expression: "basic" });
+// 서버가 접수 때 사용자 설정에서 채우는 키. 저장된 설정으로 다시 만들 때 화면은 보내지 않는다.
+const SERVER_FILLED = new Set(["expression", "image_connection_id", "image_model_id"]);
+const withoutServerFilled = (settings) => Object.fromEntries(Object.entries(settings ?? {}).filter(([key]) => !SERVER_FILLED.has(key)));
 const VOICE_AND_MOTION = new Set(["engine", "voice_a", ...MOTION_KEYS]);
 
 function Modal({ labelledBy, onClose, children }) {
@@ -58,7 +61,8 @@ export function ConfirmDeleteDialog({ onConfirm, onCancel }) {
 
 // 유형별 settings_schema로 입력란을 만든다. 모두 선택 입력이며 빈 값은 보내지 않는다.
 // fromSlidesOutputId: 「이 슬라이드로 동영상 만들기」. 내용·소스는 슬라이드에서 오므로 음성·움직임만 보이고 from_slides_output_id를 함께 보낸다.
-// illustration: /types의 삽화 정보({ available, inspectAvailable, maxImages }). 없으면 쓸 수 없음으로 본다.
+// illustration: /types의 삽화 정보({ available, inspectAvailable, maxImages, expression }). 없으면 쓸 수 없음으로 본다.
+// 그림을 쓸지는 사용자 설정(expression)에서만 고르므로 창에는 선택 칸이 없고, 쓸 때만 화풍·그림 넣을 장·견적을 보인다.
 export function SettingsDialog({ type, typeLabel, initial = {}, loading = false, fromSlidesOutputId = null, illustration = NO_ILLUSTRATION, onSubmit, onCancel }) {
   const allProperties = type?.settings_schema?.properties ?? {};
   const fromSlides = Boolean(fromSlidesOutputId);
@@ -85,21 +89,19 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
   const [engine, setEngine] = useState(String(initial.engine ?? ""));
   const [voiceA, setVoiceA] = useState(String(initial.voice_a ?? ""));
   const [voiceB, setVoiceB] = useState(String(initial.voice_b ?? ""));
-  // 삽화: 표현 방식·화풍·직접 입력·그림 넣을 장. 지난 산출물 설정은 읽어 온 뒤 한 번 채운다(직접 바꿨으면 덮어쓰지 않는다).
-  const [expression, setExpression] = useState(initial.expression === "editable" ? "editable" : "basic");
+  // 삽화: 화풍·직접 입력·그림 넣을 장. 지난 산출물 설정은 읽어 온 뒤 한 번 채운다(직접 바꿨으면 덮어쓰지 않는다).
   const [artStyle, setArtStyle] = useState(ART_STYLES.includes(initial.art_style) ? initial.art_style : "clean");
   const [artCustom, setArtCustom] = useState(String(initial.art_style_custom ?? ""));
   const [illustrate, setIllustrate] = useState(ILLUSTRATE.includes(initial.illustrate) ? initial.illustrate : "cover_section");
   const illustrationTouched = useRef(false);
   useEffect(() => {
     if (illustrationTouched.current) return;
-    setExpression(initial.expression === "editable" ? "editable" : "basic");
     setArtStyle(ART_STYLES.includes(initial.art_style) ? initial.art_style : "clean");
     setArtCustom(String(initial.art_style_custom ?? ""));
     setIllustrate(ILLUSTRATE.includes(initial.illustrate) ? initial.illustrate : "cover_section");
-  }, [initial.expression, initial.art_style, initial.art_style_custom, initial.illustrate]);
+  }, [initial.art_style, initial.art_style_custom, initial.illustrate]);
   const touchIllustration = (set) => (value) => { illustrationTouched.current = true; set(value); };
-  const editable = Boolean(properties.expression) && illustration.available && expression === "editable";
+  const editable = Boolean(properties.expression) && illustration.available && illustration.expression === "editable";
   // 장마다 고르기는 구성 확인 단계에서 장별로 고르므로 구성 확인을 켜 두고 바꿀 수 없다.
   const outlineForced = Boolean(properties.confirm_outline) && editable && illustrate === "pick";
   const estimate = illustrationEstimate({ illustrate, length, maxImages: illustration.maxImages, inspect: illustration.inspectAvailable });
@@ -118,15 +120,12 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
     if (format === "custom" && custom.trim()) settings.custom_instruction = custom.trim();
     // 구성 확인을 켜면 지난 확정 목록을 지운다(빈 값 = 지움). 남아 있으면 서버가 확정 목록을 먼저 써서 다시 멈추지 않는다.
     if (properties.confirm_outline && (confirmOutline || outlineForced)) { settings.confirm_outline = "yes"; settings.confirmed_outline = ""; }
-    // 표현 방식은 늘 보낸다(다시 만들기에서 지난 "editable"을 기본으로 되돌릴 수 있게). 편집형일 때만 화풍·그림 넣을 장을 보낸다.
-    if (properties.expression) {
-      settings.expression = editable ? "editable" : "basic";
-      if (editable) {
-        const customStyle = artCustom.trim();
-        settings.art_style = customStyle ? "custom" : artStyle;
-        if (customStyle) settings.art_style_custom = customStyle;
-        settings.illustrate = illustrate;
-      }
+    // 그림을 쓸 때만 화풍·그림 넣을 장을 보낸다. 표현(expression)은 서버가 사용자 설정에서 채우므로 보내지 않는다.
+    if (editable) {
+      const customStyle = artCustom.trim();
+      settings.art_style = customStyle ? "custom" : artStyle;
+      if (customStyle) settings.art_style_custom = customStyle;
+      settings.illustrate = illustrate;
     }
     // 움직임은 늘 세 값을 다 보낸다(다시 만들기에서 지난 "off"를 다시 켤 수 있게).
     for (const key of motionKeys) settings[key] = motion[key] ? "on" : "off";
@@ -142,14 +141,6 @@ export function SettingsDialog({ type, typeLabel, initial = {}, loading = false,
         <label><input type="checkbox" checked={confirmOutline || outlineForced} disabled={outlineForced} onChange={(event) => setConfirmOutline(event.target.checked)} /> {msg(type?.type_id === "report" ? "studio.dialog.settings.confirm_outline" : "studio.dialog.settings.confirm_outline_make")}</label>
         {outlineForced && <InfoTip label={msg("studio.dialog.settings.confirm_outline_make")}>{msg("studio.dialog.illustrate.pick.help")}</InfoTip>}
       </span>}
-      {properties.expression && <fieldset className="studio-dialog__group">
-        <legend>{msg("studio.dialog.expression")}<InfoTip label={msg("studio.dialog.expression")}>{msg("studio.dialog.expression.help")}</InfoTip></legend>
-        <label><input type="radio" name="studio-expression" value="basic" checked={!editable} onChange={() => touchIllustration(setExpression)("basic")} /> {msg("studio.dialog.expression.basic")}</label>
-        <span className="studio-dialog__row">
-          <label><input type="radio" name="studio-expression" value="editable" checked={editable} disabled={!illustration.available} onChange={() => touchIllustration(setExpression)("editable")} /> {msg("studio.dialog.expression.editable")}</label>
-          {!illustration.available && <InfoTip label={msg("studio.dialog.expression.editable")}>{msg("studio.dialog.expression.need_model")}</InfoTip>}
-        </span>
-      </fieldset>}
       {editable && <>
         <label htmlFor="studio-art-style">{msg("studio.dialog.art_style")}</label>
         <select id="studio-art-style" value={artStyle} onChange={(event) => touchIllustration(setArtStyle)(event.target.value)}>
@@ -375,7 +366,7 @@ export function ProvenanceDialog({ load, onOpenEvidence, onRegenerate, onClose }
         {" "}{item.locator_kind === "page" ? msg("dialog.page_suffix", { n: item.locator_value }) : item.locator_value ?? ""}</li>)}</ul>}</dd>
     </dl>}
     <footer>
-      {data && onRegenerate && <button type="button" className="studio-btn" onClick={() => onRegenerate(data.settings ?? {})}>{msg("studio.dialog.provenance.regenerate")}</button>}
+      {data && onRegenerate && <button type="button" className="studio-btn" onClick={() => onRegenerate(withoutServerFilled(data.settings))}>{msg("studio.dialog.provenance.regenerate")}</button>}
       <button type="button" className="studio-btn studio-btn--primary" onClick={onClose}>{msg("studio.dialog.close")}</button>
     </footer>
   </Modal>;
