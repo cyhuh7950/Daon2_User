@@ -5,7 +5,7 @@ import pytest
 from daon2_user_api.authoring.sheet_catalog import read_book
 from daon2_user_api.authoring.sheet_evidence import (BUSINESS, COMMON, Evidence, carried_facts, content_kind, is_past_proposal,
                                                      unknown_numbers)
-from daon2_user_api.authoring.sheet_story import (LONG_FLAG, NO_PAST_FLAG, NUMBER_FLAG, OLD_FACT_FLAG, PENDING_FLAG, check_sheets,
+from daon2_user_api.authoring.sheet_story import (LONG_FLAG, NO_PAST_FLAG, NUMBER_FLAG, OLD_FACT_FLAG, PENDING_FLAG, SAMPLE_FLAG, check_sheets,
                                                   sheet_plan_prompt, sheet_write_prompt, smaller_sheet, validate_sheet_plan)
 from pptx_sheet_fixture import template
 
@@ -247,3 +247,40 @@ def test_long_samples_are_only_hinted():
     cell = next(cell for cell in book.cells(RESPONSE) if cell.role not in ("heading", "key_message"))
     cell.text = cell.hint = "개발·구축 전 단계에 보안·품질 게이트 내재화"
     assert "개발·구축 전" in book.spec(RESPONSE) and cell.hint not in book.spec(RESPONSE)
+
+
+def sampled(text, hint=None):
+    book = read_book(template())
+    cell = next(cell for cell in book.cells(RESPONSE) if cell.role not in ("heading", "key_message"))
+    cell.text, cell.hint = text, hint or text.replace("\n", " / ")
+    return book, cell
+
+
+def test_cut_samples_are_never_kept():
+    book, cell = sampled("문제 해결을 위한 핵심 전략 1\n아키텍처 적용 방안")
+    data = filled(RESPONSE)
+    next(item for item in data["slides"][0]["cells"] if item["id"] == cell.id)["text"] = "문제 해결을 위한 핵심…"
+    assert cell.id not in check(data, book=book).values["cells"]
+
+
+def test_a_copied_plain_sample_stays_marked_instead_of_an_empty_box():
+    book, cell = sampled("수집·전송·저장·활용\n전 영역 실시간 모니터링")
+    data = filled(RESPONSE)
+    next(item for item in data["slides"][0]["cells"] if item["id"] == cell.id)["text"] = cell.text
+    result = check(data, book=book)
+    assert result.values["cells"][cell.id] and SAMPLE_FLAG in result.flags and result.issues
+
+
+def test_slash_between_sample_lines_becomes_a_line_break():
+    book, cell = sampled("업무 연계 UI\n(내부 시스템)")
+    data = filled(RESPONSE)
+    next(item for item in data["slides"][0]["cells"] if item["id"] == cell.id)["text"] = "웹/앱 화면 / 상담"
+    assert check(data, book=book).values["cells"][cell.id] == "웹/앱 화면\n상담"
+
+
+def test_missing_refs_are_found_by_their_numbers():
+    given = evidence(rfp=[("S1", "개요"), ("S2", "응답 시간 3초 이내")], allowed=["응답 시간 3초 이내"])
+    data = filled(RESPONSE)
+    data["slides"][0]["cells"][1]["text"] = "3초 이내"
+    result = check(data, given=given)
+    assert result.slide["refs"] == ["S1", "S2"] and "ANCHOR_MISMATCH" not in result.flags

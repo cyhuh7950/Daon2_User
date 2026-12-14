@@ -343,6 +343,9 @@ def _right_tab(body: Any, position: int) -> None:
             after[0].addprevious(tabs)
 
 
+MATRIX_NAME = 40
+
+
 def pack_groups(groups: Sequence[tuple[str, list[dict]]], size: int, *, merge: bool = True) -> list[tuple[str, list[dict]]]:
     """요구 묶음을 표 크기(size행)에 맞춘다: 큰 묶음은 나누고, merge면 작은 묶음은 이웃끼리 한 표에 모은다."""
     size = max(1, size)
@@ -374,4 +377,9 @@ def _matrix_cell(column: str, row: dict) -> str:
         field_name = "place"
     else:
         return ""
-    return str(row.get(field_name) or "")
+    text = str(row.get(field_name) or "")
+    if "명칭" in column:  # 「검색: 규정을 …해야 한다」의 앞부분이 요구 이름이다
+        head = re.split(r"\s*[:：]\s+", text, maxsplit=1)[0]
+        text = head if 2 <= len(head) < len(text) else text
+        text = text if len(text) <= MATRIX_NAME else text[:MATRIX_NAME - 1].rstrip() + "…"
+    return text

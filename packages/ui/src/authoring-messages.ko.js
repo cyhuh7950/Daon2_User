@@ -260,6 +260,8 @@ export const AUTHORING_MESSAGES = {
   "authoring.flag_code.OLD_CUSTOMER_FACT": "옛 고객 정보 의심",
   "authoring.flag_code.SHEET_PENDING": "작성자가 채울 값 있음",
   "authoring.flag_code.SHEET_LONG": "칸보다 긴 글",
+  "authoring.flag_code.SHEET_NUMBER": "근거에 없는 숫자",
+  "authoring.flag_code.SHEET_SAMPLE": "템플릿 글을 그대로 둠",
   "authoring.flag_code.other": "기타 확인 항목",
   "authoring.check.rfp_missing": "RFP 목차 중 내 목차에 없는 항목 {count}개",
   "authoring.check.outline_requirements": "목차에 연결하지 못한 요구사항 {count}개",

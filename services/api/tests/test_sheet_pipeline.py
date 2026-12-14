@@ -259,3 +259,25 @@ def test_small_requirement_groups_share_a_table():
         ("기능 요구사항 (SFR)", 6), ("성능·보안·데이터·품질 요구사항", 6), ("프로젝트 관리 요구사항 (PMR)", 1)]
     assert [name for name, _ in pack_groups([("기능 요구사항 (SFR)", [{}] * 8), ("보안 요구사항 (SER)", [{}] * 2)], 6)] == [
         "기능 요구사항 (SFR)", "기능·보안 요구사항"]
+
+
+def test_matrix_shows_the_requirement_name():
+    from daon2_user_api.authoring.pptx_sheet_deck import MATRIX_NAME, _matrix_cell
+    row = {"no": "SFR-001", "name": "규정 검색: 규정을 낱말과 문장 뜻으로 검색해야 한다"}
+    assert _matrix_cell("요구사항 명칭", row) == "규정 검색" and _matrix_cell("요구사항", row) == row["name"]
+    assert len(_matrix_cell("요구사항 명칭", {"name": "가" * 90})) == MATRIX_NAME
+
+
+def test_an_empty_sheet_is_rewritten_twice():
+    asked = []
+
+    def empty(prompt, data):
+        if prompt.schema_name == "authoring_sheet_write":
+            asked.append(prompt.user)
+            if len(asked) < 3:
+                for slide in data["slides"]:
+                    slide["cells"], slide["tables"] = [], []
+        return data
+    content, _, _ = generate(session_of(), SheetLlm(empty))
+    rows = [row for unit in content["units"][1:] for row in unit["slides"]]
+    assert len(asked) == len(rows) + 2 and all(row["values"]["cells"] for row in rows)

@@ -27,8 +27,9 @@ PENDING = "[확인 필요]"
 NO_PAST_FLAG = "NO_PAST_PROPOSAL"  # 공통 내용인데 기존 제안서 근거가 없다
 OLD_FACT_FLAG = "OLD_CUSTOMER_FACT"  # 기존 제안서에만 있는 고객·금액·기간 등이 남았다
 PENDING_FLAG = "SHEET_PENDING"  # 확인이 필요해 장표에서 뺀 글이 있다
+SAMPLE_FLAG = "SHEET_SAMPLE"  # 템플릿에 있던 글을 그대로 둔 칸이 있다
 LONG_FLAG = "SHEET_LONG"  # 다시 써도 칸을 넘었다
-NUMBER_FLAG = "UNSUPPORTED_NUMBER"
+NUMBER_FLAG = "SHEET_NUMBER"  # 근거에 없는 숫자·연도·조문이 있다
 
 # ---------------------------------------------------------------- 장표 고르기
 
@@ -156,6 +157,7 @@ _WRITE_SYSTEM = (
     "4) 「무엇을 한다」로 끝내지 말고 방법·절차·도구·산출물·담당처럼 평가자가 확인할 수 있는 내용을 씁니다. "
     "5) 근거에 없는 사실·숫자·이름·법령 조문·인증을 지어내지 않습니다. 꼭 필요한데 근거에 없는 값은 그 칸에 '[확인 필요]'와 필요한 값을 씁니다. "
     "6) 회사 연혁·매출·인원·실적 같은 제안사 값은 <author_input>에 있는 것만 씁니다. 연도별 연혁처럼 값이 없는 묶음은 지어내지 말고 비웁니다. "
+    "인력 칸에는 근거에 없는 인원 수 대신 담당 역할(예: 품질 담당)을 씁니다. "
     "7) <past_proposal>에만 있는 고객명·사업명·금액·날짜·사업 기간·인력 수·실적·다른 기관 이름은 쓰지 않습니다. 점검 주기나 단계 수 같은 "
     "수행 방식은 써도 됩니다. "
     "8) refs에는 그 장에 쓴 근거 번호만 하나씩 적고(예: [\"S3\", \"K2\"]) 칸 글에는 근거 번호를 쓰지 않습니다. 설명할 때 덧붙일 말은 notes에 "
@@ -202,6 +204,7 @@ class Written:
     flags: list[str]
     issues: list[str]
     sparse: bool = False
+    copied: bool = False  # 예시를 옮겨서 뺀 글이 있다
 
 
 _REF = re.compile(r"(?<![A-Za-z])[SKL]\d+(?!\d)")
@@ -227,22 +230,27 @@ def _without_pending(text: str, pending: list[str]) -> str:
     return "\n".join(kept)
 
 
-def _without_copies(text: str, cell: Any) -> tuple[str, bool]:
-    """템플릿 예시에서 그대로 옮긴 줄을 뺀다. 짧은 이름표와 구역 제목은 템플릿과 같아도 된다."""
+_SLASH = re.compile(r"\s+/\s*|\s*/\s+")
+
+
+def _without_copies(text: str, cell: Any) -> tuple[str, str]:
+    """(새로 쓴 글, 템플릿 예시에서 그대로 옮긴 글). 짧은 이름표와 구역 제목은 템플릿과 같아도 새로 쓴 글로 본다."""
     if not cell.hint or (cell.role == "heading" and not GUIDE.search(cell.text)):
-        return text, False
+        return text, ""
     samples = [_norm(line) for line in _plain(cell.text).split("\n")]
-    samples = [line for line in samples if len(line) >= COPY_LEAST]
-    whole = _norm(_plain(cell.text))
-    if len(whole) >= COPY_LEAST and _norm(text) == whole:
-        return "", True
+    guide = bool(GUIDE.search(cell.text))
+    whole = re.sub(r"\s", "", "".join(samples))
+    if len(whole) >= COPY_LEAST and re.sub(r"\s", "", _norm(text)) == whole:
+        return "", text
 
     def copied(line: str) -> bool:
-        plain = _norm(line)
-        return len(plain) >= COPY_LEAST and any(plain == sample or plain.startswith(sample) or sample.startswith(plain) for sample in samples)
+        plain = _norm(line.rstrip(" .…"))
+        if line.rstrip().endswith(("…", "...")):  # 앞부분만 보인 예시를 그대로 옮긴 줄
+            return bool(plain) and any(sample.startswith(plain) for sample in samples)
+        return bool(plain) and any(plain == sample or (len(plain) >= COPY_LEAST and sample.startswith(plain))
+                                   for sample in samples if guide or len(sample) >= COPY_LEAST)
     lines = text.split("\n")
-    kept = [line for line in lines if not copied(line)]
-    return "\n".join(kept), len(kept) < len(lines)
+    return "\n".join(line for line in lines if not copied(line)), "\n".join(line for line in lines if copied(line))
 
 
 def check_sheets(data: Any, rows: Sequence[Mapping[str, Any]], book: SheetBook, evidence: Evidence, *, kind: str) -> dict[int, Written]:
@@ -274,6 +282,7 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         issues.append(f"{number}번 장표: {text}")
     known = {cell.id: cell for cell in writable(sheet)}
     cells: dict[str, str] = {}
+    samples: dict[str, str] = {}
     for entry in _list(item.get("cells")):
         name = str(entry.get("id") or "") if isinstance(entry, Mapping) else ""
         if name and name not in known and name not in {table.id for table in sheet.tables}:
@@ -281,13 +290,21 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         if name not in known or name in cells:
             continue
         text = _plain(entry.get("text"))
+        if "\n" in known[name].text:  # 예시의 줄 나눔을 「 / 」로 보여 줬더니 그대로 쓴 글
+            text = _SLASH.sub("\n", text)
         text, copied = _without_copies(text, known[name])
         if copied:
             issue(f"칸 {name}에 예시 글을 그대로 옮겼습니다. 이 사업의 내용으로 새로 쓰세요")
+            if not text and not copied.rstrip().endswith("…") and not re.search(r"\d", copied) and not GUIDE.search(known[name].text):
+                samples[name] = copied
         text = _without_pending(text, pending)
         if text:
             cells[name] = text
     values = {"cells": cells, "tables": full_rows(sheet, _tables(item, sheet, issue, pending))}
+    sparse = _filled(values) * 2 < _size(book, index)
+    if samples:  # 다시 써도 남으면 빈 상자보다 템플릿 글이 낫다. 작성자가 보게 표시한다
+        cells.update(samples)
+        flags.append(SAMPLE_FLAG)
     message = sheet.by_role("key_message")
     if message is not None and message.id not in cells:
         issue(f"핵심 메시지 칸 {message.id}이 비었습니다")
@@ -296,6 +313,7 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
     if any(ref not in texts for ref in refs):
         flags.append("UNKNOWN_REF")
     refs = [ref for ref in refs if ref in texts]
+    refs += _more_refs(_text_of(values), refs, texts)
     if not refs:
         flags.append("NO_EVIDENCE")
     notes = _s(item.get("notes"))
@@ -321,10 +339,19 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
             flags.append("ANCHOR_MISMATCH")
     if kind == COMMON and not evidence.past:
         flags.append(NO_PAST_FLAG)
-    sparse = _filled(values) * 2 < _size(book, index)
     if sparse:
         issue("칸의 절반 이상이 비었습니다. 근거에 있는 내용으로 더 채우세요")
-    return Written(index, values, slide, flags, issues, sparse)
+    return Written(index, values, slide, flags, issues, sparse, any("예시 글을" in text for text in issues))
+
+
+def _more_refs(body: str, refs: Sequence[str], texts: Mapping[str, str]) -> list[str]:
+    """글에 쓴 숫자가 적어 준 근거에 없고 다른 근거에 있으면 그 근거도 쓴 것이다(모델이 번호를 빠뜨렸다)."""
+    out: list[str] = []
+    for number in unknown_numbers(body, [texts[ref] for ref in refs]):
+        found = next((ref for ref in texts if ref not in refs and not unknown_numbers(number, [texts[ref]])), None)
+        if found and found not in out:
+            out.append(found)
+    return out
 
 
 def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline: str, issue: Callable[[str], None]) -> bool:

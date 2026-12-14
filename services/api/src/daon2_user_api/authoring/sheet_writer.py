@@ -16,6 +16,7 @@ from .sheet_story import Written, check_sheets, sheet_plan_prompt, sheet_write_p
 from .storyline import storyline_chunks
 from .style_profile import _REFERENCE_PARTY
 
+REWRITES = 2
 _LOG = logging.getLogger(__name__)
 
 
@@ -133,7 +134,7 @@ class SheetWriter:
     def write(self, current: Mapping[str, Any], unit: Mapping[str, Any], batch: Sequence[Mapping[str, Any]], *, label: str, overview: str,
               glossary: Sequence[Mapping[str, Any]], gather: Callable[[str], list[dict[str, Any]]]
               ) -> tuple[dict[int, Written], list[Any], tuple[str, str, str]]:
-        """장표 묶음 하나. 어긋난 장표만 한 번 다시 쓰고, 고칠 점이 줄어든 쪽을 쓴다. 절반 이상 빈 장은 칸이 더 적은 장표로 바꿔 다시 쓴다.
+        """장표 묶음 하나. 어긋난 장표만 다시 쓰고(빈 장은 두 번까지), 덜 비고 고칠 점이 적은 쪽을 쓴다. 절반 이상 빈 장은 칸이 더 적은 장표로 바꿔 다시 쓴다.
         (장표 번호 → 결과, 모델이 준 용어, 공급자). 첫 호출의 실패는 그대로 올린다(묶음 실패)."""
         kind = unit_kind(current, unit)
         needs = {str(row["id"]): str(row.get("text") or "") for row in current.get("requirements") or []}
@@ -143,29 +144,36 @@ class SheetWriter:
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence": evidence, "kind": kind,
                    "author_input": "\n".join(f"- {self.questions.get(name, name)}\n{value}" for name, value in self._inputs(current).items()),
                    "requirements": needs, "has_rfp": bool(self.rfp)}
+        shrink = self.book.for_topic([label, unit.get("title") or ""])
         generation = self._ask(sheet_write_prompt(batch, self.book, **options))
         terms = list(_terms(generation.data))
         done = check_sheets(generation.data, batch, self.book, evidence, kind=kind)
-        again, issues = [], []
-        for row in batch:
-            found = done.get(int(row["slide_no"]))
-            if found is None:
-                again.append(row)
-                issues.append(f"{row['slide_no']}번 장표가 없습니다")
-            elif found.issues:
-                smaller = smaller_sheet(self.book.for_topic([label, unit.get("title") or ""]), found) if found.sparse else None
+        for turn in range(REWRITES):
+            again, issues = [], []
+            for row in batch:
+                found = done.get(int(row["slide_no"]))
+                if found is not None and (not found.issues or (turn and not found.sparse)):  # 두 번째는 빈 장만 다시 쓴다
+                    continue
+                if found is None:
+                    again.append(row)
+                    issues.append(f"{row['slide_no']}번 장표가 없습니다")
+                    continue
+                smaller = smaller_sheet(shrink, found) if found.sparse and not found.copied else None
+                row = {**row, "sheet": found.sheet}
                 again.append(row if smaller is None else {**row, "sheet": smaller})
                 issues += found.issues if smaller is None else \
                     [f"{row['slide_no']}번 장표: 내용이 적어 칸이 더 적은 장표로 바꿨습니다. 새 spec의 칸에 맞춰 다시 쓰세요"]
-        if again:
+            if not again:
+                break
             try:
                 second = self._ask(sheet_write_prompt(again, self.book, **options, violations=issues))
-                for number, found in check_sheets(second.data, again, self.book, evidence, kind=kind).items():
-                    if number not in done or len(found.issues) < len(done[number].issues):
-                        done[number] = found
-                terms += _terms(second.data)
             except StudioError:
-                _LOG.warning("AUTHORING_SHEET_REWRITE_FAILED")  # 처음 답을 쓴다
+                _LOG.warning("AUTHORING_SHEET_REWRITE_FAILED")  # 앞 답을 쓴다
+                break
+            for number, found in check_sheets(second.data, again, self.book, evidence, kind=kind).items():
+                if number not in done or (found.sparse, len(found.issues)) < (done[number].sparse, len(done[number].issues)):
+                    done[number] = found
+            terms += _terms(second.data)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return done, terms, provider
 
