@@ -427,6 +427,21 @@ def _columns(n: int, width: int, min_cell: int) -> int:
     return 1
 
 
+def _card_columns(ctx: _Ctx, n: int, width: int) -> int:
+    """카드 열 수(`_columns`). 스튜디오(`ctx.figures`)는 다섯·일곱 개가 한 열로 쌓여 넘치지 않게 두 줄로 나눈다(3+2, 4+3)."""
+    min_cell = _min_inner(MIN_CHARS, ctx.body) + 2 * PAD
+    cols = _columns(n, width, min_cell)
+    if ctx.figures and cols == 1 and n > 4:
+        return next((c for c in range(ceil(n / 2), 1, -1) if (width - (c - 1) * GAP) // c >= min_cell), 1)
+    return cols
+
+
+def _card_x(index: int, n: int, cols: int, x: int, cell: int) -> int:
+    """index번째 카드의 왼쪽 자리. 다 차지 않은 마지막 줄은 가운데에 둔다(열 수가 n의 약수면 그런 줄이 없다)."""
+    missing = cols - n % cols if n % cols and index >= n - n % cols else 0
+    return x + (index % cols) * (cell + GAP) + missing * (cell + GAP) // 2
+
+
 def _items(spec: dict, icons_on: bool = False) -> list[dict]:
     """항목 목록. 아이콘은 icon_rows·cards·steps만 쓰므로 icons_on일 때만 `icon`을 남긴다."""
     out = []
@@ -579,7 +594,8 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
            icons: bool = False) -> int:
     items = _items(spec, icons)
     n = max(len(items), 1)
-    cols = cols or _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
+    fixed = cols
+    cols = cols or _card_columns(ctx, n, w)
     if cols == 1 and n > 1:  # 세로 한 열은 마지막 수단: 글자를 18pt까지 줄여 여러 열이 되는 크기를 먼저 고른다
         ctx.rank = max(ctx.rank, 1)
     rows = ceil(n / cols)
@@ -589,7 +605,7 @@ def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int |
     ch = _card_need(ctx, items, cw, icon_h=lead)
     fill = ctx.surface
     for index, item in enumerate(items):
-        cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
+        cx, cy = x + (index % cols) * (cw + GAP) if fixed else _card_x(index, n, cols, x, cw), y + (index // cols) * (ch + GAP)
         ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
         if lead and not _icon_disc(ctx, cx + PAD, cy + PAD, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3])):
@@ -793,7 +809,7 @@ def _kpi_cards(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *,
                parts: list[int] | None = None) -> int:
     """숫자 카드 1~4개: 값 60~72pt(강조색) + 라벨 14~16pt(+ 설명). parts는 카드마다 항목 등장 번호(기본: 차례)."""
     n = max(len(items), 1)
-    cols = _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
+    cols = _card_columns(ctx, n, w)
     rows = ceil(n / cols)
     cw = (w - (cols - 1) * GAP) // cols
     iw = cw - 2 * PAD
@@ -801,7 +817,7 @@ def _kpi_cards(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *,
     ch = max((sum(_kpi_heights(ctx, item, iw, value_pt)) for item in items), default=0) + 4 * PAD
     fill = ctx.surface
     for index, item in enumerate(items):
-        cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
+        cx, cy = _card_x(index, n, cols, x, cw), y + (index // cols) * (ch + GAP)
         ctx.part = parts[index] if parts else index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
         value_h, label_h, text_h = _kpi_heights(ctx, item, iw, value_pt)

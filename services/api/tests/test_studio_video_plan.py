@@ -188,3 +188,10 @@ def test_내레이션이_글이_아니면_대체_내레이션을_쓴다(narratio
     body, warnings, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
     assert body["scenes"][1]["narration"].startswith("가 빠른 착수") and "speech" not in body["scenes"][1]
     assert any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
+
+
+def test_내레이션과_읽는_글에_섞인_지시문_말은_뺀다():
+    leaked = "layer는 맨 아래 바탕을 1로 한 층 번호입니다."
+    row = {**scene("cards", "가", f"안전은 바탕부터 쌓습니다. {leaked}"), "speech": f"안전은 바탕부터 쌓읍니다. {leaked}"}
+    body, _, _ = validate_video_plan({"title": "T", "scenes": [scene("cover", "표지"), row]}, pack(["S1"]), max_scenes=5)
+    assert body["scenes"][1]["narration"] == "안전은 바탕부터 쌓습니다." and body["scenes"][1]["speech"] == "안전은 바탕부터 쌓읍니다."
