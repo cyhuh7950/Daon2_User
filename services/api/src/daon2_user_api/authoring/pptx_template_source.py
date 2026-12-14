@@ -122,3 +122,21 @@ def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any,
     if stored:
         _merge_cleanup(result.info, stored)
     return result
+
+
+def load_sheets(context: Any, choice: Mapping[str, Any] | None, *, store: Any, reader: Any, action: Any = None) -> bytes | None:
+    """제안서 장표로 쓸 원본 PPTX(글을 지우지 않은 것). 학습 문서로 만든 템플릿은 글이 지워져 있어 학습 문서 원본을 읽는다.
+    읽지 못하면 None(지금 방식으로 그린다). 취소는 그대로 올린다."""
+    if not isinstance(choice, Mapping) or choice.get("format") != "pptx":
+        return None
+    from ..authorization import Action
+    try:
+        if choice.get("origin") == "org":
+            return store.read_bytes(context.tenant_id, context.workspace_id, choice["template_id"])
+        if choice.get("origin") in ("saved", "notebook", "generate") and choice.get("source_version_id"):
+            return reader.read_named(context, choice["source_version_id"], "pptx", action=action or Action.GENERATE)[0]
+    except StudioCancelled:
+        raise
+    except Exception:  # noqa: BLE001 — 원본을 못 읽으면 지금 방식으로 계속한다
+        _LOGGER.warning("AUTHORING_PPTX_SHEETS_UNAVAILABLE")
+    return None

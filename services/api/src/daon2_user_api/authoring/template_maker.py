@@ -153,6 +153,37 @@ def make_template(content: bytes, fmt: str) -> TemplateResult:
     return TemplateResult(content=_prune_package(output), format=fmt, info=_fit_info(info))
 
 
+def clean_sheets(content: bytes, *, pictures: bool) -> bytes:
+    """제안서 장표로 쓸 원본: 장과 장 안의 글은 그대로 두고(칸을 읽어야 한다) 바탕 글·링크·문서 속성을 지운다.
+    `pictures`가 거짓이면 실제 제안서라서 큰 그림·차트·도형 이름도 지운다(옛 고객의 사진·자료)."""
+    from pptx import Presentation
+
+    archive = check_office_package(content, "pptx")
+    try:
+        normalized = _normalize_main_type(archive, content, _MAIN_PARTS["pptx"])
+    finally:
+        archive.close()
+    prs = Presentation(io.BytesIO(normalized))
+    for slide in prs.slides:
+        _drop_rels(slide.part, frozenset(("notesSlide", "comments")))
+        if pictures:
+            _remove_all(slide._element, {"timing", "custDataLst", "hlinkClick", "hlinkMouseOver", "hlinkHover"})
+            continue
+        _strip_slide(slide._element)
+        for number, element in enumerate(slide._element.iter(f"{{{_P}}}cNvPr"), 1):
+            element.set("name", f"도형 {number}")
+            element.attrib.pop("descr", None)
+            element.attrib.pop("title", None)
+    _clean_design(prs)
+    _drop_rels(prs.part, _DROP_PPTX_RELS)
+    _drop_rels(prs.part.package, _DROP_PACKAGE_RELS)
+    _clear_core(prs.core_properties)
+    _clean_app_properties(prs.part.package)
+    buffer = io.BytesIO()
+    prs.save(buffer)
+    return _prune_package(buffer.getvalue())
+
+
 # ---------------------------------------------------------------- 공통
 
 def _parser() -> etree.XMLParser:
@@ -390,6 +421,27 @@ def _fit_info(info: dict) -> dict:
 
 # ---------------------------------------------------------------- PPTX
 
+def _clean_design(prs: Any) -> tuple["_Removed", int]:
+    """마스터·레이아웃(노트·유인물 포함)의 옛 글을 지운다. (지운 글, 남은 그림 수)."""
+    presentation = prs.part
+    removed = _Removed()
+    pictures = 0
+    design_parts: list[Any] = []
+    for master in prs.slide_masters:
+        design_parts.append(master.part)
+        design_parts.extend(layout.part for layout in master.slide_layouts)
+    for kind in ("notesMaster", "handoutMaster"):
+        design_parts.extend(_related_parts(presentation, kind))
+    for part in design_parts:
+        root = _part_root(part)
+        if root is None:
+            continue
+        _clean_pptx_design(root, removed)
+        pictures += sum(1 for _ in root.iter(f"{{{_P}}}pic"))
+        _store_root(part, root)
+    return removed, pictures
+
+
 def _make_pptx(content: bytes) -> tuple[bytes, dict]:
     from pptx import Presentation
 
@@ -435,22 +487,7 @@ def _make_pptx(content: bytes) -> tuple[bytes, dict]:
             _remove_all(root, {"sldLst"})
             _store_root(part, root)
 
-    removed = _Removed()
-    pictures = 0
-    design_parts: list[Any] = []
-    for master in prs.slide_masters:
-        design_parts.append(master.part)
-        design_parts.extend(layout.part for layout in master.slide_layouts)
-    for kind in ("notesMaster", "handoutMaster"):
-        design_parts.extend(_related_parts(presentation, kind))
-    for part in design_parts:
-        root = _part_root(part)
-        if root is None:
-            continue
-        _clean_pptx_design(root, removed)
-        pictures += sum(1 for _ in root.iter(f"{{{_P}}}pic"))
-        _store_root(part, root)
-
+    removed, pictures = _clean_design(prs)
     for text in kept.texts:
         removed.add(text)
 
@@ -586,11 +623,8 @@ def _large_cell_fills(table: Any) -> list[Any]:
     return found
 
 
-def _clean_pattern_slide(slide: Any, kind: str) -> tuple[list[str], int, int]:
-    """남길 패턴 슬라이드를 비운다. (지운 글자, 남긴 작은 그림 수, 뺀 그림 수)."""
-    root = slide._element
-    if root.get("show") is not None:  # 숨김 슬라이드였어도 패턴은 보이게 남긴다
-        del root.attrib["show"]
+def _strip_slide(root: Any) -> tuple[int, int]:
+    """슬라이드에서 사진·차트·동영상·움직임·링크를 뺀다(글은 둔다). (남긴 작은 그림 수, 뺀 그림 수)."""
     # 애니메이션(지운 도형을 가리킬 수 있음)·태그·하이퍼링크, 대체 내용(수식·잉크 등 글자가 든 대체본)·잉크.
     _remove_all(root, {"timing", "custDataLst", "AlternateContent", "contentPart",
                        "hlinkClick", "hlinkMouseOver", "hlinkHover"})
@@ -621,6 +655,15 @@ def _clean_pattern_slide(slide: Any, kind: str) -> tuple[list[str], int, int]:
         if background.find(f".//{{{_A}}}blipFill") is not None:
             background.getparent().remove(background)
             removed_pictures += 1
+    return kept_pictures, removed_pictures
+
+
+def _clean_pattern_slide(slide: Any, kind: str) -> tuple[list[str], int, int]:
+    """남길 패턴 슬라이드를 비운다. (지운 글자, 남긴 작은 그림 수, 뺀 그림 수)."""
+    root = slide._element
+    if root.get("show") is not None:  # 숨김 슬라이드였어도 패턴은 보이게 남긴다
+        del root.attrib["show"]
+    kept_pictures, removed_pictures = _strip_slide(root)
     texts: list[str] = []
     for body in [element for element in root.iter() if _local(element.tag) == "txBody"]:
         for paragraph in body.iter(f"{{{_A}}}p"):

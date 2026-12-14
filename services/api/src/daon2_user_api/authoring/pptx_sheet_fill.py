@@ -97,6 +97,8 @@ def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any]) -> FillResul
 
     for picture in sheet.pictures:
         canvas.drop(picture.shapes)
+    if not sheet.guide:
+        canvas.drop(_old_logos(canvas, sheet))
     for block in sheet.blocks:
         _drop_empty(canvas, block, texts, tables)
         _respace(canvas, block, texts, tables, body_shapes)
@@ -124,6 +126,13 @@ def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any]) -> FillResul
 
 
 # ---------------------------------------------------------------- 비우기
+
+def _old_logos(canvas: _Canvas, sheet: Sheet) -> list[int]:
+    """실제 제안서의 로고: 표지·장 구분의 그림과, 본문 머리·꼬리 띠의 그림."""
+    front = sheet.kind in ("cover", "section")
+    return [index for index, place in canvas.new.items() if canvas.is_picture(index)
+            and (front or place[1] + place[3] / 2 < 0.12 * canvas.height or place[1] + place[3] / 2 > 0.92 * canvas.height)]
+
 
 def _rows(value: Mapping[str, Any]) -> list[list[str]]:
     return [["" if cell is None else str(cell).strip() for cell in row] for row in value.get("rows") or []
