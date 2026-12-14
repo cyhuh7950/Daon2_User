@@ -13,7 +13,7 @@ from .authoring import icons
 from .authoring import slide_plan as P
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
-from .studio_spoken import spoken
+from .studio_spoken import spoken_notes
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
@@ -345,7 +345,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         check_anchors(text, refs, pack, w, path)
         used += refs
         checked.pop("continued", None)
-        checked["notes"] = text_field(spoken(checked["notes"])[0], 1500)
+        checked["notes"] = text_field(spoken_notes(checked["notes"]), 1500)
         slides.append({**checked, "refs": refs})
     if len(slides) < min_slides:
         raise StudioError("STUDIO_VALIDATION_FAILED", 502)

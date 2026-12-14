@@ -174,11 +174,12 @@ def test_제목이_빈_표지도_제_내레이션을_읽는다():
     assert not any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
 
 
-def test_내레이션에서_장면_소개_문장을_빼면_읽는_글에서도_같은_문장을_뺀다():
-    rows = [scene("cover", "표지"), {**scene("cards", "가", "이 장면은 변화를 보여 줍니다. 값은 90일입니다."),
-                                      "speech": "이 장면은 변화를 보여 줍니다. 값은 구십 일입니다."}]
+def test_내레이션은_문장을_빼거나_고치지_않는다():
+    """「이 그림은 …보여 줍니다」는 미술·영화 자료에서 내용 그 자체다(2026-12-15 독립 검토)."""
+    said = "신윤복의 미인도입니다. 이 그림은 조선 여인의 옷차림과 수줍은 마음을 보여 줍니다."
+    rows = [scene("cover", "표지"), {**scene("cards", "가", said), "speech": "읽는 글입니다."}]
     body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
-    assert (body["scenes"][1]["narration"], body["scenes"][1]["speech"]) == ("값은 90일입니다.", "값은 구십 일입니다.")
+    assert (body["scenes"][1]["narration"], body["scenes"][1]["speech"]) == (said, "읽는 글입니다.")
 
 
 @pytest.mark.parametrize("narration", [{"text": "늘었습니다."}, ["첫 문장입니다."], True])
@@ -187,9 +188,3 @@ def test_내레이션이_글이_아니면_대체_내레이션을_쓴다(narratio
     body, warnings, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
     assert body["scenes"][1]["narration"].startswith("가 빠른 착수") and "speech" not in body["scenes"][1]
     assert any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
-
-
-def test_읽는_글과_문장_수가_다르면_읽는_글을_버린다():
-    rows = [scene("cover", "표지"), {**scene("cards", "가", "이 장면은 변화를 보여 줍니다. 값은 90일입니다."), "speech": "이 장면은 변화를 보여 주고 값은 구십 일입니다."}]
-    body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
-    assert body["scenes"][1]["narration"] == "값은 90일입니다." and "speech" not in body["scenes"][1]

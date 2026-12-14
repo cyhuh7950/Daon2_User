@@ -416,7 +416,8 @@ class SlidesGenerator(_Base):
             return self._outline_review(ctx, pack, count, plan=plan)
         ctx.progress(15, "슬라이드 구성")
         data = better_plan(lambda reminder: self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요") + reminder, SP.STUDIO_SLIDE_SCHEMA,
-                                                      pack, tokens=min(6000, 450 * count + 600)), count, StudioError)
+                                                      pack, tokens=min(6000, 450 * count + 600)), count, StudioError,
+                           source="\n".join(p.text for p in pack.passages))
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
 
@@ -507,7 +508,9 @@ class SlidesGenerator(_Base):
         task = (f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서는 바꾸지 않고, "
                 f"각 장의 headline은 확정한 제목을 그대로 씁니다\n[확정한 구성 — 사용자 지시]\n{plan}\n")
         data = better_plan(lambda reminder: self._ask(ctx, SP.plan_prompt(task) + reminder, SP.STUDIO_SLIDE_SCHEMA, pack,
-                                                      tokens=min(9000, 450 * len(items) + 600)), len(items), StudioError)
+                                                      tokens=min(9000, 450 * len(items) + 600)), len(items), StudioError,
+                           source="\n".join(p.text for p in pack.passages),
+                           titles=[str(item["title"]) for item in items])
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}
