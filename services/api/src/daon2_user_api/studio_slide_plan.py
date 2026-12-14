@@ -109,9 +109,9 @@ def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
 
 
 def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w: Warnings, path: str) -> dict[str, Any] | None:
-    """kpi 값·chart 숫자가 refs 원문에 없으면 지운다. 지운 뒤 담을 것이 없으면 None(슬라이드를 뺀다)."""
+    """kpi·도식 값과 chart 숫자가 refs 원문에 없으면 지운다. 지운 뒤 담을 것이 없으면 None(슬라이드를 뺀다)."""
     allowed = _source_numbers(refs, pack)
-    if slide["visual"] in ("kpi", "funnel"):  # 퍼널 값도 숫자로 그려지므로 같은 근거 검사
+    if slide["visual"] in ("kpi", *DIAGRAM_VISUALS):  # funnel·before_after는 값을 크게 그린다. 도식은 모두 같은 근거 검사
         items = []
         for item in slide["items"]:
             value = item.get("value")

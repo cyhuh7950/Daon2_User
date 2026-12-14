@@ -148,3 +148,15 @@ def test_count_fallback_uses_mapped_visual_when_in_range():
     three = two + [{"title": "다", "text": "반납함", "value": None}]
     assert _validated(_diagram("cycle", two, center="1"))[0]["slides"][1]["visual"] == "cards"  # steps는 3~6, cards 2~4
     assert _validated(_diagram("before_after", three))[0]["slides"][1]["visual"] == "cards"
+
+
+@pytest.mark.parametrize("visual,count,axes", [("before_after", 2, None), ("cycle", 3, None), ("pyramid", 3, None),
+                                               ("hierarchy", 3, None), ("hub", 3, None), ("matrix", 4, ["효과", "비용"])])
+def test_diagram_value_not_in_source_is_removed(visual, count, axes):
+    """before_after는 값을 크게 그린다. 도식은 모두 funnel처럼 근거 없는 값을 지우고 경고한다."""
+    values = ["777일", "12%", None, None][:count]
+    items = [{"title": f"항{i}", "text": "무인 대출 기기", "value": v, "icon": None} for i, v in enumerate(values)]
+    body, warnings, _ = _validated(_diagram(visual, items, center="1년", axes=axes))
+    assert body["slides"][1]["visual"] == visual
+    assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)

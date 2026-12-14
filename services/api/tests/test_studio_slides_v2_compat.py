@@ -111,3 +111,42 @@ def test_대화_수정_비교글은_v2_헤드라인과_항목을_보인다():
     from daon2_user_api.studio_chat_edit import piece_text
     text = piece_text(V2_BODY["slides"][1])
     assert "접수 3일 안에 지급합니다" in text and "기한" in text and "접수일부터 3일" in text and "{" not in text
+
+
+# ---- 최종 검토 4: 편집(사용자·대화)이 아이콘·center·axes·continued를 지우지 않는다
+
+def _edit_slide(visual, count, **extra):
+    items = [{"title": f"이름 {i}", "text": "설명", "value": None, "icon": "clock"} for i in range(count)]
+    return {"visual": visual, "headline": "도식 장", "items": items, "table": None, "chart": None, "notes": "", "refs": ["S1"], **extra}
+
+
+def _edited(slide):
+    body = {"title": "t", "slides": [V2_BODY["slides"][0], slide]}
+    return validate_user_edit("slides", body, {"S1"}, body, schema="studio.slides.v2")["slides"][1]
+
+
+@pytest.mark.parametrize("slide", [_edit_slide("hub", 4, center="보험금"), _edit_slide("cycle", 5, center="한 해"),
+                                   _edit_slide("matrix", 4, axes=["효과", "비용"]), _edit_slide("cards", 3),
+                                   _edit_slide("steps", 3, continued=True)])
+def test_v2_편집은_아이콘과_도식_값을_지킨다(slide):
+    assert _edited({**slide, "headline": "도식 장을 고침"}) == {**slide, "headline": "도식 장을 고침"}
+
+
+def test_v2_편집은_생성과_같은_규칙으로_정리하고_대체한다():
+    broken = _edit_slide("cycle", 4, center="가운데 글이 여덟 자를 넘는다")
+    broken["items"][0]["icon"] = "없는아이콘"
+    cleaned = _edited(broken)
+    assert len(cleaned["center"]) <= 8 and cleaned["items"][0]["icon"] is None and cleaned["items"][1]["icon"] == "clock"
+    assert "continued" not in cleaned
+    assert _edited(_edit_slide("matrix", 3, axes=["효과", "비용"]))["visual"] == "cards"  # 항목 수가 범위를 벗어남
+    assert _edited(_edit_slide("matrix", 4))["visual"] == "grid"  # axes 없음
+    assert _edited(_edit_slide("hub", 4, center=" "))["visual"] == "cards"  # center 없음
+    assert "axes" not in _edited(_edit_slide("matrix", 3, axes=["효과", "비용"]))
+
+
+def test_대화_수정도_아이콘과_도식_값을_지킨다():
+    from daon2_user_api.studio_chat_edit import apply_changes
+    hub, matrix = _edit_slide("hub", 4, center="보험금"), _edit_slide("matrix", 4, axes=["효과", "비용"])
+    content = {"schema": "studio.slides.v2", "body": {"title": "t", "slides": [V2_BODY["slides"][0], hub, matrix]}}
+    out = apply_changes("slides", content, [{"op": "replace", "id": "s2", "content": {**hub, "headline": "고침"}}], {"S1"})
+    assert out["body"]["slides"][1:] == [{**hub, "headline": "고침"}, matrix]
