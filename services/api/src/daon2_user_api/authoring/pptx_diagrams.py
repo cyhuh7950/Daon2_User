@@ -178,8 +178,8 @@ def _grow(base: float, k: float, share: float) -> int:
     return int(base * (1 + (k - 1) * share))
 
 
-def _ring_plan(ctx: Any, items: list[dict], center: str, hub: bool, k: float, chars: int) -> dict:
-    """배율 k·이름표 chars자 폭일 때의 크기들과 최소 반지름."""
+def _ring_plan(ctx: Any, items: list[dict], center: str, hub: bool, k: float, chars: int, spoke: int) -> dict:
+    """배율 k·이름표 chars자 폭일 때의 크기들과 최소 반지름. spoke는 허브 가운데 원과 마디 사이(잇는 선 자리)."""
     d = int(L._icon_size(ctx) * k)
     pt, sub_pt = _grow(ctx.body, k, 0.4), _grow(ctx.label_pt, k, 0.4)
     lw = _label_w(pt, chars)
@@ -202,8 +202,8 @@ def _ring_plan(ctx: Any, items: list[dict], center: str, hub: bool, k: float, ch
     chord = int((d + spacing) / (2 * sin(pi / n))) + 1 if n > 1 else 0
     band = 0 if hub else max(d * _BAND // 100, 2)  # 순환 띠 호 두께(짝수: 반지름 양쪽으로 같게)
     band -= band % 2
-    # 가운데 말과 마디 사이: 허브는 잇는 선이 보이게 간격 둘, 순환은 작은 틈 하나
-    r_min = max(chord, core + (2 * L.GAP if hub else L.GAP // 3) + d // 2, d)
+    # 가운데 말과 마디 사이: 허브는 잇는 선이 보이게 spoke(간격 둘, 좁으면 하나까지), 순환은 작은 틈 하나
+    r_min = max(chord, core + (spoke if hub else L.GAP // 3) + d // 2, d)
     return {"d": d, "pt": pt, "sub_pt": sub_pt, "lw": lw, "lhs": lhs, "center_pt": center_pt, "core": core,
             "cw": cw, "ch": ch, "r_min": r_min, "k": k, "band": band}
 
@@ -253,23 +253,25 @@ def _ring(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, hub: bool) ->
         x1, y1, x2, y2 = extent(plan, radius)
         return x2 - x1 <= w and y2 - y1 <= h and clear(plan, radius)
 
-    widest = min(max(max(int(L._units(_head(item)[0]) + 0.99) for item in items), 3), 8)
-    chosen = None
-    # 첫 마디는 12시. 위·아래 마디의 이름표가 세로로 넘치면 반 칸 돌려(위·아래 마디 없이) 이름표를 옆에 둔다.
-    # 옆 이름표 때문에 가로가 좁으면(A4 세로) 이름표를 마디 아래(위쪽 마디는 위)에 둬 더 크게 그린다.
-    for chars in range(widest, 2, -1):
-        for k in _SCALES:
-            plan = _ring_plan(ctx, items, center, hub, k, chars)
-            for phase, below in ((0.0, False), (0.5, False), (0.0, True), (0.5, True)):
-                plan = {**plan, "phase": phase, "below": below}
-                if fits(plan, plan["r_min"]):
-                    chosen = plan
-                    break
-            if chosen:
-                break
-        if chosen:
-            break
-    plan = chosen or {**_ring_plan(ctx, items, center, hub, 1.0, 3), "phase": 0.0, "below": False}
+    longest = max(max(int(L._units(_head(item)[0]) + 0.99) for item in items), 3)
+
+    def choose(widest: int, spoke: int) -> dict | None:
+        # 첫 마디는 12시. 위·아래 마디의 이름표가 세로로 넘치면 반 칸 돌려(위·아래 마디 없이) 이름표를 옆에 둔다.
+        # 옆 이름표 때문에 가로가 좁으면(A4 세로) 이름표를 마디 아래(위쪽 마디는 위)에 둬 더 크게 그린다.
+        for chars in range(min(longest, widest), 2, -1):
+            for k in _SCALES:
+                plan = _ring_plan(ctx, items, center, hub, k, chars, spoke)
+                for phase, below in ((0.0, False), (0.5, False), (0.0, True), (0.5, True)):
+                    plan = {**plan, "phase": phase, "below": below}
+                    if fits(plan, plan["r_min"]):
+                        return plan
+        return None
+
+    chosen = choose(8, 2 * L.GAP)
+    if chosen is None and ctx.body <= L.BODY_PT:
+        # 가장 작은 글자에서도 안 들어가면 이름표를 한 줄로 펴 보고(세로를 아낀다), 허브는 잇는 선도 조금 줄인다
+        chosen = choose(12, 2 * L.GAP) or (choose(12, L.GAP * 3 // 2) or choose(12, L.GAP) if hub else None)
+    plan = chosen or {**_ring_plan(ctx, items, center, hub, 1.0, 3, 2 * L.GAP), "phase": 0.0, "below": False}
     phase = plan["phase"]
     radius = plan["r_min"]
     if chosen:
@@ -360,12 +362,13 @@ def _hub(ctx: Any, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 def _layers(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, funnel: bool) -> int:
     """사다리꼴 층을 위에서부터 쌓는다. 깔때기는 위가 넓고(사다리꼴 180° 회전) 층 안에 값, 오른쪽에 이름표.
-    피라미드는 아래가 넓고 층 안에 이름표(설명은 오른쪽). 색은 lt2→accent1 단계(피라미드는 꼭대기가 진하다)."""
+    피라미드는 아래가 넓고 층 안에 이름표(설명은 오른쪽). 색은 lt2→accent1 단계(피라미드는 꼭대기가 진하다).
+    가장 작은 글자에서도 넘치면 글자는 그대로 두고 층 안팎 여백을 줄이고, 그래도 넘치면 피라미드 꼭대기를 넓혀(이름표가
+    덜 꺾인다) 넣는다."""
     items = _filled(L._items(spec))
     n = len(items)
     if not n:
         return 0
-    gap = L.GAP // 3
     if funnel:
         inside = [item["value"] or _head(item)[0] for item in items]
         sides = [{"title": item["title"] if item["value"] else "",
@@ -383,15 +386,22 @@ def _layers(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, funnel: boo
         lw = 0
     cap = 62 if has_side else (70 if funnel else 80)
     sw = min(w - (lw + L.GAP if has_side else 0), w * cap // 100)
-    top_w, bottom_w = (sw, sw * 34 // 100) if funnel else (sw * 30 // 100, sw)
-
-    def width_at(fraction: float) -> int:
-        return int(top_w + (bottom_w - top_w) * fraction)
-
-    text_w = [width_at((i + 0.5) / n) * 8 // 10 for i in range(n)]
     side_h = [_label_need(ctx, side, lw) if side["title"] or side["text"] else 0 for side in sides]
-    natural = max(max(ctx.measure(text, in_pt, text_w[i], major=True), side_h[i]) for i, text in enumerate(inside))
-    natural = max(natural + L.PAD, ctx.circle)
+    # (층 사이 틈, 층 안 여백, 피라미드 꼭대기 폭 %): 둘째부터는 가장 작은 글자에서 넘칠 때만
+    spacings = [(L.GAP // 3, L.PAD, 30)]
+    if ctx.body <= L.BODY_PT:
+        spacings += [(L.GAP // 6, L.PAD // 3, peak) for peak in ((30,) if funnel else (30, 42, 50))]
+    for gap, pad, peak in spacings:
+        top_w, bottom_w = (sw, sw * 34 // 100) if funnel else (sw * peak // 100, sw)
+
+        def width_at(fraction: float) -> int:
+            return int(top_w + (bottom_w - top_w) * fraction)
+
+        text_w = [width_at((i + 0.5) / n) * 8 // 10 for i in range(n)]
+        natural = max(max(ctx.measure(text, in_pt, text_w[i], major=True), side_h[i]) for i, text in enumerate(inside))
+        natural = max(natural + pad, ctx.circle)
+        if n * natural + (n - 1) * gap <= h:
+            break
     layer = max(natural, min((h - (n - 1) * gap) // n, natural * 5 // 2))
     total = n * layer + (n - 1) * gap
     group = sw + (L.GAP + lw if has_side else 0)
