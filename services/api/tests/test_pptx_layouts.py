@@ -59,6 +59,21 @@ SPECS: dict[str, dict] = {
                      "items": [item("SFR-001 회원 관리", "회원 가입·탈퇴 기능 제공"),
                                item("SFR-002 통계", "월별 통계 화면 제공")]},
     "text": {"headline": "이용자 중심으로 바꿉니다", "items": [item("", "모든 화면을 이용자 시험으로 고칩니다.")]},
+    # 도식 7종(pptx_diagrams, VISUALS 밖이지만 REVEAL_VISUALS에 든다)
+    "cycle": {"headline": "한 해가 다시 처음으로 돌아옵니다", "center": "1년",
+              "items": [item(t, "") for t in ("씨앗 심기", "가꾸기", "수확", "나눔", "퇴비")]},
+    "funnel": {"headline": "신청 500가구 중 150가구가 이어갑니다",
+               "items": [item("신청", "", "500"), item("선정", "", "200"), item("1년 지속", "", "150")]},
+    "pyramid": {"headline": "기반 위에 서비스를 쌓습니다",
+                "items": [item(t, "") for t in ("서비스", "플랫폼", "데이터", "기반 시설")]},
+    "hierarchy": {"headline": "사업단은 네 팀으로 나뉩니다",
+                  "items": [item(t, "") for t in ("사업단", "기획팀", "개발팀", "운영팀", "품질팀")]},
+    "hub": {"headline": "플랫폼 하나로 네 기관을 잇습니다", "center": "플랫폼",
+            "items": [item(t, "") for t in ("시청", "학교", "병원", "복지관")]},
+    "matrix": {"headline": "비용과 효과로 네 과제를 나눕니다", "axes": ["비용", "효과"],
+               "items": [item(t, "") for t in ("우선 추진", "검토", "빠른 성과", "보류")]},
+    "before_after": {"headline": "처리 기간이 줄었습니다",
+                     "items": [item("지금", "서류를 직접 냅니다", "7일"), item("바뀐 뒤", "온라인으로 냅니다", "1일")]},
 }
 
 

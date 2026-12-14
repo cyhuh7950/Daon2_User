@@ -219,8 +219,8 @@ function Detail({ studio, outputId, canEdit = true, onBack, onOpenEvidence, onAs
  * Studio v2 패널. `studio`는 어댑터의 studioV2(노트북 범위가 이미 주입된 함수 묶음)이다.
  * sourceStats: { sourceCount, checkedCount, readySourceCount, processingCount }.
  */
-// 지난 산출물 설정에서 삽화 선택(표현 방식·화풍·직접 입력·그림 넣을 장)만 꺼내 창의 initial로 쓴다.
-const illustrationInitial = (settings) => ({ expression: settings?.expression, art_style: settings?.art_style, art_style_custom: settings?.art_style_custom, illustrate: settings?.illustrate });
+// 지난 산출물 설정에서 삽화 선택(화풍·직접 입력·그림 넣을 장)만 꺼내 창의 initial로 쓴다.
+const illustrationInitial = (settings) => ({ art_style: settings?.art_style, art_style_custom: settings?.art_style_custom, illustrate: settings?.illustrate });
 
 export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSourceVersionIds = [], onToggleCollapse, onAskAboutNode, refreshToken = 0, now = () => Date.now(),
   canEdit = true, onMemoSourceChanged, openOutputRequest = null, focusOutputRequest = null, onDiscoveryAdded }) {
@@ -329,7 +329,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
   const regenType = regenTarget ? typeById.get(regenTarget.type_id) : null;
   const regenNeedsRequest = Boolean(regenTarget && (needsSettingsDialog(regenType) || regenType?.settings_schema?.properties?.scene_transition
     || regenType?.settings_schema?.properties?.expression));
-  // 새로 만들기 창(삽화): 같은 유형의 가장 최근 산출물 설정으로 표현 방식·화풍·직접 입력·그림 넣을 장을 채운다. 목록 항목에는 settings가 없어 상세를 한 번 읽는다.
+  // 새로 만들기 창(삽화): 같은 유형의 가장 최근 산출물 설정으로 화풍·직접 입력·그림 넣을 장을 채운다. 목록 항목에는 settings가 없어 상세를 한 번 읽는다.
   const createTypeId = dialog?.kind === "settings" ? dialog.typeId : null;
   const createHasIllustration = Boolean(createTypeId && typeById.get(createTypeId)?.settings_schema?.properties?.expression);
   const lastOutputId = createHasIllustration ? latestOutputOfType(state.outputs, createTypeId)?.output_id ?? null : null;

@@ -3967,7 +3967,8 @@
             "required": [
               "available",
               "inspect_available",
-              "max_images"
+              "max_images",
+              "expression"
             ],
             "properties": {
               "available": {
@@ -3979,6 +3980,13 @@
               "max_images": {
                 "type": "integer",
                 "minimum": 1
+              },
+              "expression": {
+                "type": "string",
+                "enum": [
+                  "basic",
+                  "editable"
+                ]
               }
             }
           }

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -143,3 +145,64 @@ def test_slide_pngs_logs_the_cause_on_timeout(monkeypatch, caplog):
         assert R.slide_pngs(b"pptx", timeout_s=7) is None
     record = next(r for r in caplog.records if r.name == R.__name__)
     assert record.levelno == logging.WARNING and record.exc_info is not None
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "slides_basic_visuals_sample.json"
+
+
+def _shown(slide):
+    return " ".join(s.text_frame.text for s in slide.shapes if s.has_text_frame)
+
+
+def test_deck_moves_item_text_to_notes():
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    pptx, _ = deck_pptx(body)
+    prs = Presentation(io.BytesIO(pptx))
+    slide = prs.slides[1]  # icon_rows
+    notes = slide.notes_slide.notes_text_frame.text
+    assert "함께 물을 주고" not in _shown(slide) and "함께 물을 주고" in notes
+    assert "· 이웃과 가까워진다: 함께 물을 주고" in notes
+    assert "이웃과 가까워진다" in _shown(slide)
+
+
+def test_kpi_keeps_title_and_value_on_slide():
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    prs = Presentation(io.BytesIO(deck_pptx(body)[0]))
+    shown = _shown(prs.slides[0])
+    assert "120" in shown and "340" in shown and "첫해에는" not in shown
+
+
+def test_compare_keeps_text_on_slide():
+    body = {"title": "t", "slides": [{"visual": "compare", "headline": "비교합니다", "items": [
+        {"title": "가", "text": "왼쪽 설명입니다", "value": None}, {"title": "나", "text": "오른쪽 설명입니다", "value": None}],
+        "table": None, "chart": None, "notes": "", "refs": []}]}
+    assert R.labels_only(body["slides"])[0]["items"][0]["text"] == "왼쪽 설명입니다"
+    prs = Presentation(io.BytesIO(deck_pptx(body)[0]))
+    assert "왼쪽 설명입니다" in _shown(prs.slides[0])
+
+
+def test_labels_only_does_not_mutate_input():
+    body = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    before = json.dumps(body, ensure_ascii=False, sort_keys=True)
+    out = R.labels_only(body["slides"])
+    assert json.dumps(body, ensure_ascii=False, sort_keys=True) == before
+    assert out[1]["items"][0]["text"] == "" and out[1]["notes"].startswith("· 이웃과 가까워진다: ")
+
+
+def test_labels_only_appends_after_existing_notes_and_skips_empty():
+    slides = [{"visual": "steps", "headline": "h", "notes": "기존 노트", "items": [
+        {"title": "가", "text": "설명", "value": None}, {"title": "나", "text": "", "value": None}]},
+        {"visual": "steps", "headline": "h", "notes": "그대로", "items": [{"title": "다", "text": "", "value": None}]}]
+    out = R.labels_only(slides)
+    assert out[0]["notes"] == "기존 노트\n\n· 가: 설명"
+    assert out[1]["notes"] == "그대로"
+
+
+def test_labels_only_keeps_text_when_nothing_else_shows():
+    grid = {"visual": "grid", "headline": "h", "notes": "", "items": [{"title": "", "text": "설명만", "value": None}]}
+    kpi_value = {"visual": "kpi", "headline": "h", "notes": "", "items": [{"title": "", "text": "값 설명", "value": "12"}]}
+    kpi_none = {"visual": "kpi", "headline": "h", "notes": "", "items": [{"title": "", "text": "남김", "value": None}]}
+    g, kv, kn = R.labels_only([grid, kpi_value, kpi_none])
+    assert g["items"][0]["text"] == "설명만" and g["notes"] == ""
+    assert kv["items"][0]["text"] == "" and kv["notes"] == "· 값 설명"
+    assert kn["items"][0]["text"] == "남김" and kn["notes"] == ""

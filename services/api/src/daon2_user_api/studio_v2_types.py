@@ -32,7 +32,18 @@ _ILLUSTRATION = {
     "art_style_custom": {"type": "string", "maxLength": ART_STYLE_CUSTOM_MAX},
     "illustrate": {"type": "string", "enum": ["cover_section", "all", "pick"]},
 }
+# 접수 때 서버만 채우는 그림 모델(작업 9). expression=editable이면 사용자가 고른 (연결, 모델), 고르지 않았으면 둘 다 null.
+# 클라이언트가 보내면 접수 경로가 400으로 거절한다. 이 키가 없는 이전 작업은 "고르지 않음"(Workspace 기본 모델)으로 본다.
+_IMAGE_MODEL_KEY = {"type": "string", "maxLength": 256, "hidden": True, "nullable": True}
+SERVER_IMAGE_MODEL_KEYS = ("image_connection_id", "image_model_id")
+_ILLUSTRATION.update({key: _IMAGE_MODEL_KEY for key in SERVER_IMAGE_MODEL_KEYS})
 ILLUSTRATION_KEYS = tuple(_ILLUSTRATION)
+
+
+def supports_illustration(type_id: str) -> bool:
+    """삽화 설정(expression 등)을 받는 유형인가(슬라이드·동영상)."""
+    spec = STUDIO_V2_TYPES.get(type_id)
+    return spec is not None and "expression" in spec.settings_schema.get("properties", {})  # type: ignore[operator]
 ILLUSTRATION_CHOICES = ("first_n", "pick", "proceed")
 
 
@@ -264,6 +275,9 @@ def validate_settings(type_id: str, format_id: str | None, settings: Mapping[str
                 continue  # 빈 값은 확정 목록을 지운다(보고서와 같다)
             clean[key] = json.dumps(parse_confirmed_outline(type_id, value), ensure_ascii=False)
             continue
+        if value is None and rule.get("nullable"):
+            clean[key] = None
+            continue
         kind = rule["type"]
         if kind == "string":
             if not isinstance(value, str) or len(value) > int(rule.get("maxLength", 500)):
@@ -282,6 +296,10 @@ def validate_settings(type_id: str, format_id: str | None, settings: Mapping[str
                 raise ValueError("STUDIO_INPUT_INVALID")
             value = list(value)
         clean[key] = value
+    present = [key for key in SERVER_IMAGE_MODEL_KEYS if key in clean]
+    if present and (len(present) != len(SERVER_IMAGE_MODEL_KEYS)
+                    or (clean[SERVER_IMAGE_MODEL_KEYS[0]] is None) != (clean[SERVER_IMAGE_MODEL_KEYS[1]] is None)):
+        raise ValueError("STUDIO_INPUT_INVALID")  # 그림 모델은 (연결, 모델) 짝으로만 둔다
     if clean.get("art_style") != "custom":
         clean.pop("art_style_custom", None)  # 직접 입력 화풍은 art_style=custom일 때만 쓴다
     if type_id == "video_overview" and clean.get("from_slides_output_id"):

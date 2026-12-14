@@ -34,6 +34,7 @@ from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.util import Pt
 
+from . import icons
 from .pptx_geometry import luminance, resolve_font_pt, resolve_frame, theme_fonts
 from .text_fit import _is_wide, measure_height
 
@@ -42,6 +43,7 @@ VISUALS = ("cover", "agenda", "section", "cards", "icon_rows", "steps", "timelin
 MARGIN = 457200
 GAP = 274320
 CIRCLE = 548640  # 본문 18pt일 때 번호 원 지름 1.52cm(본문 크기에 비례)
+_CARD_ACCENTS = ("accent1", "accent3", "accent5")  # 아이콘 카드 원 색 순환
 PAD = 182880  # 칸 안쪽 여백
 MIN_CHARS = 9  # 칸 안쪽 한 줄에 본문 한글이 이만큼은 들어가야 한다
 FLOW_MIN_CHARS = 8  # 단계·타임라인 칸(원 아래 글)
@@ -147,6 +149,7 @@ class _Ctx:
 
     title_size: float | None = None  # 틀 제목 글자 크기(틀 있는 덱). 없으면 덱 단위 크기
     title_grow: bool = False  # 최소 크기로도 줄 상한을 넘는 제목은 상자를 키운다(스튜디오 shrink_title)
+    figures: bool = False  # kpi 숫자 그림(막대·도넛, `pptx_figures`)을 쓴다(스튜디오만 켠다, 문서 작성 PPT는 끔)
 
     @property
     def title_pt(self) -> float:
@@ -289,6 +292,75 @@ def _circle(ctx: _Ctx, x: int, y: int, number: str, diameter: int | None = None,
            anchor=MSO_ANCHOR.MIDDLE)
 
 
+def _icon_png(ctx: _Ctx, name: str | None, fill: str) -> bytes | None:
+    """원(fill) 위에 얹을 아이콘 그림. 이름이 없거나 그림을 못 얻으면 None(호출부가 번호 원으로 대신한다)."""
+    if not name:
+        return None
+    try:
+        return icons.icon_png(name, "FFFFFF")
+    except Exception:  # noqa: BLE001 - 아이콘 실패가 슬라이드 그리기를 막지 않는다
+        return None
+
+
+def icon_fill(fill: str) -> str:
+    """흰 아이콘이 읽히도록 원 채움을 흰색 대비 3.0 이상이 될 때까지 검정 쪽으로 조금씩 어둡게 한다."""
+    color = fill.upper()
+    for step in range(1, 101):
+        if contrast("FFFFFF", color) >= 3.0:
+            break
+        mix = step / 100
+        color = "".join(f"{round(int(fill[i:i + 2], 16) * (1 - mix)):02X}" for i in (0, 2, 4))
+    return color
+
+
+def _has_icon(ctx: _Ctx, item: dict) -> bool:
+    return _icon_png(ctx, item.get("icon"), ctx.color("accent1")) is not None
+
+
+def _icon_size(ctx: _Ctx) -> int:
+    """아이콘 원 지름: 번호 원의 1.4배(올림 오차가 영역을 넘지 않게 내림)."""
+    return ctx.circle * 14 // 10
+
+
+def _icon_disc(ctx: _Ctx, x: int, y: int, d: int, name: str | None, fill: str) -> bool:
+    """채운 원 위에 흰(대비색) 아이콘 그림(원 지름의 55%). 그렸으면 True, 이름이 없거나 그림이 없으면 아무것도 그리지 않고 False."""
+    png = _icon_png(ctx, name, fill)
+    if png is None:
+        return False
+    if ctx.dry:
+        return True
+    import io
+    _box(ctx, MSO_SHAPE.OVAL, x, y, d, d, icon_fill(fill))
+    side = d * 55 // 100
+    off = (d - side) // 2
+    _tag(ctx, ctx.slide.shapes.add_picture(io.BytesIO(png), x + off, y + off, side, side))
+    return True
+
+
+def _badge(ctx: _Ctx, x: int, y: int, d: int, number: str) -> None:
+    """아이콘 원 오른쪽 위 작은 번호 원(원 지름의 40%). 아이콘 원과 구분되게 바탕색 채움에 강조색 테두리."""
+    bd = d * 40 // 100
+    fill = ctx.color("lt1")
+    shape = _box(ctx, MSO_SHAPE.OVAL, x + d - bd * 2 // 3, y - bd // 3, bd, bd, fill)
+    if shape is None:
+        return
+    shape.line.color.rgb = RGBColor.from_string(ctx.color("accent1"))
+    shape.line.width = Pt(1.25)
+    frame = shape.text_frame
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    _write(frame, number, max(8.0, bd / _EMU_PT * 0.55), ctx.accent_on(fill), bold=True, major=True,
+           align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
+
+
+def _marker(ctx: _Ctx, x: int, y: int, d: int, item: dict, number: str, *, badge: bool) -> None:
+    """항목 표식: 아이콘이 있으면 아이콘 원(badge면 번호 작은 원 더함), 없으면 번호 원."""
+    if _icon_disc(ctx, x, y, d, item.get("icon"), ctx.color("accent1")):
+        if badge:
+            _badge(ctx, x, y, d, number)
+    else:
+        _circle(ctx, x, y, number, d)
+
+
 def _arrow(ctx: _Ctx, x1: int, y1: int, x2: int, y2: int) -> None:
     if ctx.dry:
         return
@@ -355,13 +427,14 @@ def _columns(n: int, width: int, min_cell: int) -> int:
     return 1
 
 
-def _items(spec: dict) -> list[dict]:
+def _items(spec: dict, icons_on: bool = False) -> list[dict]:
+    """항목 목록. 아이콘은 icon_rows·cards·steps만 쓰므로 icons_on일 때만 `icon`을 남긴다."""
     out = []
     for item in spec.get("items") or []:
         if not isinstance(item, dict):
             item = {"text": item}
         out.append({"title": str(item.get("title") or "").strip(), "text": str(item.get("text") or "").strip(),
-                    "value": str(item.get("value") or "").strip()})
+                    "value": str(item.get("value") or "").strip(), "icon": icons.normalize(item.get("icon")) if icons_on else None})
     return out
 
 
@@ -388,9 +461,9 @@ def _stack(ctx: _Ctx, x: int, y: int, width: int, item: dict, *, title_color: st
         _text(ctx, x, y, width, ctx.measure(item["text"], ctx.body, width), item["text"], ctx.body, text_color)
 
 
-def _first_line_offset(ctx: _Ctx, width: int) -> int:
+def _first_line_offset(ctx: _Ctx, width: int, d: int | None = None) -> int:
     """번호 원 오른쪽 글의 첫 줄 가운데를 원 가운데에 맞추는 내림 폭."""
-    return max(0, (ctx.circle - ctx.measure("가", ctx.item, width, major=True)) // 2)
+    return max(0, ((d or ctx.circle) - ctx.measure("가", ctx.item, width, major=True)) // 2)
 
 
 # ---------------------------------------------------------------- 표지·장 구분(슬라이드 전체)
@@ -497,28 +570,38 @@ def _agenda(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     return per * rh + (per - 1) * GAP
 
 
-def _card_need(ctx: _Ctx, items: list[dict], width: int) -> int:
-    """가장 긴 항목의 제목·설명 높이 + 안쪽 여백."""
-    return max((_stack_need(ctx, item, width - 2 * PAD) for item in items), default=0) + 2 * PAD
+def _card_need(ctx: _Ctx, items: list[dict], width: int, *, icon_h: int = 0) -> int:
+    """가장 긴 항목의 제목·설명 높이 + 안쪽 여백(+ 아이콘 원 자리)."""
+    return max((_stack_need(ctx, item, width - 2 * PAD) for item in items), default=0) + 2 * PAD + icon_h
 
 
-def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int | None = None) -> int:
-    items = _items(spec)
+def _cards(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, cols: int | None = None,
+           icons: bool = False) -> int:
+    items = _items(spec, icons)
     n = max(len(items), 1)
     cols = cols or _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
     if cols == 1 and n > 1:  # 세로 한 열은 마지막 수단: 글자를 18pt까지 줄여 여러 열이 되는 크기를 먼저 고른다
         ctx.rank = max(ctx.rank, 1)
     rows = ceil(n / cols)
     cw = (w - (cols - 1) * GAP) // cols
-    ch = _card_need(ctx, items, cw)
+    d = _icon_size(ctx)
+    lead = d + GAP // 2 if any(_has_icon(ctx, item) for item in items) else 0  # 아이콘이 있는 장은 모든 카드 글을 같은 높이에서 시작
+    ch = _card_need(ctx, items, cw, icon_h=lead)
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
         ctx.part = index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
-        _stack(ctx, cx + PAD, cy + PAD, cw - 2 * PAD, item, title_color=ctx.accent_on(fill), text_color=ctx.ink(fill))
+        if lead:
+            _icon_disc(ctx, cx + PAD, cy + PAD, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3]))
+        _stack(ctx, cx + PAD, cy + PAD + lead, cw - 2 * PAD, item, title_color=ctx.accent_on(fill),
+               text_color=ctx.ink(fill))
     ctx.part = None
     return rows * ch + (rows - 1) * GAP
+
+
+def _cards_icons(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
+    return _cards(ctx, spec, x, y, w, h, icons=True)
 
 
 def _grid4(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
@@ -526,21 +609,22 @@ def _grid4(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 
 def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *, cols: int, arrows: bool,
-                 start: int = 1) -> int:
-    """번호 원 + 오른쪽 제목·설명 줄. cols열(열 순서), arrows면 같은 열 안 원을 아래로 잇는다."""
+                 start: int = 1, grow: bool = False) -> int:
+    """번호 원 + 오른쪽 제목·설명 줄. cols열(열 순서), arrows면 같은 열 안 원을 아래로 잇는다.
+    아이콘 항목은 아이콘 원으로 바꾼다(grow면 원을 키우고 번호는 없앤다, 아니면 번호 작은 원을 더한다)."""
     n = max(len(items), 1)
     per = ceil(n / cols)
     colw = (w - (cols - 1) * GAP) // cols
-    d = ctx.circle
+    d = _icon_size(ctx) if grow and any(_has_icon(ctx, item) for item in items) else ctx.circle
     tw = colw - d - GAP
-    offset = _first_line_offset(ctx, tw)
+    offset = _first_line_offset(ctx, tw, d)
     rh = max([d] + [offset + _stack_need(ctx, item, tw) for item in items])
     ink = ctx.bg_ink()
     for index, item in enumerate(items):
         col, row = divmod(index, per)
         cx, ry = x + col * (colw + GAP), y + row * (rh + GAP)
         ctx.part = index
-        _circle(ctx, cx, ry, str(start + index))
+        _marker(ctx, cx, ry, d, item, str(start + index), badge=not grow)
         if arrows and row:
             _arrow(ctx, cx + d // 2, ry - GAP - rh + d, cx + d // 2, ry)
         _stack(ctx, cx + d + GAP, ry + offset, tw, item, title_color=ink, text_color=ink)
@@ -548,9 +632,37 @@ def _circle_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *
     return per * rh + (per - 1) * GAP
 
 
+def _icon_columns(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int) -> int:
+    """이름표만 있는 2~4개(견본 2번): 가로 한 줄 칸마다 큰 채운 원(흰 아이콘, 아이콘이 없으면 번호) + 원 아래 가운데
+    이름표. 원 지름은 칸 폭의 60%·목록 아이콘 원의 2.5배·영역 높이 가운데 작은 값(목록 아이콘 원보다 작아지지 않는다:
+    그때는 영역을 넘는 높이를 돌려줘 호출부가 세로 목록을 쓴다). 칸 폭이 목록 아이콘 원보다 좁으면 호출부가 쓰지 않는다."""
+    n = len(items)
+    colw = (w - (n - 1) * GAP) // n
+    small = _icon_size(ctx)
+    label_h = max(ctx.measure(item["title"], ctx.item, colw, major=True) for item in items)
+    d = max(min(colw * 6 // 10, small * 25 // 10, h - GAP // 2 - label_h), small)
+    ink = ctx.bg_ink()
+    for index, item in enumerate(items):
+        cx = x + index * (colw + GAP)
+        dx = cx + (colw - d) // 2
+        ctx.part = index
+        if not _icon_disc(ctx, dx, y, d, item.get("icon"), ctx.color(_CARD_ACCENTS[index % 3])):
+            _circle(ctx, dx, y, str(index + 1), d, d * 4 // 10 / _EMU_PT)
+        _text(ctx, cx, y + d + GAP // 2, colw, label_h, item["title"], ctx.item, ink, bold=True, major=True,
+              align=PP_ALIGN.CENTER)
+    ctx.part = None
+    return d + GAP // 2 + label_h
+
+
 def _icon_rows(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """번호 원 + 제목·설명 줄 3~4개."""
-    return _circle_rows(ctx, _items(spec), x, y, w, h, cols=1, arrows=False)
+    """번호 원 + 제목·설명 줄 3~4개. 스튜디오(figures)에서 설명 없이 이름표만 있는 2~4개는 가로 큰 원 칸
+    (`_icon_columns`)으로 그리고, 영역에 안 들어가면 세로 목록으로 돌아간다. 문서 작성 PPT(figures 꺼짐)는 늘 세로 목록."""
+    items = _items(spec, True)
+    if ctx.figures and 2 <= len(items) <= 4 and all(item["title"] and not item["text"] for item in items):
+        colw = (w - (len(items) - 1) * GAP) // len(items)
+        if colw >= _icon_size(ctx) and _dry_run(ctx, lambda: _icon_columns(ctx, items, x, y, w, h)) <= h:
+            return _icon_columns(ctx, items, x, y, w, h)
+    return _circle_rows(ctx, items, x, y, w, h, cols=1, arrows=False, grow=True)
 
 
 def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: int, label_above: bool) -> int:
@@ -573,7 +685,7 @@ def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: in
         cx, top = x + col * (cw + GAP), y + row * (band + GAP)
         circle_y = top + (label_h + GAP if label_h else 0)
         ctx.part = index
-        _circle(ctx, cx, circle_y, str(index + 1))
+        _marker(ctx, cx, circle_y, d, item, str(index + 1), badge=True)
         if col:
             _arrow(ctx, cx - GAP - cw + d, circle_y + d // 2, cx, circle_y + d // 2)
         body_y = circle_y + d + GAP
@@ -589,10 +701,10 @@ def _flow_rows(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, *, rows: in
     return rows_used * band + (rows_used - 1) * GAP
 
 
-def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above: bool) -> int:
+def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above: bool, icons: bool = False) -> int:
     """단계·타임라인. 배치 후보를 차례로 보고 본문 영역에 들어가는 첫 배치를 쓴다(없으면 가장 낮은 배치):
     한 줄 가로 → 두 줄 가로(원 아래 칸이 본문 `FLOW_MIN_CHARS`자 이상일 때만) → 한 열 세로 → 두 열 세로."""
-    items = _items(spec)
+    items = _items(spec, icons)
     n = max(len(items), 1)
     min_cell = _min_inner(FLOW_MIN_CHARS, ctx.body) + 2 * _INSET_LR
     candidates: list[tuple[int, Callable[[], int]]] = []
@@ -611,7 +723,7 @@ def _flow(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int, *, label_above:
 
 
 def _steps(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    return _flow(ctx, spec, x, y, w, h, label_above=False)
+    return _flow(ctx, spec, x, y, w, h, label_above=False, icons=True)
 
 
 def _timeline(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
@@ -655,8 +767,19 @@ def _kpi_heights(ctx: _Ctx, item: dict, inner: int) -> tuple[int, int, int]:
 
 
 def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
-    """숫자 카드 1~4개: 값 60~72pt(강조색) + 라벨 14~16pt(+ 설명)."""
+    """숫자 그림 옵션(`ctx.figures`, 스튜디오)이 켜져 있고 그림(`pptx_figures`: 같은 단위 시점 값은 막대, % 하나는
+    도넛)이 가장 작은 본문 크기에서 영역에 들어가면 그림으로, 아니면 기존 숫자 카드로 그린다."""
+    from . import pptx_figures
     items = _items(spec)
+    kind = pptx_figures.figure_kind(items) if ctx.figures else None
+    if kind and pptx_figures.figure_fits(ctx, items, kind, w, h):
+        return pptx_figures.draw_figure(ctx, items, kind, x, y, w, h)
+    return _kpi_cards(ctx, items, x, y, w, h)
+
+
+def _kpi_cards(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *,
+               parts: list[int] | None = None) -> int:
+    """숫자 카드 1~4개: 값 60~72pt(강조색) + 라벨 14~16pt(+ 설명). parts는 카드마다 항목 등장 번호(기본: 차례)."""
     n = max(len(items), 1)
     cols = _columns(n, w, _min_inner(MIN_CHARS, ctx.body) + 2 * PAD)
     rows = ceil(n / cols)
@@ -666,7 +789,7 @@ def _kpi(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = x + (index % cols) * (cw + GAP), y + (index // cols) * (ch + GAP)
-        ctx.part = index
+        ctx.part = parts[index] if parts else index
         _box(ctx, MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, cw, ch, fill)
         value_h, label_h, text_h = _kpi_heights(ctx, item, iw)
         top = cy + (ch - value_h - label_h - text_h) // 2
@@ -887,21 +1010,23 @@ def _text_slide(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 _FULL = {"cover": _cover, "section": _section}
 _BLOCKS: dict[str, Callable[..., int]] = {
-    "agenda": _agenda, "cards": _cards, "icon_rows": _icon_rows, "steps": _steps, "timeline": _timeline,
+    "agenda": _agenda, "cards": _cards_icons, "icon_rows": _icon_rows, "steps": _steps, "timeline": _timeline,
     "compare": _compare, "grid": _grid4, "kpi": _kpi, "table": _table, "chart": _chart,
     "requirements": _requirements, "text": _text_slide}
 
 
 # 항목을 하나씩 보여 줄 수 있는 유형(동영상 항목 등장). 이 밖의 유형은 reveal을 무시한다.
-REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi"})
+REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline", "compare", "grid", "kpi",
+                            "cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"})
 
 
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
-         template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
+         template_title: bool = False, shrink_title: bool = False, reveal: int | None = None,
+         figures: bool = False) -> bool:
     """`_draw`로 그린 뒤, 표지·장 구분이 아닌 장에 삽화(선택 키 `illustration`, PNG 바이트)가 있으면 옅은 전체 배경으로 맨 뒤에 깐다.
     표지·장 구분의 삽화는 `_cover`·`_section`이 오른쪽에 넣는다."""
     fits = _draw(slide, slide_spec, theme=theme, dark=dark, size=size, template_title=template_title,
-                 shrink_title=shrink_title, reveal=reveal)
+                 shrink_title=shrink_title, reveal=reveal, figures=figures)
     png = slide_spec.get("illustration")
     if isinstance(png, bytes) and str(slide_spec.get("visual") or "") not in _FULL:
         faded_background(slide, png, size)
@@ -940,7 +1065,8 @@ def faded_background(slide: Any, png: bytes, size: tuple[int, int]) -> None:
 
 
 def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
-          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None) -> bool:
+          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None,
+          figures: bool = False) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
@@ -954,7 +1080,9 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
 
     reveal(정수, `REVEAL_VISUALS`만): 항목 `i >= reveal`의 도형(글·상자·원·선)을 남기지 않는다. 글자 크기·배치는 항목
     전체로 정하므로 보이는 도형은 전체를 그린 것과 위치·크기가 같다(동영상에서 장면을 겹쳐 바꿔 항목이 차례로 나타난다).
-    제목은 늘 그린다."""
+    제목은 늘 그린다.
+
+    figures: kpi 숫자 그림(막대·도넛)을 쓴다. 기본은 꺼짐(문서 작성 PPT는 이전과 같은 숫자 카드), 스튜디오가 켠다."""
     visual = str(slide_spec.get("visual") or "")
     title = _template_title(slide) if template_title and visual not in _FULL else None
     remove_placeholders(slide, (title.placeholder,) if title is not None and title.placeholder is not None else ())
@@ -963,6 +1091,7 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
     ctx = _Ctx(slide, int(size[0]), int(size[1]), {**DEFAULT_THEME, **theme}, dark,
                (fonts.major_latin or fonts.major_ea, fonts.major_ea or None),
                (fonts.minor_latin or fonts.minor_ea, fonts.minor_ea or None))
+    ctx.figures = figures
     if visual in _FULL:
         _FULL[visual](ctx, slide_spec)
         return True
@@ -1162,3 +1291,9 @@ def _clip(shapes: list[Any], top: int, limit: int) -> None:
             new_height = min(shape.height, limit - top)
             new_top = min(new_top, limit - new_height)
         shape.top, shape.height = new_top, min(new_height, limit - new_top)
+
+
+# 도식 7종(순환·깔때기·피라미드·계층도·허브·2×2·전후)은 pptx_diagrams에 있다. VISUALS(작성 스키마)는 그대로 둔다.
+from .pptx_diagrams import BLOCKS as _DIAGRAM_BLOCKS  # noqa: E402
+
+_BLOCKS.update(_DIAGRAM_BLOCKS)

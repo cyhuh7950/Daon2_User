@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr t
     libreoffice-impress-nogui poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY services/api/src ./src
+COPY services/api/third_party/lucide ./third_party/lucide
 COPY scripts/import-provider-credentials.py ./scripts/import-provider-credentials.py
 RUN pip install --no-cache-dir \
     alembic==1.18.5 \

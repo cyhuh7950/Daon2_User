@@ -30,7 +30,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictBool, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictBool, StrictInt, StrictStr, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
@@ -238,6 +238,7 @@ from .studio_image_settings import (
     PostgresStudioImageSettingsStore,
     ReferenceStudioImageSettingsStore,
     StudioImageSettingsError,
+    UNSET as UNSET_IMAGE_SETTING,
     policy_view as studio_image_policy_view,
     save_user as save_studio_image_user,
     user_view as studio_image_user_view,
@@ -930,7 +931,7 @@ def _build_document_readiness_runtime(cloud_store, settings):
     if cloud_store is None or not configured.scopes:
         return None
     status = cloud_store.readiness()
-    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091","0092","0093","0094","0095"}:
+    if status.ready is not True or status.schema_revision not in {"0072","0073","0074","0075","0076","0077","0078","0079","0080","0081","0082","0083","0084","0085","0086","0087","0088","0089","0090","0091","0092","0093","0094","0095","0096"}:
         raise ValueError("DOCUMENT_READINESS_SCHEMA_REQUIRED")
     from .document_readiness_postgres import PostgresDocumentReadinessRepository
     from .workspace_model_defaults import read_document_readiness_policy
@@ -1695,12 +1696,21 @@ class AuthoringPreferenceBody(BaseModel):
     on_missing_evidence: Literal["continue", "stop"]
 
 
+class StudioImageModelBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    connection_id: StrictStr = Field(min_length=1, max_length=256)
+    model_id: StrictStr = Field(min_length=1, max_length=512)
+
+
 class StudioImagePreferenceBody(BaseModel):
     # 모르는 키·잘못된 형은 검증 오류(400 INVALID_REQUEST)로 거절한다. 조직 최대 초과는 서비스가 따로 거절한다.
     model_config = ConfigDict(extra="forbid")
     on_failure: Literal["skip", "stop"]
     inspect: StrictBool
     max_images: StrictInt = Field(ge=1, le=200)
+    # 새 키는 선택이다. 없으면 이전에 저장한 값을 유지한다. image_model에 null을 주면 모델을 지운다.
+    expression: Literal["basic", "editable"] | None = None
+    image_model: StudioImageModelBody | None = None
 
 
 class StudioImagePolicyBody(BaseModel):
@@ -3313,7 +3323,8 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
     async def studio_image_settings_error(
         request: Request, error: StudioImageSettingsError,
     ) -> JSONResponse:
-        public_codes = {"STUDIO_IMAGE_LIMIT_EXCEEDED", "STUDIO_IMAGE_SETTINGS_INVALID", "STUDIO_IMAGE_SETTINGS_UNAVAILABLE"}
+        public_codes = {"STUDIO_IMAGE_LIMIT_EXCEEDED", "STUDIO_IMAGE_SETTINGS_INVALID", "STUDIO_IMAGE_SETTINGS_UNAVAILABLE",
+                        "STUDIO_IMAGE_MODEL_INVALID"}
         return _error_response(
             error.status, error.code if error.code in public_codes else "INVALID_REQUEST",
             request.state.trace_id, retryable=error.code == "STUDIO_IMAGE_SETTINGS_UNAVAILABLE",
@@ -6536,6 +6547,9 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             save_studio_image_user, studio_image_settings_store,
             tenant_id=principal.tenant_id, actor_id=principal.user_id,
             on_failure=body.on_failure, inspect=body.inspect, max_images=body.max_images,
+            expression=body.expression if body.expression is not None else UNSET_IMAGE_SETTING,
+            image_model=(UNSET_IMAGE_SETTING if "image_model" not in body.model_fields_set else
+                         None if body.image_model is None else body.image_model.model_dump()),
         )
         return {"data": data, "meta": {"trace_id": request.state.trace_id}}
 
