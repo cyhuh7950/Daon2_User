@@ -60,11 +60,11 @@ def test_document_readiness_runtime_default_off_and_active_requires_exact_ready_
         ("tenant-a", "workspace-a", "actor-a", "version-a")}))
     with pytest.raises(ValueError, match="DOCUMENT_READINESS_SCHEMA_REQUIRED"):
         module._build_document_readiness_runtime(store, settings)
-    for unsupported in ('0071','0090'):
+    for unsupported in ('0071','9999'):
         store.revision=unsupported
         with pytest.raises(ValueError, match="DOCUMENT_READINESS_SCHEMA_REQUIRED"):
             module._build_document_readiness_runtime(store, settings)
-    for supported in ('0072','0073','0074','0075','0076','0077','0078'):
+    for supported in sorted(module.since('0072')):
         store.revision=supported
         assert module._build_document_readiness_runtime(store, settings).settings is settings.document_readiness_settings
     store.revision = "0072"

@@ -224,13 +224,14 @@ class PostgresQuestionAnsweringRepositoryTests(unittest.TestCase):
         self.assertEqual(events,['rollback']);self.assertEqual(len(self.cloud.connection.cost_calls),1)
 
     def test_cost_receipts_support_exact_0072_0073_but_reject_unknown_future_revision(self):
-        for revision in ('0072','0073','0074','0075','0076','0077','0078'):
+        from daon2_user_api.schema_revisions import since
+        for revision in sorted(since('0072')):
             with self.subTest(revision=revision):
                 self.cloud.connection.revision=revision
                 self.cloud.connection.cost_calls.clear()
                 self._complete_cost()
                 self.assertEqual(len(self.cloud.connection.cost_calls),1)
-        self.cloud.connection.revision='0090'
+        self.cloud.connection.revision='9999'
         with self.assertRaisesRegex(QuestionRepositoryError,'QUESTION_DATABASE_UNAVAILABLE'):
             self._complete_cost()
 
