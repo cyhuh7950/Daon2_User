@@ -10,7 +10,7 @@ import copy
 import io
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 from lxml import etree
 from pptx import Presentation
@@ -203,15 +203,16 @@ class _Maker:
             self.left_over = [row for _, rows in groups for row in rows]
             return []
         out: list[list[tuple[str, list[dict]]]] = []
+        size = min((table.max_rows for table in sheet.tables), default=1)
+        apart = pack_groups(groups, size, merge=False)
+        groups = apart if len(apart) <= len(matrices) * len(sheet.tables) else pack_groups(groups, size)
         for _ in matrices:
             tables: list[tuple[str, list[dict]]] = []
             for table in sheet.tables:
                 if not groups:
                     break
                 name, rows = groups.pop(0)
-                tables.append((name, rows[:table.max_rows]))
-                if rows[table.max_rows:]:
-                    groups.insert(0, (name if name.endswith("(계속)") else f"{name} (계속)".strip(), rows[table.max_rows:]))
+                tables.append((name, rows))
             out.append(tables)
         self.left_over = [row for _, rows in groups for row in rows]
         return out
@@ -340,6 +341,26 @@ def _right_tab(body: Any, position: int) -> None:
         after = [node for node in props if etree.QName(node.tag).localname in ("defRPr", "extLst")]
         if after:
             after[0].addprevious(tabs)
+
+
+def pack_groups(groups: Sequence[tuple[str, list[dict]]], size: int, *, merge: bool = True) -> list[tuple[str, list[dict]]]:
+    """요구 묶음을 표 크기(size행)에 맞춘다: 큰 묶음은 나누고, merge면 작은 묶음은 이웃끼리 한 표에 모은다."""
+    size = max(1, size)
+    out: list[tuple[list[str], list[dict]]] = []
+    for name, rows in groups:
+        if merge and out and len(out[-1][1]) + len(rows) <= size:
+            out[-1][0].append(name)
+            out[-1][1].extend(rows)
+            continue
+        out += [([name if start == 0 else f"{name} (계속)".strip()], list(rows[start:start + size])) for start in range(0, len(rows), size)]
+    return [(_joined(names), rows) for names, rows in out]
+
+
+def _joined(names: list[str]) -> str:
+    if len(names) == 1:
+        return names[0]
+    short = [re.sub(r"\s*(요구사항)?\s*(\([A-Z]+\))?\s*(\(계속\))?$", "", name).strip() for name in names]
+    return "·".join(name for name in short if name) + " 요구사항"
 
 
 def _matrix_cell(column: str, row: dict) -> str:

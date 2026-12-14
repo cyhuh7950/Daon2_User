@@ -13,6 +13,7 @@ import daon2_user_api.authoring.pipeline as pipeline_module
 from daon2_user_api.authoring import session as S
 from daon2_user_api.authoring.outline import outline_signature
 from daon2_user_api.authoring.pipeline import SHEET_FALLBACK_WARNING, AuthoringPipeline
+from daon2_user_api.authoring.pptx_sheet_deck import pack_groups
 from daon2_user_api.authoring.sheet_catalog import read_book
 from daon2_user_api.authoring.sheet_pages import cover_of, matrix_pages, requirement_groups
 from daon2_user_api.studio_source_reader import SourceSection, SourceText
@@ -247,3 +248,13 @@ def test_a_failed_batch_can_be_resumed():
     again = S.resume(content)
     done, _, _ = generate(again)
     assert done["state"] == "completed" and all(row["values"] for unit in done["units"][1:] for row in unit["slides"])
+
+
+def test_small_requirement_groups_share_a_table():
+    few = [{"id": f"{head}-{i:03d}", "text": "요구"} for head, n in (("SFR", 6), ("PER", 2), ("SER", 2), ("DAR", 1), ("QUR", 1), ("PMR", 1)) for i in range(1, n + 1)]
+    groups = [(group["title"], group["rows"]) for group in requirement_groups(few)]
+    packed = pack_groups(groups, 6)
+    assert [(name, len(rows)) for name, rows in packed] == [
+        ("기능 요구사항 (SFR)", 6), ("성능·보안·데이터·품질 요구사항", 6), ("프로젝트 관리 요구사항 (PMR)", 1)]
+    assert [name for name, _ in pack_groups([("기능 요구사항 (SFR)", [{}] * 8), ("보안 요구사항 (SER)", [{}] * 2)], 6)] == [
+        "기능 요구사항 (SFR)", "기능·보안 요구사항"]

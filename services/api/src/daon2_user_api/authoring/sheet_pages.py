@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 
 from .outline import NO_EXCLUDES, outline_labels
 from .outline_pages import fixed_pages
-from .pptx_sheet_deck import SheetDeck, render_sheets
+from .pptx_sheet_deck import SheetDeck, pack_groups, render_sheets
 from .sheet_catalog import SheetBook, clean_original
 from .slide_plan import _clip, slide_shape
 from .storyline import leaf_location
@@ -65,7 +65,7 @@ def matrix_pages(requirements: Sequence[Mapping[str, Any]], book: SheetBook | No
     if not tables or not requirements:
         return 0
     each = max(1, min(tables))
-    return max(1, ceil(sum(ceil(len(group["rows"]) / each) for group in requirement_groups(requirements)) / len(tables)))
+    return max(1, ceil(len(pack_groups([(group["title"], group["rows"]) for group in requirement_groups(requirements)], each)) / len(tables)))
 
 
 def matrix_rows(content: Mapping[str, Any], n: int) -> list[dict[str, Any]]:
