@@ -713,6 +713,7 @@ def _agenda_text(label: str, title: str) -> str:
 def _agenda_slides(outline: Sequence[Mapping[str, Any]], labels: Mapping[str, str]) -> list[dict[str, Any]]:
     """목차 장표: 1단계 제목 8개(`AGENDA_PER_SLIDE`)씩 고르게(장수 = ceil(1단계 수 / 8), 최소 1 — 고정 쪽 계산과 같다).
     1단계가 agenda 최소 항목(3개)보다 적으면 2단계 제목까지 8개 안에서, 그래도 적으면 text 한 장."""
+    outline = [item for item in outline if item.get("fill") != "matrix"]  # 대응표는 장 번호가 없다
     lo = SLIDE_TYPES["agenda"]["items"][0]
     texts = [_agenda_text(labels.get(item["key"], ""), item["title"]) for item in outline if item["level"] == 1]
     if len(texts) < lo:
@@ -756,8 +757,9 @@ def assemble_deck(outline: Sequence[Mapping[str, Any]], units: Sequence[Mapping[
     for unit in units:
         by_chapter.setdefault(str(unit.get("section_key") or ""), []).append(unit)
     for chapter in (item for item in outline if item["level"] == 1):
-        slides.append(slide_shape({"visual": "section", "headline": _clip(chapter["title"], HEADLINE_MAX), "items": []}))
-        locations.append(labels.get(chapter["key"], ""))
+        if chapter.get("fill") != "matrix":  # 요구사항 대응표는 장 구분 쪽이 없다
+            slides.append(slide_shape({"visual": "section", "headline": _clip(chapter["title"], HEADLINE_MAX), "items": []}))
+            locations.append(labels.get(chapter["key"], ""))
         for unit in by_chapter.get(chapter["key"], []):
             rows = [row for row in unit.get("slides") or [] if isinstance(row, Mapping)]
             for number, row in enumerate(rows, 1):

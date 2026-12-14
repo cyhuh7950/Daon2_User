@@ -134,11 +134,15 @@ class StudioV2Service(PostgresStudioV2Repository):
                 output = {**output, "illustrations": illustrations_for(blob, body.get("slides") or [])}
         template_bytes = None
         template_info = None
+        sheet_bytes = None
         document = content.get("document") if isinstance(content.get("document"), dict) else {}
         choice = content.get("template_choice")
         if type_id == "authored_document" and format_name == "pptx" and document.get("slides"):
-            loaded = self._authored_template(context, content)
-            template_bytes = loaded.content if loaded is not None else None
+            if document.get("sheet_deck"):
+                sheet_bytes = self._authored_template(context, content, sheets=True)
+            else:
+                loaded = self._authored_template(context, content)
+                template_bytes = loaded.content if loaded is not None else None
         elif type_id == "authored_document" and format_name == "docx" and document.get("docx_render") == 1 \
                 and isinstance(choice, dict) and choice.get("format") == "docx":
             # 작성 단계(_compose_docx)와 같은 틀·틀 정보로 다시 그린다. 읽지 못하면 고정 서식 + 안내.
@@ -146,16 +150,19 @@ class StudioV2Service(PostgresStudioV2Repository):
             if loaded is not None:
                 template_bytes, template_info = loaded.content, loaded.info
         return export_v2(format_name, output, include_sources=include_sources, template_bytes=template_bytes,
-                         template_info=template_info)
+                         template_info=template_info, **({"sheet_bytes": sheet_bytes} if sheet_bytes is not None else {}))
 
-    def _authored_template(self, context: StudioContext, content: dict[str, object]):  # type: ignore[no-untyped-def]
-        """작성 때 정한 PPTX·DOCX 틀을 읽기 권한(VIEW)으로 다시 읽는다(TemplateResult). 읽기 실패는 None(고정 테마·서식)."""
+    def _authored_template(self, context: StudioContext, content: dict[str, object], *, sheets: bool = False):  # type: ignore[no-untyped-def]
+        """작성 때 정한 PPTX·DOCX 틀을 읽기 권한(VIEW)으로 다시 읽는다(TemplateResult). 읽기 실패는 None(고정 테마·서식).
+        sheets면 제안서 장표로 쓴 템플릿 원본(bytes)."""
         from .authoring import pptx_template_source
         from .authorization import Action
         from .document_template_store import PostgresDocumentTemplateStore
         from .studio_original_reader import StudioOriginalReader
         store = PostgresDocumentTemplateStore(self._cloud_store, self._object_storage) if self._object_storage is not None else None
         reader = StudioOriginalReader(self._cloud_store, self._object_storage) if self._object_storage is not None else None
+        if sheets:
+            return pptx_template_source.load_sheets(context, content.get("template_choice"), store=store, reader=reader, action=Action.VIEW)
         return pptx_template_source.load_template(context, content.get("template_choice"), store=store, reader=reader, action=Action.VIEW)
 
     def table_profile(self, context: StudioContext, source_version_id: str, sheet: str | None, header_row: int) -> dict[str, object]:

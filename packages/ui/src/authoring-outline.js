@@ -68,11 +68,35 @@ export function outdent(outline, index) {
   return shiftBlock(outline, index, -1);
 }
 
+/** 서버가 채우는 요구사항 대응표(하위 없는 1단계). 장 구분 쪽이 없다. */
+export const isMatrixAt = (outline, index) => outline[index]?.fill === "matrix" && outline[index].level === 1 && isLeafAt(outline, index);
+
+/** 그 형식에서 쓰는 목차. 요구사항 대응표는 PPT에만 있다(서버 outline.for_format과 같다). */
+export function outlineForFormat(outline, fmt) {
+  if (fmt !== "docx") return outline;
+  const rows = outline.filter((item) => item.fill !== "matrix");
+  return rows.length ? rows : outline;
+}
+
+/** 그 형식에서 보인 목차를 고친 결과를 저장할 목차. 워드에서 고칠 때 감춘 대응표는 제자리에 남긴다(PPT로 돌아오면 다시 보인다). */
+export function mergeHiddenMatrix(before, after, fmt) {
+  if (fmt !== "docx" || outlineForFormat(before, fmt) === before) return after;
+  const at = before.findIndex((item) => item.fill === "matrix");
+  if (at < 0) return after;
+  return [...after.slice(0, at), ...before.filter((item) => item.fill === "matrix"), ...after.slice(at)];
+}
+
+/** 잎의 공통 내용/업무 내용. */
+export function setKind(outline, index, kind) {
+  if (!outline[index]) return outline;
+  return outline.map((item, position) => (position === index ? { ...item, content_kind: kind } : item));
+}
+
 /** index 항목(하위 포함) 바로 뒤에 같은 단계 새 항목을 넣는다. key가 없고 출처는 작성자(user). */
 export function addAfter(outline, index, title = msg("authoring.outline.new")) {
   if (!outline[index]) return outline;
   const end = blockEnd(outline, index);
-  return [...outline.slice(0, end), { level: outline[index].level, title, pages: null, source: "user" }, ...outline.slice(end)];
+  return [...outline.slice(0, end), { level: outline[index].level, title, pages: null, source: "user", ...(outline[index].content_kind ? { content_kind: outline[index].content_kind } : {}) }, ...outline.slice(end)];
 }
 
 /** 하위째 지운다. 목차가 비게 되면 그대로. */
@@ -122,7 +146,7 @@ function splitInt(total, weights, minimum = 1) {
 }
 
 export function fixedPages(outline, fmt, excludes = NO_EXCLUDES) {
-  const chapters = outline.filter((item) => item.level === 1).length;
+  const chapters = outline.filter((item, index) => item.level === 1 && !isMatrixAt(outline, index)).length;
   const found = fmtOf(fmt) === "pptx"
     ? { cover: 1, toc: Math.max(1, Math.ceil(chapters / AGENDA_PER_SLIDE)), divider: chapters }
     : { cover: 1, toc: Math.max(1, Math.ceil(outline.length / TOC_LINES_PER_PAGE)), divider: 0 };

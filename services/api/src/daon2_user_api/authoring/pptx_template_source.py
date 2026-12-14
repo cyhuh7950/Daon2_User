@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, Mapping
 
@@ -122,3 +123,31 @@ def load_template(context: Any, choice: Mapping[str, Any] | None, *, store: Any,
     if stored:
         _merge_cleanup(result.info, stored)
     return result
+
+
+def load_sheets(context: Any, choice: Mapping[str, Any] | None, *, store: Any, reader: Any, action: Any = None) -> bytes | None:
+    """제안서 장표로 쓸 원본 PPTX(글을 지우지 않은 것). 학습 문서로 만든 템플릿은 글이 지워져 있어 학습 문서 원본을 읽는다.
+    읽지 못하면 None(지금 방식으로 그린다). 취소는 그대로 올린다."""
+    if not isinstance(choice, Mapping) or choice.get("format") != "pptx":
+        return None
+    from ..authorization import Action
+    try:
+        if choice.get("origin") == "org":
+            return store.read_bytes(context.tenant_id, context.workspace_id, choice["template_id"])
+        version, made_from = choice.get("source_version_id"), None
+        if choice.get("origin") == "saved" and choice.get("template_id"):  # 이 템플릿을 만든 문서여야 한다(지금 학습 문서와 다를 수 있다)
+            made_from = store.get(context.tenant_id, context.workspace_id, choice["template_id"])
+            version = version or getattr(made_from, "source_version_id", None)
+        if choice.get("origin") not in ("saved", "notebook", "generate") or not version:
+            return None
+        content = reader.read_named(context, version, "pptx", action=action or Action.GENERATE)[0]
+        if made_from is not None and made_from.source_sha256 and hashlib.sha256(content).hexdigest() != made_from.source_sha256:
+            if not made_from.source_version_id or made_from.source_version_id == version:
+                return None
+            content = reader.read_named(context, made_from.source_version_id, "pptx", action=action or Action.GENERATE)[0]
+        return content
+    except StudioCancelled:
+        raise
+    except Exception:  # noqa: BLE001 — 원본을 못 읽으면 지금 방식으로 계속한다
+        _LOGGER.warning("AUTHORING_PPTX_SHEETS_UNAVAILABLE")
+    return None

@@ -24,6 +24,9 @@ _ROMAN = ("Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ")
 _RFP_REF_MAX = 64
 
 
+CONTENT_KINDS = ("common", "business")  # 공통 내용·업무 내용(sheet_evidence의 COMMON·BUSINESS)
+
+
 def _invalid() -> AuthoringError:
     return AuthoringError("AUTHORING_INPUT_INVALID", 422)
 
@@ -71,6 +74,8 @@ def validate_outline(items: Sequence[Mapping[str, Any]], *, previous: Sequence[M
         source = item.get("source")
         if source is not None and source not in SOURCES:
             raise _invalid()
+        if item.get("content_kind") not in (None, *CONTENT_KINDS) or item.get("fill") not in (None, "matrix"):
+            raise _invalid()
         rfp_ref = item.get("rfp_ref")
         if rfp_ref is not None and (not isinstance(rfp_ref, str) or len(rfp_ref) > _RFP_REF_MAX):
             raise _invalid()
@@ -95,11 +100,26 @@ def validate_outline(items: Sequence[Mapping[str, Any]], *, previous: Sequence[M
         row: dict[str, Any] = {"key": key, "level": level, "title": title, "pages": pages, "source": source}
         if rfp_ref is not None:
             row["rfp_ref"] = rfp_ref
+        if item.get("content_kind"):
+            row["content_kind"] = item["content_kind"]
+        if item.get("fill"):
+            row["fill"] = item["fill"]
         result.append(row)
         last_level = level
+    filled = [index for index, row in enumerate(result) if row.get("fill")]
+    proper = [index for index in filled if result[index]["level"] == 1 and _is_leaf_at(result, index)]
+    for index in filled:  # 요구사항 대응표는 하위 없는 1단계 하나뿐이다. 나머지는 보통 항목으로 쓴다
+        if index not in proper[:1]:
+            del result[index]["fill"]
     if sum(1 for index in range(len(result)) if _is_leaf_at(result, index)) > MAX_LEAVES:
         raise _too_large()
     return result, counter
+
+
+def for_format(outline: Sequence[Mapping[str, Any]], fmt: str) -> list[dict[str, Any]]:
+    """그 형식에서 쓰는 목차. 요구사항 대응표(서버가 채우는 장표)는 PPT에만 있다."""
+    rows = [dict(item) for item in outline]
+    return rows if fmt == "pptx" else [item for item in rows if item.get("fill") != "matrix"] or rows
 
 
 def leaves(outline: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -124,6 +144,9 @@ def outline_labels(outline: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     labels: dict[str, str] = {}
     for item in outline:
         level = item["level"]
+        if item.get("fill") == "matrix":  # 요구사항 대응표는 장 번호를 세지 않는다
+            labels[item["key"]] = "0"
+            continue
         counts[level - 1] += 1
         for deeper in range(level, MAX_LEVEL):
             counts[deeper] = 0
@@ -168,7 +191,8 @@ MAP_REQUIREMENTS_MAX = 400  # 모델에 보내는 요구사항 수. 나머지는
 
 def requirement_leaves(outline: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """잎마다 윗 항목 제목(`parents`, 1단계부터)을 붙인다. 요구사항 연결 프롬프트·낱말 대체에 쓴다."""
-    return [{**leaf, "parents": [row["title"] for row in ancestors(outline, leaf["key"])]} for leaf in leaves(outline)]
+    return [{**leaf, "parents": [row["title"] for row in ancestors(outline, leaf["key"])]} for leaf in leaves(outline)
+            if leaf.get("fill") != "matrix"]
 
 
 def _leaf_text(leaf: Mapping[str, Any]) -> str:
