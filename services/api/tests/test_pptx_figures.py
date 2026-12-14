@@ -478,3 +478,13 @@ def test_긴_값도_막대로_그리고_값은_꺾이지_않는다():
     boxes = [s for s in slide.shapes if s.has_text_frame and s.text_frame.text.endswith("원")]
     assert len(boxes) == 3 and all(s.text_frame.word_wrap is False for s in boxes)
     assert sum(_prst(s) == "rect" and not _is_textbox(s) for s in slide.shapes) >= 3
+
+
+def test_도넛_가운데_값은_꺾이지_않는다():
+    """막대 옆 작은 도넛의 「87%」가 서버 글꼴(「%」가 숫자보다 넓다)에서 두 줄로 꺾여 이름표를 덮었다."""
+    from daon2_user_api.authoring import pptx_figures as figures
+    items = [_item(f"{year}년 이용", value) for year, value in ((2023, "120건"), (2024, "240건"), (2025, "360건"))]
+    slide, fits = _render(_kpi([*items, _item("만족도", "87%")]))
+    box = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == "87%")
+    assert fits and box.text_frame.word_wrap is False
+    assert figures._value_units("%") > figures._value_units("8")

@@ -201,13 +201,13 @@ def _text_w(text: str, pt: float) -> int:
 
 
 def _value_w(text: str, pt: float) -> int:
-    """큰 굵은 값 한 줄 폭 어림(한글 1, 숫자·기호 0.7, 여유 10%). `_units`의 0.55는 큰 굵은 숫자·「%」에서 좁아
+    """큰 굵은 값 한 줄 폭 어림(한글·「%」 1, 숫자·기호 0.7, 여유 10%). `_units`의 0.55는 큰 굵은 숫자·「%」에서 좁아
     LibreOffice가 「87%」를 두 줄로 꺾었다(Task 7 견본 비교)."""
     return int(_value_units(text) * pt * _EMU_PT) + 2 * _INSET_LR
 
 
 def _value_units(text: str) -> float:
-    return sum(1.0 if L._is_wide(ch) else 0.7 for ch in text) * 1.1
+    return sum(1.0 if L._is_wide(ch) or ch == "%" else 0.7 for ch in text) * 1.1
 
 
 def _one_line(ctx: Any, text: str, pt: float, width: int) -> bool:
@@ -493,7 +493,7 @@ def _draw_donut(ctx: Any, item: dict, part: int, plan: dict, x: int, y: int, wid
     sx, sy = rx + (d - side) // 2, y + (d - inner) // 2
     value_color = _readable(accent, fill, ctx.ink(fill))
     L._text(ctx, sx, sy, side, plan["value_h"], item["value"], plan["vpt"], value_color, bold=True,
-            major=True, align=PP_ALIGN.CENTER)
+            major=True, align=PP_ALIGN.CENTER, wrap=False)
     if plan["title"] and plan["inside"]:
         L._text(ctx, sx, sy + plan["value_h"], side, plan["title_h"], plan["title"], ctx.label_pt, ctx.ink(fill),
                 align=PP_ALIGN.CENTER)
