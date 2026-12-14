@@ -235,3 +235,16 @@ def test_다시_묻기가_실패하면_첫_답을_쓰고_취소는_그대로_멈
             generator.generate(context)
     else:
         assert len(generator.generate(context).content["body"]["slides"]) == 2
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_노트가_이르는_말투면_한_번_다시_물은_답을_쓴다(strip, confirmed):
+    def deck(*notes):
+        return {"title": "T", "slides": [PLAN_3["slides"][0], *({**x, "notes": n} for x, n in zip(PLAN_3["slides"][1:], notes))]}
+    settings = {"length": "short"}
+    if confirmed:
+        outline = {"title": "T", "slides": [{"title": x["headline"], "points": []} for x in PLAN_3["slides"]]}
+        settings = {"confirm_outline": "no", "confirmed_outline": json.dumps(outline, ensure_ascii=False)}
+    llm = ScriptedLLM(deck("지급이 빠르다고 말합니다.", "바로 알린다고 덧붙입니다."), deck("지급이 빠릅니다.", "바로 알립니다."))
+    result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", settings)[0])
+    assert [x["notes"] for x in result.content["body"]["slides"][1:]] == ["지급이 빠릅니다.", "바로 알립니다."] and len(llm.prompts) == 2
