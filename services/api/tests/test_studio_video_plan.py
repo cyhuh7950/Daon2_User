@@ -140,7 +140,7 @@ def test_video_schema_offers_diagrams_icons_center_and_axes():
 
 def test_video_plan_keeps_diagram_fields():
     flags = [("작음", "큼"), ("큼", "큼"), ("작음", "작음"), ("큼", "작음")]
-    cells = [{**item, "x_level": x, "y_level": y} for item, (x, y) in zip(_ring("cycle")["items"], flags)]
+    cells = [{**item, "levels": f"효과 {x}, 비용 {y}"} for item, (x, y) in zip(_ring("cycle")["items"], flags)]
     matrix = {**scene("matrix", "나", items=cells), "axes": ["효과", "비용"]}
     data = {"title": "T", "slides": [scene("cover", "표지"), _ring("cycle"), matrix]}
     body, _, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)

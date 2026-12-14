@@ -215,8 +215,9 @@ def _one_line(ctx: Any, text: str, pt: float, width: int) -> bool:
 
 
 def _fit_pt(ctx: Any, text: str, width: int, sizes: list[float]) -> float | None:
-    """sizes(큰 것부터) 가운데 text가 width 한 줄에 드는 가장 큰 크기."""
-    return next((pt for pt in sizes if _one_line(ctx, text, pt, width)), None)
+    """sizes(큰 것부터) 가운데 text가 width 한 줄에 드는 가장 큰 크기. 변환기가 숫자와 한글 사이에 틈을 넣으므로
+    여유를 둔 어림(`_value_w`)으로도 들어야 한다."""
+    return next((pt for pt in sizes if _value_w(text, pt) <= width and _one_line(ctx, text, pt, width)), None)
 
 
 def _value_sizes(ctx: Any) -> list[float]:

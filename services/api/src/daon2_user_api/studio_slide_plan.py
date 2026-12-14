@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Mapping
 
 from .authoring import icons
@@ -39,13 +40,14 @@ def _studio_schema() -> dict[str, Any]:
     slide = schema["properties"]["slides"]["items"]["properties"]
     slide["visual"]["enum"] = list(STUDIO_VISUALS)
     slide["items"]["items"]["properties"]["icon"] = {"type": ["string", "null"], "description": "아이콘 목록의 이름 하나, 없으면 null"}
-    for key, axis in (("x_level", "가로(axes 첫째)"), ("y_level", "세로(axes 둘째)")):
-        slide["items"]["items"]["properties"][key] = {"type": ["string", "null"], "enum": ["큼", "작음", None],
-                                                      "description": f"matrix만: 이 항목이 {axis} 기준에서 큼인지 작음인지. 그 밖은 null"}
+    slide["items"]["items"]["properties"]["levels"] = {
+        "type": ["string", "null"], "description": "matrix만: 두 기준 이름과 큼·작음. 예: 효과 큼, 준비 부담 작음. 그 밖은 null"}
+    slide["items"]["items"]["properties"]["layer"] = {
+        "type": ["integer", "null"], "description": "pyramid만: 층 번호. 맨 아래 바탕이 1, 위로 갈수록 커진다. 그 밖은 null"}
     slide["center"] = {"type": ["string", "null"], "description": f"cycle·hub 가운데 글({CENTER_MAX}자 이내)"}
     slide["axes"] = {"type": ["array", "null"], "items": {"type": "string"}, "description": f"matrix 가로·세로 이름표 2개({AXIS_MAX}자 이내)"}
     # 선택 항목이면 모델이 통째로 빼먹어 도식이 카드·네 칸으로 바뀐다. 쓰지 않는 장에서는 null을 적는다.
-    # 항목의 icon·x_level·y_level까지 필수로 하면 답이 길어져 한두 장만 쓰고 끝내는 일이 늘어(실측) 선택으로 둔다.
+    # 항목의 icon·levels·layer까지 필수로 하면 답이 길어져 한두 장만 쓰고 끝내는 일이 늘어(실측) 선택으로 둔다.
     schema["properties"]["slides"]["items"]["required"] += ["center", "axes"]
     return schema
 
@@ -69,10 +71,10 @@ def plan_prompt(task: str) -> str:
             f"2) 내용 슬라이드마다 정보를 담은 시각 구성({', '.join(v for v in STUDIO_VISUALS if v not in P._NON_CONTENT and v != 'text')}) "
             "하나를 고릅니다. 글머리표 나열 슬라이드는 만들지 않습니다. text는 핵심 메시지 하나일 때만 씁니다. "
             "절차·단계는 steps, 일정·연혁은 timeline, 근거 있는 숫자는 kpi, 두 가지 비교는 compare, 네 갈래는 grid입니다. "
-            "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid(pyramid는 첫 항목이 맨 위 꼭대기, 마지막 항목이 맨 아래 바탕), "
+            "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid(pyramid는 첫 항목이 맨 위 꼭대기, 마지막 항목이 맨 아래 바탕이고, 항목마다 layer에 맨 아래 바탕을 1로 한 층 번호를 적습니다), "
             "위아래 조직·분류는 hierarchy(첫 항목이 위), 가운데 하나와 둘레는 hub(center 필수), "
             "두 기준 네 칸은 matrix(axes 필수), 바뀌기 전·후는 before_after(첫 항목이 전)입니다. "
-            "matrix 항목에는 가로 기준으로 큰지 작은지를 x_level에, 세로 기준으로 큰지 작은지를 y_level에 큼·작음으로 적고, "
+            "matrix 항목마다 levels에 두 기준의 이름과 큼·작음을 적고(예: 효과 큼, 준비 부담 작음), 이름은 axes와 같게 쓰며 "
             "네 항목의 조합이 서로 달라야 합니다. before_after의 두 항목은 같은 것의 전과 후이고(title은 때를 나타내는 말), value에는 그때의 숫자 하나만 "
             "적습니다(예: 첫 항목 500kg, 둘째 항목 150kg). value에는 숫자가 든 값만 쓰고 숫자가 없으면 null입니다. "
             "같은 것을 두 시점에 잰 숫자는 kpi에서 시점마다 항목 하나로 적습니다(title은 시점, value는 그 값). "
@@ -86,24 +88,87 @@ def plan_prompt(task: str) -> str:
             "4) 글자는 소스 구간에서 확인한 내용만 줄여 씁니다. 새 사실·숫자·이름을 넣지 않습니다. kpi 값과 chart 숫자는 그 슬라이드 refs "
             "구간에 그대로 있는 숫자만 씁니다. refs에는 구간 번호만 하나씩 씁니다(예: [\"S1\", \"S3\"]). "
             f"5) 유형별 항목 수와 글자 예산(공백 포함)을 지킵니다: {P.BUDGET_TEXT} "
-            "6) notes에 발표자 노트를 씁니다.")
+            "6) notes에는 발표자가 그 장에서 청중에게 소리 내어 말할 문장을 2~3개 씁니다. 소스의 사실과 숫자를 바로 말합니다"
+            "(예: '버려지는 식재료가 한 달 500kg에서 150kg으로 줄었습니다.'). 장이나 그림을 소개하는 말('흐름을 설명합니다', '네 칸에 배치했습니다', "
+            "'비교해 보여 줍니다', '이 슬라이드는', '표지입니다')과 visual 이름(before_after, kpi 등)은 쓰지 않습니다.")
+
+
+_LEVEL = re.compile(r"([^,·;/()]*?)\s*(큼|크고|크다|큰|높음|높고|많음|많고|작음|작고|작다|작은|낮음|낮고|적음|적고)")
+_BIG = ("큼", "크고", "크다", "큰", "높음", "높고", "많음", "많고")
+
+
+def _levels(text: object) -> list[tuple[str, bool]]:
+    """「효과 큼, 준비 부담 작음」 → [("효과", True), ("준비 부담", False)]."""
+    return [(name.strip(), word in _BIG) for name, word in _LEVEL.findall(text)] if isinstance(text, str) else []
+
+
+def _axis_name(text: object) -> str:
+    """이름표에 붙은 「(작음↔큼)」, 「큼/작음」을 뗀 기준 이름."""
+    return re.sub(r"\s*(\(.*|(큼|작음|높음|낮음)\s*[/↔~·→-].*)$", "", text).strip() if isinstance(text, str) else ""
+
+
+def _with_matrix_axes(raw: Mapping[str, Any]) -> Mapping[str, Any]:
+    """생성한 matrix의 axes를 기준 이름만 남기고, 빠졌으면 첫 항목의 levels에 적힌 이름으로 채운다."""
+    if raw.get("visual") != "matrix":
+        return raw
+    axes = [_axis_name(a) for a in raw["axes"]] if isinstance(raw.get("axes"), list) else []
+    if len(axes) != 2 or not all(axes):
+        rows = raw.get("items") if isinstance(raw.get("items"), list) else []
+        axes = [name for name, _ in _levels(rows[0].get("levels"))] if rows and isinstance(rows[0], Mapping) else []
+    return {**raw, "axes": axes}
+
+
+def _same_words(a: str, b: str) -> int:
+    """두 기준 이름이 함께 쓰는 낱말 수(조사 「이·가·은·는」은 뗀다)."""
+    words = [{re.sub(r"(?<=..)[이가은는]$", "", w) for w in text.split()} for text in (a, b)]
+    return len(words[0] & words[1])
 
 
 def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
-    """생성한 matrix의 항목을 x_level·y_level에 맞는 칸 순서(왼쪽 위·오른쪽 위·왼쪽 아래·오른쪽 아래)로 놓는다.
-    네 칸이 하나씩 차지 않으면 자리를 믿을 수 없으므로 축 없는 grid로 바꾼다(틀린 칸에 놓지 않는다)."""
+    """생성한 matrix의 항목을 levels(기준 이름과 큼·작음)에 맞는 칸 순서(왼쪽 위·오른쪽 위·왼쪽 아래·오른쪽 아래)로 놓는다.
+    이름으로 맞추므로 모델이 축 순서를 바꿔 적어도 틀리지 않는다. 네 칸이 하나씩 차지 않으면 축 없는 grid로 바꾼다."""
     if slide["visual"] != "matrix":
         return slide
     rows = raw.get("items") if isinstance(raw.get("items"), list) else []
-    cells: dict[tuple[str, str], dict[str, Any]] = {}
+    across, up = slide["axes"]
+    cells: dict[tuple[bool, bool], dict[str, Any]] = {}
     for item, row in zip(slide["items"], rows):
-        x, y = (row.get("x_level"), row.get("y_level")) if isinstance(row, Mapping) else (None, None)
-        if x in ("큼", "작음") and y in ("큼", "작음"):
-            cells[(x, y)] = item
-    order = [("작음", "큼"), ("큼", "큼"), ("작음", "작음"), ("큼", "작음")]
+        found = _levels(row.get("levels")) if isinstance(row, Mapping) else []
+        if len(found) != 2:
+            continue
+        (a, a_big), (b, b_big) = found
+        straight, crossed = _same_words(across, a) + _same_words(up, b), _same_words(across, b) + _same_words(up, a)
+        if straight != crossed:
+            cells[(a_big, b_big) if straight > crossed else (b_big, a_big)] = item
     if len(cells) == 4:
-        return {**slide, "items": [cells[cell] for cell in order]}
+        return {**slide, "items": [cells[cell] for cell in ((False, True), (True, True), (False, False), (True, False))]}
     return {**{k: v for k, v in slide.items() if k != "axes"}, "visual": "grid"}
+
+
+def _stacked_pyramid(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
+    """생성한 pyramid의 항목을 층 번호가 큰 것부터(위에서 아래로) 놓는다. 번호가 빠지거나 겹치면 적힌 순서를 둔다."""
+    rows = raw.get("items") if isinstance(raw.get("items"), list) else []
+    if slide["visual"] != "pyramid" or len(rows) != len(slide["items"]):
+        return slide
+    layers = [row.get("layer") if isinstance(row, Mapping) else None for row in rows]
+    if any(type(n) is not int for n in layers) or len(set(layers)) != len(layers):
+        return slide
+    return {**slide, "items": [item for _, item in sorted(zip(layers, slide["items"]), key=lambda pair: -pair[0])]}
+
+
+_ABOUT_SLIDE = re.compile(
+    r"^이 (슬라이드|장|장면|그림|도식|표지|네 칸)(은|는|이|가|에서는) .*(보여 ?(줍|주|드)|설명|소개|정리|비교|안내|표지)"
+    r"|^(이 ?장은 |첫 장은 )?표지(입니다|로 시작)|(?<![A-Za-z])(before_after|icon_\w+)(?![A-Za-z])"
+    r"|(?<![A-Za-z])(kpi|matrix|funnel|pyramid|hierarchy)(?![A-Za-z]).*(보여 ?(줍|주|드)|배치|나누어)")
+
+
+def _spoken_notes(notes: object) -> str:
+    """생성한 노트에서 장·그림을 소개하는 문장을 뺀다(동영상 내레이션으로 그대로 읽힌다). 숫자가 든 문장은 남기고,
+    남는 문장이 없으면 원래 글을 둔다."""
+    text = str(notes or "").strip()
+    sentences = re.split(r"(?<=[.!?。])\s+", text)
+    kept = [one for one in sentences if any(c.isdigit() for c in one) or not _ABOUT_SLIDE.search(one)]
+    return " ".join(kept) if kept and len(kept) < len(sentences) else text
 
 
 def _numbers_only(slide: dict[str, Any]) -> dict[str, Any]:
@@ -212,8 +277,9 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
             slide = {**slide, "visual": "cards"}
         original = P._unescaped(raw_list[number - 1]) if 0 < number <= len(raw_list) and isinstance(raw_list[number - 1], Mapping) else {}
         planned = slide["visual"]
+        original = _with_matrix_axes(original)
         slide = _diagram_extras(slide, original, pick_icons=slide["visual"] not in P._NON_CONTENT)
-        slide = _numbers_only(_without_center(_placed_matrix(slide, original)))
+        slide = _numbers_only(_without_center(_stacked_pyramid(_placed_matrix(slide, original), original)))
         slide["headline"] = text_field(slide["headline"], headline_max)
         if index == 0 and not slide["headline"]:  # 제목을 비운 표지를 버리면 덱이 표지 없이 시작한다
             slide["headline"] = text_field(data.get("title"), headline_max) or next(
@@ -229,7 +295,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         check_anchors(text, refs, pack, w, path)
         used += refs
         checked.pop("continued", None)
-        checked["notes"] = text_field(checked["notes"], 1500)
+        checked["notes"] = text_field(_spoken_notes(checked["notes"]), 1500)
         slides.append({**checked, "refs": refs})
     if len(slides) < min_slides:
         raise StudioError("STUDIO_VALIDATION_FAILED", 502)

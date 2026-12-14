@@ -457,3 +457,14 @@ def test_donut_center_value_is_large(size) -> None:  # type: ignore[no-untyped-d
     value = next(s for s in slide.shapes if _is_textbox(s) and s.text_frame.text == "72%")
     pt = value.text_frame.paragraphs[0].runs[0].font.size.pt
     assert fits and 3 * 0.7 * pt * 12700 >= hole.width * 0.55
+
+
+def test_막대_위_값은_서버_글꼴이_조금_넓어도_한_줄에_든다():
+    """서버 변환은 숫자와 한글 사이에 틈을 넣어 「340가구」가 두 줄로 꺾이고 제목과 겹쳤다(2026-12-14 실제 화면)."""
+    from types import SimpleNamespace
+    from daon2_user_api.authoring import pptx_figures as figures
+    pt = 40.0
+    tight = int(4.0 * pt * 12700) + 2 * figures._INSET_LR  # 어림 폭(4.51자)보다 좁고 측정 폭(3.65자)보다 넓은 칸
+    ctx = SimpleNamespace(measure=lambda text, size, width, major=False: 1)
+    assert figures._fit_pt(ctx, "340가구", tight, [pt, 24.0]) == 24.0
+    assert figures._fit_pt(ctx, "340가구", tight * 2, [pt, 24.0]) == pt
