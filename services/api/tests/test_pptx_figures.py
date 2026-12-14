@@ -384,6 +384,18 @@ def test_studio_kpi_cards_keep_values_on_one_line(size) -> None:  # type: ignore
     assert all(_value_w(s.text_frame.text, next(iter(sizes))) <= s.width for s in shapes)
 
 
+@pytest.mark.parametrize("items", [
+    [_item("만족도", "87%"), _item("가구", "340가구"), _item("예산", "1,200만 원")],
+    [_item("가구", "340가구"), _item("방문", "1,234,567명"), _item("기간", "30일")],
+    [_item("가구", "340가구"), _item("방문", "2025년 하반기 기준 누적 1,234,567명"), _item("기간", "30일")],
+])
+def test_studio_kpi_card_next_to_a_long_value_stays_on_one_line(items) -> None:  # type: ignore[no-untyped-def]
+    """값 하나가 길어도 나머지 카드의 값은 꺾이지 않는다."""
+    slide, _ = _render(_kpi(items), SIZES[0])
+    shape = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == "340가구")
+    assert _value_w("340가구", shape.text_frame.paragraphs[0].runs[0].font.size.pt) <= shape.width
+
+
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
 def test_figures_off_by_default_draws_old_kpi(size) -> None:  # type: ignore[no-untyped-def]
     """숫자 그림 옵션이 꺼져 있으면(기본, 문서 작성 PPT) % 하나인 kpi도 이전 숫자 카드와 도형 하나하나가 같다."""

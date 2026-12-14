@@ -157,21 +157,28 @@ def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, A
         return slide
     rows = raw.get("items") if isinstance(raw.get("items"), list) else []
     across, up = slide["axes"]
+
+    def cell_of(text: object, *, described: bool = False) -> tuple[bool, bool] | None:
+        """글에 적힌 두 기준의 크고 작음 → (가로, 세로). described(항목 설명)는 두 기준 이름이 모두 맞아야 한다."""
+        found = _levels(text)
+        if len(found) != 2 or re.search("아니|아님|않|못" if described else "아니|아님|않", str(text)):
+            return None
+        (a, a_big), (b, b_big) = found
+        straight, crossed = _same_axis(across, a) + _same_axis(up, b), _same_axis(across, b) + _same_axis(up, a)
+        if described and not (_ends_with(a, across) and _ends_with(b, up) or _ends_with(a, up) and _ends_with(b, across)):
+            return None
+        turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
+        if straight == crossed or sorted(turned[:2]) != sorted(turned[2:]):
+            return None
+        return (a_big, b_big) if straight > crossed else (b_big, a_big)
+
     cells: dict[tuple[bool, bool], dict[str, Any]] = {}
     for item, row in zip(slide["items"], rows):
-        found = _levels(row.get("levels")) if isinstance(row, Mapping) else []
-        from_text = len(found) != 2  # levels를 빼먹었으면 「효과가 크고 준비 부담이 작은 일」 같은 설명에서 찾는다
-        if from_text:
-            found = [] if re.search("아니|않|못", item["text"]) else _levels(item["text"])
-        if len(found) != 2:
-            continue
-        (a, a_big), (b, b_big) = found
-        straight, crossed = (_same_axis(across, a), _same_axis(up, b)), (_same_axis(across, b), _same_axis(up, a))
-        if from_text and not (_ends_with(a, across) and _ends_with(b, up) or _ends_with(a, up) and _ends_with(b, across)):
-            continue
-        turned = [bool(_TURNED.search(name)) for name in (across, up, a, b)]
-        if sum(straight) != sum(crossed) and sorted(turned[:2]) == sorted(turned[2:]):
-            cells[(a_big, b_big) if sum(straight) > sum(crossed) else (b_big, a_big)] = item
+        # levels를 빼먹었으면 「효과가 크고 준비 부담이 작은 일」 같은 설명에서 찾는다. 둘이 어긋나면 어느 쪽이 맞는지 알 수 없다.
+        given, told = cell_of(row.get("levels") if isinstance(row, Mapping) else None), cell_of(item["text"], described=True)
+        cell = told if given is None else given
+        if cell is not None and told in (None, cell):
+            cells[cell] = item
     if len(cells) == 4:
         return {**slide, "items": [cells[cell] for cell in ((False, True), (True, True), (False, False), (True, False))]}
     return {**{k: v for k, v in slide.items() if k != "axes"}, "visual": "grid"}
@@ -193,13 +200,17 @@ def _stacked_pyramid(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str,
 _RESTART = re.compile(r"^(다시 ?(시작|시작하기|시작함)|(다시 ?)?(처음|첫째|첫 ?단계|1단계)(으로|로)?( ?(돌아가기|돌아감|돌아간다|되돌아가기))?)$")
 
 
-def _cells(cells: object, count: int) -> list[Any]:
-    """matrix의 cells를 항목마다 하나씩으로 맞춘다. 모델이 두 기준을 쪼개 적으면(「효과 큼」, 「부담 작음」, … 또는 「효과」 넷 다음
+def _cells(cells: object, titles: list[str]) -> list[Any]:
+    """matrix의 cells를 항목마다 하나씩으로 맞춘다. 「도시락 나눔: 효과 큼, …」처럼 이름표를 붙였으면 이름표로 찾는다. 모델이 두 기준을 쪼개 적으면(「효과 큼」, 「부담 작음」, … 또는 「효과」 넷 다음
     「부담」 넷) 둘씩 짝짓는다. 짝이 분명하지 않으면 빈 목록."""
-    if not isinstance(cells, list) or len(cells) == count:
-        return cells if isinstance(cells, list) else []
+    if not isinstance(cells, list):
+        return []
+    if len(cells) == len(titles):
+        named = {title: text[len(title):].lstrip(" :：-") for title in titles for text in cells
+                 if title and isinstance(text, str) and re.match(rf"{re.escape(title)}\s*[:：-]", text)}
+        return [named[title] for title in titles] if len(named) == len(titles) else cells
     found = [one for cell in cells for one in _levels(cell)]
-    if count != 4 or len(found) != 8:
+    if len(titles) != 4 or len(found) != 8:
         return []
     for first, second in ((found[::2], found[1::2]), (found[:4], found[4:])):
         names = [{name for name, _ in part} for part in (first, second)]
@@ -214,15 +225,19 @@ def _tidied(raw: object) -> object:
     rows = raw.get("items") if isinstance(raw, Mapping) else None
     if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
         return raw
-    cells = _cells(raw.get("cells"), len(rows)) if raw.get("visual") == "matrix" else []
-    if cells:
-        rows = [{**row, "levels": row.get("levels") or cell} for row, cell in zip(rows, cells)]
-        raw = {**raw, "items": rows}
     titles = [" ".join(str(row.get("title") or "").split()) for row in rows]
+
+    def with_cells(rows: list[Any], titles: list[str]) -> dict[str, Any]:
+        cells = _cells(raw.get("cells"), titles) or [None] * len(rows)
+        return {**raw, "items": [{**row, "levels": row.get("levels") or cell} if cell else row for row, cell in zip(rows, cells)]}
+    if raw.get("visual") == "matrix" and len(rows) == 4:
+        return with_cells(rows, titles)
     if raw.get("visual") == "matrix" and len(rows) > 4:
+        raw = with_cells(rows, titles)
+        rows = raw["items"]
         axes = _with_matrix_axes(raw)["axes"]
         rest = [row for row, title in zip(rows, titles) if not any(title and _same_axis(_axis_name(re.sub(r" ?기준$", "", title)), axis) == 100 for axis in axes)]
-        return {**raw, "items": rest} if len(rest) == 4 else raw
+        return with_cells(rest, [" ".join(str(row.get("title") or "").split()) for row in rest]) if len(rest) == 4 else raw
     if raw.get("visual") not in ("cycle", "hub"):
         return raw
     center = " ".join(raw["center"].split()) if isinstance(raw.get("center"), str) else ""

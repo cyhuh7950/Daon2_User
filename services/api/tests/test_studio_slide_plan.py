@@ -496,3 +496,33 @@ def test_matrix는_cells에_한_기준만_있으면_설명의_말끝이_달라�
     cells = ["효과 큼", "효과 큼", "효과 작음", "효과 작음"]
     slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
     assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+RIGHT_CELLS = ["효과 큼, 준비 부담 작음", "효과 큼, 준비 부담 큼", "효과 작음, 준비 부담 작음", "효과 작음, 준비 부담 큼"]
+
+
+def _cells_slide(cells, texts=("",) * 4, names=("가", "나", "다", "라"), axes=("효과", "준비 부담")):
+    items = [{"title": n, "text": t, "value": None, "icon": None} for n, t in zip(names, texts)]
+    slide = _one(s("matrix", "기준", items=items), axes=list(axes), cells=cells)
+    return slide["visual"], [i["title"] for i in slide["items"]]
+
+
+def test_cells가_항목_설명과_어긋나면_틀린_칸에_놓지_않고_grid로_둔다():
+    texts = ("효과가 작고 준비 부담이 큰 일", "효과가 작고 준비 부담이 작은 일", "효과가 크고 준비 부담이 큰 일", "효과가 크고 준비 부담이 작은 일")
+    assert _cells_slide(RIGHT_CELLS, texts)[0] == "grid"
+
+
+def test_cells에_이름표가_붙어_있으면_순서가_달라도_이름표로_찾는다():
+    named = [f"{n}: {c}" for n, c in zip(("가", "나", "다", "라"), RIGHT_CELLS)]
+    assert _cells_slide([named[3], named[2], named[1], named[0]]) == ("matrix", ["라", "나", "다", "가"])
+    assert _cells_slide(["다른 것: " + RIGHT_CELLS[0], *named[1:]])[1][3] == "가"
+
+
+@pytest.mark.parametrize("extra", [("효과",), ("효과", "준비 부담")])
+def test_기준_이름이_항목에_섞여도_네_개뿐인_cells를_쓴다(extra):
+    names = ("가", "나", "다", "라", *extra)
+    assert _cells_slide(RIGHT_CELLS, ("",) * len(names), names) == ("matrix", ["라", "나", "다", "가"])
+
+
+def test_cells에_부정하는_말이_있으면_칸을_정하지_않는다():
+    assert _cells_slide(["효과 큼, 준비 부담 높은 편 아님", *RIGHT_CELLS[1:]])[0] == "grid"

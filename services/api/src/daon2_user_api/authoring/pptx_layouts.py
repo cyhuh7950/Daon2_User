@@ -759,13 +759,14 @@ def _compare(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 def _kpi_value_pt(ctx: _Ctx, items: list[dict], inner: int) -> int:
     """숫자 카드 값 크기. 스튜디오(`ctx.figures`)는 「340가구」가 꺾이지 않게 모든 값이 한 줄에 드는 크기로 함께 줄인다.
-    가장 작은 크기로도 안 들면(글이 긴 값) 줄이지 않는다. 문서 작성 PPT는 늘 기본 크기다."""
+    가장 작은 크기(항목 제목 크기)로도 안 드는 긴 값은 빼고 나머지에 맞춘다. 문서 작성 PPT는 늘 기본 크기다."""
     if not ctx.figures:
         return ctx.kpi_pt
     from .pptx_figures import _one_line, _value_w
-    values = [item["value"] for item in items if item["value"]]
-    return next((pt for pt in range(ctx.kpi_pt, ctx.kpi_pt // 2 - 1, -2)
-                 if all(_one_line(ctx, value, pt, inner) and _value_w(value, pt) <= inner for value in values)), ctx.kpi_pt)
+    sizes = range(ctx.kpi_pt, int(ctx.item) - 1, -2)
+    fits = [next((pt for pt in sizes if _one_line(ctx, item["value"], pt, inner) and _value_w(item["value"], pt) <= inner), ctx.kpi_pt)
+            for item in items if item["value"]]
+    return min(fits, default=ctx.kpi_pt)
 
 
 def _kpi_heights(ctx: _Ctx, item: dict, inner: int, value_pt: int) -> tuple[int, int, int]:
