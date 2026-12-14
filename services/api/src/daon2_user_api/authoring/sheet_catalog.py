@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
@@ -22,6 +23,7 @@ from .template_maker import clean_sheets
 
 BLANK_MAX = 0.25
 LEAST_CHOICES = 3
+HINT_LEAD = 14
 SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed"})
 _COMPANY = re.compile(r"일반\s*현황|연혁|(?:회사|제안사)\s*(?:소개|개요|현황)|재무\s*현황|(?:수행|유사|주요)\s*실적")
 _COMPANY_TOPIC = re.compile(_COMPANY.pattern + r"|제안사|회사|업체|기업|사업자")
@@ -117,7 +119,11 @@ def _inside(blocks: Iterable[Block]) -> set[str]:
 
 
 def _hint(cell: Cell) -> str:
-    return f" 「{cell.hint}」" if cell.hint else ""
+    """칸에 무엇을 쓰는지 알려 주는 예시. 안내 문구가 아닌 긴 예시 문장은 앞부분만 보인다(그대로 베끼는 모델이 있다)."""
+    if not cell.hint or (cell.role == "key_message" and not GUIDE.search(cell.hint)):
+        return ""
+    parts = [part if GUIDE.search(part) or len(part) <= HINT_LEAD + 2 else part[:HINT_LEAD].rstrip() + "…" for part in cell.hint.split(" / ")]
+    return f" 「{' / '.join(parts)}」"
 
 
 def _block_summary(block: Block) -> str:
@@ -165,11 +171,12 @@ def _spec(sheet: Sheet) -> str:
     for table in sheet.tables:
         text = [index for index in range(len(table.limits)) if index not in table.period]
         form = [index for index in text if GUIDE.search(table.columns[index])]
-        names = " | ".join("(값)" if index in form else table.columns[index] or f"열 {index + 1}" for index in text)
+        names = ", ".join(json.dumps("(값)" if index in form else " ".join(table.columns[index].split()) or f"열 {index + 1}", ensure_ascii=False)
+                          for index in text)
         limits = "·".join(str(table.limits[index]) for index in text)
         rows = f"행은 꼭 {table.rows}개" if table.merged else f"행 {min(3, table.max_rows)}~{table.max_rows}개"
         out.append(f"- 표 {table.id}: 열 {len(text)}개, 칸 글자 수 {limits}자 이하, {rows}")
-        out.append(f"  머리 글(columns): {names}")
+        out.append(f"  머리 글(columns): [{names}]")
         if form:
             out.append("  이름과 값이 번갈아 놓인 표입니다. columns의 (값) 자리에도 실제 값을 쓰고, rows에는 그다음 줄부터 씁니다")
         if table.period:

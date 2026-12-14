@@ -3,7 +3,8 @@ from __future__ import annotations
 import pytest
 
 from daon2_user_api.authoring.sheet_catalog import read_book
-from daon2_user_api.authoring.sheet_evidence import BUSINESS, COMMON, Evidence, carried_facts, content_kind, is_past_proposal
+from daon2_user_api.authoring.sheet_evidence import (BUSINESS, COMMON, Evidence, carried_facts, content_kind, is_past_proposal,
+                                                     unknown_numbers)
 from daon2_user_api.authoring.sheet_story import (LONG_FLAG, NO_PAST_FLAG, NUMBER_FLAG, OLD_FACT_FLAG, PENDING_FLAG, check_sheets,
                                                   sheet_plan_prompt, sheet_write_prompt, smaller_sheet, validate_sheet_plan)
 from pptx_sheet_fixture import template
@@ -201,11 +202,11 @@ def test_copied_sample_sentences_are_dropped_but_short_names_stay():
     book = read_book(template())
     cell, short = [cell for cell in book.cells(RESPONSE) if cell.role != "heading"][:2]
     cell.text = "• 착수 후 10일 이내 행정요건을 완비하고 일정 관리로 공정을 지킵니다\n• 두 번째"
-    cell.hint = "• 착수 후 10일 이내 행정요건을 완비하고 일정 관리로 / 공"
+    cell.hint = cell.text.replace("\n", " / ")
     short.text = short.hint = "문제점"
     data = filled(RESPONSE)
     cells = {item["id"]: item for item in data["slides"][0]["cells"]}
-    cells[cell.id]["text"] = "착수 후 10일 이내 행정요건을 완비하고 일정 관리로 / 공\n상담 이력 통합"
+    cells[cell.id]["text"] = "착수 후 10일 이내 행정요건을 완비하고 일정 관리로\n상담 이력 통합"
     cells[short.id]["text"] = "문제점"
     result = check(data, book=book)
     assert result.values["cells"][cell.id] == "상담 이력 통합" and result.values["cells"][short.id] == "문제점"
@@ -231,3 +232,18 @@ def test_years_without_evidence_are_reported():
     data["slides"][0]["cells"][1]["text"] = "2023년 인증"
     assert NUMBER_FLAG in check(data).flags
     assert NUMBER_FLAG not in check(data, given=evidence(allowed=["2023년 설립, 응답 3초"])).flags
+
+
+def test_one_asked_sheet_accepts_a_renumbered_answer():
+    assert check_sheets(filled(RESPONSE), [{**row_of(RESPONSE), "slide_no": 5}], BOOK, evidence(), kind=BUSINESS)[5].issues == []
+
+
+def test_invented_minutes_and_articles_are_reported():
+    assert unknown_numbers("30분 내 복구, 제24조의2 준수, 1분기 시작", ["근거"]) == ["30분", "제24조의2"]
+
+
+def test_long_samples_are_only_hinted():
+    book = read_book(template())
+    cell = next(cell for cell in book.cells(RESPONSE) if cell.role not in ("heading", "key_message"))
+    cell.text = cell.hint = "개발·구축 전 단계에 보안·품질 게이트 내재화"
+    assert "개발·구축 전" in book.spec(RESPONSE) and cell.hint not in book.spec(RESPONSE)

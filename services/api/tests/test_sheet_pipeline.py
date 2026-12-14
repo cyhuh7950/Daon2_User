@@ -208,11 +208,12 @@ def test_missing_slides_are_asked_once_more():
         if prompt.schema_name == "authoring_sheet_write":
             seen.append(1)
             if len(seen) == 1:
-                data["slides"] = data["slides"][:1]
+                data["slides"] = []
         return data
     content, llm, _ = generate(session_of(), SheetLlm(drop))
-    assert all(row["slide"] for unit in content["units"] for row in unit["slides"])
-    assert len(writes(llm)) == 4 and "2번 장표가 없습니다" in writes(llm)[1].user
+    rows = [row for unit in content["units"][1:] for row in unit["slides"]]
+    assert all(row["slide"] for row in rows)
+    assert len(writes(llm)) == len(rows) + 1 and "1번 장표가 없습니다" in writes(llm)[1].user
 
 
 def test_mostly_empty_sheets_move_to_a_smaller_sheet():

@@ -21,7 +21,7 @@ from .storyline import (FALLBACK_FLAG, REQUIREMENT_LINES, USED_HEADLINES, _dupli
                         _row, _unique_headline)
 from .style_profile import _clean
 
-SHEET_BATCH = 2
+SHEET_BATCH = 1  # 장표 하나의 칸이 많아 둘을 맡기면 한 장만 돌려주는 모델이 있다
 HEADLINE_CHARS = 35
 PENDING = "[확인 필요]"
 NO_PAST_FLAG = "NO_PAST_PROPOSAL"  # 공통 내용인데 기존 제안서 근거가 없다
@@ -154,7 +154,7 @@ _WRITE_SYSTEM = (
     "3) 핵심 메시지와 결론은 완결된 문장으로, 나머지 칸과 표는 공공 제안서의 개조식(명사형 끝맺음)으로 씁니다. 「글머리표 줄」 칸은 "
     "요점마다 줄을 바꾸고 글머리표 기호는 쓰지 않습니다. "
     "4) 「무엇을 한다」로 끝내지 말고 방법·절차·도구·산출물·담당처럼 평가자가 확인할 수 있는 내용을 씁니다. "
-    "5) 근거에 없는 사실·숫자·이름을 지어내지 않습니다. 꼭 필요한데 근거에 없는 값은 그 칸에 '[확인 필요]'와 필요한 값을 씁니다. "
+    "5) 근거에 없는 사실·숫자·이름·법령 조문·인증을 지어내지 않습니다. 꼭 필요한데 근거에 없는 값은 그 칸에 '[확인 필요]'와 필요한 값을 씁니다. "
     "6) 회사 연혁·매출·인원·실적 같은 제안사 값은 <author_input>에 있는 것만 씁니다. 연도별 연혁처럼 값이 없는 묶음은 지어내지 말고 비웁니다. "
     "7) <past_proposal>에만 있는 고객명·사업명·금액·날짜·사업 기간·인력 수·실적·다른 기관 이름은 쓰지 않습니다. 점검 주기나 단계 수 같은 "
     "수행 방식은 써도 됩니다. "
@@ -232,8 +232,10 @@ def _without_copies(text: str, cell: Any) -> tuple[str, bool]:
     if not cell.hint or (cell.role == "heading" and not GUIDE.search(cell.text)):
         return text, False
     samples = [_norm(line) for line in _plain(cell.text).split("\n")]
-    shown = [_norm(_plain(line)) for line in cell.hint.split(" / ")]  # 모델은 잘린 예시를 받는다
-    samples = [line for line in [*samples, *shown] if len(line) >= COPY_LEAST]
+    samples = [line for line in samples if len(line) >= COPY_LEAST]
+    whole = _norm(_plain(cell.text))
+    if len(whole) >= COPY_LEAST and _norm(text) == whole:
+        return "", True
 
     def copied(line: str) -> bool:
         plain = _norm(line)
@@ -251,6 +253,8 @@ def check_sheets(data: Any, rows: Sequence[Mapping[str, Any]], book: SheetBook, 
         number = item.get("slide_no") if isinstance(item, Mapping) else None
         if isinstance(number, int) and not isinstance(number, bool):
             by_no.setdefault(number, item)
+    if len(rows) == 1 and len(by_no) == 1:  # 한 장만 맡겼으면 번호를 1로 다시 매겨 와도 그 장이다
+        by_no = {int(rows[0]["slide_no"]): next(iter(by_no.values()))}
     return {int(row["slide_no"]): _check_one(_unescaped(by_no[int(row["slide_no"])]), row, book, evidence, kind)
             for row in rows if int(row["slide_no"]) in by_no}
 
