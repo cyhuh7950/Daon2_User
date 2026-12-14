@@ -48,7 +48,7 @@ from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_mi
 from .slide_capacity import WIDE
 from .sheet_catalog import SheetBook, read_book
 from .sheet_evidence import with_kinds
-from .sheet_outline import add_matrix, template_books
+from .sheet_outline import add_matrix, promised, template_books
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
@@ -559,7 +559,8 @@ class AuthoringPipeline:
             design = self._design_outline(ctx, session, template, requirements, (), ())
             outline, next_key = validate_outline(default_outline(template, design), next_key=1)
             origin = "default"
-        template_sheets, default_book = template_books(ctx.context, session, store=self._templates, reader=self._original_reader)
+        template_sheets, default_book = template_books(ctx.context, session, store=self._templates, reader=self._original_reader,
+                                                       cancel_check=ctx.cancel_check)
         if template_sheets:  # 장표로 쓸 수 있는 제안서 템플릿이 있다: 항목마다 공통/업무, 조견표 장이 있으면 대응표 항목
             outline, next_key = add_matrix(with_kinds(outline), next_key, requirements, default_book)
         file_meta = from_file[1] if from_file is not None and origin == "file" else None
@@ -1014,6 +1015,9 @@ class AuthoringPipeline:
         except _RevisionFull as full:
             _LOG.warning("AUTHORING_REVISION_SIZE_LIMIT checkpoint=1")
             return self._size_paused(full.session)
+        finally:
+            for name in [name for name in self._book_cache if name[0] == str(ctx.output_id)]:  # 큰 템플릿을 작업이 끝난 뒤까지 붙들지 않는다
+                self._book_cache.pop(name, None)
 
     def _size_paused(self, session: Mapping[str, Any]) -> GenerationResult:
         result = self._paused(session, "size_limit")
@@ -1432,8 +1436,13 @@ class AuthoringPipeline:
         if cache_key not in self._book_cache:
             if len(self._book_cache) >= 4:
                 self._book_cache.clear()
-            original = load_sheets(ctx.context, choice, store=self._templates, reader=self._original_reader)
-            self._book_cache[cache_key] = read_book(original) if original else None
+            book = None
+            for _ in range(2 if promised(session) else 1):  # 장표로 만든다고 알린 템플릿은 한 번 더 읽어 본다
+                original = load_sheets(ctx.context, choice, store=self._templates, reader=self._original_reader)
+                book = read_book(original) if original else None
+                if book is not None:
+                    break
+            self._book_cache[cache_key] = book
         return self._book_cache[cache_key]
 
     def _save_slides(self, ctx: GenerationContext, session: dict[str, Any], key: str, rows: Sequence[Mapping[str, Any]],
@@ -1651,7 +1660,7 @@ class AuthoringPipeline:
                 slides, slide_checks, slide_warnings, document["sheet_deck"] = made
             else:
                 slides, slide_checks, slide_warnings = compose(ctx, session, template, document, pack, knowledge, reference_sources)
-                if has_sheets(session["units"]):
+                if has_sheets(session["units"]) or promised(session):
                     slide_warnings = [*slide_warnings, SHEET_FALLBACK_WARNING]
             if slides is not None:
                 document["slides"] = slides
@@ -1791,7 +1800,9 @@ class AuthoringPipeline:
         alloc = session.get("outline_alloc") if isinstance(session.get("outline_alloc"), Mapping) else {}
         expected = sum(int(pages) for pages in alloc.values()) + sum(fixed_pages(outline, "pptx", NO_EXCLUDES).values())
         warnings = [] if len(locations) == expected else [SLIDE_MISMATCH_WARNING]
-        return slides, [check], warnings, {"sha256": book.sha256, "cover": cover}
+        checks = [check] if book.guide else [check, cleanup_check({"removed_texts": book.removed, "removed_pictures": book.removed_pictures,
+                                                                   "kept_small_pictures": deck.pictures})]
+        return slides, checks, warnings, {"sha256": book.sha256, "cover": cover}
 
     def _compose_outline_deck(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
                               document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import copy
 import io
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from lxml import etree
 from pptx import Presentation
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 
 from .pptx_clone import clone_slide
 from .pptx_render import FIXED_TIME, _delete_slide, _normalize_zip, _write_notes
@@ -30,11 +32,12 @@ _ROMAN = ((10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
 class SheetDeck:
     content: bytes
     issues: list[dict] = field(default_factory=list)  # {"page": 쪽(1부터), "kind", "text"}
+    pictures: int = 0  # 템플릿에서 따라온 그림 수(같은 그림은 하나로)
 
 
 @dataclass
 class _Chapter:
-    number: int
+    number: int | None
     title: str
     sections: list[tuple[str, str]] = field(default_factory=list)  # (절 제목, 첫 쪽 번호)
 
@@ -64,6 +67,8 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
             holder = element.getparent()
             (holder.getparent() if etree.QName(holder.tag).localname == "ext" else holder).remove(
                 holder if etree.QName(holder.tag).localname == "ext" else element)
+    parts = [part for slide in prs.slides for part in (slide.part, slide.slide_layout.part, slide.slide_layout.slide_master.part)]
+    pictures = {str(rel.target_part.partname) for part in parts for rel in part.rels.values() if rel.reltype == RT.IMAGE and not rel.is_external}
     core = prs.core_properties
     core.title = title
     core.author = core.last_modified_by = ""
@@ -71,7 +76,7 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
     core.revision = 1
     buffer = io.BytesIO()
     prs.save(buffer)
-    return SheetDeck(_normalize_zip(buffer.getvalue()), maker.issues)
+    return SheetDeck(_normalize_zip(buffer.getvalue()), maker.issues, len(pictures))
 
 
 class _Maker:
@@ -199,9 +204,13 @@ class _Maker:
         places = self._places(pages)
         groups = [(name, [{**places.get(str(row.get("no") or ""), {}), **row} for row in rows]) for name, rows in groups if rows]
         self.left_over: list[dict] = []
-        if not matrices or sheet is None:
-            self.left_over = [row for _, rows in groups for row in rows]
+        if not matrices:
             return []
+        if sheet is None:  # 조견표 장이 없는 템플릿: 목차와 같은 모양의 목록으로 나눠 싣는다
+            lines = sum(len(rows) + 2 for _, rows in groups)
+            packed = pack_groups(groups, max(4, math.ceil(lines / len(matrices))), merge=False)
+            return self._share([_Chapter(None, title, [(_listed(row), str(row.get("page") or "-")) for row in rows])
+                                for title, rows in packed], len(matrices))
         out: list[list[tuple[str, list[dict]]]] = []
         size = min((table.max_rows for table in sheet.tables), default=1)
         apart = pack_groups(groups, size, merge=False)
@@ -237,7 +246,7 @@ class _Maker:
             notes.append("대응표에 넣지 못한 요구: " + missing)
             self.left_over = []
         if sheet is None:
-            slide, more = self._index_page(index, name, [])
+            slide, more = self._index_page(index, name, tables, 0)
             return slide, notes + more
         slide = clone_slide(self.prs, self.originals[sheet.index])
         values: dict[str, Any] = {"cells": self._frame_values(sheet, index, 0, name, name), "tables": {}}
@@ -255,6 +264,10 @@ class _Maker:
 
     def _split_toc(self, count: int) -> list[list[_Chapter]]:
         chapters = [self.chapters[number] for number in sorted(self.chapters)]
+        return self._share(chapters, count)
+
+    @staticmethod
+    def _share(chapters: list[_Chapter], count: int) -> list[list[_Chapter]]:
         out: list[list[_Chapter]] = []
         for left in range(count, 0, -1):
             total = sum(len(chapter.sections) + 2 for chapter in chapters)
@@ -292,7 +305,7 @@ class _Maker:
             for element in bars:
                 box = self._append(slide, tree, element)
                 if box.has_text_frame and box.text_frame.text.strip():
-                    _put_lines(_body_of(box), [f"{self.roman(chapter.number)}. {chapter.title}"])
+                    _put_lines(_body_of(box), [chapter.title if chapter.number is None else f"{self.roman(chapter.number)}. {chapter.title}"])
                     _set_size(_body_of(box), bar.size_pt * scale)
                 box.top, box.height = round(y + (box.top - bar.y) * scale), round(box.height * scale)
             y += bar.h * scale + 3 * _EMU_PT
@@ -364,6 +377,10 @@ def _joined(names: list[str]) -> str:
         return names[0]
     short = [re.sub(r"\s*(요구사항)?\s*(\([A-Z]+\))?\s*(\(계속\))?$", "", name).strip() for name in names]
     return "·".join(name for name in short if name) + " 요구사항"
+
+
+def _listed(row: dict) -> str:
+    return " ".join(part for part in (str(row.get("no") or ""), _matrix_cell("명칭", row)) if part)
 
 
 def _matrix_cell(column: str, row: dict) -> str:

@@ -13,9 +13,10 @@ import daon2_user_api.authoring.pipeline as pipeline_module
 from daon2_user_api.authoring import session as S
 from daon2_user_api.authoring.outline import outline_signature
 from daon2_user_api.authoring.pipeline import SHEET_FALLBACK_WARNING, AuthoringPipeline
-from daon2_user_api.authoring.pptx_sheet_deck import pack_groups
+from daon2_user_api.authoring.pptx_sheet_deck import pack_groups, render_sheets
 from daon2_user_api.authoring.sheet_catalog import read_book
-from daon2_user_api.authoring.sheet_pages import cover_of, matrix_pages, requirement_groups
+from daon2_user_api.authoring.sheet_pages import cover_of, has_sheets, matrix_pages, requirement_groups
+from daon2_user_api.authoring.slide_plan import slide_shape
 from daon2_user_api.studio_source_reader import SourceSection, SourceText
 from daon2_user_api.studio_v2_export import export_v2
 from pptx_sheet_fixture import template
@@ -79,9 +80,9 @@ def session_of(outline=OUTLINE, **more):
     return session
 
 
-def generate(session, llm=None, original=TEMPLATE):
+def generate(session, llm=None, original=TEMPLATE, read=None):
     llm, store = llm or SheetLlm(), Store(session)
-    templates = SimpleNamespace(read_bytes=lambda *_: original)
+    templates = SimpleNamespace(read_bytes=read or (lambda *_: original))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pipeline_module.template_choice_module, "prepare", lambda *a, **k: (None, False))
         made = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge, templates=templates)
@@ -281,3 +282,63 @@ def test_an_empty_sheet_is_rewritten_twice():
     content, _, _ = generate(session_of(), SheetLlm(empty))
     rows = [row for unit in content["units"][1:] for row in unit["slides"]]
     assert len(asked) == len(rows) + 2 and all(row["values"]["cells"] for row in rows)
+
+
+def old_plan(session):
+    """장표 방식이 생기기 전에 기획만 남은 세션."""
+    for unit in session["units"][1:]:
+        unit["slides"] = [{"slide_no": number, "headline": f"옛 기획 {number}", "type": "cards", "purpose": "", "needs": "", "status": "pending",
+                           "slide": None} for number in range(1, unit["target_slides"] + 1)]
+    return session
+
+
+def test_old_plans_without_sheets_keep_the_old_way():
+    _, llm, _ = generate(old_plan(session_of()))
+    assert not any(prompt.schema_name.startswith("authoring_sheet") for prompt in llm.prompts)
+
+
+def test_a_template_that_fails_once_is_read_again():
+    calls = []
+
+    def read(*_):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("잠깐 끊김")
+        return TEMPLATE
+    session = session_of()
+    session["outline_meta"]["template_sheets"] = {"t": 3}
+    content, llm, _ = generate(session, read=read)
+    assert has_sheets(content["units"]) and SHEET_FALLBACK_WARNING not in (content.get("analysis_warnings") or [])
+
+
+def test_author_is_told_when_the_promised_template_is_unreadable():
+    session = old_plan(session_of())  # 장표로 못 써서 기본 디자인으로 쓴 세션
+    session["outline_meta"]["template_sheets"] = {"t": 3}
+    for unit in session["units"][1:]:
+        unit["status"] = "done"
+        for row in unit["slides"]:
+            row.update({"status": "done", "slide": slide_shape({"visual": "text", "headline": row["headline"], "items": [{"title": "가", "text": "나"}]})})
+
+    def read(*_):
+        raise OSError("없음")
+    content, _, _ = generate(session, read=read)
+    assert not has_sheets(content["units"]) and SHEET_FALLBACK_WARNING in content["analysis_warnings"]
+
+
+def test_matrix_without_a_matrix_sheet_lists_the_requirements():
+    original = template("cover", "section", "layers", "response", "schedule")
+    book = read_book(original)
+    slides = [{"kind": "matrix", "section_title": "요구사항 대응표", "groups": [{"title": "기능", "rows": [{"no": "SFR-001", "name": "검색: 해야 한다"}]}]},
+              {"kind": "matrix", "section_title": "요구사항 대응표", "groups": []},
+              {"kind": "body", "sheet": 3, "chapter": 1, "chapter_title": "장", "section_title": "절", "headline": "가", "requirements": ["SFR-001"],
+               "values": {"cells": {cell.id: "글" for cell in book.cells(3)}, "tables": {}}}]
+    made = render_sheets(book.content, slides, title="", agency="", proposer="")
+    assert any("SFR-001 검색\tI-1" in text for text in deck_text(made.content))
+    assert all(issue["kind"] == "blank" for issue in made.issues)
+
+
+def test_real_proposal_tells_the_author_what_was_removed():
+    from test_sheet_catalog import real_proposal
+    content, _, _ = generate(session_of(), original=real_proposal())
+    check = next(check for check in content["document"]["checks"] if check["id"] == "template_cleanup")
+    assert check["summary"]["removed_pictures"] and any("한빛병원" in text for text in check["items"])

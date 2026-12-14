@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DOCX_CHARS_PER_PAGE, ESTIMATE_SECONDS, addAfter, allocateOutline, estimateOutline, indent, moveItem, outdent, outlineForFormat, outlineTotals, removeItem, renameItem, setKind, setPages } from "../../packages/ui/src/authoring-outline.js";
+import { DOCX_CHARS_PER_PAGE, ESTIMATE_SECONDS, addAfter, allocateOutline, estimateOutline, indent, mergeHiddenMatrix, moveItem, outdent, outlineForFormat, outlineTotals, removeItem, renameItem, setKind, setPages } from "../../packages/ui/src/authoring-outline.js";
 
 const NONE = { cover: false, toc: false, divider: false };
 const META = { origin: "rfp", page_limit: null, excludes: NONE, rfp_outline: [], warnings: [], next_key: 10, requirements_for: null };
@@ -106,4 +106,11 @@ test("공통·업무를 바꾸고 새 항목은 앞 항목을 따른다", () => 
   assert.equal(items[0].content_kind, "common");
   assert.equal(items[1].content_kind, undefined);
   assert.equal(addAfter(items, 0, "새")[1].content_kind, "common");
+});
+
+test("워드에서 목차를 고쳐도 감춘 요구사항 대응표는 남는다", () => {
+  const items = [{ level: 1, title: "대응표", fill: "matrix" }, { level: 1, title: "가" }];
+  const edited = renameItem(outlineForFormat(items, "docx"), 0, "나");
+  assert.deepEqual(mergeHiddenMatrix(items, edited, "docx").map((item) => item.title), ["대응표", "나"]);
+  assert.equal(mergeHiddenMatrix(items, edited, "pptx"), edited);
 });

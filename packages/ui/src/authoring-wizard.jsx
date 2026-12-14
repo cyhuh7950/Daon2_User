@@ -6,7 +6,7 @@ import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { StudioChatEdit } from "./studio-chat-edit.jsx";
 import { ExportStepUpDialog } from "./studio-dialogs.jsx";
 import { OutlineEditor, parseTarget, withRowIds, withoutRowIds } from "./authoring-outline.jsx";
-import { outlineForFormat } from "./authoring-outline.js";
+import { mergeHiddenMatrix, outlineForFormat } from "./authoring-outline.js";
 import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
@@ -243,7 +243,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
         <td><button type="button" className="studio-icon-button" aria-label={msg("authoring.review.req.delete", { id: r.id })} onClick={() => setRequirements((list) => list.filter((_, j) => j !== i))}><StudioIcon name="delete" size={18} /></button></td></tr>)}</tbody></table></div>
     <button type="button" className="studio-btn" onClick={() => setRequirements((list) => [...list, { id: `REQ-${String(list.length + 1).padStart(3, "0")}-N`, text: msg("authoring.review.req.new"), mandatory: true, category: "", refs: [] }])}>{msg("authoring.review.req.add")}</button></>}
     {outlineMeta ? <OutlineEditor outline={outlineForFormat(outline, format)} meta={outlineMeta} showKind={format === "pptx" && Boolean(sheetsOf(shownTemplate))} fmt={format ?? "pptx"} target={targetText} serverEstimate={session.outline_estimate ?? null}
-      pristine={!outlineTouched} onChange={(next) => { setOutline(next); setOutlineTouched(true); }} onTarget={setTargetText} onPagesInvalid={setPagesInvalid} /> : <>
+      pristine={!outlineTouched} onChange={(next) => { setOutline((before) => mergeHiddenMatrix(before, next, format)); setOutlineTouched(true); }} onTarget={setTargetText} onPagesInvalid={setPagesInvalid} /> : <>
     <h3>{msg("authoring.review.plan")}</h3>
     {session.analysis === "free_outline" && <p><small>{msg("authoring.outline.free")}</small></p>}
     <ol>{sections.map((s, i) => <li key={s.key}><strong>{s.title}</strong> {(session.units ?? []).some((unit) => unit.section_key === s.key) && <ul>{session.units.filter((unit) => unit.section_key === s.key).map((unit) => <li key={unit.key}>{unit.title} <small>{msg("authoring.unit.target", { count: unit.target_chars })}{unit.title !== s.title && session.analysis !== "free_outline" ? ` · ${msg("authoring.outline.added")}` : ""}</small></li>)}</ul>} {baseOnly ? null : <small>{msg("authoring.review.plan.requirements", { count: s.requirement_ids.length })}</small>}

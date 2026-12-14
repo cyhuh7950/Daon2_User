@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping
 from lxml import etree
 
 from .pptx_fill import _put_text
-from .pptx_sheets import GUIDE, Block, Cell, Item, Section, Sheet, SheetTable, bodies_of, fill_of, frame_of, slide_size, text_height
+from .pptx_sheets import GUIDE, Block, Cell, Item, Section, Sheet, SheetTable, bodies_of, common_label, fill_of, frame_of, slide_size, text_height
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _STRETCH_MAX = 1.6
@@ -32,6 +32,8 @@ _TITLES = frozenset({"title", "subtitle", "chapter_title", "section_title", "age
 _TITLE_MIN = 0.6
 _BULLET = re.compile(r"^\s*([•·▪■\-–○●①-⑩])\s*")
 _SENTENCE = re.compile(r"(?<=[가-힣)][.。!?])\s+")
+
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff\ufffe\uffff]")  # XML에 넣을 수 없는 글자(PDF에서 옮겨 온 글에 섞인다)
 
 
 @dataclass
@@ -110,7 +112,7 @@ def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any]) -> FillResul
             canvas.drop([table.shape])
         elif table.shape not in canvas.gone:
             _resize_table(canvas, table, tables[table.id])
-    _drop_sections(canvas, sheet.sections, texts)
+    _drop_sections(canvas, sheet, texts)
     result.blank_ratio = _reflow(canvas, sheet, body_shapes, area)
 
     for cell in sheet.all_cells():
@@ -120,7 +122,7 @@ def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any]) -> FillResul
         _write(canvas, cell, body, texts.get(cell.id, ""), result)
     for table in sheet.tables:
         if table.shape not in canvas.gone:
-            _fill_table(canvas, table, tables[table.id], result)
+            _fill_table(canvas, table, tables[table.id], result, guide=sheet.guide)
     canvas.apply()
     return result
 
@@ -173,9 +175,12 @@ def _holds(place: Any, x: float, y: float) -> bool:
     return place[0] <= x <= place[0] + place[2] and place[1] <= y <= place[1] + place[3]
 
 
-def _drop_sections(canvas: _Canvas, sections: list[Section], texts: Mapping[str, str]) -> None:
-    for section in sections:
-        if section.heading not in texts or (section.covers and not canvas.left(section.covers)):
+def _drop_sections(canvas: _Canvas, sheet: Sheet, texts: Mapping[str, str]) -> None:
+    groups = [{index for item in block.items for index in item.shapes} for block in sheet.blocks] + [{table.shape} for table in sheet.tables]
+    for section in sheet.sections:
+        under = [group for group in groups if group & set(section.covers)]
+        if section.heading not in texts or (section.covers and not canvas.left(section.covers)) \
+                or (under and not any(canvas.left(sorted(group)) for group in under)):  # 묶음·표가 모두 비면 소제목도 뺀다
             canvas.drop(section.shapes)
 
 
@@ -359,7 +364,7 @@ def _put_lines(body: Any, lines: list[str]) -> None:
             break
         holder = etree.SubElement(body, "holder")
         holder.append(copy.deepcopy(originals[min(number, len(originals) - 1)]))
-        _put_text(holder, line)
+        _put_text(holder, _CONTROL.sub(" ", line))
         body.append(holder[0])
         body.remove(holder)
 
@@ -378,7 +383,8 @@ def _resize_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any]) 
         canvas.new[table.shape][3] = sum(int(row.height) for row in rows[:count + 1])
 
 
-def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], result: FillResult) -> None:
+def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], result: FillResult, *,
+                guide: bool = True) -> None:
     grid = canvas.shapes[table.shape].table
     rows = _rows(value)
     columns = [str(name or "").strip() for name in value.get("columns") or []]
@@ -403,12 +409,17 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
                 name = head[index]
                 if name is not None:  # 머리 글을 주지 않으면 원래 머리 글을 둔다
                     _put_lines(tc.txBody, [name])
-                elif GUIDE.search(_cell_text(tc)):
+                elif GUIDE.search(_cell_text(tc)) or not (guide or index in table.period or common_label(_cell_text(tc))):
                     _put_lines(tc.txBody, [""])
             elif index in table.period:
                 _put_lines(tc.txBody, [""])
             else:
                 text = row[index] if index < len(row) else ""
+                if (number, index) in table.hidden:  # 합쳐져 보이지 않는 칸에 쓴 글
+                    above = rows[number - 2][index] if number > 1 and index < len(rows[number - 2]) else ""
+                    if text.strip(" -") and text not in (above, row[index - 1] if index else ""):
+                        result.dropped.append(text)
+                    text = ""
                 _put_lines(tc.txBody, [line.strip() for line in text.split("\n") if line.strip()] or ["-" if row else ""])
         if number and len(row) > width:
             result.dropped.append(" | ".join(row[width:]))

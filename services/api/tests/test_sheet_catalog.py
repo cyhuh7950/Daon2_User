@@ -4,12 +4,16 @@ import io
 
 import pytest
 from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.oxml import parse_xml
 from pptx.util import Pt
 
 from daon2_user_api.authoring.pptx_sheet_deck import render_sheets
+from daon2_user_api.authoring.pptx_sheets import common_label
 from daon2_user_api.authoring.pptx_template_source import load_sheets
 from daon2_user_api.authoring.sheet_catalog import full_rows, read_book, view_of
-from pptx_sheet_fixture import template
+from pptx_sheet_fixture import template, text
 
 
 def test_choices_leave_out_front_matrix_and_mostly_empty_sheets():
@@ -142,3 +146,106 @@ def test_form_table_asks_for_values_in_the_header():
     book.sheets[index].tables[0].columns = ["회사명", "제안사명을 입력하세요", "대표자"]
     spec = book.spec(index)
     assert '["회사명", "(값)", "대표자"]' in spec and "이름과 값" in spec and "회사명(" not in spec
+
+
+FOOTER = ('<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+          '<p:nvSpPr><p:cNvPr id="900" name="Footer"/><p:cNvSpPr/><p:nvPr><p:ph type="ftr" idx="11"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm>'
+          '<a:off x="300000" y="10500000"/><a:ext cx="2000000" cy="150000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r>'
+          '<a:rPr lang="ko-KR"/><a:t>한빛병원 2019 바닥글</a:t></a:r></a:p></p:txBody></p:sp>')
+
+
+def saved(prs) -> bytes:
+    buffer = io.BytesIO()
+    prs.save(buffer)
+    return buffer.getvalue()
+
+
+def real_proposal(*, grouped=False) -> bytes:
+    """바닥글 자리표시자·되풀이되는 사업 이름·묶음마다 같은 이름표·그룹 안 표에 옛 고객이 남은 실제 제안서."""
+    prs = Presentation(io.BytesIO(filled_template(png())))
+    for slide in list(prs.slides)[2:]:
+        slide.shapes._spTree.append(parse_xml(FOOTER))
+        text(slide, 30, 52, 200, 11, "한빛병원 차세대 구축사업", 8)
+    if grouped:
+        slide = prs.slides[3]
+        frame = next(shape for shape in slide.shapes if shape.has_table)
+        group = slide.shapes.add_group_shape()
+        group._element.append(frame._element)
+    return saved(prs)
+
+
+def filled_deck(book, **values):
+    pages = [{"kind": "body", "sheet": index, "chapter": 1, "chapter_title": "새 장", "section_title": "새 절", "headline": "새 제목",
+              "values": {"cells": {cell.id: "새 글" for cell in book.cells(index)},
+                         "tables": {table.id: {"rows": [["새 칸"] * len(table.limits)], **values} for table in book.sheets[index].tables}}}
+             for index in book.choices]
+    return Presentation(io.BytesIO(render_sheets(book.content, pages, title="제안서", agency="", proposer="").content))
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_repeated_names_footers_and_grouped_tables_of_the_old_project_are_gone(grouped):
+    book = read_book(real_proposal(grouped=grouped))
+    assert not book.guide and len(book.choices) == 3
+    assert all("한빛" not in slide._element.xml for slide in filled_deck(book).slides)
+
+
+def test_same_labels_stay_only_when_they_are_common_words():
+    prs = Presentation(io.BytesIO(filled_template()))
+    for shape in prs.slides[3].shapes:
+        if shape.has_text_frame and shape.text_frame.text.startswith("원칙 "):
+            shape.text_frame.paragraphs[0].runs[0].text = "한빛병원 적용"
+    book = read_book(saved(prs))
+    assert all("한빛" not in slide._element.xml for slide in filled_deck(book).slides)
+    assert common_label("문제점") and common_label("KPI 1") and common_label("Key\nMessage")
+    assert not common_label("한빛병원 적용") and not common_label("추진 2019")
+
+
+def test_old_table_heads_are_not_kept():
+    prs = Presentation(io.BytesIO(filled_template()))
+    table = next(shape.table for shape in prs.slides[3].shapes if shape.has_table)
+    table.cell(0, 1).text_frame.paragraphs[0].runs[0].text = "한빛병원 요구(2019)"
+    xml = filled_deck(read_book(saved(prs))).slides[1]._element.xml
+    assert "한빛병원" not in xml and "구분" in xml
+
+
+def test_hidden_slides_are_shown_and_sample_charts_are_left_out():
+    prs = Presentation(io.BytesIO(template()))
+    data = CategoryChartData()
+    data.categories, _ = ["1월"], data.add_series("예시", [95])
+    for slide in prs.slides:
+        slide._element.set("show", "0")
+        slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Pt(40), Pt(300), Pt(200), Pt(100), data)
+    book = read_book(saved(prs))
+    for slide in filled_deck(book).slides:
+        assert slide._element.get("show") is None and not any(shape.has_chart for shape in slide.shapes)
+
+
+def test_text_in_a_merged_away_cell_is_reported():
+    prs = Presentation(io.BytesIO(template()))
+    shape = next(shape for shape in prs.slides[5].shapes if shape.has_table)
+    shape.table.cell(1, 0).merge(shape.table.cell(2, 0))
+    book = read_book(saved(prs))
+    table = book.sheets[5].tables[0]
+    rows = [[f"행{row}", "가", "나"] for row in range(table.rows)]
+    assert "행1" in book.probe(5, {"cells": {}, "tables": {table.id: {"rows": rows}}}).dropped
+    assert "2행 1열" in book.spec(5)
+    rows[1][0] = ""
+    assert "행1" not in book.probe(5, {"cells": {}, "tables": {table.id: {"rows": rows}}}).dropped
+
+
+def test_control_characters_do_not_break_the_sheet():
+    book = read_book(template())
+    index = book.choices[0]
+    name = book.cells(index)[0].id
+    assert book.probe(index, {"cells": {name: "가\x07나\x0c다"}, "tables": {}}).dropped == []
+
+
+def test_heading_goes_when_all_its_boxes_are_empty():
+    book = read_book(template())
+    sheet = book.sheets[4]
+    heads = [cell for cell in sheet.cells if cell.role == "heading"]
+    cells = {cell.id: f"글 {cell.id}" for cell in sheet.cells if cell.role != "fixed"}
+    made = render_sheets(book.content, [{"kind": "body", "sheet": 4, "chapter": 1, "headline": "가", "values": {
+        "cells": cells, "tables": {sheet.tables[0].id: {"rows": [["가", "나", "다"]]}}}}], title="", agency="", proposer="")
+    words = [shape.text_frame.text for shape in Presentation(io.BytesIO(made.content)).slides[0].shapes if shape.has_text_frame]
+    assert [f"글 {cell.id}" in words for cell in heads] == [True, False]

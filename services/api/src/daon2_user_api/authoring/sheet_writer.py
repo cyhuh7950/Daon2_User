@@ -134,7 +134,7 @@ class SheetWriter:
     def write(self, current: Mapping[str, Any], unit: Mapping[str, Any], batch: Sequence[Mapping[str, Any]], *, label: str, overview: str,
               glossary: Sequence[Mapping[str, Any]], gather: Callable[[str], list[dict[str, Any]]]
               ) -> tuple[dict[int, Written], list[Any], tuple[str, str, str]]:
-        """장표 묶음 하나. 어긋난 장표만 다시 쓰고(빈 장은 두 번까지), 덜 비고 고칠 점이 적은 쪽을 쓴다. 절반 이상 빈 장은 칸이 더 적은 장표로 바꿔 다시 쓴다.
+        """장표 묶음 하나. 어긋난 장표만 다시 쓰고(비었거나 예시를 옮겼거나 넘친 장은 두 번까지), 덜 비고 고칠 점이 적은 쪽을 쓴다. 절반 이상 빈 장은 칸이 더 적은 장표로 바꿔 다시 쓴다.
         (장표 번호 → 결과, 모델이 준 용어, 공급자). 첫 호출의 실패는 그대로 올린다(묶음 실패)."""
         kind = unit_kind(current, unit)
         needs = {str(row["id"]): str(row.get("text") or "") for row in current.get("requirements") or []}
@@ -152,7 +152,7 @@ class SheetWriter:
             again, issues = [], []
             for row in batch:
                 found = done.get(int(row["slide_no"]))
-                if found is not None and (not found.issues or (turn and not found.sparse)):  # 두 번째는 빈 장만 다시 쓴다
+                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long))):
                     continue
                 if found is None:
                     again.append(row)
@@ -171,11 +171,15 @@ class SheetWriter:
                 _LOG.warning("AUTHORING_SHEET_REWRITE_FAILED")  # 앞 답을 쓴다
                 break
             for number, found in check_sheets(second.data, again, self.book, evidence, kind=kind).items():
-                if number not in done or (found.sparse, len(found.issues)) < (done[number].sparse, len(done[number].issues)):
+                if number not in done or _worse(found) < _worse(done[number]):
                     done[number] = found
             terms += _terms(second.data)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return done, terms, provider
+
+
+def _worse(found: Written) -> tuple[bool, int, int]:
+    return found.sparse, len(found.issues), found.long
 
 
 def _terms(data: Any) -> list[Any]:

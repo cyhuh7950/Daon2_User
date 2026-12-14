@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 
 from .outline import NO_EXCLUDES, outline_labels
 from .outline_pages import fixed_pages
-from .pptx_sheet_deck import SheetDeck, pack_groups, render_sheets
+from .pptx_sheet_deck import SheetDeck, _matrix_cell, pack_groups, render_sheets
 from .sheet_catalog import SheetBook, clean_original
 from .slide_plan import _clip, slide_shape
 from .storyline import leaf_location
@@ -32,10 +32,10 @@ def has_sheets(units: Sequence[Mapping[str, Any]]) -> bool:
 
 
 def all_sheets(content: Mapping[str, Any]) -> bool:
-    """쓴 본문 장표가 모두 템플릿 장표인가(앞서 만든 세션·일부를 기본 디자인으로 쓴 세션은 아니다)."""
+    """본문 장표가 모두 템플릿 장표인가. 앞서 만든 세션·일부를 기본 디자인으로 기획했거나 쓴 세션은 아니다."""
     outline = content.get("outline") or []
-    rows = [row for unit in content.get("units") or [] if not is_matrix(outline, unit) for row in unit.get("slides") or [] if row.get("slide")]
-    return all(isinstance(row.get("sheet"), int) and isinstance(row.get("values"), Mapping) for row in rows)
+    rows = [row for unit in content.get("units") or [] if not is_matrix(outline, unit) for row in unit.get("slides") or []]
+    return all(isinstance(row.get("sheet"), int) and (not row.get("slide") or isinstance(row.get("values"), Mapping)) for row in rows)
 
 
 def cover_of(project: str, title: str, date: str, rfp: Sequence[str], profile: str) -> dict[str, str]:
@@ -56,7 +56,9 @@ def requirement_groups(requirements: Sequence[Mapping[str, Any]], name_limit: in
         title = f"{known} ({head[0]})" if known and head else str(row.get("category") or "").strip() or "요구사항"
         text = re.sub(r"\s+", " ", str(row.get("text") or "")).strip()
         groups.setdefault(title, []).append({"no": number, "name": _clip(text.removeprefix(number).strip(" :-"), name_limit)})
-    return [{"title": title, "rows": rows} for title, rows in groups.items()]
+    known_titles = {f"{name} ({head})" for head, name in _GROUPS}
+    ordered = sorted(groups.items(), key=lambda item: item[0] not in known_titles)  # 번호가 없던 요구(예산·기간 등)는 뒤에 모은다
+    return [{"title": title, "rows": rows} for title, rows in ordered]
 
 
 def matrix_pages(requirements: Sequence[Mapping[str, Any]], book: SheetBook | None) -> int:
@@ -70,7 +72,7 @@ def matrix_pages(requirements: Sequence[Mapping[str, Any]], book: SheetBook | No
 
 def matrix_rows(content: Mapping[str, Any], n: int) -> list[dict[str, Any]]:
     """대응표 잎의 장표 행(모델을 부르지 않는다). 쪽 번호는 덱을 만들 때 넣는다."""
-    rows = [[row["no"], row["name"]] for group in requirement_groups(content.get("requirements") or []) for row in group["rows"]]
+    rows = [[row["no"], _matrix_cell("명칭", row)] for group in requirement_groups(content.get("requirements") or []) for row in group["rows"]]
     size = max(1, ceil(len(rows) / n))
     out = []
     for index in range(n):

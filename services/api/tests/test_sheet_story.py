@@ -284,3 +284,14 @@ def test_missing_refs_are_found_by_their_numbers():
     data["slides"][0]["cells"][1]["text"] = "3초 이내"
     result = check(data, given=given)
     assert result.slide["refs"] == ["S1", "S2"] and "ANCHOR_MISMATCH" not in result.flags
+
+
+def test_key_message_drops_its_own_name_and_a_cut_heading_is_completed():
+    book = read_book(template())
+    heading = next(cell for cell in book.cells(RESPONSE) if cell.role == "heading")
+    message = next(cell for cell in book.cells(RESPONSE) if cell.role == "key_message")
+    data = filled(RESPONSE)
+    for cell in data["slides"][0]["cells"]:
+        cell["text"] = {heading.id: heading.text[:5] + "…", message.id: "핵심 메시지\n요구를 모두 답한다"}.get(cell["id"], cell["text"])
+    cells = check(data, book=book).values["cells"]
+    assert cells[heading.id] == heading.text and cells[message.id] == "요구를 모두 답한다"

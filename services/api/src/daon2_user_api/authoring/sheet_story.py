@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ..studio_text_generation import StudioPrompt
 from ..studio_validation import Warnings, check_anchors
+from .pptx_sheet_fill import _CONTROL
 from .pptx_sheets import GUIDE, Sheet
 from .sheet_catalog import LEAST_CHOICES, SheetBook, full_rows, view_of, writable
 from .sheet_evidence import BUSINESS, COMMON, Evidence, carried_facts, unknown_numbers
@@ -205,6 +206,7 @@ class Written:
     issues: list[str]
     sparse: bool = False
     copied: bool = False  # 예시를 옮겨서 뺀 글이 있다
+    long: int = 0  # 칸을 넘어 뺀 줄 수
 
 
 _REF = re.compile(r"(?<![A-Za-z])[SKL]\d+(?!\d)")
@@ -215,7 +217,8 @@ _MARK = re.compile(r"^\s*[•·▪■\-–○●*]\s+")
 
 
 def _plain(text: Any) -> str:
-    lines = [_MARK.sub("", _REF_MARK.sub("", line).replace("**", "")).strip() for line in re.split(r"\r\n|[\r\n]", str(text or ""))]
+    lines = [_MARK.sub("", _REF_MARK.sub("", line).replace("**", "")).strip() for line in re.split(r"\r\n|[\r\n\v\f]", str(text or ""))]
+    lines = [_CONTROL.sub("", line) for line in lines]
     return "\n".join(line for line in lines if line)
 
 
@@ -230,13 +233,17 @@ def _without_pending(text: str, pending: list[str]) -> str:
     return "\n".join(kept)
 
 
+_NAMED = re.compile(r"^(?:핵심\s*메시지|key\s*message)\s*(?:[:：]\s*|\n|$)", re.I)  # 글 앞에 칸 이름을 쓴 것
 _SLASH = re.compile(r"\s+/\s*|\s*/\s+")
 
 
 def _without_copies(text: str, cell: Any) -> tuple[str, str]:
     """(새로 쓴 글, 템플릿 예시에서 그대로 옮긴 글). 짧은 이름표와 구역 제목은 템플릿과 같아도 새로 쓴 글로 본다."""
-    if not cell.hint or (cell.role == "heading" and not GUIDE.search(cell.text)):
+    if not cell.hint:
         return text, ""
+    if cell.role == "heading" and not GUIDE.search(cell.text):  # 앞부분만 보인 구역 제목을 「…」째 옮겼으면 원래 제목을 쓴다
+        same = text.endswith("…") and _norm(cell.text).startswith(_norm(text.rstrip(" .…")))
+        return (_plain(cell.text) if same else text), ""
     samples = [_norm(line) for line in _plain(cell.text).split("\n")]
     guide = bool(GUIDE.search(cell.text))
     whole = re.sub(r"\s", "", "".join(samples))
@@ -292,6 +299,8 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         text = _plain(entry.get("text"))
         if "\n" in known[name].text:  # 예시의 줄 나눔을 「 / 」로 보여 줬더니 그대로 쓴 글
             text = _SLASH.sub("\n", text)
+        if known[name].role == "key_message":
+            text = _NAMED.sub("", text)
         text, copied = _without_copies(text, known[name])
         if copied:
             issue(f"칸 {name}에 예시 글을 그대로 옮겼습니다. 이 사업의 내용으로 새로 쓰세요")
@@ -321,7 +330,8 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         flags.append(PENDING_FLAG)
         notes = "\n".join(part for part in (notes, "확인 필요: " + " / ".join(pending)) if part)
     slide = view_of(sheet, str(row["headline"]), values, refs, notes)
-    if _too_long(book, sheet, values, str(row["headline"]), issue):
+    long = _too_long(book, sheet, values, str(row["headline"]), issue)
+    if long:
         flags.append(LONG_FLAG)
     body = _text_of(values)
     carried = carried_facts(f"{row['headline']}\n{body}", evidence.old, evidence.allowed)
@@ -341,7 +351,7 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         flags.append(NO_PAST_FLAG)
     if sparse:
         issue("칸의 절반 이상이 비었습니다. 근거에 있는 내용으로 더 채우세요")
-    return Written(index, values, slide, flags, issues, sparse, any("예시 글을" in text for text in issues))
+    return Written(index, values, slide, flags, issues, sparse, any("예시 글을" in text for text in issues), long)
 
 
 def _more_refs(body: str, refs: Sequence[str], texts: Mapping[str, str]) -> list[str]:
@@ -354,13 +364,13 @@ def _more_refs(body: str, refs: Sequence[str], texts: Mapping[str, str]) -> list
     return out
 
 
-def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline: str, issue: Callable[[str], None]) -> bool:
-    """실제로 넣어 보고 넘친 칸·표를 알린다. 서버가 채우는 칸도 있는 것으로 본다(비면 자리가 당겨져 실제와 달라진다)."""
+def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline: str, issue: Callable[[str], None]) -> int:
+    """실제로 넣어 보고 넘친 칸·표를 알리고 그 수를 돌려준다. 서버가 채우는 칸도 있는 것으로 본다(비면 자리가 당겨져 실제와 달라진다)."""
     own = {cell.id: cell for cell in writable(sheet)}
     frame = {cell.id: headline if cell.role == "headline" else "가" for cell in sheet.cells if cell.id not in own and cell.role != "fixed"}
     result = book.probe(sheet.index, {"cells": {**frame, **values["cells"]}, "tables": values["tables"]})
     if not result.dropped and not result.overflow:
-        return False
+        return 0
     named = False
     for name, text in values["cells"].items():
         if name in result.overflow or any(line and line in text for line in result.dropped):
@@ -369,7 +379,7 @@ def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline
     if not named:
         for table in sheet.tables:
             issue(f"표 {table.id}의 글이 표를 넘습니다. 칸마다 적힌 글자 수와 {table.max_rows}행 안으로 줄이세요")
-    return True
+    return len(result.dropped) + len(result.overflow)
 
 
 def _text_of(values: Mapping[str, Any]) -> str:

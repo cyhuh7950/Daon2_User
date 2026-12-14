@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from ..studio_v2_generation import StudioCancelled
 from .outline import MAX_ITEMS, PAGES_MAX
@@ -15,7 +15,17 @@ _LOG = logging.getLogger(__name__)
 _TEMPLATES_MAX = 12
 
 
-def template_books(context: Any, session: Mapping[str, Any], *, store: Any, reader: Any) -> tuple[dict[str, int], SheetBook | None]:
+def promised(session: Mapping[str, Any]) -> bool:
+    """확인 단계에서 「장표 N장」으로 보인 템플릿을 골랐는가."""
+    counts, choice = (session.get("outline_meta") or {}).get("template_sheets"), session.get("template_choice")
+    if not isinstance(counts, Mapping) or not isinstance(choice, Mapping):
+        return False
+    prefix = {"notebook": NOTEBOOK_OPTION_PREFIX, "generate": GENERATE_OPTION_PREFIX}.get(str(choice.get("origin")))
+    return (f"{prefix}{choice.get('source_version_id')}" if prefix else str(choice.get("template_id"))) in counts
+
+
+def template_books(context: Any, session: Mapping[str, Any], *, store: Any, reader: Any,
+                   cancel_check: Callable[[], None] = lambda: None) -> tuple[dict[str, int], SheetBook | None]:
     """(선택지 id → 본문에 쓸 장표 수, 기본으로 쓸 템플릿의 장표). 장표로 쓸 수 없는 템플릿은 빠진다."""
     choices: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -41,13 +51,16 @@ def template_books(context: Any, session: Mapping[str, Any], *, store: Any, read
         choices[GENERATE_OPTION_PREFIX + learning] = {"origin": "generate", "source_version_id": learning}
         order.append(GENERATE_OPTION_PREFIX + learning)
     counts: dict[str, int] = {}
-    books: dict[str, SheetBook] = {}
+    first: SheetBook | None = None
     for name, choice in choices.items():
+        cancel_check()
         original = load_sheets(context, {"format": "pptx", **choice}, store=store, reader=reader)
         book = read_book(original) if original else None
         if book is not None:
-            counts[name], books[name] = len(book.choices), book
-    return counts, books.get(order[0]) if order else None
+            counts[name] = len(book.choices)
+            if name == order[0]:  # 큰 템플릿을 여럿 붙들지 않는다
+                first = book
+    return counts, first
 
 
 def add_matrix(outline: Sequence[Mapping[str, Any]], next_key: int, requirements: Sequence[Mapping[str, Any]],

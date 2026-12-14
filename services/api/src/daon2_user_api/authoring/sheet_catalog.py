@@ -24,7 +24,7 @@ from .template_maker import clean_sheets
 BLANK_MAX = 0.25
 LEAST_CHOICES = 3
 HINT_LEAD = 14
-SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed"})
+SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed", "old"})
 _COMPANY = re.compile(r"일반\s*현황|연혁|(?:회사|제안사)\s*(?:소개|개요|현황)|재무\s*현황|(?:수행|유사|주요)\s*실적")
 _COMPANY_TOPIC = re.compile(_COMPANY.pattern + r"|제안사|회사|업체|기업|사업자")
 _ROLE = {"key_message": "핵심 메시지(문장)", "heading": "구역 제목"}
@@ -38,7 +38,13 @@ class SheetBook:
     choices: list[int]  # 모델이 고를 수 있는 장 번호(0부터)
     guide: bool
     matrix: Sheet | None = None
+    removed: list[str] = field(default_factory=list)  # 바탕에서 지운 글
+    removed_pictures: int = 0
     _prs: Any = field(default=None, repr=False)
+
+    def close(self) -> None:
+        """글을 넣어 보려고 연 파일을 놓는다(큰 템플릿은 수십 MB). 다시 쓰면 다시 연다."""
+        self._prs = None
 
     def for_topic(self, texts: Iterable[str]) -> SheetBook:
         """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를 설명하는 항목에서만 고른다."""
@@ -77,16 +83,17 @@ def read_book(original: bytes) -> SheetBook | None:
     """본문 장표가 하나도 없거나 읽을 수 없으면 None(지금 방식으로 그린다). `content`는 옛 사진·바탕 글을 지운 파일이고
     `sha256`은 원본 값이다(저장한 장표가 같은 템플릿의 것인지 볼 때 쓴다)."""
     try:
-        content, digest, guide = _cleaned(original)
+        content, digest, guide, removed, pictures = _cleaned(original)
         sheets = read_sheets(Presentation(io.BytesIO(content)))
         bodies = [sheet.index for sheet in sheets if sheet.kind == "body" and (writable(sheet) or sheet.tables)]
         if not bodies:
             return None
         matrix = next((sheet for sheet in sheets if sheet.kind == "matrix"), None)
-        book = SheetBook(content, digest, sheets, bodies, guide, matrix)
+        book = SheetBook(content, digest, sheets, bodies, guide, matrix, removed, pictures)
         full = [index for index in bodies if book.probe(index, _sample(sheets[index])).blank_ratio <= BLANK_MAX]
     except Exception:  # noqa: BLE001 — 읽지 못하는 파일은 장표로 쓰지 않는다
         return None
+    book.close()
     if len(full) >= LEAST_CHOICES or len(full) == len(bodies):
         book.choices = full
     return book
@@ -97,9 +104,10 @@ def clean_original(original: bytes) -> tuple[bytes, str]:
     return _cleaned(original)[:2]
 
 
-def _cleaned(original: bytes) -> tuple[bytes, str, bool]:
+def _cleaned(original: bytes) -> tuple[bytes, str, bool, list[str], int]:
     guide = any(sheet.guide for sheet in read_sheets(Presentation(io.BytesIO(original))))
-    return clean_sheets(original, pictures=guide), hashlib.sha256(original).hexdigest(), guide
+    content, removed, pictures = clean_sheets(original, pictures=guide)
+    return content, hashlib.sha256(original).hexdigest(), guide, removed, pictures
 
 
 def writable(sheet: Sheet) -> list[Cell]:
@@ -177,6 +185,9 @@ def _spec(sheet: Sheet) -> str:
         rows = f"행은 꼭 {table.rows}개" if table.merged else f"행 {min(3, table.max_rows)}~{table.max_rows}개"
         out.append(f"- 표 {table.id}: 열 {len(text)}개, 칸 글자 수 {limits}자 이하, {rows}")
         out.append(f"  머리 글(columns): [{names}]")
+        if table.hidden:
+            spots = [f"{at}행 {text.index(index) + 1}열" for at, index in sorted(table.hidden) if at and index in text]
+            out.append("  위나 왼쪽 칸에 합쳐져 보이지 않는 칸(빈 글로 둡니다): " + ", ".join(spots[:30]))
         if form:
             out.append("  이름과 값이 번갈아 놓인 표입니다. columns의 (값) 자리에도 실제 값을 쓰고, rows에는 그다음 줄부터 씁니다")
         if table.period:

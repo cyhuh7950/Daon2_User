@@ -38,6 +38,12 @@ _FORM = re.compile(r"입력하세요|입력\]|작성하세요|기재하세요|�
 _PICTURE = re.compile(r"(이미지|캡처|화면|그래픽|도식|비주얼|사진)[\s\S]*(삽입|영역)")
 _PAGE = re.compile(r"^\s*(?:[IVXⅠ-Ⅹ\d]+\s*-\s*)?\d+\s*$")
 _PERIOD = re.compile(r"^\s*(?:M(?:\s*\+\s*\d+)?|\d+\s*(?:월|개월|주|주차)|W\d+)\s*$")
+# 실제 제안서에서 그대로 남겨도 되는 일반 낱말. 여기에 없는 말이 섞인 이름표는 옛 사업의 글일 수 있어 남기지 않는다.
+_COMMON_WORDS = frozenset("""문제 문제점 현황 현안 이슈 원인 개선 개선안 방안 방향 해결 해결책 전략 추진 수행 목표 목적 과제 효과 기대 기대효과 솔루션 핵심 핵심성과
+주요 중점 메시지 key message kpi step phase point issue no as is to be asis tobe 단계 원칙 내용 세부 상세 개요 정의 특징 장점 강점 차별화 적용 대응 계획 일정 기간
+결과 성과 지표 산출물 활동 업무 절차 방법 기법 도구 역할 담당 담당자 인력 비고 구분 항목 번호 명칭 요구사항 요구 제안 제안내용 해당 페이지 쪽 기준 표준 관리 품질
+보안 성능 기능 데이터 시험 테스트 분석 설계 구현 개발 구축 이행 운영 유지보수 안정화 착수 준비 종료 완료 검토 승인 점검 보고 교육 지원 조직 체계 구성 구성도 흐름
+입력 처리 출력 수집 저장 활용 연계 위험 리스크 조치 예방 전 후 및 의 별 등""".split())
 _BULLET = re.compile(r"^\s*[•·▪■\-–○●①-⑩]")
 
 
@@ -84,6 +90,7 @@ class SheetTable:
     max_rows: int
     period: list[int]  # 일정 막대 열
     merged: bool
+    hidden: frozenset[tuple[int, int]] = frozenset()  # 다른 칸에 합쳐져 보이지 않는 칸(머리 행 0부터의 행, 열)
 
 
 @dataclass
@@ -329,7 +336,7 @@ def _read_front(page: _Page, kind: str, guide: bool) -> Sheet:
 
 
 def _read_body(page: _Page, bodies: list[_Page], need: int, guide: bool) -> Sheet:
-    roles = _frame_roles(page, bodies, need)
+    roles = _frame_roles(page, bodies, need, guide)
     pictures, used = _picture_slots(page)
     tables = [_table(box, guide) for box in page.tables]
     frame_cells = [_cell(page, leaf, roles[id(leaf)], guide) for leaf in page.leaves if id(leaf) in roles]
@@ -361,7 +368,13 @@ def _plain_role(page: _Page, leaf: _Leaf) -> str:
 
 # ---------------------------------------------------------------- 공통 틀
 
-def _frame_roles(page: _Page, bodies: list[_Page], need: int) -> dict[int, str]:
+def common_label(text: str) -> bool:
+    """이름·연도가 들어 있지 않은 짧은 일반 이름표인가(「문제점」, 「KPI 1」)."""
+    words = re.findall(r"[가-힣]+|[A-Za-z]+|\d+", text)
+    return len(text) <= 20 and bool(words) and all(len(word) <= 2 if word.isdigit() else word.lower() in _COMMON_WORDS for word in words)
+
+
+def _frame_roles(page: _Page, bodies: list[_Page], need: int, guide: bool) -> dict[int, str]:
     w, h = page.width, page.height
     roles: dict[int, str] = {}
     top: list[_Leaf] = []
@@ -393,6 +406,10 @@ def _frame_roles(page: _Page, bodies: list[_Page], need: int) -> dict[int, str]:
     _top_roles(top, w, roles)
     _middle_roles(page, middle, roles)
     _foot_roles(page, foot, roles)
+    if not guide:  # 쪽마다 되풀이되는 옛 사업 이름 등: 값이 없는 칸(old)이라 채울 때 지워진다
+        for leaf in page.leaves:
+            if roles.get(id(leaf)) == "fixed" and not common_label(page.texts[id(leaf)]):
+                roles[id(leaf)] = "old"
     return roles
 
 
@@ -578,20 +595,21 @@ def _blocks(page: _Page, boxes: list[_Box], leaves: list[_Leaf], tables: list[Sh
             nested = {index for block in inner for item in block.items for index in item.shapes}
             cells = [_cell(page, leaf, "text", guide) for leaf in own if page.top[id(leaf)] not in nested]
             members.append(Item(sorted(group), cells, inner, [table.id for table in tables if table.shape in group]))
-        _mark_fixed(members)
+        _mark_fixed(members, guide)
         taken |= set().union(*groups)
         blocks.append(Block(name, axis, members))
     return blocks
 
 
-def _mark_fixed(items: list[Item]) -> None:
+def _mark_fixed(items: list[Item], guide: bool) -> None:
     """모든 묶음에 똑같이(숫자만 다르게) 들어 있는 짧은 이름표(「문제점」, 「KPI 1」)는 고정 낱말이다."""
     if len({len(item.cells) for item in items}) != 1:
         return
     for row in zip(*(item.cells for item in items)):
         texts = {re.sub(r"\d+", "#", cell.text) for cell in row}
         text = next(iter(texts))
-        if len(texts) == 1 and len(text) <= 12 and not GUIDE.search(text) and re.search(r"[가-힣A-Za-z]{2}", text):
+        if len(texts) == 1 and len(text) <= 12 and not GUIDE.search(text) and re.search(r"[가-힣A-Za-z]{2}", text) \
+                and (guide or all(common_label(cell.text) for cell in row)):
             for cell in row:
                 cell.role = "fixed"
 
@@ -621,7 +639,9 @@ def _table(box: _Box, guide: bool) -> SheetTable:
               for index, column in enumerate(table.columns)]
     most = max(len(grid), int(height / (size * _LINE * line * _EMU_PT * 2 + 60000)) - 1)
     return SheetTable(f"t{box.index}", box.index, columns if guide else [""] * len(columns), limits, len(grid),
-                      len(grid) if merged else most, period if len(period) >= 3 else [], merged)
+                      len(grid) if merged else most, period if len(period) >= 3 else [], merged,
+                      frozenset((at, index) for at, tr in enumerate(table._tbl.tr_lst) for index, tc in enumerate(tr.tc_lst)
+                                if tc.get("hMerge") in ("1", "true") or tc.get("vMerge") in ("1", "true")))
 
 
 def _sections(page: _Page, sheet: Sheet, free: list[_Box], pictures: list[PictureSlot]) -> list[Section]:

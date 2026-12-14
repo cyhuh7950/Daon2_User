@@ -78,6 +78,14 @@ export function outlineForFormat(outline, fmt) {
   return rows.length ? rows : outline;
 }
 
+/** 그 형식에서 보인 목차를 고친 결과를 저장할 목차. 워드에서 고칠 때 감춘 대응표는 제자리에 남긴다(PPT로 돌아오면 다시 보인다). */
+export function mergeHiddenMatrix(before, after, fmt) {
+  if (fmt !== "docx" || outlineForFormat(before, fmt) === before) return after;
+  const at = before.findIndex((item) => item.fill === "matrix");
+  if (at < 0) return after;
+  return [...after.slice(0, at), ...before.filter((item) => item.fill === "matrix"), ...after.slice(at)];
+}
+
 /** 잎의 공통 내용/업무 내용. */
 export function setKind(outline, index, kind) {
   if (!outline[index]) return outline;
