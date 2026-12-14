@@ -7,6 +7,8 @@ import pytest
 
 from daon2_user_api import studio_slide_render as render
 from daon2_user_api.studio_generators import SlidesGenerator
+from daon2_user_api.studio_v2_generation import StudioCancelled
+from daon2_user_api.studio_workspace import StudioError
 from test_studio_v2_generation import FakeReader, ScriptedLLM, gen_ctx
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
@@ -205,3 +207,31 @@ def test_긴_제목을_줄여_그리면_들어가는_도식은_카드로_바꾸�
     slides, llm = _generated(source, {"items": []})
     assert len(llm.prompts) == 2 and all(r["id"].endswith("headline") for r in json.loads(llm.prompts[1].user))
     assert slides[1]["visual"] == "hub" and render.deck_pptx({"title": "", "slides": slides[1:]})[1] == []
+
+
+def test_답이_청한_장_수의_삼분의_일에_못_미치면_한_번만_다시_묻고_긴_쪽을_쓴다(strip):
+    """모델이 표지 한 장만 쓰고 끝내는 일이 있다(2026-12-14 실제 모델 답)."""
+    short = {"slides": PLAN_3["slides"][:1]}
+    llm = ScriptedLLM(short, PLAN_3)
+    result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "short"})[0])
+    assert len(result.content["body"]["slides"]) == 3 and len(llm.prompts) == 2
+    two = {"slides": PLAN_3["slides"][:2]}
+    llm = ScriptedLLM(two, short)  # 다시 물어도 짧으면 더 묻지 않고 처음 답을 쓴다
+    result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "normal"})[0])
+    assert len(result.content["body"]["slides"]) == 2 and len(llm.prompts) == 2
+
+
+@pytest.mark.parametrize("code", ["STUDIO_LLM_TIMEOUT", "STUDIO_CANCELLED"])
+def test_다시_묻기가_실패하면_첫_답을_쓰고_취소는_그대로_멈춘다(strip, code):
+    class SecondFails(ScriptedLLM):
+        def generate(self, context, prompt, cancel_check=None):
+            if self.prompts:
+                raise StudioCancelled() if code == "STUDIO_CANCELLED" else StudioError(code, 504)
+            return super().generate(context, prompt, cancel_check)
+    generator = SlidesGenerator(FakeReader(), SecondFails({"slides": PLAN_3["slides"][:2]}))
+    context = gen_ctx("slides", {"length": "normal"})[0]
+    if code == "STUDIO_CANCELLED":
+        with pytest.raises(StudioCancelled):
+            generator.generate(context)
+    else:
+        assert len(generator.generate(context).content["body"]["slides"]) == 2

@@ -39,8 +39,14 @@ def _studio_schema() -> dict[str, Any]:
     slide = schema["properties"]["slides"]["items"]["properties"]
     slide["visual"]["enum"] = list(STUDIO_VISUALS)
     slide["items"]["items"]["properties"]["icon"] = {"type": ["string", "null"], "description": "아이콘 목록의 이름 하나, 없으면 null"}
+    for key, axis in (("x_level", "가로(axes 첫째)"), ("y_level", "세로(axes 둘째)")):
+        slide["items"]["items"]["properties"][key] = {"type": ["string", "null"], "enum": ["큼", "작음", None],
+                                                      "description": f"matrix만: 이 항목이 {axis} 기준에서 큼인지 작음인지. 그 밖은 null"}
     slide["center"] = {"type": ["string", "null"], "description": f"cycle·hub 가운데 글({CENTER_MAX}자 이내)"}
     slide["axes"] = {"type": ["array", "null"], "items": {"type": "string"}, "description": f"matrix 가로·세로 이름표 2개({AXIS_MAX}자 이내)"}
+    # 선택 항목이면 모델이 통째로 빼먹어 도식이 카드·네 칸으로 바뀐다. 쓰지 않는 장에서는 null을 적는다.
+    # 항목의 icon·x_level·y_level까지 필수로 하면 답이 길어져 한두 장만 쓰고 끝내는 일이 늘어(실측) 선택으로 둔다.
+    schema["properties"]["slides"]["items"]["required"] += ["center", "axes"]
     return schema
 
 
@@ -57,16 +63,21 @@ DIAGRAM_BUDGET = ("cycle 3~6개, funnel 3~5개(value는 소스에 있는 숫자�
 
 def plan_prompt(task: str) -> str:
     """스튜디오 슬라이드 요청 지시문. task는 장 수·확정 구성 문구."""
-    return (f"{task}. 첫 장은 표지(cover)이고, 그다음은 소스의 주제 하나당 한 장입니다. "
+    return (f"{task}. 첫 장은 표지(cover)이고 headline에 발표 제목을 꼭 씁니다. 그다음은 소스의 주제 하나당 한 장입니다. "
             "1) headline은 그 슬라이드 내용이 말하는 주장·결론 문장(40자 이내)이고, headline만 이어 읽어도 흐름이 서야 합니다. "
             "슬라이드가 하는 일을 설명하는 문장('특징을 정리합니다' 같은 것)은 쓰지 않습니다. "
             f"2) 내용 슬라이드마다 정보를 담은 시각 구성({', '.join(v for v in STUDIO_VISUALS if v not in P._NON_CONTENT and v != 'text')}) "
             "하나를 고릅니다. 글머리표 나열 슬라이드는 만들지 않습니다. text는 핵심 메시지 하나일 때만 씁니다. "
             "절차·단계는 steps, 일정·연혁은 timeline, 근거 있는 숫자는 kpi, 두 가지 비교는 compare, 네 갈래는 grid입니다. "
-            "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid, "
+            "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid(pyramid는 첫 항목이 맨 위 꼭대기, 마지막 항목이 맨 아래 바탕), "
             "위아래 조직·분류는 hierarchy(첫 항목이 위), 가운데 하나와 둘레는 hub(center 필수), "
             "두 기준 네 칸은 matrix(axes 필수), 바뀌기 전·후는 before_after(첫 항목이 전)입니다. "
-            "cycle·hub는 가운데 글 center(8자 이내), matrix는 가로·세로 이름표 axes(각 12자 이내)를 함께 씁니다. "
+            "matrix 항목에는 가로 기준으로 큰지 작은지를 x_level에, 세로 기준으로 큰지 작은지를 y_level에 큼·작음으로 적고, "
+            "네 항목의 조합이 서로 달라야 합니다. before_after의 두 항목은 같은 것의 전과 후이고(title은 때를 나타내는 말), value에는 그때의 숫자 하나만 "
+            "적습니다(예: 첫 항목 500kg, 둘째 항목 150kg). value에는 숫자가 든 값만 쓰고 숫자가 없으면 null입니다. "
+            "같은 것을 두 시점에 잰 숫자는 kpi에서 시점마다 항목 하나로 적습니다(title은 시점, value는 그 값). "
+            "value에는 소스에 적힌 단위까지 씁니다(87이 아니라 87%, 500이 아니라 500kg). "
+            "cycle·hub는 가운데 글 center(8자 이내, hub 둘레 items에는 가운데 글과 같은 항목을 넣지 않습니다), matrix는 가로·세로 이름표 axes(각 12자 이내)를 함께 씁니다. "
             f"항목마다 아래 아이콘 목록에서 icon 이름 하나를 고르고 맞는 것이 없으면 null입니다: {icons.prompt_catalog()} "
             "그림만 보고 이해되게 만듭니다. 도식·아이콘·숫자 그림이 주인공이고, 장 위 글은 짧은 낱말로 씁니다. "
             "헤드라인은 24자 안팎, 이름표(title)는 12자 이내를 권하고, 설명은 notes로 가니 항목 text는 한 문장입니다. "
@@ -78,11 +89,56 @@ def plan_prompt(task: str) -> str:
             "6) notes에 발표자 노트를 씁니다.")
 
 
-def _diagram_extras(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
-    """P._shaped가 버리는 icon·center·axes를 원본 슬라이드에서 붙이고, 도식 규칙(항목 수·center·axes)에 맞춘다."""
+def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
+    """생성한 matrix의 항목을 x_level·y_level에 맞는 칸 순서(왼쪽 위·오른쪽 위·왼쪽 아래·오른쪽 아래)로 놓는다.
+    네 칸이 하나씩 차지 않으면 자리를 믿을 수 없으므로 축 없는 grid로 바꾼다(틀린 칸에 놓지 않는다)."""
+    if slide["visual"] != "matrix":
+        return slide
+    rows = raw.get("items") if isinstance(raw.get("items"), list) else []
+    cells: dict[tuple[str, str], dict[str, Any]] = {}
+    for item, row in zip(slide["items"], rows):
+        x, y = (row.get("x_level"), row.get("y_level")) if isinstance(row, Mapping) else (None, None)
+        if x in ("큼", "작음") and y in ("큼", "작음"):
+            cells[(x, y)] = item
+    order = [("작음", "큼"), ("큼", "큼"), ("작음", "작음"), ("큼", "작음")]
+    if len(cells) == 4:
+        return {**slide, "items": [cells[cell] for cell in order]}
+    return {**{k: v for k, v in slide.items() if k != "axes"}, "visual": "grid"}
+
+
+def _numbers_only(slide: dict[str, Any]) -> dict[str, Any]:
+    """생성한 도식에서 숫자가 없는 값(이름표를 되풀이한 「농가」, 「맨 위」 등)을 값 자리에서 뺀다. 도식은 값을 크게 그린다.
+    이름표와 같으면 지우고 아니면 설명으로 옮긴다. 값을 견주는 전후 비교·깔때기는 「종이」, 「수천 명」 같은 값도 그대로 둔다."""
+    if slide["visual"] not in DIAGRAM_VISUALS:
+        return slide
+
+    def clean(item: dict[str, Any]) -> dict[str, Any]:
+        value, text = str(item["value"] or "").strip(), str(item["text"] or "")
+        if not value or any(c.isdigit() for c in value):
+            return item
+        repeated = value == str(item["title"] or "").strip()
+        if slide["visual"] in ("before_after", "funnel") and not repeated:
+            return item
+        return {**item, "value": None, "text": text if repeated or value in text else f"{value} {text}".strip()}
+    return {**slide, "items": [clean(i) for i in slide["items"]]}
+
+
+def _without_center(slide: dict[str, Any]) -> dict[str, Any]:
+    """생성한 hub의 둘레에서 가운데 글과 같은 항목을 뺀다(빼고도 그릴 수 있는 개수일 때만)."""
+    if slide["visual"] != "hub":
+        return slide
+    same = "".join(slide["center"].split())
+    rest = [item for item in slide["items"] if "".join(item["title"].split()) != same]
+    return {**slide, "items": rest} if len(rest) >= DIAGRAM_ITEMS["hub"][0] else slide
+
+
+def _diagram_extras(slide: dict[str, Any], raw: Mapping[str, Any], *, pick_icons: bool = False) -> dict[str, Any]:
+    """P._shaped가 버리는 icon·center·axes를 원본 슬라이드에서 붙이고, 도식 규칙(항목 수·center·axes)에 맞춘다.
+    pick_icons(생성)면 목록에 없거나 빈 아이콘을 비슷한 이름·제목 낱말로 고른다. 편집은 저장된 값을 그대로 둔다."""
     raw_items = raw.get("items") if isinstance(raw.get("items"), list) else []
-    items = [{**item, "icon": icons.normalize(raw_items[i].get("icon")) if i < len(raw_items) and isinstance(raw_items[i], Mapping) else None}
-             for i, item in enumerate(slide["items"])]
+    names = [raw_items[i].get("icon") if i < len(raw_items) and isinstance(raw_items[i], Mapping) else None for i in range(len(slide["items"]))]
+    items = [{**item, "icon": icons.pick(name, item.get("title")) if pick_icons else icons.normalize(name)}
+             for item, name in zip(slide["items"], names)]
     slide = {**slide, "items": items}
     visual = slide["visual"]
     if visual not in DIAGRAM_ITEMS:
@@ -156,8 +212,12 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
             slide = {**slide, "visual": "cards"}
         original = P._unescaped(raw_list[number - 1]) if 0 < number <= len(raw_list) and isinstance(raw_list[number - 1], Mapping) else {}
         planned = slide["visual"]
-        slide = _diagram_extras(slide, original)
+        slide = _diagram_extras(slide, original, pick_icons=slide["visual"] not in P._NON_CONTENT)
+        slide = _numbers_only(_without_center(_placed_matrix(slide, original)))
         slide["headline"] = text_field(slide["headline"], headline_max)
+        if index == 0 and not slide["headline"]:  # 제목을 비운 표지를 버리면 덱이 표지 없이 시작한다
+            slide["headline"] = text_field(data.get("title"), headline_max) or next(
+                (text_field(i["title"], headline_max) for i in slide["items"] if text_field(i["title"], headline_max)), "")
         if not slide["headline"]:
             continue
         refs = clean_refs(slide["refs"], pack, w, path, required=index != 0)

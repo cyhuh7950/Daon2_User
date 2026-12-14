@@ -241,3 +241,55 @@ def test_pillow_fallback_logs_the_cause(monkeypatch, caplog):
         _, warnings = build_frames(scenes, spans, [[(0, 2500)], [(3000, 11000)]], [[], []], Motion())
     assert [w["code"] for w in warnings] == ["VIDEO_DESIGN_UNAVAILABLE"]
     assert len([r for r in caplog.records if r.name == F.__name__]) >= 2  # 등장 단계 실패·한 장 실패 둘 다 남긴다
+
+
+def test_subtitle_band_does_not_cover_the_picture(monkeypatch):
+    """그림 맨 아래 내용이 자막 띠 위에 보여야 한다(2026-12-14 실제 화면: 깔때기 마지막 층이 가려짐)."""
+    image = Image.new("RGB", (1280, 720), (255, 255, 255))
+    image.paste((200, 0, 0), (200, 680, 1080, 712))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    monkeypatch.setattr(F, "slide_pngs", lambda _pptx, **_k: [buffer.getvalue()])
+    spans = [{"start_ms": 0, "end_ms": 4000}]
+    cues = [[{"start_ms": 0, "end_ms": 2000, "text": "시작합니다."}]]
+    for motion, lifted in ((Motion(reveal=False), True), (Motion(reveal=False, subtitles=False), False)):
+        frames, _ = build_frames([_cover_scene()], spans, [[(0, 2000)]], cues, motion)
+        for frame in frames:
+            picture = Image.open(io.BytesIO(frame.png)).convert("RGB")
+            assert picture.size == (1280, 720)
+            rows = [y for y in range(720) if picture.getpixel((640, y))[0] > 150 and picture.getpixel((640, y))[1] < 60]
+            assert rows and (max(rows) < 720 - F.BAND_HEIGHT) is lifted
+            assert picture.getpixel((10, 300)) == (255, 255, 255)
+
+
+def test_above_band_fills_each_side_with_its_own_color_ignoring_blurred_edge():
+    image = Image.new("RGB", (1280, 720), (30, 40, 70))
+    image.paste((200, 180, 160), (640, 0, 1280, 720))
+    image.paste((185, 185, 190), (0, 0, 1, 720))  # 변환 때 흐려진 가장자리 한 줄
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    out = Image.open(io.BytesIO(F._above_band(buffer.getvalue()))).convert("RGB")
+    assert out.getpixel((20, 300)) == (30, 40, 70) and out.getpixel((1260, 300)) == (200, 180, 160)
+
+
+def _banded(draw):
+    image = Image.new("RGB", (1280, 720), (255, 255, 255))
+    draw(image)
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return Image.open(io.BytesIO(F._above_band(buffer.getvalue()))).convert("RGB")
+
+
+def test_above_band_ignores_thin_accent_bar():
+    """대체 그림은 왼쪽에 폭 14px 강조 막대가 있다. 그 색으로 여백과 띠를 채우면 큰 색 덩어리가 된다."""
+    out = _banded(lambda image: image.paste((40, 90, 220), (0, 0, 14, 720)))
+    assert out.getpixel((20, 300)) == (255, 255, 255) and out.getpixel((300, 680)) == (255, 255, 255)
+
+
+def test_above_band_splits_band_where_picture_starts():
+    def cover(image):
+        image.paste((30, 40, 70), (0, 0, 800, 720))
+        image.paste((200, 180, 160), (800, 0, 1280, 720))
+    out = _banded(cover)
+    edge = 106 + round(800 * 600 / 720)
+    assert out.getpixel((edge - 12, 680)) == (30, 40, 70) and out.getpixel((edge + 12, 680)) == (200, 180, 160)

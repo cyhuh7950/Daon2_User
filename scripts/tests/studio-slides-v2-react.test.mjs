@@ -158,3 +158,81 @@ test("v2 편집 화면은 헤드라인과 항목 글을 고쳐 저장한다", as
     assert.deepEqual(args.content.body.slides[1].refs, ["S1"]);
   } finally { await view.close(); }
 });
+
+const DIAGRAMS = { cycle: "순환", funnel: "깔때기", pyramid: "피라미드", hierarchy: "계층", hub: "중심과 주변", matrix: "두 기준 네 칸", before_after: "전후 비교" };
+
+test("v2 편집 화면의 구성 목록에 도식 7종이 있고 저장된 도식을 그대로 보인다", async () => {
+  const items = ["가", "나", "다", "라"].map((title) => ({ title, text: "", value: null }));
+  const content = { ...V2, body: { ...V2.body, slides: [V2.body.slides[0],
+    { visual: "matrix", headline: "네 칸", items, axes: ["효과", "부담"], table: null, chart: null, notes: "", refs: [] },
+    { visual: "cards", headline: "카드", items, table: null, chart: null, notes: "", refs: [] }] } };
+  const studio = fakeStudio(content, () => { throw new Error("그림 없음"); });
+  const view = await mount(studio);
+  const change = async (label, value) => { const node = byLabel(view.container, label); node.value = value;
+    await view.act(async () => reactProps(node).onChange({ target: node, currentTarget: node })); };
+  try {
+    await openSlides(view);
+    await view.click(buttonByText(view.container, "편집"));
+    const select = (n) => byLabel(view.container, `슬라이드 ${n} 구성`);
+    assert.equal(reactProps(select(2)).value, "matrix");
+    const options = findElements(select(3), (n) => n.tagName === "OPTION");
+    const option = (value) => options.find((o) => reactProps(o).value === value);
+    for (const [value, label] of Object.entries(DIAGRAMS)) assert.ok(option(value)?.textContent.startsWith(label), value);
+    assert.equal(reactProps(option("before_after")).disabled, true, "항목 4개로는 전후 비교를 그릴 수 없다");
+    assert.match(option("before_after").textContent, /항목 2개/u);
+    assert.ok(!reactProps(option("funnel")).disabled);
+
+    await change("슬라이드 2 가로 기준", "주민 호응");
+    assert.equal(text(view.container).includes("비우면 네 칸으로 저장"), false);
+    await change("슬라이드 2 세로 기준", "");
+    assert.ok(text(view.container).includes("비우면 네 칸으로 저장"));
+    await change("슬라이드 2 세로 기준", "부담");
+    await change("슬라이드 3 구성", "hub");
+    assert.ok(text(view.container).includes("비우면 카드로 저장"));
+    await change("슬라이드 3 가운데 글", "부엌");
+    assert.equal(text(view.container).includes("비우면 카드로 저장"), false);
+    await view.click(buttonByText(view.container, "저장"));
+    await view.settle();
+    const { slides } = studio.calls.find((c) => c[0] === "revision")[2].content.body;
+    assert.deepEqual(slides[1].axes, ["주민 호응", "부담"]);
+    assert.equal(slides[2].visual, "hub");
+    assert.equal(slides[2].center, "부엌");
+  } finally { await view.close(); }
+});
+
+test("편집 저장 뒤 그림이 아직 없으면 「그림 만드는 중」을 보이고 준비되면 바꾼다", async () => {
+  await withBlobUrls(async () => {
+    let failures = 2;
+    const studio = fakeStudio(V2, () => {
+      if (failures-- > 0) { const error = new Error("x"); error.code = "RESOURCE_UNAVAILABLE"; throw error; }
+      return { bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" };
+    });
+    const read = studio.getOutput;
+    studio.getOutput = async (id) => { const o = await read(id); return { ...o, current_revision: 2, revision: { ...o.revision, revision_type: "user_edit" } }; };
+    const timers = []; const prior = globalThis.setTimeout;
+    const view = await mount(studio);
+    globalThis.setTimeout = (run, ms, ...rest) => (ms >= 1000 ? (timers.push(run), 0) : prior(run, ms, ...rest));
+    try {
+      await openSlides(view);
+      assert.ok(text(view.container).includes("그림 만드는 중"));
+      for (let i = 0; i < 2; i += 1) { const next = timers.pop(); assert.ok(next, "다시 불러오기를 예약한다"); await view.act(async () => next()); await view.settle(); }
+      assert.ok(byLabel(view.container, "슬라이드 그림"));
+      assert.equal(text(view.container).includes("그림 만드는 중"), false);
+    } finally { globalThis.setTimeout = prior; await view.close(); }
+  });
+});
+
+test("다시 만든 판은 그림이 없어도 기다리지 않는다", async () => {
+  await withBlobUrls(async () => {
+    let loads = 0;
+    const studio = fakeStudio(V2, () => { loads += 1; const error = new Error("x"); error.code = "RESOURCE_UNAVAILABLE"; throw error; });
+    const read = studio.getOutput;
+    studio.getOutput = async (id) => { const o = await read(id); return { ...o, current_revision: 3, revision: { ...o.revision, revision_type: "regenerated" } }; };
+    const view = await mount(studio);
+    try {
+      await openSlides(view);
+      assert.equal(loads, 1);
+      assert.equal(text(view.container).includes("그림 만드는 중"), false);
+    } finally { await view.close(); }
+  });
+});

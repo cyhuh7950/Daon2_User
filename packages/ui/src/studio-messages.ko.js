@@ -178,6 +178,8 @@ export const STUDIO_MESSAGES = Object.freeze({
   "studio.illustration.missing": "그림 없음 {n}장",
   "studio.illustration.missing.tip": "{n}장은 그림 없이 만들었습니다",
   "studio.illustration.missing.tip_reason": "{n}장은 그림 없이 만들었습니다 ({reason})",
+  "studio.illustration.uninspected": "그림 검사 안 됨 {n}장",
+  "studio.illustration.uninspected.tip": "외부 전송 정책이나 연결 오류로 {n}장은 글자·로고가 들어갔는지 검사하지 못했습니다. 그림을 직접 확인하세요.",
   "studio.illustration.reason.egress": "외부 전송 정책",
   "studio.illustration.reason.error": "연결 오류",
   "studio.illustration.reason.inspection": "검사 실패",

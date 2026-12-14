@@ -77,3 +77,12 @@ test("provenance 계약: 선택 필드 illustration(공급자·모델·화풍만
   assert.deepEqual((await getStudioProvenance(ws, oid, { notebookId: "nb-1", fetchImpl: fetchFor(withIllustration) })).illustration, withIllustration.illustration);
   assert.equal((await getStudioProvenance(ws, oid, { notebookId: "nb-1", fetchImpl: fetchFor(base) })).illustration, undefined);
 });
+
+test("검사하지 못한 그림 수를 「그림 검사 안 됨」으로 보인다", async () => {
+  const { IllustrationNotice } = await bundle("studio-viewers.jsx", "viewers");
+  const html = renderToStaticMarkup(createElement(IllustrationNotice, { warnings: [{ code: "ILLUSTRATIONS_UNINSPECTED", path: "", count: 5 }] }));
+  assert.match(html, /그림 검사 안 됨 5장/u);
+  assert.match(html, /외부 전송 정책/u);
+  const both = renderToStaticMarkup(createElement(IllustrationNotice, { warnings: [missing(1, ""), { code: "ILLUSTRATIONS_UNINSPECTED", path: "", count: 2 }] }));
+  assert.match(both, /그림 없음 1장/u); assert.match(both, /그림 검사 안 됨 2장/u);
+});

@@ -192,7 +192,7 @@ class SlidesOutlineConfirmTests(unittest.TestCase):
             {"visual": "text", "headline": "지급", "items": [{"title": "", "text": "3일 이내", "value": None}], "table": None, "chart": None,
              "notes": "", "refs": ["S1"]}]}
         llm = ScriptedLLM(reply)
-        result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"confirm_outline": "no"})[0])
+        result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"confirm_outline": "no", "length": "short"})[0])
         self.assertEqual([s["headline"] for s in result.content["body"]["slides"]], ["표지", "지급"])
         self.assertNotIn("outline_review", result.content["body"])
         self.assertEqual(len(llm.prompts), 1)
