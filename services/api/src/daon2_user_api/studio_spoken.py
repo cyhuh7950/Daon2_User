@@ -26,8 +26,8 @@ _CLAIMS = re.compile(r"주장|증언|진술|원고|피고|따르면|[라다]고 
 # 지시문·답 형식의 말이 노트로 샌 것(「layer는 맨 아래 바탕을 1로 한 층 번호」, 「앞의 kpi 장과 숫자가 겹치지만」). 청중에게 할 내용이 아니므로
 # 문장째 뺀다. 소문자만 본다: 「KPI는 매출」은 보통 말이다.
 _RULES = re.compile(
-    r"(?<![A-Za-z])(?:headline|narration|before_after)(?![A-Za-z])|(?<![A-Za-z])(?<![A-Za-z] )layer(?=은|는)"
-    r"|(?<![A-Za-z])(?<![A-Za-z] )(?:kpi|matrix|funnel|pyramid|hierarchy)(?=로|은|는|의| ?장(?:과|은|에|이|의))"
+    r"(?<![A-Za-z])(?:headline|narration|before_after)(?![A-Za-z])|(?<![A-Za-z])(?<![A-Za-z] )layer(?:은|는)"
+    r"|(?<![A-Za-z])(?<![A-Za-z] )(?:kpi|matrix|funnel|pyramid|hierarchy)(?:로|은|는|의| ?장(?=과|은|에|이|의))"
     r"|두 시점에 잰 숫자는|시점마다 항목|바탕을 1로 (?:한 층|하여)|첫 항목이 (?:맨 위 )?꼭대기|한 장에는? 한 가지 변화만|둘이면 장을 나누|앞의? 장과 달리 이번 장")
 _MANY = {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"}
 
@@ -42,9 +42,10 @@ def _sentences(text: object) -> list[str]:
 
 
 def _leaked(sentences: Sequence[str], source: str) -> set[int]:
-    """지시문의 말이 샌 문장 번호. 그 말이 소스에도 있으면(대소문자 무시) 내용으로 본다."""
+    """지시문의 말이 샌 문장 번호. 그 말이 조사까지 그대로 소스에도 있으면(대소문자 무시) 내용으로 본다."""
     said = source.lower()
-    return {i for i, one in enumerate(sentences) if any(found.lower() not in said for found in _RULES.findall(one))}
+    return {i for i, one in enumerate(sentences) if any(not re.search(r"(?<![a-z])" + re.escape(found.lower()), said)
+                                                      for found in _RULES.findall(one))}
 
 
 def without_rules(text: object, source: str = "") -> str:
@@ -110,8 +111,8 @@ def _thin(data: Mapping[str, Any], few: Collection[str] = (), filled: bool = Fal
 
 
 def _rich(data: Mapping[str, Any]) -> Counter[str]:
-    """항목이 둘 이상이거나 표·차트가 있는 장을 그림 유형마다 센 수."""
-    return Counter(str(row.get("visual")) for row in _rows(data) if _charted(row) or _count(row) > 1)
+    """표지를 뺀 장에서 항목이 둘 이상이거나 표·차트가 있는 장을 그림 유형마다 센 수."""
+    return Counter(str(row.get("visual")) for row in _rows(data)[1:] if _charted(row) or _count(row) > 1)
 
 
 def _refilled(first: Mapping[str, Any], again: Mapping[str, Any], share: float) -> bool:
@@ -134,7 +135,7 @@ def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: ty
                 source: str = "", titles: Sequence[str] = (), few: Collection[str] = ()) -> Mapping[str, Any]:
     """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐인 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
     다시 묻기가 실패하면 첫 답을 쓴다. 말투나 항목 때문에 다시 물은 답은 장·제목·말하는 글·근거·본문이 첫 답만큼 있을 때만 쓴다. 장이 한둘 적은 것은 받지만,
-    확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다. few는 확정한 요지가 하나 이하라 항목이 하나여도 되는 장의 제목이다."""
+    확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다. few는 확정한 요지가 하나라 항목이 하나여도 되는 장의 제목이다."""
     first = ask("")
     told, retell = _told(first, source)
     thin, short = _thin(first, few, bool(titles)), len(_rows(first)) * 3 < wanted

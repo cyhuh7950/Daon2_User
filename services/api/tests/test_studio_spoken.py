@@ -192,3 +192,15 @@ def test_모자랐던_그림이_채워졌으면_전체_장이_하나_적어도_�
     assert asked(first, again)[0] == again
     again["slides"][1]["visual"] = "steps"  # 모자랐던 hub가 사라졌다
     assert asked(first, again)[0] == first
+
+
+@pytest.mark.parametrize("said, leaked", [("올해 KPI는 매출", LEAKED[2]), ("Matrix 조직", "matrix의 네 칸에 나누어 적습니다."), ("players는 열 명", "layer는 층 번호입니다.")])
+def test_소스에_같은_낱말이_있어도_지시문_말은_뺀다(said, leaked):
+    assert without_rules(f"늘었습니다. {leaked}", said) == "늘었습니다."
+
+
+def test_표지에_항목이_늘어난_것은_모자란_장을_채운_것이_아니다():
+    first, again = picture(1, 4, 4), picture(1, 4, 4)
+    again["slides"][1]["visual"] = "text"
+    again["slides"][0]["items"] = [{"title": "가"}, {"title": "나"}]
+    assert asked(first, again)[0] == first
