@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 from lxml import etree
 
 from .pptx_fill import _put_text
-from .pptx_sheets import GUIDE, Block, Cell, Item, Section, Sheet, SheetTable, bodies_of, common_label, fill_of, frame_of, slide_size, text_height
+from .pptx_sheets import _EMU_PT, GUIDE, Block, Cell, Item, Section, Sheet, SheetTable, bodies_of, common_label, fill_of, frame_of, slide_size, text_height
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _STRETCH_MAX = 1.6
@@ -391,6 +391,9 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
     result.dropped.extend(" | ".join(cell for cell in row if cell) for row in rows[table.max_rows:])
     rows = rows[:table.max_rows]
     tbl = grid._tbl
+    periods = [str(name) for name in value.get("periods") or []]
+    if periods and can_refit(table):
+        table, (columns, *rows) = _fit_periods(tbl, table, periods, [columns, *rows])
     if not table.merged:
         for tr in list(tbl.tr_lst)[len(rows) + 1:]:
             tbl.remove(tr)
@@ -426,6 +429,45 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
     if table.period:
         _paint_bars(list(tbl.tr_lst)[1:], table.period, bars)
     _fit_rows(canvas, table, grid, result)
+
+
+def can_refit(table: SheetTable) -> bool:
+    """일정 열 수를 바꿀 수 있는 표: 합친 칸이 없고 일정 열이 이어져 있다."""
+    return bool(table.period) and not table.merged and table.period == list(range(table.period[0], table.period[-1] + 1))
+
+
+def _fit_periods(tbl: Any, table: SheetTable, names: list[str], lines: list[list[str]]) -> tuple[SheetTable, list[list[str]]]:
+    """일정 열을 names 수만큼 두고 원래 일정 열 폭을 똑같이 나눈다. (열이 바뀐 표, 새 열 수에 맞춘 머리 글·행)."""
+    first, last, count = table.period[0], table.period[-1], len(names)
+    cols = list(tbl.tblGrid.gridCol_lst)
+    width = sum(int(col.w) for col in cols[first:last + 1]) // count
+    groups = [cols, *(list(tr.tc_lst) for tr in tbl.tr_lst)]
+    for group in groups:
+        for node in group[first + count:last + 1]:
+            node.getparent().remove(node)
+        for _ in range(count - len(table.period)):
+            twin = copy.deepcopy(group[last])
+            for ext in twin.findall(f"{{{_A}}}extLst"):  # 열 id가 겹치면 파일을 고쳐 열라는 창이 뜬다
+                twin.remove(ext)
+            group[last].addnext(twin)
+    for col in list(tbl.tblGrid.gridCol_lst)[first:first + count]:
+        col.w = width
+    room = width / _EMU_PT
+    for number, tr in enumerate(tbl.tr_lst):
+        for tc, name in zip(list(tr.tc_lst)[first:first + count], names):
+            props = tc.get_or_add_tcPr()
+            props.set("marL", "0")
+            props.set("marR", "0")
+            if number:
+                continue
+            _put_lines(tc.txBody, [name])
+            most = max(6, int(room / (max(map(len, names)) * 0.62)))
+            for node in tc.iter(f"{{{_A}}}rPr"):
+                if int(node.get("sz") or 1000) > most * 100:
+                    node.set("sz", str(most * 100))
+    period = list(range(first, first + count))
+    lines = [[*line[:first], *[""] * count, *line[last + 1:]] if line else line for line in lines]
+    return replace(table, period=period, limits=[*table.limits[:first], *[0] * count, *table.limits[last + 1:]], period_names=names), lines
 
 
 def _paint_bars(rows: list[Any], period: list[int], bars: list[Any]) -> None:

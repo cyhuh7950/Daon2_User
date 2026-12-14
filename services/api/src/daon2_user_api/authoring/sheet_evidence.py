@@ -66,6 +66,31 @@ _NAMED = re.compile(r"(?:사업명|과업명|용역명|발주\s*기관|주관\s*
 _METRIC = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)|\d[\d,.]*\s*(?:%|퍼센트|초|시간|건|배|명|원|억|TB|GB|점|개월|분(?![가-힣])|분(?=\s*(?:이내|안|내|이하)))|제\s*\d+\s*조(?:의\s*\d+)?")
 
 
+_DURATION = re.compile(r"(?:사업|과업|용역|계약|수행|구축|개발|추진)\s*기간[^\n]{0,40}?(\d{1,3})\s*(개월|일(?!\s*부터))")
+_IDENTIFIER = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,5}[-_]\d{2,4}(?![A-Za-z0-9])")
+_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*(?:년|[.\-/])\s*(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})(?!\d)")
+
+
+def project_months(texts: Sequence[str]) -> int | None:
+    """제안요청서에 적힌 사업 기간(개월). 날수는 30일을 한 달로 올린다. 없거나 60개월을 넘으면 None."""
+    for text in texts:
+        for match in _DURATION.finditer(text):
+            count = int(match[1]) if match[2] == "개월" else -(-int(match[1]) // 30)
+            if 2 <= count <= 60:
+                return count
+    return None
+
+
+def unknown_identifiers(text: str, sources: Sequence[str]) -> list[str]:
+    """요구 번호(SFR-001)와 날짜 중 sources 어디에도 없는 것. 날짜는 쓰는 모양이 달라도 같은 날이면 있는 것으로 본다."""
+    pool = "\n".join(sources)
+    ids = {match.group(0).lower() for match in _IDENTIFIER.finditer(pool)}
+    days = {tuple(map(int, match.groups())) for match in _DATE.finditer(pool)}
+    found = [(match.start(), match.group(0)) for match in _IDENTIFIER.finditer(text) if match.group(0).lower() not in ids]
+    found += [(match.start(), match.group(0)) for match in _DATE.finditer(text) if tuple(map(int, match.groups())) not in days]
+    return list(dict.fromkeys(name for _, name in sorted(found)))
+
+
 def _tight(text: str) -> str:
     return re.sub(r"[\s,]", "", text)
 

@@ -90,6 +90,7 @@ class SheetTable:
     max_rows: int
     period: list[int]  # 일정 막대 열
     merged: bool
+    period_names: list[str] = field(default_factory=list)  # 일정 열의 원래 머리 글
     hidden: frozenset[tuple[int, int]] = frozenset()  # 다른 칸에 합쳐져 보이지 않는 칸(머리 행 0부터의 행, 열)
 
 
@@ -640,6 +641,7 @@ def _table(box: _Box, guide: bool) -> SheetTable:
     most = max(len(grid), int(height / (size * _LINE * line * _EMU_PT * 2 + 60000)) - 1)
     return SheetTable(f"t{box.index}", box.index, columns if guide else [""] * len(columns), limits, len(grid),
                       len(grid) if merged else most, period if len(period) >= 3 else [], merged,
+                      [columns[index] for index in period] if len(period) >= 3 else [],
                       frozenset((at, index) for at, tr in enumerate(table._tbl.tr_lst) for index, tc in enumerate(tr.tc_lst)
                                 if tc.get("hMerge") in ("1", "true") or tc.get("vMerge") in ("1", "true")))
 

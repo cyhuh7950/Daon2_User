@@ -18,7 +18,7 @@ const STEPS = ["collecting", "analyzing", "review", "generating", "completed"];
 const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), needs_review: msg("authoring.unit.needs_review"), failed: msg("authoring.unit.failed"), material_review: msg("authoring.unit.material_review"),
   flagged: msg("authoring.unit.flagged"), writing: msg("authoring.unit.writing") };
 // 목차 세션(WO-N12) 확인 필요 표시 코드(장표 flags·단위 warnings·점검 flagged_review). 모르는 코드는 "기타 확인 항목".
-const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK", "NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT", "SHEET_PENDING", "SHEET_LONG", "SHEET_NUMBER", "SHEET_SAMPLE"]);
+const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK", "NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT", "SHEET_PENDING", "SHEET_LONG", "SHEET_NUMBER", "SHEET_WORDING", "SHEET_SAMPLE"]);
 // 예전에 완성된 덱은 작성 때 줄인 장표도 slide_overflow로 저장했다(이 설명 글로 구별) — 지금 코드(slide_shortened)와 셈에 맞춘다.
 const currentSlideCheck = (check) => {
   const old = (item) => item.code === "slide_overflow" && item.detail === msg("authoring.slide_code.legacy_shortened_detail");

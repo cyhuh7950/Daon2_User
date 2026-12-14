@@ -4,7 +4,7 @@ import pytest
 
 from daon2_user_api.authoring.sheet_catalog import read_book
 from daon2_user_api.authoring.sheet_evidence import (BUSINESS, COMMON, Evidence, carried_facts, content_kind, is_past_proposal,
-                                                     unknown_numbers)
+                                                     project_months, unknown_identifiers, unknown_numbers)
 from daon2_user_api.authoring.sheet_story import (LONG_FLAG, NO_PAST_FLAG, NUMBER_FLAG, OLD_FACT_FLAG, PENDING_FLAG, SAMPLE_FLAG, check_sheets,
                                                   sheet_plan_prompt, sheet_write_prompt, smaller_sheet, validate_sheet_plan)
 from pptx_sheet_fixture import template
@@ -309,4 +309,87 @@ def copied_labels(count):
 def test_a_structure_copied_from_the_template_is_written_again():
     result = copied_labels(8)
     assert result.copied and "구성 요소 이름으로" in result.issues[0] and SAMPLE_FLAG in result.flags
-    assert not copied_labels(3).issues  # 이름표 몇 개는 템플릿과 같아도 된다
+    assert not copied_labels(3).copied  # 이름표 몇 개는 템플릿과 같아도 된다
+
+
+@pytest.mark.parametrize(("text", "months"), [
+    ("사업 기간: 계약일로부터 7개월", 7), ("용역기간은 착수일부터 210일이다", 7), ("무상 하자 보수 기간은 12개월", None),
+    ("계약 기간 36개월", 36), ("사업 기간은 협의한다", None)])
+def test_project_months(text, months):
+    assert project_months([text]) == months
+
+
+def seven_months(**more):
+    return evidence(rfp=[("S1", "사업기간은 계약일로부터 7개월이다")], allowed=["사업기간은 계약일로부터 7개월이다"], **more)
+
+
+def test_schedule_uses_the_project_months():
+    data = filled(SCHEDULE)
+    data["slides"][0]["tables"][0].update(rows=[["1", "분석", "[0, 1]"], ["2", "구축", "[2,6]"], ["3", "시험", "M+6"]], bars=[[0, 1], [2, 6], [6, 6]])
+    result = check(data, SCHEDULE, seven_months())
+    value = next(iter(result.values["tables"].values()))
+    assert value["periods"] == ["M", "M+1", "M+2", "M+3", "M+4", "M+5", "M+6"]
+    assert [row[2] for row in value["rows"]] == ["M ~ M+1", "M+2 ~ M+6", "M+6"]
+    assert result.issues == [] and result.flags == []
+
+
+def test_long_projects_share_schedule_columns():
+    data = filled(SCHEDULE)
+    result = check(data, SCHEDULE, evidence(allowed=["사업기간 36개월"], rfp=[("S1", "사업기간 36개월")]))
+    periods = next(iter(result.values["tables"].values()))["periods"]
+    assert len(periods) == 12 and periods[0] == "M~+2" and periods[-1] == "M+33~35"
+
+
+def test_bars_outside_the_schedule_are_reported_and_cut():
+    data = filled(SCHEDULE)
+    data["slides"][0]["tables"][0]["bars"] = [[0, 1], [5, 9], [8, 9]]
+    result = check(data, SCHEDULE, seven_months())
+    assert next(iter(result.values["tables"].values()))["bars"] == [[0, 1], [5, 6], [6, 6]]
+    assert any("일정 막대" in text for text in result.issues)
+
+
+def test_schedule_prompt_names_every_month():
+    prompt = sheet_write_prompt([row_of(SCHEDULE)], BOOK, unit=UNIT, label="일정", overview="", glossary=[], evidence=seven_months(), kind=COMMON)
+    assert "일정 열 7개(M, M+1, M+2, M+3, M+4, M+5, M+6)" in prompt.user and "0~6" in prompt.user
+
+
+def test_schedule_sheets_are_only_for_schedule_items():
+    assert SCHEDULE not in BOOK.for_topic(["Ⅱ. 기술 부문", "답변 초안 추천"]).choices
+    assert SCHEDULE in BOOK.for_topic(["Ⅲ. 사업 관리", "추진 일정"]).choices
+    assert SCHEDULE in BOOK.for_topic(["단계별 수행 계획"]).choices
+
+
+def test_bare_numbers_are_not_a_mismatch_but_unknown_ids_are():
+    data = filled(RESPONSE, "목표 3단계와 원칙 5가지")
+    assert check(data).flags == []
+    wrong = check(filled(RESPONSE, "RsF-001 요구를 만족"), given=evidence(allowed=["SFR-001 검색. 3초 이내"]))
+    assert "ANCHOR_MISMATCH" in wrong.flags and any("RsF-001" in text for text in wrong.issues)
+    assert "ANCHOR_MISMATCH" not in check(filled(RESPONSE, "SFR-001 요구를 만족"), given=evidence(allowed=["SFR-001 검색. 3초 이내"])).flags
+
+
+def test_unknown_identifiers_include_dates():
+    assert unknown_identifiers("2027-03-02 착수, 2026. 3. 2 제출, SFR-01", ["2026년 3월 2일", "sfr-01"]) == ["2027-03-02"]
+
+
+@pytest.mark.parametrize("text", ["이 requirements 를 정리한다", "마지막 요약은 완결 문장으로 닫는다", "slide_no 1에 맞춘다", "글자 수 제한을 지켰다",
+                                  "통합 계층 Layer A", "원칙 하나"])
+def test_tool_words_and_placeholder_names_are_written_again(text):
+    result = check(filled(RESPONSE, text))
+    assert any("내용이 아닌 말" in issue or "임시 이름" in issue for issue in result.issues)
+
+
+@pytest.mark.parametrize("text", ["요구사항을 정리", "API 연계", "Phase 1 분석", "원칙 준수", "1단계 분석", "문장 뜻 검색"])
+def test_ordinary_words_are_not_tool_words(text):
+    assert check(filled(RESPONSE, text)).issues == []
+
+
+def test_notes_drop_talk_about_cells():
+    data = filled(RESPONSE, "가용성 확보 방안")
+    data["slides"][0]["notes"] = "칸 c33은 9자·1줄 제한으로 수정했습니다. 발주기관 요구를 먼저 설명합니다. 지난 응답의 예시는 뺐습니다."
+    assert check(data).slide["notes"] == "발주기관 요구를 먼저 설명합니다."
+
+
+def test_prompt_asks_for_the_learned_sentence_ending():
+    options = dict(unit=UNIT, label="품질", overview="", glossary=[], evidence=evidence(), kind=COMMON)
+    assert "'~니다'" in sheet_write_prompt([row_of(RESPONSE)], BOOK, ending="nida", **options).user
+    assert "[문장 끝]" not in sheet_write_prompt([row_of(RESPONSE)], BOOK, **options).user
