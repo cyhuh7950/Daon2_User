@@ -6,7 +6,7 @@
   소제목은 소제목째 지운다. 그림 자리는 늘 지운다.
 - 가로 묶음은 남은 것이 원래 폭을 채우게 넓히고, 세로 묶음은 위로 당긴다. 그 뒤 본문을 위에서부터 다시 놓으면서 빈 높이를
   묶음·표·상자를 늘려 채운다(`_STRETCH_MAX`배까지, 글자·그림 크기는 그대로).
-- 글이 넘치면 1pt까지 줄이고, 그래도 넘치면 뒤쪽 줄·문장을 통째로 빼서 `dropped`로 돌려준다. 한 문장이 넘치면 자르지 않고
+- 글이 넘치면 1pt까지(서버가 채우는 제목·기관명 칸은 60%까지) 줄이고, 그래도 넘치면 뒤쪽 줄·문장을 통째로 빼서 `dropped`로 돌려준다. 한 문장이 넘치면 자르지 않고
   `overflow`에 적는다.
 """
 from __future__ import annotations
@@ -29,6 +29,9 @@ _SLACK = 1.05  # 줄 높이 계산 오차
 _SMALL_H = 0.045  # 이보다 낮은 도형(한 줄 글·띠)은 늘리지 않는다
 _SMALL_W = 0.07
 _GAP = 0.02  # 사이에 있던 것이 지워진 두 덩이의 새 간격
+_TITLES = frozenset({"title", "subtitle", "chapter_title", "section_title", "agency", "proposer", "page_no", "chapter_no", "date",
+                     "requirement", "list"})  # 서버가 채우는 칸. 다시 쓰게 할 수 없으니 더 줄인다
+_TITLE_MIN = 0.6
 _BULLET = re.compile(r"^\s*([•·▪■\-–○●①-⑩])\s*")
 _SENTENCE = re.compile(r"(?<=[가-힣)][.。!?])\s+")
 
@@ -281,7 +284,9 @@ def _write(canvas: _Canvas, cell: Cell, body: Any, text: str, result: FillResult
     def fits(rows: list[str], pt: float) -> bool:
         return measure_height("\n".join(rows), font_name=_FONT, size_pt=pt, width_emu=round(width), ea_font_name=_FONT) <= height * _SLACK
     if text and not fits(lines, size):
-        size = max(size - 1, 1)
+        least = max(cell.size_pt * _TITLE_MIN if cell.role in _TITLES else cell.size_pt - 1, 1)
+        while size > least and not fits(lines, size):
+            size = max(size - 1, least)
         result.shrunk.append(cell.id)
         lines, lost = _trim(lines, lambda rows: fits(rows, size))
         result.dropped.extend(lost)

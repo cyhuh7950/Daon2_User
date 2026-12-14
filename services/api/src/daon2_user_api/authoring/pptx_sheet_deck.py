@@ -1,0 +1,354 @@
+"""제안서 장표로 덱 만들기(설계 2026-12-14 제안서 템플릿 장표 §4.5).
+
+모든 장을 템플릿 장표 복제로 만든다. 본문은 `values`의 칸 번호별 글을 넣고, 공통 틀·표지·목차·장 구분·요구 대응표는
+서버가 채운다. 쪽 번호·장의 절 목록·요구의 제안 위치는 `pages`에서 계산한다. 템플릿에 표지·장 구분·조견표 장이 없으면
+본문 장의 공통 틀만 남긴 장으로 대신한다.
+"""
+from __future__ import annotations
+
+import copy
+import io
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from lxml import etree
+from pptx import Presentation
+
+from .pptx_clone import clone_slide
+from .pptx_render import FIXED_TIME, _delete_slide, _normalize_zip, _write_notes
+from .pptx_sheet_fill import FillResult, _put_lines, _set_size, fill_sheet
+from .pptx_sheets import Cell, Sheet, read_sheets
+from .text_fit import measure_height
+
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_FONT = "Malgun Gothic"
+_EMU_PT = 12700
+_BLANK_MAX = 0.25
+_ROMAN = ((10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
+
+
+@dataclass
+class SheetDeck:
+    content: bytes
+    issues: list[dict] = field(default_factory=list)  # {"page": 쪽(1부터), "kind", "text"}
+
+
+@dataclass
+class _Chapter:
+    number: int
+    title: str
+    sections: list[tuple[str, str]] = field(default_factory=list)  # (절 제목, 첫 쪽 번호)
+
+
+def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str, proposer: str,
+                  closing_note: str = "") -> SheetDeck:
+    """pages: `kind` cover·toc·section·matrix·body.
+
+    - cover: subtitle, project, date
+    - section: chapter(번호)
+    - body: sheet(템플릿 장 번호), chapter, chapter_title, section_title, requirement, values, notes, refs
+    - matrix: groups [{"title", "rows": [{"no", "name", "place"?, "page"?}]}]
+    """
+    prs = Presentation(io.BytesIO(template))
+    sheets = read_sheets(prs)
+    originals = list(prs.slides)
+    maker = _Maker(prs, sheets, originals, pages, title, agency, proposer)
+    for index, page in enumerate(pages):
+        slide, notes = maker.make(index, page)
+        spec = {"notes": "\n".join(part for part in (str(page.get("notes") or "").strip(), *notes) if part), "refs": page.get("refs")}
+        _write_notes(slide, spec, closing_note if index == len(pages) - 1 else "")
+    for original in originals:
+        _delete_slide(prs, original)
+    for element in list(prs.part._element.iter()):  # 지운 장을 가리키는 구역 목록이 남으면 파일이 깨졌다고 나온다
+        if isinstance(element.tag, str) and etree.QName(element.tag).localname in ("custShowLst", "sectionLst"):
+            holder = element.getparent()
+            (holder.getparent() if etree.QName(holder.tag).localname == "ext" else holder).remove(
+                holder if etree.QName(holder.tag).localname == "ext" else element)
+    core = prs.core_properties
+    core.title = title
+    core.author = core.last_modified_by = ""
+    core.created = core.modified = FIXED_TIME
+    core.revision = 1
+    buffer = io.BytesIO()
+    prs.save(buffer)
+    return SheetDeck(_normalize_zip(buffer.getvalue()), maker.issues)
+
+
+class _Maker:
+    def __init__(self, prs: Any, sheets: list[Sheet], originals: list[Any], pages: list[dict], title: str, agency: str,
+                 proposer: str) -> None:
+        self.prs, self.sheets, self.originals = prs, sheets, originals
+        self.title, self.agency, self.proposer = title, agency, proposer
+        self.issues: list[dict] = []
+        self.by_kind = {sheet.kind: sheet for sheet in reversed(sheets)}
+        bodies = [sheet for sheet in sheets if sheet.kind in ("body", "matrix")]
+        if not bodies:
+            raise ValueError("template has no body sheet")
+        wanted = ("chapter_no", "chapter_title", "section_title", "headline", "key_message", "page_no")
+        self.frame = max(bodies, key=lambda sheet: sum(sheet.by_role(role) is not None for role in wanted))
+        sample = " ".join(cell.text for sheet in sheets for cell in sheet.cells if cell.role in ("chapter_no", "page_no"))
+        self.style = "unicode" if re.search(r"[Ⅰ-Ⅻ]", sample) else "ascii" if re.search(r"\b[IVX]+\b", sample) else "digit"
+        self.labels: dict[int, str] = {}
+        self.chapters: dict[int, _Chapter] = {}
+        self._number(pages)
+        self.toc = self._split_toc(sum(page["kind"] == "toc" for page in pages))
+        self.matrix = self._split_matrix([page for page in pages if page["kind"] == "matrix"], pages)
+
+    # ------------------------------------------------------------ 번호
+
+    def roman(self, number: int) -> str:
+        if number == 0 or self.style == "digit":
+            return str(number)
+        if self.style == "unicode" and number <= 12:
+            return chr(ord("Ⅰ") + number - 1)
+        out = ""
+        for value, mark in _ROMAN:
+            while number >= value:
+                out, number = out + mark, number - value
+        return out
+
+    def _number(self, pages: list[dict]) -> None:
+        counts: dict[int, int] = {}
+        for index, page in enumerate(pages):
+            if page["kind"] == "matrix":
+                number = 0
+            elif page["kind"] == "body":
+                number = int(page["chapter"])
+            else:
+                continue
+            counts[number] = counts.get(number, 0) + 1
+            self.labels[index] = f"{self.roman(number)}-{counts[number]}"
+            if page["kind"] == "body":
+                chapter = self.chapters.setdefault(number, _Chapter(number, str(page.get("chapter_title") or "")))
+                name = str(page.get("section_title") or "")
+                if name and name not in [known for known, _ in chapter.sections]:
+                    chapter.sections.append((name, self.labels[index]))
+
+    # ------------------------------------------------------------ 장 만들기
+
+    def make(self, index: int, page: dict) -> tuple[Any, list[str]]:
+        kind = page["kind"]
+        if kind == "cover":
+            return self._cover(index, page)
+        if kind == "toc":
+            return self._index_page(index, "목차", self.toc.pop(0) if self.toc else [])
+        if kind == "section":
+            return self._section(index, page)
+        if kind == "matrix":
+            return self._matrix(index, page)
+        return self._body(index, page)
+
+    def _frame_values(self, sheet: Sheet, index: int, number: int | None, chapter: str, section: str, requirement: str = "") -> dict:
+        given = {"chapter_no": self.roman(number) if number is not None else "", "chapter_title": chapter, "section_title": section,
+                 "requirement": requirement, "page_no": self.labels.get(index, ""), "agency": self.agency, "proposer": self.proposer}
+        return {cell.id: given.get(cell.role, "") for cell in sheet.cells if cell.role in given}
+
+    def _fill(self, index: int, slide: Any, sheet: Sheet, values: dict, body: bool = False) -> list[str]:
+        return self._report(index, fill_sheet(slide, sheet, values), body)
+
+    def _report(self, index: int, result: FillResult, body: bool) -> list[str]:
+        for text in result.dropped:
+            self.issues.append({"page": index + 1, "kind": "dropped", "text": text})
+        for name in result.overflow:
+            self.issues.append({"page": index + 1, "kind": "overflow", "text": name})
+        if body and result.blank_ratio > _BLANK_MAX:
+            self.issues.append({"page": index + 1, "kind": "blank", "text": f"{result.blank_ratio:.0%}"})
+        return ["장표에 넣지 못한 글: " + " / ".join(result.dropped)] if result.dropped else []
+
+    def _cover(self, index: int, page: dict) -> tuple[Any, list[str]]:
+        sheet = self.by_kind.get("cover")
+        if sheet is None:
+            return self._index_page(index, self.title, [])
+        slide = clone_slide(self.prs, self.originals[sheet.index])
+        name = "\n".join(part for part in (str(page.get("project") or "").strip(), self.title) if part)
+        given = {"title": name, "subtitle": page.get("subtitle"), "date": page.get("date"), "agency": self.agency,
+                 "proposer": self.proposer}
+        return slide, self._fill(index, slide, sheet, {"cells": {cell.id: given.get(cell.role) for cell in sheet.cells}})
+
+    def _section(self, index: int, page: dict) -> tuple[Any, list[str]]:
+        number = int(page["chapter"])
+        chapter = self.chapters.get(number) or _Chapter(number, str(page.get("chapter_title") or ""))
+        sheet = self.by_kind.get("section")
+        if sheet is None:
+            return self._index_page(index, chapter.title, [chapter], number)
+        slide = clone_slide(self.prs, self.originals[sheet.index])
+        given = {"chapter_no": self.roman(number), "title": chapter.title, "list": "\n".join(name for name, _ in chapter.sections)}
+        cells: dict[str, Any] = {}
+        for cell in sheet.cells:
+            cells[cell.id] = given.pop(cell.role, "")  # 같은 역할이 둘이면 첫 칸만
+        return slide, self._fill(index, slide, sheet, {"cells": cells})
+
+    def _body(self, index: int, page: dict) -> tuple[Any, list[str]]:
+        sheet = self.sheets[int(page["sheet"])]
+        slide = clone_slide(self.prs, self.originals[sheet.index])
+        values = page.get("values") or {}
+        frame = self._frame_values(sheet, index, int(page["chapter"]), str(page.get("chapter_title") or ""),
+                                   str(page.get("section_title") or ""), str(page.get("requirement") or ""))
+        return slide, self._fill(index, slide, sheet, {"cells": {**(values.get("cells") or {}), **frame}, "tables": values.get("tables")},
+                                 body=True)
+
+    # ------------------------------------------------------------ 요구 대응표
+
+    def _split_matrix(self, matrices: list[dict], pages: list[dict]) -> list[list[tuple[str, list[dict]]]]:
+        """모든 대응표 장의 표에 요구 묶음을 차례로 나눈다. 들어가지 않은 요구는 마지막 장의 남는 목록으로."""
+        sheet = self.by_kind.get("matrix")
+        groups = [(str(group.get("title") or ""), list(group.get("rows") or [])) for page in matrices for group in page.get("groups") or []]
+        places = self._places(pages)
+        groups = [(name, [{**places.get(str(row.get("no") or ""), {}), **row} for row in rows]) for name, rows in groups if rows]
+        self.left_over: list[dict] = []
+        if not matrices or sheet is None:
+            self.left_over = [row for _, rows in groups for row in rows]
+            return []
+        out: list[list[tuple[str, list[dict]]]] = []
+        for _ in matrices:
+            tables: list[tuple[str, list[dict]]] = []
+            for table in sheet.tables:
+                if not groups:
+                    break
+                name, rows = groups.pop(0)
+                tables.append((name, rows[:table.max_rows]))
+                if rows[table.max_rows:]:
+                    groups.insert(0, (name if name.endswith("(계속)") else f"{name} (계속)".strip(), rows[table.max_rows:]))
+            out.append(tables)
+        self.left_over = [row for _, rows in groups for row in rows]
+        return out
+
+    def _places(self, pages: list[dict]) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for index, page in enumerate(pages):
+            if page["kind"] == "body":
+                for number in re.split(r"[,\s]+", str(page.get("requirement") or "")):
+                    if number:
+                        out.setdefault(number, {"place": str(page.get("section_title") or ""), "page": self.labels[index]})
+        return out
+
+    def _matrix(self, index: int, page: dict) -> tuple[Any, list[str]]:
+        sheet = self.by_kind.get("matrix")
+        name = str(page.get("section_title") or "요구사항 대응표")
+        tables = self.matrix.pop(0) if self.matrix else []
+        notes = []
+        if not self.matrix and self.left_over:
+            missing = ", ".join(str(row.get("no") or row.get("name") or "") for row in self.left_over)
+            self.issues.append({"page": index + 1, "kind": "matrix_left", "text": missing})
+            notes.append("대응표에 넣지 못한 요구: " + missing)
+            self.left_over = []
+        if sheet is None:
+            slide, more = self._index_page(index, name, [])
+            return slide, notes + more
+        slide = clone_slide(self.prs, self.originals[sheet.index])
+        values: dict[str, Any] = {"cells": self._frame_values(sheet, index, 0, name, name), "tables": {}}
+        headings = sorted((cell for cell in sheet.all_cells() if cell.role in ("heading", "text")), key=lambda cell: cell.y)
+        for table, (title, rows) in zip(sheet.tables, tables):
+            shape = slide.shapes[table.shape]
+            above = [cell for cell in headings if cell.y < shape.top]
+            if above:
+                values["cells"][above[-1].id] = title
+            head = [cell.text for cell in shape.table.rows[0].cells]
+            values["tables"][table.id] = {"rows": [[_matrix_cell(column, row) for column in head] for row in rows]}
+        return slide, notes + self._fill(index, slide, sheet, values)
+
+    # ------------------------------------------------------------ 목차(본문 틀만 남긴 장)
+
+    def _split_toc(self, count: int) -> list[list[_Chapter]]:
+        chapters = [self.chapters[number] for number in sorted(self.chapters)]
+        out: list[list[_Chapter]] = []
+        for left in range(count, 0, -1):
+            total = sum(len(chapter.sections) + 2 for chapter in chapters)
+            taken: list[_Chapter] = []
+            size = 0
+            while chapters and (left == 1 or not taken or size + (len(chapters[0].sections) + 2) / 2 <= total / left):
+                size += len(chapters[0].sections) + 2
+                taken.append(chapters.pop(0))
+            out.append(taken)
+        return out
+
+    def _index_page(self, index: int, name: str, chapters: list[_Chapter], number: int | None = None) -> tuple[Any, list[str]]:
+        sheet = self.frame
+        slide = clone_slide(self.prs, self.originals[sheet.index])
+        shapes = list(slide.shapes)
+        bar = sheet.by_role("headline") or sheet.by_role("section_title")
+        entry = sheet.by_role("key_message") or bar
+        bars = [copy.deepcopy(shapes[at]._element) for at in sorted(bar.shapes)] if bar else []
+        entries = [copy.deepcopy(shapes[entry.shapes[0]]._element)] if entry and entry.shapes else []
+        notes = self._fill(index, slide, sheet, {"cells": self._frame_values(sheet, index, number, name, name if not chapters else "")})
+        if not chapters or not bars or not entries or bar is None or entry is None:
+            return slide, notes
+        section = sheet.by_role("section_title")
+        top = (section.y if section else bar.y)
+        foot = min((cell.y for cell in sheet.cells if cell.role in ("page_no", "proposer")), default=0.94 * int(self.prs.slide_height))
+        room = foot - top - 0.02 * int(self.prs.slide_height)
+        scale = 1.0
+        while scale > 0.65 and self._toc_height(chapters, bar, entry, scale) > room:
+            scale -= 0.05
+        if self._toc_height(chapters, bar, entry, scale) > room:
+            self.issues.append({"page": index + 1, "kind": "overflow", "text": name})
+        tree = slide.shapes._spTree
+        y = top
+        for chapter in chapters:
+            for element in bars:
+                box = self._append(slide, tree, element)
+                if box.has_text_frame and box.text_frame.text.strip():
+                    _put_lines(_body_of(box), [f"{self.roman(chapter.number)}. {chapter.title}"])
+                    _set_size(_body_of(box), bar.size_pt * scale)
+                box.top, box.height = round(y + (box.top - bar.y) * scale), round(box.height * scale)
+            y += bar.h * scale + 3 * _EMU_PT
+            if chapter.sections:
+                box = self._append(slide, tree, entries[0])
+                box.left, box.top = round(bar.x), round(y)
+                box.width, box.height = round(bar.w), round(self._list_height(chapter, entry, bar.w, scale))
+                body = _body_of(box)
+                _put_lines(body, [f"{title}\t{label}" for title, label in chapter.sections])
+                _set_size(body, entry.size_pt * scale)
+                _right_tab(body, round(bar.w - 12 * _EMU_PT))
+                y += box.height
+            y += 9 * _EMU_PT * scale
+        return slide, notes
+
+    def _list_height(self, chapter: _Chapter, entry: Cell, width: float, scale: float) -> float:
+        text = "\n".join(title for title, _ in chapter.sections)
+        return measure_height(text, font_name=_FONT, size_pt=entry.size_pt * scale, width_emu=round(width * 0.85),
+                              ea_font_name=_FONT) * 1.1 + 6 * _EMU_PT
+
+    def _toc_height(self, chapters: list[_Chapter], bar: Cell, entry: Cell, scale: float) -> float:
+        return sum(bar.h * scale + 3 * _EMU_PT + 9 * _EMU_PT * scale
+                   + (self._list_height(chapter, entry, bar.w, scale) if chapter.sections else 0) for chapter in chapters)
+
+    def _append(self, slide: Any, tree: Any, element: Any) -> Any:
+        new = copy.deepcopy(element)
+        used = [int(node.get("id")) for node in tree.iter() if isinstance(node.tag, str) and node.tag.endswith("}cNvPr")]
+        for number, node in enumerate((node for node in new.iter() if str(node.tag).endswith("}cNvPr")), 1):
+            node.set("id", str(max(used) + number))
+        tree.append(new)
+        return list(slide.shapes)[-1]
+
+
+def _body_of(shape: Any) -> Any:
+    return shape.text_frame._txBody
+
+
+def _right_tab(body: Any, position: int) -> None:
+    """문단마다 오른쪽 정렬 탭(쪽 번호 자리). 글머리표 들여쓰기는 없앤다."""
+    for paragraph in body.findall(f"{{{_A}}}p"):
+        props = paragraph.get_or_add_pPr()
+        for old in props.findall(f"{{{_A}}}tabLst"):
+            props.remove(old)
+        tabs = etree.SubElement(props, f"{{{_A}}}tabLst")
+        etree.SubElement(tabs, f"{{{_A}}}tab", pos=str(position), algn="r")
+        after = [node for node in props if etree.QName(node.tag).localname in ("defRPr", "extLst")]
+        if after:
+            after[0].addprevious(tabs)
+
+
+def _matrix_cell(column: str, row: dict) -> str:
+    if "번호" in column:
+        field_name = "no"
+    elif "페이지" in column or "쪽" in column:
+        field_name = "page"
+    elif "명칭" in column or "요구" in column:
+        field_name = "name"
+    elif "제안" in column or "목차" in column or "위치" in column:
+        field_name = "place"
+    else:
+        return ""
+    return str(row.get(field_name) or "")
