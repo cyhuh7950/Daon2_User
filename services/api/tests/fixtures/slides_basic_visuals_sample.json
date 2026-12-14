@@ -1,0 +1,123 @@
+{
+ "title": "도시 텃밭",
+ "slides": [
+  {
+   "visual": "kpi",
+   "headline": "텃밭 참여 가구가 2년 만에 3배 가까이 늘었다",
+   "items": [
+    {
+     "title": "2024년 참여 가구",
+     "text": "첫해에는 120가구가 참여했다",
+     "value": "120가구"
+    },
+    {
+     "title": "2026년 참여 가구",
+     "text": "올해는 340가구가 참여하고 있다",
+     "value": "340가구"
+    },
+    {
+     "title": "참여자 만족도",
+     "text": "설문 응답자의 87%가 만족한다고 답했다",
+     "value": "87%"
+    }
+   ],
+   "table": null,
+   "chart": null,
+   "notes": "",
+   "refs": [
+    "S1"
+   ]
+  },
+  {
+   "visual": "icon_rows",
+   "headline": "텃밭은 이웃·아이·살림에 모두 도움이 된다",
+   "items": [
+    {
+     "title": "이웃과 가까워진다",
+     "text": "함께 물을 주고 수확을 나누며 처음 인사를 나눈 이웃이 늘었다",
+     "value": null
+    },
+    {
+     "title": "아이들의 배움터가 된다",
+     "text": "아이들이 씨앗이 자라는 과정을 직접 보고 먹거리의 소중함을 배운다",
+     "value": null
+    },
+    {
+     "title": "식비가 줄어든다",
+     "text": "여름철 채소를 직접 길러 가구당 한 달 식비가 약 3만 원 줄었다",
+     "value": null
+    }
+   ],
+   "table": null,
+   "chart": null,
+   "notes": "",
+   "refs": [
+    "S1"
+   ]
+  },
+  {
+   "visual": "steps",
+   "headline": "씨앗에서 퇴비까지, 텃밭의 한 해는 다시 처음으로 돌아온다",
+   "items": [
+    {
+     "title": "씨앗 심기",
+     "text": "3월에 상추·토마토 씨앗을 심는다",
+     "value": null
+    },
+    {
+     "title": "가꾸기",
+     "text": "물 주기와 잡초 뽑기를 당번제로 한다",
+     "value": null
+    },
+    {
+     "title": "수확",
+     "text": "6~9월에 채소를 거둔다",
+     "value": null
+    },
+    {
+     "title": "나눔",
+     "text": "남는 채소는 경로당과 나눈다",
+     "value": null
+    },
+    {
+     "title": "퇴비 만들기",
+     "text": "남은 줄기와 잎으로 퇴비를 만들어 다음 해에 쓴다",
+     "value": null
+    }
+   ],
+   "table": null,
+   "chart": null,
+   "notes": "",
+   "refs": [
+    "S1"
+   ]
+  },
+  {
+   "visual": "steps",
+   "headline": "신청자 500가구 중 150가구가 1년 넘게 꾸준히 참여했다",
+   "items": [
+    {
+     "title": "신청",
+     "text": "500가구가 신청했다",
+     "value": "500"
+    },
+    {
+     "title": "선정",
+     "text": "추첨으로 200가구를 뽑았다",
+     "value": "200"
+    },
+    {
+     "title": "1년 지속",
+     "text": "150가구가 1년 넘게 계속 참여했다",
+     "value": "150"
+    }
+   ],
+   "table": null,
+   "chart": null,
+   "notes": "",
+   "refs": [
+    "S1"
+   ]
+  }
+ ]
+}

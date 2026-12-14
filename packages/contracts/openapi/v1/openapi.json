@@ -541,7 +541,7 @@
       "get": {
         "operationId": "getStudioImagePreferences",
         "tags": ["Preferences"],
-        "summary": "사용자 그림 설정 조회",
+        "summary": "사용자 그림 설정 조회(data: on_failure, inspect, max_images, org_max, expression, image_model {connection_id, model_id} 또는 null, image_models [{connection_id, model_id, label}])",
         "x-implementation-owner": "STUDIO-ILLUSTRATIONS-3",
         "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
       },
@@ -550,7 +550,7 @@
         "tags": ["Preferences"],
         "summary": "사용자 그림 설정 저장(조직 최대 초과는 STUDIO_IMAGE_LIMIT_EXCEEDED 400)",
         "x-implementation-owner": "STUDIO-ILLUSTRATIONS-3",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["on_failure", "inspect", "max_images"], "properties": {"on_failure": {"type": "string", "enum": ["skip", "stop"]}, "inspect": {"type": "boolean"}, "max_images": {"type": "integer", "minimum": 1, "maximum": 200}}}}}},
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["on_failure", "inspect", "max_images"], "properties": {"on_failure": {"type": "string", "enum": ["skip", "stop"]}, "inspect": {"type": "boolean"}, "max_images": {"type": "integer", "minimum": 1, "maximum": 200}, "expression": {"type": "string", "enum": ["basic", "editable"], "description": "basic=기본형, editable=기본형 + 그림. 없으면 이전 값을 유지한다."}, "image_model": {"description": "그림 모델. 없으면 이전 값을 유지하고 null이면 지운다. 후보에 없으면 STUDIO_IMAGE_MODEL_INVALID 400.", "oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["connection_id", "model_id"], "properties": {"connection_id": {"type": "string", "minLength": 1}, "model_id": {"type": "string", "minLength": 1}}}]}}}}}},
         "responses": {"200": {"$ref": "#/components/responses/SuccessResponse"}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "412": {"$ref": "#/components/responses/PreconditionFailed"}, "500": {"$ref": "#/components/responses/SafeFailure"}}
       }
     },

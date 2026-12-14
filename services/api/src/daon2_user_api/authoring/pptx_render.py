@@ -55,7 +55,7 @@ class RenderResult:
 
 
 def render_deck(template: bytes | None, slides: list[dict], *, title: str, closing_note: str,
-                shrink_title: bool = False) -> RenderResult:
+                shrink_title: bool = False, figures: bool = False) -> RenderResult:
     prs = Presentation(io.BytesIO(template)) if template else _fixed_theme_deck()
     patterns = [slide for slide in prs.slides if pattern_type_of(slide)]
     frames = {}
@@ -86,7 +86,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
                             template_title=template is not None, shrink_title=shrink_title,
-                            reveal=_reveal(spec))
+                            reveal=_reveal(spec), figures=figures)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -100,7 +100,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
                             template_title=template is not None, shrink_title=shrink_title,
-                            reveal=_reveal(spec))
+                            reveal=_reveal(spec), figures=figures)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"

@@ -58,3 +58,127 @@ def test_요청문에는_장_수와_글머리표_금지가_들어간다():
 
 def test_is_v2는_스키마_이름으로_판단한다():
     assert is_v2({"schema": SCHEMA_NAME}) and not is_v2({"schema": "studio.slides.v1"}) and SCHEMA_NAME == "studio.slides.v2"
+
+
+# ---- 기본형 보강: 도식 7종·아이콘·center·axes
+
+def _four(icon=None):
+    names = ["씨앗", "싹", "열매", "수확"]
+    return [{"title": n, "text": "무인 대출 기기", "value": None, "icon": icon} for n in names]
+
+
+def _diagram(visual, items=None, **extra):
+    return {**s(visual, "순환으로 이어집니다", items=items if items is not None else _four()), **extra}
+
+
+def _validated(slide, text="가상 도서관은 무인 대출 기기를 운영한다. 참여율 12%"):
+    return validate_v2({"title": "T", "slides": [s("cover", "표지"), slide]}, pack(["S1"], text))
+
+
+def test_prompt_lists_new_visuals_and_icons():
+    text = plan_prompt("6장")
+    assert all(v in text for v in ("cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"))
+    assert "users(" in text and "24자" in text and "12자" in text
+
+
+def test_validate_keeps_icon_center_axes():
+    items = [{**i, "icon": "sprout"} for i in _four()]
+    body, _, _ = _validated(_diagram("cycle", items, center="1년"))
+    slide = body["slides"][1]
+    assert slide["visual"] == "cycle" and slide["center"] == "1년" and slide["items"][0]["icon"] == "sprout"
+    body, _, _ = _validated(_diagram("matrix", axes=["효과", "비용"]))
+    assert body["slides"][1]["visual"] == "matrix" and body["slides"][1]["axes"] == ["효과", "비용"]
+    assert "center" not in body["slides"][1]
+
+
+def test_unknown_icon_saved_as_none():
+    body, _, _ = _validated(_diagram("cycle", _four("사람"), center="1년"))
+    assert all(item["icon"] is None for item in body["slides"][1]["items"])
+
+
+def test_matrix_without_axes_becomes_grid():
+    body, _, _ = _validated(_diagram("matrix"))
+    assert body["slides"][1]["visual"] == "grid" and "axes" not in body["slides"][1]
+
+
+def test_hub_without_center_becomes_cards():
+    body, _, _ = _validated(_diagram("hub"))
+    assert body["slides"][1]["visual"] == "cards"
+
+
+def test_diagram_item_count_out_of_range_becomes_cards():
+    two = _four()[:2]
+    assert _validated(_diagram("cycle", two, center="1년"))[0]["slides"][1]["visual"] == "cards"  # steps는 3~6이라 못 쓴다
+    assert _validated(_diagram("before_after", _four()[:3]))[0]["slides"][1]["visual"] == "cards"  # compare는 2뿐
+    assert _validated(_diagram("funnel", two))[0]["slides"][1]["visual"] == "cards"
+
+
+def test_funnel_value_not_in_source_is_removed():
+    items = [{"title": "가", "text": "", "value": "999", "icon": None}, {"title": "나", "text": "", "value": "12%", "icon": None},
+             {"title": "다", "text": "", "value": None, "icon": None}]
+    body, warnings, _ = _validated(_diagram("funnel", items))
+    assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None]
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+def test_old_body_without_new_keys_still_valid():
+    body, _, _ = _validated(s("cards", "가"))
+    assert body["slides"][1]["visual"] == "cards"
+    assert all(item.get("icon") is None for item in body["slides"][1]["items"])
+
+
+def test_cover_table_split_keeps_icons_by_number():
+    cover = {**s("cover", "표지"), "table": {"columns": ["a"], "rows": [["b"]]}}
+    slide = _diagram("cycle", [{**i, "icon": "sprout"} for i in _four()], center="1년")
+    body, _, _ = validate_v2({"title": "T", "slides": [cover, slide]}, pack(["S1"]))
+    cyc = [x for x in body["slides"] if x["visual"] == "cycle"][0]
+    assert cyc["items"][0]["icon"] == "sprout" and cyc["center"] == "1년"
+
+
+@pytest.mark.parametrize("visual,count,expected", [("cycle", 2, "cards"), ("cycle", 8, "cards"), ("before_after", 3, "cards"),
+                                                   ("before_after", 1, "cards"), ("cycle", 7, "cards"), ("funnel", 2, "cards")])
+def test_count_fallback_stays_inside_fallback_budget(visual, count, expected):
+    items = [{"title": f"항{i}", "text": "무인 대출 기기", "value": None, "icon": None} for i in range(count)]
+    body, _, _ = _validated(_diagram(visual, items, center="1년"))
+    assert body["slides"][1]["visual"] == expected
+
+
+def test_count_fallback_uses_mapped_visual_when_in_range():
+    two = [{"title": "가", "text": "무인 대출 기기", "value": None}, {"title": "나", "text": "회원증", "value": None}]
+    three = two + [{"title": "다", "text": "반납함", "value": None}]
+    assert _validated(_diagram("cycle", two, center="1"))[0]["slides"][1]["visual"] == "cards"  # steps는 3~6, cards 2~4
+    assert _validated(_diagram("before_after", three))[0]["slides"][1]["visual"] == "cards"
+
+
+@pytest.mark.parametrize("visual,count,axes", [("before_after", 2, None), ("cycle", 3, None), ("pyramid", 3, None),
+                                               ("hierarchy", 3, None), ("hub", 3, None), ("matrix", 4, ["효과", "비용"])])
+def test_diagram_value_not_in_source_is_removed(visual, count, axes):
+    """before_after는 값을 크게 그린다. 도식은 모두 funnel처럼 근거 없는 값을 지우고 경고한다."""
+    values = ["777일", "12%", None, None][:count]
+    items = [{"title": f"항{i}", "text": "무인 대출 기기", "value": v, "icon": None} for i, v in enumerate(values)]
+    body, warnings, _ = _validated(_diagram(visual, items, center="1년", axes=axes))
+    assert body["slides"][1]["visual"] == visual
+    assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+@pytest.mark.parametrize("visual,count,expected", [("funnel", 2, "cards"), ("funnel", 6, "cards"), ("before_after", 3, "cards")])
+def test_count_fallback_moves_only_verified_values_into_title(visual, count, expected):
+    """값을 그리지 않는 구성으로 바뀌어도 확인된 값은 이름표에 남고, 근거 없는 값은 이름표로도 가지 않는다."""
+    values = ["12%", "777일", None, None, None, None][:count]
+    items = [{"title": f"항목{'가나다라마바'[i]}", "text": "무인 대출 기기", "value": v, "icon": None} for i, v in enumerate(values)]
+    body, warnings, _ = _validated(_diagram(visual, items))
+    slide = body["slides"][1]
+    assert slide["visual"] == expected and [i["title"] for i in slide["items"]][:2] == ["항목가 12%", "항목나"]
+    assert all(i["value"] is None for i in slide["items"])
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)
+
+
+@pytest.mark.parametrize("visual,count", [("cards", 2), ("icon_rows", 3), ("steps", 3), ("compare", 2), ("grid", 4), ("text", 1)])
+def test_value_is_checked_on_every_visual(visual, count):
+    """값을 그리지 않는 구성이라도 항목 목록·글 내보내기에는 나가므로 근거 없는 값은 지우고 경고한다."""
+    values = ["777일", "12%", None, None][:count]
+    items = [{"title": f"항목{'가나다라'[i]}", "text": "무인 대출 기기", "value": v} for i, v in enumerate(values)]
+    body, warnings, _ = _validated(s(visual, "가", items=items))
+    assert [i["value"] for i in body["slides"][1]["items"]] == [None, "12%", None, None][:count]
+    assert any(w["code"] == "UNVERIFIED_CLAIM" for w in warnings)

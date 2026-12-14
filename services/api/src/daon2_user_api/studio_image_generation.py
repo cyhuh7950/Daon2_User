@@ -31,6 +31,11 @@ FAKE_SIZE = (1376, 768)  # Gemini 1K 16:9 크기
 _FAKE_ENV = "DAON_STUDIO_FAKE_IMAGE"
 
 
+def drawable_endpoint(base_url: str | None) -> bool:
+    """이 주소의 모델로 그릴 수 있는가. 그리기와 설정 화면 후보 목록이 함께 쓴다."""
+    return (urlsplit(base_url or "").hostname or "").lower() == GEMINI_HOST
+
+
 class ImageUnavailable(Exception):
     """연결 없음·외부 전송 거부·공급자 오류·응답 이상. code만 담는다(비밀값 금지)."""
 
@@ -203,24 +208,35 @@ class StudioImageService:
 
     @staticmethod
     def _is_gemini(model) -> bool:  # type: ignore[no-untyped-def]
-        return (urlsplit(model.base_url).hostname or "").lower() == GEMINI_HOST
+        return drawable_endpoint(model.base_url)
 
-    def available(self, context: StudioContext) -> tuple[bool, bool]:
-        """(그리기 가능, 검사 가능). 워크스페이스 기본 이미지 모델이 없거나 지원하지 않는 공급자면 (False, False)."""
+    def _resolve(self, context: StudioContext, connection_id: str | None, model_id: str | None):  # type: ignore[no-untyped-def]
+        """사용자가 고른 그림 모델(둘 다 있을 때)은 그 후보로, 아니면 Workspace 「이미지 생성 기본 모델」로 해석한다."""
+        if connection_id is not None and model_id is not None:
+            return self._resolver.resolve(self._model_context(context), CAPABILITY, connection_id=connection_id, model_id=model_id)
+        return self._resolver.resolve(self._model_context(context), CAPABILITY)
+
+    def available(self, context: StudioContext, *, connection_id: str | None = None,
+                  model_id: str | None = None) -> tuple[bool, bool]:
+        """(그리기 가능, 검사 가능). 해석할 이미지 모델이 없거나 지원하지 않는 공급자면 (False, False).
+        고른 모델을 해석하지 못해도 기본 모델로 대신하지 않는다."""
         if self._is_fake():
             return True, True
         try:
-            with self._resolver.resolve(self._model_context(context), CAPABILITY) as model:
+            with self._resolve(context, connection_id, model_id) as model:
                 supported = self._is_gemini(model)
         except WorkspaceModelUnavailable:
             return False, False
         return supported, supported
 
-    def client(self, context: StudioContext) -> ImageClient:
+    def client(self, context: StudioContext, *, connection_id: str | None = None, model_id: str | None = None) -> ImageClient:
+        """고른 모델을 해석하지 못하면(연결 해제·이미지 생성 기능 없음·허용 안 됨) ImageUnavailable("IMAGE_MODEL_UNAVAILABLE").
+        다른 모델로 몰래 바꾸면 비용과 결과가 사용자 모르게 달라지므로 기본 모델로 대신하지 않는다."""
         if self._is_fake():
             return FakeImageClient()
+        chosen = connection_id is not None and model_id is not None
         try:
-            with self._resolver.resolve(self._model_context(context), CAPABILITY) as model:
+            with self._resolve(context, connection_id, model_id) as model:
                 if not self._is_gemini(model):
                     raise ImageUnavailable("IMAGE_PROVIDER_UNSUPPORTED")
                 # 해제될 자격증명 객체를 붙들지 않도록 게이트 판정에 필요한 값만 복사한다.
@@ -235,7 +251,8 @@ class StudioImageService:
                 key = model.credential_text(required=True)
                 return GeminiImageClient(model.model_id, key or "", self._transport, authorize, info)
         except WorkspaceModelUnavailable as error:
-            raise ImageUnavailable(error.code) from None
+            # 일시 장애(retryable, 예: DB 연결)는 원래 코드 그대로 둔다. 「그림 모델 없음」은 고른 모델을 정말 쓸 수 없을 때만.
+            raise ImageUnavailable("IMAGE_MODEL_UNAVAILABLE" if chosen and not error.retryable else error.code) from None
 
     def _authorizer(self, context: StudioContext, model):  # type: ignore[no-untyped-def]
         def authorize(size_bytes: int) -> bool:

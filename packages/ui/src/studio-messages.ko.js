@@ -143,12 +143,9 @@ export const STUDIO_MESSAGES = Object.freeze({
   "studio.research.ref_label": "근거 {ref}: {name}",
   "studio.card.focused": "방금 시작한 산출물",
   "studio.dialog.settings.confirm_outline": "작성 전에 구성 확인",
-  // 삽화(3단계): 표현 방식·화풍·그림 넣을 장
-  "studio.dialog.expression": "표현 방식",
-  "studio.dialog.expression.basic": "기본",
-  "studio.dialog.expression.editable": "편집형 + 삽화",
-  "studio.dialog.expression.help": "편집형은 슬라이드를 고칠 수 있는 개체로 만들고 장마다 그림을 넣습니다. 그림은 이미지 생성 모델로 그립니다.",
-  "studio.dialog.expression.need_model": "이미지 생성 모델 연결 필요",
+  // 삽화(3단계): 화풍·그림 넣을 장. 그림을 쓸지(표현)는 사용자 설정의 「그림」 묶음에서 고른다.
+  "studio.dialog.illustration.no_model": "그림 모델 없음",
+  "studio.dialog.illustration.no_model.help": "설정의 「그림 모델」에서 모델을 고르거나, LLM 설정에서 이미지 생성 모델을 연결해야 합니다",
   "studio.dialog.art_style": "화풍",
   "studio.dialog.art_style.clean": "깔끔한 일러스트",
   "studio.dialog.art_style.watercolor": "수채화",
@@ -184,6 +181,7 @@ export const STUDIO_MESSAGES = Object.freeze({
   "studio.illustration.reason.egress": "외부 전송 정책",
   "studio.illustration.reason.error": "연결 오류",
   "studio.illustration.reason.inspection": "검사 실패",
+  "studio.illustration.reason.no_model": "그림 모델 없음",
   "studio.dialog.provenance.illustration": "그림 공급자·모델·화풍",
   "studio.dialog.provenance.regenerate": "이 설정으로 다시 생성",
   "studio.dialog.share.title": "공유",
@@ -235,7 +233,6 @@ export const STUDIO_ERRORS = Object.freeze({
   STUDIO_INPUT_INVALID: "입력을 확인하세요.",
   // 슬라이드에서 동영상 만들기가 400 STUDIO_INPUT_INVALID로 거부됨(화면 전용 코드)
   STUDIO_FROM_SLIDES_INVALID: "슬라이드를 다시 확인",
-  STUDIO_IMAGE_MODEL_REQUIRED: "이미지 생성 모델 연결 필요",
   ILLUSTRATION_FAILED: "그림을 만들지 못해 멈춤",
   OUTLINE_INVALID: "구성 목록이 올바르지 않습니다. 빈 제목이나 개수·글자 수 상한을 넘은 항목을 고친 뒤 다시 확정하세요.",
   OUTLINE_REVIEW_PENDING: "구성을 확정한 뒤에 내려받거나 메모로 저장할 수 있습니다. 검토 화면에서 '이대로 만들기'를 누르세요.",

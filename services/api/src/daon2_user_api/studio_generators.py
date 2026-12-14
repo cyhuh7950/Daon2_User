@@ -25,7 +25,7 @@ from .studio_v2_types import _TITLE_MAX, OUTLINE_LIMITS, OutlineInvalid, parse_c
 from . import studio_validation as V
 from . import studio_slide_plan as SP
 from . import studio_slide_render as slide_render
-from .authoring.slide_plan import SLIDE_PLAN_SCHEMA, fit_plan
+from .authoring.slide_plan import fit_plan
 from .aggregation_engine import AggregationTimeout, run as aggregation_run
 from .aggregation_present import build_chart, content_size_ok, summary_sentences
 from .aggregation_spec import SPEC_SCHEMA, SpecInvalid, SpecUnsupported, describe, normalize
@@ -82,11 +82,13 @@ PROMPTS_RECORDED, PROMPT_RECORD_CHARS = 40, 400  # generated_with에 남기는 �
 
 @dataclass(frozen=True, slots=True)
 class IllustrationPlan:
-    """삽화 설정(expression=editable일 때만): 사용자 그림 설정·그림 넣을 장·화풍."""
+    """삽화 설정(expression=editable일 때만): 사용자 그림 설정·그림 넣을 장·화풍·고른 그림 모델.
+    model은 사용자가 고른 (연결 id, 모델 id). None이면 Workspace 「이미지 생성 기본 모델」을 쓴다."""
     settings: ImageSettings
     mode: str
     style: str
     custom: str
+    model: tuple[str, str] | None = None
 
 
 class _Base:
@@ -119,7 +121,12 @@ class _Base:
                 _LOGGER.warning("STUDIO_IMAGE_SETTINGS_UNAVAILABLE")
         mode = str(ctx.settings.get("illustrate") or "cover_section")
         style = str(ctx.settings.get("art_style") or "clean")
-        return IllustrationPlan(settings, mode, style, str(ctx.settings.get("art_style_custom") or ""))
+        # 그림 모델은 접수 때 작업 설정에 넣은 값만 쓴다(생성 시점의 사용자 설정은 보지 않는다). 키가 없는 이전 작업과
+        # 둘 다 null(고르지 않음)은 Workspace 「이미지 생성 기본 모델」을 쓴다.
+        connection_id, model_id = ctx.settings.get("image_connection_id"), ctx.settings.get("image_model_id")
+        model = ((connection_id, model_id) if isinstance(connection_id, str) and connection_id
+                 and isinstance(model_id, str) and model_id else None)
+        return IllustrationPlan(settings, mode, style, str(ctx.settings.get("art_style_custom") or ""), model)
 
     @staticmethod
     def _flagged(confirmed: Mapping[str, Any] | None, key: str) -> list[int]:
@@ -154,7 +161,9 @@ class _Base:
         if not indexes:
             return {}, warnings, None
         prompts: dict[int, str] = {}
-        if self._image_service is not None:  # 그릴 수 없으면 설명도 묻지 않는다(모두 missing으로 정책 처리)
+        # 클라이언트를 먼저 얻는다. 그릴 수 없으면(서비스 없음·고른 모델 없음·전송 거부) 유료 글 호출인 설명도 묻지 않는다.
+        client, code = IL.obtain_client(self._image_service, ctx.context, plan.model)
+        if client is not None:
             try:
                 data = self._llm.generate(ctx.context, IL.prompt_request(slides, indexes, style=plan.style, custom=plan.custom),
                                           cancel_check=ctx.cancel_check).data
@@ -172,8 +181,8 @@ class _Base:
 
         def progress(done: int, total: int) -> None:
             ctx.progress(low + (high - low) * done // max(total, 1), f"그림 {done}/{total}")
-        result = IL.draw_with_service(self._image_service, ctx.context, items, inspect=plan.settings.inspect, progress=progress,
-                                      cancel_check=ctx.cancel_check)
+        result = IL.draw_with_client(client, code, items, inspect=plan.settings.inspect, progress=progress,
+                                     cancel_check=ctx.cancel_check)
         warnings = [*warnings, *IL.apply_failure_policy(result, len(items), plan.settings.on_failure)]
         info: dict[str, object] = {"provider": result.info.get("provider", ""), "model": result.info.get("model", ""),
                                    "connection": result.info.get("connection", ""), "style": plan.style,
@@ -404,7 +413,7 @@ class SlidesGenerator(_Base):
             # 모든 장에 그리면 장 수만큼이므로 계획 전에 알 수 있다: 구성 확인에서 처리를 고르게 하고 멈춘다(통제 B).
             return self._outline_review(ctx, pack, count, plan=plan)
         ctx.progress(15, "슬라이드 구성")
-        data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SLIDE_PLAN_SCHEMA, pack,
+        data = self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요"), SP.STUDIO_SLIDE_SCHEMA, pack,
                          tokens=min(6000, 450 * count + 600))
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
@@ -436,7 +445,10 @@ class SlidesGenerator(_Base):
             except (StudioError, ValueError, KeyError, TypeError):
                 return None
 
-        slides, _ = fit_plan(list(body["slides"]), None, shorten=shorten, cancel_check=ctx.cancel_check, split=split)
+        # validate_v2가 continued를 빼지만 fit_plan(연속 깨기)은 읽으므로 기본값을 채워 넘기고, 끝나면 거짓 값은 다시 뺀다
+        slides, _ = fit_plan([{**s, "continued": bool(s.get("continued"))} for s in body["slides"]], None, shorten=shorten,
+                             cancel_check=ctx.cancel_check, split=split, **slide_render.FIT)
+        slides = [s if s.get("continued") else {k: v for k, v in s.items() if k != "continued"} for s in slides]
         if headlines is not None:  # 사용자가 확정한 제목은 줄이기가 바꾸지 못한다(split=False라 장 수가 같다)
             slides = [{**slide, "headline": title} for slide, title in zip(slides, headlines)]
         body = {**body, "slides": [{k: v for k, v in s.items() if k != "render" or v} for s in slides]}
@@ -492,7 +504,7 @@ class SlidesGenerator(_Base):
         ctx.progress(15, "확정한 구성으로 슬라이드 작성")
         task = (f"사용자가 확정한 아래 구성 그대로 발표 자료 슬라이드 {len(items)}장을 만드세요. 장의 순서는 바꾸지 않고, "
                 f"각 장의 headline은 확정한 제목을 그대로 씁니다\n[확정한 구성 — 사용자 지시]\n{plan}\n")
-        data = self._ask(ctx, SP.plan_prompt(task), SLIDE_PLAN_SCHEMA, pack, tokens=min(9000, 450 * len(items) + 600))
+        data = self._ask(ctx, SP.plan_prompt(task), SP.STUDIO_SLIDE_SCHEMA, pack, tokens=min(9000, 450 * len(items) + 600))
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}

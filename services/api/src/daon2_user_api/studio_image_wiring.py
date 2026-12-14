@@ -9,7 +9,7 @@ def build_studio_image(cloud_store: Any, resolver: Any, egress_policy_service: A
     """(이미지 서비스, 그림 설정 저장소). 저장소가 없으면 (None, None).
 
     이미지 서비스는 모델 해석기가 있거나 시험용 가짜(DAON_STUDIO_FAKE_IMAGE=1)가 켜진 경우에만 만든다.
-    없으면 None이며 화면은 편집형 + 삽화를 회색으로 보인다.
+    없으면 None이며, 그림을 켠 사용자의 만들기 창은 「그림 모델 없음」을 보이고 자료는 그림 없이 처리한다.
     """
     if cloud_store is None:
         return None, None

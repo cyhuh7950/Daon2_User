@@ -18,7 +18,7 @@ from psycopg.types.json import Jsonb
 from .cloud_storage import CloudAccessContext
 from .studio_research import is_research
 from .studio_v2_edit_turns import StudioV2EditTurnsMixin
-from .studio_v2_types import STUDIO_V2_TYPES, checked_settings, is_available
+from .studio_v2_types import SERVER_IMAGE_MODEL_KEYS, STUDIO_V2_TYPES, checked_settings, is_available, supports_illustration
 from .studio_workspace import StudioContext, StudioError
 from .studio_workspace_postgres import PostgresStudioWorkspaceRepository
 
@@ -401,6 +401,11 @@ class PostgresStudioV2Repository(StudioV2EditTurnsMixin):
             if str(row[9]) != context.actor_id:
                 raise StudioError("RESOURCE_UNAVAILABLE", 404)
             merged = {**current_settings, **dict(settings_override or {})}
+            if not supports_illustration(str(type_id)):
+                merged.pop("expression", None)  # 접수 경로가 사용자 설정으로 채운 값. 삽화 설정이 없는 유형에는 쓰지 않는다
+            if not supports_illustration(str(type_id)) or merged.get("expression") != "editable":
+                for key in SERVER_IMAGE_MODEL_KEYS:
+                    merged.pop(key, None)  # 기본형으로 다시 만들면 지난 작업의 그림 모델을 남기지 않는다
             format_id, merged = checked_settings(str(type_id), format_id, merged)
             merged.pop("from_slides_revision", None)   # 리비전 고정은 서버만 정한다
             if merged.get("from_slides_output_id"):

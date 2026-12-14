@@ -118,3 +118,90 @@ def test_줄이기_호출이_실패해도_생성은_성공한다(strip, monkeypa
             return super().generate(context, prompt, cancel_check)
     result = SlidesGenerator(FakeReader(), FailingSecond(PLAN_3)).generate(gen_ctx("slides", {"length": "short"})[0])
     assert result.content["schema"] == "studio.slides.v2"
+
+
+def _over(visual, count, **extra):
+    long = "청구서류 접수일부터 3일 이내 지급하며 한도는 1,000,000원이다 " * 3
+    return {"visual": visual, "headline": "접수 3일 안에 보험금을 지급합니다",
+            "items": [{"title": f"항목{i}", "text": long, "value": None, "icon": None} for i in range(count)],
+            "table": None, "chart": None, "notes": "노트", "refs": ["S1"], **extra}
+
+
+@pytest.mark.parametrize("slide", [_over("cards", 7), _over("matrix", 5, axes=["가", "나"]), _over("hub", 7, center="핵심"),
+                                   _over("funnel", 7), _over("cards", 4)])
+def test_예산을_넘는_장도_실제_경로가_KeyError_없이_끝난다(strip, slide):
+    """validate_v2가 continued를 빼도 fit_plan이 읽는다: _designed가 기본값을 채워 준다(실제 경로 보호)."""
+    plan = {"title": "t", "slides": [PLAN_3["slides"][0], slide, PLAN_3["slides"][2]]}
+    result = SlidesGenerator(FakeReader(), ScriptedLLM(plan, {"items": []})).generate(gen_ctx("slides", {"length": "short"})[0])
+    assert result.content["schema"] == "studio.slides.v2" and len(result.content["body"]["slides"]) >= 3
+
+
+# ---- 최종 검토 1: 넘침은 실제로 그릴 모양(이름표만·숫자 그림)으로 잰다
+
+ICONS5 = ("clock", "users", "shield", "phone", "wallet")
+
+
+def _ring_slide(visual, title="단계", count=5):
+    """항목 설명이 33자 안팎인 도식(설명은 노트로 가고 장에는 이름표만 남는다)."""
+    text = "청구서류 접수일부터 3일 이내에 보험금을 지급하고 바로 알린다"
+    assert 30 <= len(text) <= 36
+    return {"visual": visual, "headline": "접수 3일 안에 지급합니다", "center": "보험금",
+            "items": [{"title": f"{title} {i + 1}", "text": text, "value": None, "icon": ICONS5[i % 5]} for i in range(count)],
+            "table": None, "chart": None, "notes": "노트", "refs": ["S1"]}
+
+
+def _generated(slide, *more, settings=None):
+    llm = ScriptedLLM({"title": "t", "slides": [PLAN_3["slides"][0], slide]}, *more)
+    result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", settings or {"length": "short"})[0])
+    return result.content["body"]["slides"], llm
+
+
+@pytest.mark.parametrize("visual", ["cycle", "hub"])
+def test_도식은_설명이_노트로_가므로_나누거나_줄이지_않는다(strip, visual):
+    source = _ring_slide(visual)
+    slides, llm = _generated(source)
+    assert [s["visual"] for s in slides] == ["cover", visual] and len(llm.prompts) == 1  # 줄이기(유료) 요청 없음
+    assert slides[1]["items"] == source["items"] and slides[1]["center"] == "보험금"
+
+
+def test_카드도_장에_없는_설명_때문에_줄이거나_나누지_않는다(strip):
+    long = "청구서류 접수일부터 3일 이내에 보험금을 지급하고 바로 알린다 " * 4
+    source = {**_ring_slide("cards", count=4), "items": [{"title": f"항목 {i}", "text": long.strip(), "value": None} for i in range(4)]}
+    slides, llm = _generated(source)
+    assert [s["visual"] for s in slides] == ["cover", "cards"] and len(llm.prompts) == 1
+    assert [i["text"] for i in slides[1]["items"]] == [long.strip()] * 4
+
+
+def test_정말_넘치는_도식은_카드로_바꾸고_원문을_잃지_않는다(strip):
+    source = _ring_slide("hub", title="아주 긴 이름표라서 둘레 자리에 도저히 들어가지 않는 글 " * 2)
+    slides, llm = _generated(source, {"items": []})
+    body = slides[1:]
+    assert {s["visual"] for s in body} == {"cards"} and all("center" not in s for s in body)
+    found = [i for s in body for i in s["items"]]
+    assert [i["text"] for i in found] == [i["text"] for i in source["items"]]
+    assert [i["icon"] for i in found] == list(ICONS5)
+
+
+def test_확정한_구성의_넘치는_도식은_장_수를_지키고_카드로_바꾼다(strip):
+    source = {**_ring_slide("hub", title="아주 긴 이름표라서 둘레 자리에 도저히 들어가지 않는 글 " * 2), "headline": "기한 정리"}
+    confirmed = [{"title": "보험 안내", "points": []}, {"title": "기한 정리", "points": ["3일 이내 지급"]}]
+    slides, _ = _generated(source, {"items": []}, settings=_confirmed(confirmed))
+    assert [s["visual"] for s in slides] == ["cover", "cards"] and len(slides[1]["items"]) == 5
+
+
+def test_숫자_장도_숫자_그림으로_재서_한_장으로_둔다(strip):
+    """figures=True로 잰다: 막대·도넛의 글 상자를 넘침으로 잘못 보지 않고 설명도 줄이지 않는다."""
+    long = "청구서류 접수일부터 3일 이내에 보험금을 지급하고 바로 알린다 " * 4
+    source = {**_ring_slide("kpi"), "items": [{"title": "2024년 지급", "text": long.strip(), "value": "90일", "icon": None},
+                                              {"title": "2026년 지급", "text": long.strip(), "value": "3일", "icon": None}], "refs": ["S1", "S2"]}
+    slides, llm = _generated(source)
+    assert [s["visual"] for s in slides] == ["cover", "kpi"] and len(llm.prompts) == 1
+    assert [(i["value"], i["text"]) for i in slides[1]["items"]] == [("90일", long.strip()), ("3일", long.strip())]
+
+
+def test_긴_제목을_줄여_그리면_들어가는_도식은_카드로_바꾸지_않는다(strip):
+    """렌더는 긴 제목을 줄여 그린다(shrink_title). 제목 줄이기 요청이 실패해도 그 모양으로 재서 도식을 지킨다."""
+    source = {**_ring_slide("hub", count=6), "headline": ("순환 구조로 이어지는 사업 " * 9)[:80]}
+    slides, llm = _generated(source, {"items": []})
+    assert len(llm.prompts) == 2 and all(r["id"].endswith("headline") for r in json.loads(llm.prompts[1].user))
+    assert slides[1]["visual"] == "hub" and render.deck_pptx({"title": "", "slides": slides[1:]})[1] == []

@@ -260,3 +260,54 @@ def test_real_transport_failures(mode, code):
         _post(mode)
     assert raised.value.code == code
     assert KEY not in str(raised.value) and raised.value.__cause__ is None
+
+
+class RecordingResolver:
+    """resolve에 넘어온 후보(connection_id·model_id)를 기록한다. missing이면 그 후보를 해석하지 못한다."""
+
+    def __init__(self, model=Model(), missing=False):
+        self.model, self.missing, self.calls = model, missing, []
+
+    @contextmanager
+    def resolve(self, context, capability, **kwargs):
+        assert capability == "image_generation"
+        self.calls.append(kwargs)
+        if kwargs.get("connection_id") is not None and self.missing:
+            raise WorkspaceModelUnavailable("PROVIDER_CONNECTION_UNAVAILABLE")
+        yield self.model
+
+
+def test_client_uses_chosen_model():
+    resolver = RecordingResolver()
+    service = StudioImageService(resolver, Gate(), transport=Transport(b""))
+    assert service.available(CONTEXT, connection_id="conn-g", model_id="models/img") == (True, True)
+    service.client(CONTEXT, connection_id="conn-g", model_id="models/img")
+    assert resolver.calls == [{"connection_id": "conn-g", "model_id": "models/img"}] * 2
+    # 고르지 않았으면 지금처럼 Workspace 기본 모델(후보 없이 해석)
+    service.available(CONTEXT)
+    service.client(CONTEXT)
+    assert resolver.calls[2:] == [{}, {}]
+
+
+def test_chosen_model_unresolvable_is_image_model_unavailable_without_fallback():
+    resolver = RecordingResolver(missing=True)
+    service = StudioImageService(resolver, Gate(), transport=Transport(b""))
+    assert service.available(CONTEXT, connection_id="conn-x", model_id="models/gone") == (False, False)
+    with pytest.raises(ImageUnavailable) as raised:
+        service.client(CONTEXT, connection_id="conn-x", model_id="models/gone")
+    assert raised.value.code == "IMAGE_MODEL_UNAVAILABLE"
+    assert all(call.get("connection_id") == "conn-x" for call in resolver.calls)  # 기본 모델로 대신하지 않는다
+
+
+def test_chosen_model_retryable_fault_keeps_original_code():
+    class Flaky(RecordingResolver):
+        @contextmanager
+        def resolve(self, context, capability, **kwargs):
+            self.calls.append(kwargs)
+            raise WorkspaceModelUnavailable("WORKSPACE_MODEL_RESOLUTION_UNAVAILABLE", retryable=True)
+            yield  # pragma: no cover
+
+    service = StudioImageService(Flaky(), Gate(), transport=Transport(b""))
+    with pytest.raises(ImageUnavailable) as raised:
+        service.client(CONTEXT, connection_id="conn-g", model_id="models/img")
+    assert raised.value.code == "WORKSPACE_MODEL_RESOLUTION_UNAVAILABLE"  # 일시 장애는 「그림 모델 없음」으로 바꾸지 않는다
