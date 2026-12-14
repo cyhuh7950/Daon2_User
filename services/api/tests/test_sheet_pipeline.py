@@ -194,3 +194,56 @@ def test_matrix_size_follows_the_requirement_count():
     assert [len(group["rows"]) for group in groups] == [40, 1] and groups[0]["title"].startswith("기능")
     tables = BOOK.matrix.tables
     assert matrix_pages(many, BOOK) >= 40 / sum(table.max_rows for table in tables) and matrix_pages([], BOOK) == 0
+
+
+def writes(llm):
+    return [prompt for prompt in llm.prompts if prompt.schema_name == "authoring_sheet_write"]
+
+
+def test_missing_slides_are_asked_once_more():
+    seen = []
+
+    def drop(prompt, data):
+        if prompt.schema_name == "authoring_sheet_write":
+            seen.append(1)
+            if len(seen) == 1:
+                data["slides"] = data["slides"][:1]
+        return data
+    content, llm, _ = generate(session_of(), SheetLlm(drop))
+    assert all(row["slide"] for unit in content["units"] for row in unit["slides"])
+    assert len(writes(llm)) == 4 and "2번 장표가 없습니다" in writes(llm)[1].user
+
+
+def test_mostly_empty_sheets_move_to_a_smaller_sheet():
+    big = max(BOOK.choices, key=lambda index: len(BOOK.cells(index)))
+    sheets = []
+
+    def empty(prompt, data):
+        if prompt.schema_name == "authoring_sheet_plan":
+            for slide in data["slides"]:
+                slide["sheet"] = big
+        if prompt.schema_name == "authoring_sheet_write":
+            sheets.append(prompt.user)
+            if "칸이 더 적은 장표로 바꿨습니다" not in prompt.user:
+                for slide in data["slides"]:
+                    slide["cells"] = slide["cells"][:1]
+                    slide["tables"] = []
+        return data
+    content, _, _ = generate(session_of(), SheetLlm(empty))
+    rows = [row for unit in content["units"][1:] for row in unit["slides"]]
+    assert all(len(BOOK.cells(row["sheet"])) < len(BOOK.cells(big)) for row in rows if row["sheet"] != big)
+    assert any(row["sheet"] != big for row in rows) and any("바꿨습니다" in user for user in sheets)
+
+
+def test_a_failed_batch_can_be_resumed():
+    from daon2_user_api.studio_workspace import StudioError
+
+    def fail(prompt, data):
+        if prompt.schema_name == "authoring_sheet_write":
+            raise StudioError("PROVIDER_UNAVAILABLE", 503)
+        return data
+    content, _, _ = generate(session_of(), SheetLlm(fail))
+    assert content["state"] == "paused"
+    again = S.resume(content)
+    done, _, _ = generate(again)
+    assert done["state"] == "completed" and all(row["values"] for unit in done["units"][1:] for row in unit["slides"])

@@ -1382,3 +1382,59 @@ test("워드 잎은 멈춘 동안 단위 고치기·다시 쓰기, 나무는 칸
     assert.match(css, /\.studio-outline-progress__scroll\s*\{[^}]*max-height:[^}]*overflow:\s*auto/u);
   } finally { await view.close(); }
 });
+
+// ---- 제안서 템플릿 장표(설계 2026-12-14 §4.7) ----
+const SHEET_REVIEW = { ...OUTLINE_REVIEW, outline_estimate: null, target_pages: null,
+  outline: [{ key: "o9", level: 1, title: "요구사항 대응표", pages: 1, source: "default", fill: "matrix" }, { ...OUTLINE[0], content_kind: "business" },
+    { ...OUTLINE[1], content_kind: "business" }, { ...OUTLINE[2], content_kind: "common" }, { ...OUTLINE[3], content_kind: "business" }],
+  outline_meta: { ...OUTLINE_META, template_sheets: { "dt-a": 8 } },
+  template_choice: { origin: "org", format: "pptx", template_id: "dt-a", source_version_id: null, name: "우리 제안서" },
+  template_options: [{ template_id: "dt-a", name: "우리 제안서", origin: "org" }, { template_id: "none", name: "고정 서식", origin: "none" }] };
+
+test("제안서 템플릿: 장표 수와 항목별 공통·업무를 보이고 고친 값을 보낸다", async () => {
+  const studio = fakeStudio([SHEET_REVIEW]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("우리 제안서 (조직 템플릿) · 장표 8장"), text(view));
+    assert.equal(reactProps(byLabel(view, "2. 목표 내용 구분")).value, "common");
+    assert.equal(byLabel(view, "요구사항 대응표 내용 구분"), undefined, "서버가 채우는 항목은 고르지 않는다");
+    assert.equal(byLabel(view, "Ⅰ. 사업 이해 내용 구분"), undefined, "본문을 쓰지 않는 윗 항목은 고르지 않는다");
+    await typeInto(view, byLabel(view, "2. 목표 내용 구분"), "business");
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.equal(input.outline[0].fill, "matrix");
+    assert.equal(input.outline[3].content_kind, "business");
+  } finally { await view.close(); }
+});
+
+test("장표로 쓰지 않는 템플릿·워드에는 공통·업무 칸과 대응표가 없다", async () => {
+  let view = await mount(fakeStudio([{ ...SHEET_REVIEW, outline_meta: OUTLINE_META }]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(byLabel(view, "2. 목표 내용 구분"), undefined);
+    assert.ok(!text(view).includes("장표 8장"));
+  } finally { await view.close(); }
+  const studio = fakeStudio([{ ...SHEET_REVIEW, output_formats: ["docx"] }]);
+  view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.deepEqual(rowAttr(view, "data-title"), OUTLINE.map((item) => item.title));
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    assert.equal(studio.calls.find((c) => c[0] === "review")[1].outline.length, 4);
+  } finally { await view.close(); }
+});
+
+test("기본 디자인으로 대신했으면 알리고 장표 점검 표시를 한국어로 보인다", async () => {
+  const checks = [{ id: "slide_check", summary: { issues: 1 }, items: [{ slide: 3, code: "sheet_matrix_left", detail: "SFR-009", location: "0 · 1/1" }] },
+    { id: "flagged_review", items: [{ location: "Ⅰ-1 · 1/2", title: "배경", codes: ["NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT"] }] }];
+  const done = { ...base, state: "completed", document: { ...DOCUMENT, checks }, analysis_warnings: ["SHEET_DECK_FALLBACK"] };
+  const view = await mount(fakeStudio([done]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("기본 디자인 사용"), text(view));
+    await view.click(buttonByText(view.container, "점검"));
+    assert.ok(text(view).includes("대응표에 넣지 못한 요구 (SFR-009)"), text(view));
+    assert.ok(text(view).includes("기존 제안서 근거 없음, 옛 고객 정보 의심"), text(view));
+  } finally { await view.close(); }
+});

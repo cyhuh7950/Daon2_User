@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DOCX_CHARS_PER_PAGE, ESTIMATE_SECONDS, addAfter, allocateOutline, estimateOutline, indent, moveItem, outdent, outlineTotals, removeItem, renameItem, setPages } from "../../packages/ui/src/authoring-outline.js";
+import { DOCX_CHARS_PER_PAGE, ESTIMATE_SECONDS, addAfter, allocateOutline, estimateOutline, indent, moveItem, outdent, outlineForFormat, outlineTotals, removeItem, renameItem, setKind, setPages } from "../../packages/ui/src/authoring-outline.js";
 
 const NONE = { cover: false, toc: false, divider: false };
 const META = { origin: "rfp", page_limit: null, excludes: NONE, rfp_outline: [], warnings: [], next_key: 10, requirements_for: null };
@@ -90,4 +90,20 @@ test("allocateOutline 서버 allocate 예와 같음", () => {
   const plain = outline([[1, "A"], [1, "B"]]);
   assert.deepEqual(allocateOutline(plain, 3, "pptx", META), { alloc: { o4: 1, o5: 1 }, target: 1 + 1 + 2 + 2 });
   assert.deepEqual(allocateOutline(plain, null, "docx", META), { alloc: { o4: 2, o5: 2 }, target: 2 + 4 });
+});
+
+test("요구사항 대응표는 장 구분 쪽이 없고 워드에는 없다", () => {
+  const items = [{ key: "o90", level: 1, title: "요구사항 대응표", pages: 2, source: "default", fill: "matrix" }, ...outline([[1, "가"], [2, "가1", 3]])];
+  // 표지 1 + 목차 1 + 장 구분 1(서버 fixed_pages와 같은 값) + 본문 5
+  assert.equal(outlineTotals(items, null, "pptx", META).fixed, 3);
+  assert.equal(outlineTotals(items, null, "pptx", META).target, 8);
+  assert.deepEqual(titles(outlineForFormat(items, "docx")), ["1:가", "2:가1"]);
+  assert.equal(outlineForFormat(items, "pptx"), items);
+});
+
+test("공통·업무를 바꾸고 새 항목은 앞 항목을 따른다", () => {
+  const items = setKind(outline([[1, "가"], [1, "나"]]), 0, "common");
+  assert.equal(items[0].content_kind, "common");
+  assert.equal(items[1].content_kind, undefined);
+  assert.equal(addAfter(items, 0, "새")[1].content_kind, "common");
 });

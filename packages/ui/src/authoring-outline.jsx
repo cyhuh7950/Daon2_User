@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { StudioIcon } from "./studio-icon.js";
 import { msg } from "./studio-messages.ko.js";
-import { FORMAT_UNIT, OUTLINE_MAX_ITEMS, OUTLINE_MAX_LEVEL, OUTLINE_PAGES_MAX, addAfter, allocateOutline, estimateFromAlloc, indent, isLeafAt, moveItem,
-  outdent, outlineTotals, removeItem, renameItem, setPages } from "./authoring-outline.js";
+import { FORMAT_UNIT, OUTLINE_MAX_ITEMS, OUTLINE_MAX_LEVEL, OUTLINE_PAGES_MAX, addAfter, allocateOutline, estimateFromAlloc, indent, isLeafAt, isMatrixAt, moveItem,
+  outdent, outlineTotals, removeItem, renameItem, setKind, setPages } from "./authoring-outline.js";
 
 // 화면에서만 쓰는 행 번호(React key). 새 항목은 서버 key가 없어서 붙인다. 보내기 전에 withoutRowIds로 뗀다.
 const ROW_ID = Symbol("outlineRow");
@@ -58,8 +59,9 @@ export function outlinePreview({ outline, meta, fmt, target, serverEstimate = nu
 const ACTIONS = ["up", "down", "outdent", "indent", "add", "delete"];
 const isPages = (text) => /^[0-9]{1,3}$/u.test(text) && Number(text) >= 1 && Number(text) <= OUTLINE_PAGES_MAX;
 
+// showKind: 제안서 템플릿의 장표로 쓰는 세션만 항목마다 공통/업무를 고른다(서버 unit_kind).
 // showTarget=false: 멈춘 목차 세션의 목차 바꾸기(WO-N12 작업 12)는 목표 분량을 바꾸지 않으므로 목표 칸을 숨기고 합계만 보인다.
-export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, onPagesInvalid, serverEstimate = null, pristine = false, showTarget = true }) {
+export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, onPagesInvalid, serverEstimate = null, pristine = false, showTarget = true, showKind = false }) {
   // 범위 밖 쪽수는 목차에 넣지 않고 칸에 그대로 두어 안내한다(행 번호 → 입력 글자).
   const [pageDrafts, setPageDrafts] = useState({});
   // 위·아래·삭제 뒤 포커스: 옮긴 행의 같은 버튼(잠겼으면 같은 행의 다른 버튼), 지운 뒤에는 그 자리에 온 행(없으면 앞 행).
@@ -123,7 +125,7 @@ export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, 
     {full && <p role="status" className="studio-outline-editor__note">{msg("authoring.outline.max_items", { max: OUTLINE_MAX_ITEMS })}</p>}
     <div className="studio-outline-editor__scroll">
       <table className="studio-table studio-outline-editor__table">
-        <thead><tr><th>{msg("authoring.outline.col.title")}</th><th>{msg("authoring.outline.col.pages")}</th><th>{msg("authoring.outline.col.source")}</th>
+        <thead><tr><th>{msg("authoring.outline.col.title")}</th><th>{msg("authoring.outline.col.pages")}</th>{showKind && <th>{msg("authoring.outline.col.kind")} <InfoTip label={msg("authoring.outline.col.kind")}>{msg("authoring.outline.kind.help")}</InfoTip></th>}<th>{msg("authoring.outline.col.source")}</th>
           <th><span className="sr-only">{msg("authoring.outline.col.actions")}</span></th></tr></thead>
         <tbody>{outline.map((item, index) => {
           const name = nameOf(item, index);
@@ -136,6 +138,9 @@ export function OutlineEditor({ outline, meta, fmt, target, onChange, onTarget, 
               value={draft ?? (item.pages == null ? "" : String(item.pages))} placeholder={preview.pages[index] == null ? "" : String(preview.pages[index])}
               aria-label={msg("authoring.outline.item.pages", { title: name })} aria-invalid={draft !== undefined ? "true" : "false"} onChange={(event) => typePages(index, event.target.value)} />
               {draft !== undefined && <small className="studio-outline-editor__invalid" role="alert">{msg("authoring.outline.pages.invalid")}</small>}</td>
+            {showKind && <td>{isLeafAt(outline, index) && !isMatrixAt(outline, index) && <select className="studio-outline-editor__kind" value={item.content_kind ?? "business"}
+              aria-label={msg("authoring.outline.item.kind", { title: name })} onChange={(event) => change(setKind(outline, index, event.target.value))}>
+              {["common", "business"].map((kind) => <option key={kind} value={kind}>{msg(`authoring.outline.kind.${kind}`)}</option>)}</select>}</td>}
             <td><span className={`studio-badge studio-outline-editor__source studio-outline-editor__source--${SOURCES.has(item.source) ? item.source : "user"}`}>{label}</span></td>
             <td className="studio-outline-editor__actions">
               {button(item, "up", msg("authoring.outline.item.up", { title: name }), "chevron_down", moveItem(outline, index, -1) === outline, () => act(index, "up", moveItem(outline, index, -1)), "up")}

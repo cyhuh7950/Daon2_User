@@ -21,6 +21,16 @@ def content_kind(titles: Sequence[str]) -> str:
     return COMMON if any(_COMMON_WORDS.search(str(title or "").strip()) for title in titles) else BUSINESS
 
 
+def with_kinds(outline: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """목차 항목마다 공통/업무를 채운다(정해진 값은 그대로, 요구사항 대응표는 빼고). 윗 항목 제목도 본다."""
+    titles: list[str] = []
+    rows = []
+    for item in outline:
+        titles = [*titles[:item["level"] - 1], str(item["title"])]
+        rows.append(dict(item) if item.get("fill") or item.get("content_kind") else {**item, "content_kind": content_kind(titles)})
+    return rows
+
+
 def is_past_proposal(title: str) -> bool:
     """승인 지식 문서 중 제안서를 제목으로 가른다. 「제안요청서」·「과업」·「RFP」가 있으면 제안서로 보지 않는다."""
     return "제안서" in title.replace(" ", "") and not _RFP_NAME.search(title)

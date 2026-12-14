@@ -229,13 +229,16 @@ def outline_units(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int]
             unit.update({"outline_key": leaf["key"], "part": part, "parts": len(sizes), "requirement_ids": []})
             if fmt == "pptx":
                 unit.update({"target_slides": pages, "storyline": [], "slides": []})
+                if leaf.get("content_kind"):
+                    unit["content_kind"] = leaf["content_kind"]
             old = before.get(unit["key"])
             same = old is not None and old.get("outline_key") == leaf["key"] and old.get("title") == leaf["title"] \
                 and old.get("target_chars") == size and old.get("parts") == len(sizes) \
-                and (fmt != "pptx" or old.get("target_slides") == pages)
+                and (fmt != "pptx" or old.get("target_slides") == pages and old.get("content_kind") in (None, unit.get("content_kind")))
             if same:
                 unit = copy.deepcopy(dict(old))
-                unit.update({"section_title": section["title"], "purpose": purpose})
+                unit.update({"section_title": section["title"], "purpose": purpose,
+                             **({"content_kind": leaf["content_kind"]} if fmt == "pptx" and leaf.get("content_kind") else {})})
             units.append(unit)
     if len(units) > MAX_OUTLINE_UNITS:
         raise AuthoringError("AUTHORING_OUTLINE_TOO_LARGE", 422)

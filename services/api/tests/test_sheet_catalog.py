@@ -102,6 +102,9 @@ class Store:
     def read_bytes(self, tenant, workspace, template_id):
         return b"org:" + template_id.encode()
 
+    def get(self, tenant, workspace, template_id):
+        return None
+
 
 class Reader:
     def read_named(self, context, version, fmt, *, action):

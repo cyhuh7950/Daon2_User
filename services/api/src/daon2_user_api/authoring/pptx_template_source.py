@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, Mapping
 
@@ -133,8 +134,18 @@ def load_sheets(context: Any, choice: Mapping[str, Any] | None, *, store: Any, r
     try:
         if choice.get("origin") == "org":
             return store.read_bytes(context.tenant_id, context.workspace_id, choice["template_id"])
-        if choice.get("origin") in ("saved", "notebook", "generate") and choice.get("source_version_id"):
-            return reader.read_named(context, choice["source_version_id"], "pptx", action=action or Action.GENERATE)[0]
+        version, made_from = choice.get("source_version_id"), None
+        if choice.get("origin") == "saved" and choice.get("template_id"):  # 이 템플릿을 만든 문서여야 한다(지금 학습 문서와 다를 수 있다)
+            made_from = store.get(context.tenant_id, context.workspace_id, choice["template_id"])
+            version = version or getattr(made_from, "source_version_id", None)
+        if choice.get("origin") not in ("saved", "notebook", "generate") or not version:
+            return None
+        content = reader.read_named(context, version, "pptx", action=action or Action.GENERATE)[0]
+        if made_from is not None and made_from.source_sha256 and hashlib.sha256(content).hexdigest() != made_from.source_sha256:
+            if not made_from.source_version_id or made_from.source_version_id == version:
+                return None
+            content = reader.read_named(context, made_from.source_version_id, "pptx", action=action or Action.GENERATE)[0]
+        return content
     except StudioCancelled:
         raise
     except Exception:  # noqa: BLE001 — 원본을 못 읽으면 지금 방식으로 계속한다

@@ -6,21 +6,22 @@ import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { StudioChatEdit } from "./studio-chat-edit.jsx";
 import { ExportStepUpDialog } from "./studio-dialogs.jsx";
 import { OutlineEditor, parseTarget, withRowIds, withoutRowIds } from "./authoring-outline.jsx";
+import { outlineForFormat } from "./authoring-outline.js";
 import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
-const SLIDE_CODES = ["slide_overflow", "slide_shortened", "slide_cut", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order"];
+const SLIDE_CODES = ["slide_overflow", "slide_shortened", "slide_cut", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order", "sheet_dropped", "sheet_blank", "sheet_matrix_left"];
 const DOCX_CODES = ["old_text", "placeholder_token", "pattern_leftover", "empty_block", "table_too_wide", "cover_overflow", "direct_format"];
 const STATE_LABEL = { collecting: msg("authoring.state.collecting"), analyzing: msg("authoring.state.analyzing"), review: msg("authoring.state.review"), generating: msg("authoring.state.generating"), completed: msg("authoring.state.completed"), failed: msg("authoring.state.failed"), cancelled: msg("authoring.state.cancelled") };
 const STEPS = ["collecting", "analyzing", "review", "generating", "completed"];
 const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), needs_review: msg("authoring.unit.needs_review"), failed: msg("authoring.unit.failed"), material_review: msg("authoring.unit.material_review"),
   flagged: msg("authoring.unit.flagged"), writing: msg("authoring.unit.writing") };
 // 목차 세션(WO-N12) 확인 필요 표시 코드(장표 flags·단위 warnings·점검 flagged_review). 모르는 코드는 "기타 확인 항목".
-const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK"]);
+const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK", "NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT", "SHEET_PENDING", "SHEET_LONG"]);
 // 예전에 완성된 덱은 작성 때 줄인 장표도 slide_overflow로 저장했다(이 설명 글로 구별) — 지금 코드(slide_shortened)와 셈에 맞춘다.
 const currentSlideCheck = (check) => {
-  const old = (item) => item.code === "slide_overflow" && item.detail === "글자 예산을 넘어 줄였습니다";
+  const old = (item) => item.code === "slide_overflow" && item.detail === msg("authoring.slide_code.legacy_shortened_detail");
   const count = (check.items ?? []).filter(old).length;
   if (!count) return check;
   return { ...check, summary: { ...check.summary, issues: Math.max(0, (check.summary?.issues ?? 0) - count), shortened: (check.summary?.shortened ?? 0) + count },
@@ -218,6 +219,9 @@ function Review({ session, sources = [], onConfirm, busy }) {
   const [templatePick, setTemplatePick] = useState(null);
   const pickedOption = templateOptions.find((option) => option.template_id === templatePick) ?? null;
   const shownTemplate = pickedOption ?? choice;
+  // 제안서 장표로 쓸 수 있는 템플릿의 장표 수(서버가 목차를 읽을 때 셈). 없으면 지금 방식으로 만든다.
+  const sheetsOf = (option) => (option ? outlineMeta?.template_sheets?.[choiceOptionId(option) ?? option.template_id] : null);
+  const sheetText = (option) => (sheetsOf(option) ? msg("authoring.review.template.sheets", { count: sheetsOf(option) }) : "");
   const changedTemplate = choiceApplies && pickedOption && pickedOption.template_id !== currentOptionId ? pickedOption.template_id : null;
   const move = (index, delta) => setSections((list) => { const next = list.slice(); const j = index + delta; if (j < 0 || j >= next.length) return list; [next[index], next[j]] = [next[j], next[index]]; return next; });
   return <div>
@@ -238,7 +242,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
         <td><input type="checkbox" aria-label={msg("authoring.review.req.mandatory", { id: r.id })} checked={r.mandatory} onChange={() => setRequirements((list) => list.map((x, j) => j === i ? { ...x, mandatory: !x.mandatory } : x))} /></td>
         <td><button type="button" className="studio-icon-button" aria-label={msg("authoring.review.req.delete", { id: r.id })} onClick={() => setRequirements((list) => list.filter((_, j) => j !== i))}><StudioIcon name="delete" size={18} /></button></td></tr>)}</tbody></table></div>
     <button type="button" className="studio-btn" onClick={() => setRequirements((list) => [...list, { id: `REQ-${String(list.length + 1).padStart(3, "0")}-N`, text: msg("authoring.review.req.new"), mandatory: true, category: "", refs: [] }])}>{msg("authoring.review.req.add")}</button></>}
-    {outlineMeta ? <OutlineEditor outline={outline} meta={outlineMeta} fmt={format ?? "pptx"} target={targetText} serverEstimate={session.outline_estimate ?? null}
+    {outlineMeta ? <OutlineEditor outline={outlineForFormat(outline, format)} meta={outlineMeta} showKind={format === "pptx" && Boolean(sheetsOf(shownTemplate))} fmt={format ?? "pptx"} target={targetText} serverEstimate={session.outline_estimate ?? null}
       pristine={!outlineTouched} onChange={(next) => { setOutline(next); setOutlineTouched(true); }} onTarget={setTargetText} onPagesInvalid={setPagesInvalid} /> : <>
     <h3>{msg("authoring.review.plan")}</h3>
     {session.analysis === "free_outline" && <p><small>{msg("authoring.outline.free")}</small></p>}
@@ -257,11 +261,11 @@ function Review({ session, sources = [], onConfirm, busy }) {
       {choices.map((f) => <label key={f} style={{ marginRight: 12 }}>
         <input type="radio" name="authoring-output-format" checked={format === f} onChange={() => setFormat(f)} /> {f.toUpperCase()}</label>)}
       {choiceApplies && <>
-        <p><small>{msg("authoring.review.template.use", { name: shownTemplate.name, origin: templateOriginLabel(shownTemplate.origin) })}</small></p>
+        <p><small>{msg("authoring.review.template.use", { name: shownTemplate.name, origin: templateOriginLabel(shownTemplate.origin) })}{sheetText(shownTemplate)}</small></p>
         {shape && !shape.template && shape.candidates.length > 1 && <p><label>{msg("authoring.review.format.style_pick")} <select value={style} onChange={(event) => setStyleSource(event.target.value)}>
           {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>}
         {templateOptions.length > 1 && <p><label>{msg("authoring.review.template.pick")} <select value={pickedOption?.template_id ?? currentOptionId ?? ""} onChange={(event) => setTemplatePick(event.target.value)}>
-          {templateOptions.map((option) => <option key={option.template_id} value={option.template_id}>{option.name} ({templateOriginLabel(option.origin)})</option>)}</select></label></p>}
+          {templateOptions.map((option) => <option key={option.template_id} value={option.template_id}>{option.name} ({templateOriginLabel(option.origin)}){sheetText(option)}</option>)}</select></label></p>}
       </>}
       {!choiceApplies && shape && (shape.template ? <p><small>{msg("authoring.review.format.template", { name: shape.template })}</small></p>
         : shape.candidates.length > 1 ? <p><label>{msg("authoring.review.format.style_pick")} <select value={style} onChange={(event) => setStyleSource(event.target.value)}>
@@ -270,7 +274,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
     <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary"
       disabled={busy || (!baseOnly && requirements.length === 0) || !format || targetValue === undefined || (outlineMeta !== null && (pagesInvalid || outline.some((row) => !row.title.trim())))}
-      onClick={() => onConfirm({ requirements, ...(outlineMeta ? { outline: withoutRowIds(outline) } : { planSections: sections }), outputFormats: [format],
+      onClick={() => onConfirm({ requirements, ...(outlineMeta ? { outline: withoutRowIds(outlineForFormat(outline, format)) } : { planSections: sections }), outputFormats: [format],
         ...(targetValue ? { targetPages: targetValue } : {}), ...(style ? { styleSourceVersionId: style } : {}), ...(changedTemplate ? { templateId: changedTemplate } : {}) })}>{msg("authoring.review.confirm")}</button></div>
   </div>;
 }
@@ -568,7 +572,7 @@ function OutlineProgress({ session, busy, onPause, onResume, onEdit, onOutline, 
     </div>
     {paused && rows === null && <p><small>{msg("authoring.tree.help")}</small></p>}
     {rows !== null ? <div className="studio-outline-progress__edit">
-      <OutlineEditor outline={rows} meta={session.outline_meta} fmt={fmt} target={session.target_pages == null ? "" : String(session.target_pages)} showTarget={false}
+      <OutlineEditor outline={rows} meta={session.outline_meta} showKind={(session.units ?? []).some((unit) => unit.slides?.some((row) => Number.isInteger(row.sheet)))} fmt={fmt} target={session.target_pages == null ? "" : String(session.target_pages)} showTarget={false}
         serverEstimate={session.outline_estimate ?? null} pristine={!touched} onChange={changeRows} onTarget={() => {}} onPagesInvalid={setPagesInvalid} />
       {impact && <p role="status">{impact.affected?.length ? msg("authoring.tree.outline.affected", { titles: titlesOf(impact.affected) }) : msg("authoring.tree.outline.none")}</p>}
       {removedLocked.length > 0 && <div className="studio-alert" role="alert">
@@ -688,6 +692,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
           : <UnitProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutline} onRedo={redoUnit} onMaterial={applyMaterial} />)}
         {session.mode === "agent" && session.state === "completed" && <button type="button" className="studio-btn" disabled={busy} onClick={reopen}>{msg("authoring.reopen")}</button>}
         {session.state === "completed" && (session.analysis_warnings ?? []).includes("SLIDE_COUNT_MISMATCH") && <p role="note" className="studio-warning">{msg("authoring.warning.slide_count")}</p>}
+        {session.state === "completed" && (session.analysis_warnings ?? []).includes("SHEET_DECK_FALLBACK") && <p role="note" className="studio-warning">{msg("authoring.warning.sheet_fallback")}</p>}
         {(session.analysis_warnings ?? []).includes("TEMPLATE_UNAVAILABLE") && <p role="status">{msg("authoring.template.unavailable", { name: session.template_choice?.name ?? templateOriginLabel("none") })}</p>}
         {session.state === "review" && <Review session={session} sources={sources} busy={busy} onConfirm={confirm} />}
         {session.state === "completed" && session.document && <Result document={session.document} formats={session.output_formats?.length ? session.output_formats : (session.output_choices ?? [])}

@@ -47,6 +47,8 @@ from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLA
 from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
 from .slide_capacity import WIDE
 from .sheet_catalog import SheetBook, read_book
+from .sheet_evidence import with_kinds
+from .sheet_outline import add_matrix, template_books
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
@@ -557,13 +559,16 @@ class AuthoringPipeline:
             design = self._design_outline(ctx, session, template, requirements, (), ())
             outline, next_key = validate_outline(default_outline(template, design), next_key=1)
             origin = "default"
+        template_sheets, default_book = template_books(ctx.context, session, store=self._templates, reader=self._original_reader)
+        if template_sheets:  # 장표로 쓸 수 있는 제안서 템플릿이 있다: 항목마다 공통/업무, 조견표 장이 있으면 대응표 항목
+            outline, next_key = add_matrix(with_kinds(outline), next_key, requirements, default_book)
         file_meta = from_file[1] if from_file is not None and origin == "file" else None
         page_limit = rfp_meta["page_limit"] if rfp_meta["page_limit"] is not None else (file_meta or {}).get("page_limit")
         excludes = rfp_meta["excludes"] if from_rfp is not None else (file_meta or {}).get("excludes", dict(NO_EXCLUDES))
         # F8-06: 쪽수를 정하지 않았을 때 워드 기본 분량을 원문 양에 맞추려고 근거 원문(RFP·참고 문서) 본문 글자 수를 남긴다
         source_chars = sum(len(section.text) for source in (*rfp_sources, *reference_sources) for section in source.sections)
         meta = {"origin": origin, "page_limit": page_limit, "excludes": dict(excludes), "rfp_outline": rfp_outline, "warnings": warnings,
-                "next_key": next_key, "requirements_for": None, "source_chars": source_chars,
+                "next_key": next_key, "requirements_for": None, "source_chars": source_chars, **({"template_sheets": template_sheets} if template_sheets else {}),
                 "reference_stages": reference_stage_count(section.text for source in reference_sources for section in source.sections)}
         updated = copy.deepcopy(dict(session))
         updated.update({"requirements": requirements, "outline": outline, "outline_meta": meta, "source_scale": None,
