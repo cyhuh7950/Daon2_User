@@ -31,6 +31,11 @@ FAKE_SIZE = (1376, 768)  # Gemini 1K 16:9 크기
 _FAKE_ENV = "DAON_STUDIO_FAKE_IMAGE"
 
 
+def drawable_endpoint(base_url: str | None) -> bool:
+    """이 주소의 모델로 그릴 수 있는가. 그리기와 설정 화면 후보 목록이 함께 쓴다."""
+    return (urlsplit(base_url or "").hostname or "").lower() == GEMINI_HOST
+
+
 class ImageUnavailable(Exception):
     """연결 없음·외부 전송 거부·공급자 오류·응답 이상. code만 담는다(비밀값 금지)."""
 
@@ -203,7 +208,7 @@ class StudioImageService:
 
     @staticmethod
     def _is_gemini(model) -> bool:  # type: ignore[no-untyped-def]
-        return (urlsplit(model.base_url).hostname or "").lower() == GEMINI_HOST
+        return drawable_endpoint(model.base_url)
 
     def _resolve(self, context: StudioContext, connection_id: str | None, model_id: str | None):  # type: ignore[no-untyped-def]
         """사용자가 고른 그림 모델(둘 다 있을 때)은 그 후보로, 아니면 Workspace 「이미지 생성 기본 모델」로 해석한다."""

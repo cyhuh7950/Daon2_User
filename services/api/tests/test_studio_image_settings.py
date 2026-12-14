@@ -240,8 +240,14 @@ def test_candidates_only_image_generation_models():
     class Cursor:
         def fetchall(self):
             # 열 순서는 workspace_model_defaults 후보 조회와 같다(연결 id, 공급자, 표시 이름, 설정됨, ..., 모델 id, 능력).
-            return [("conn-a", "CUSTOM", "Gemini", True, 1, "verified", 1, "gemini-3-pro-image",
-                     ["image_generation"], "ready", 1, "openai_compatible", "https://x", "required")]
+            # 그리기 코드가 지원하는 주소(Gemini)만 후보다. 다른 주소·빈 주소는 골라도 그릴 수 없으므로 뺀다.
+            return [(connection, "CUSTOM", name, True, 1, "verified", 1, model, ["image_generation"], "ready", 1,
+                     "openai_compatible", url, "required")
+                    for connection, name, model, url in (
+                        ("conn-a", "Gemini", "gemini-3-pro-image", "https://generativelanguage.googleapis.com/v1beta/openai"),
+                        ("conn-b", "OpenAI", "gpt-image-1", "https://api.openai.com/v1"),
+                        ("conn-c", "Fake", "x", "https://generativelanguage.googleapis.com.evil.test/v1"),
+                        ("conn-d", "None", "y", None))]
 
     class Connection:
         def execute(self, sql, params=()):

@@ -179,13 +179,15 @@ class PostgresStudioImageSettingsStore:
              value.expression, value.image_connection_id, value.image_model_id)))
 
     def list_image_models(self, tenant_id: str, actor_id: str) -> list[dict[str, str]]:
-        """그림을 그릴 수 있는 모델 후보. 작업 공간 기본 모델 후보와 같은 조건에 그림 생성 능력만 더한다."""
+        """그림을 그릴 수 있는 모델 후보. 작업 공간 기본 모델 후보와 같은 조건에 그림 생성 능력과 그리기 코드가
+        지원하는 주소인지를 더한다(골라도 그릴 수 없는 모델은 보이지 않는다)."""
+        from .studio_image_generation import drawable_endpoint
         from .workspace_model_defaults import fetch_available_model_rows
 
         rows = self._run(tenant_id, actor_id, "studio_image_settings.read", lambda c: fetch_available_model_rows(
             c, tenant_id, actor_id, extra_condition="AND 'image_generation' = ANY(m.effective_capabilities) "))
         return [{"connection_id": str(row[0]), "model_id": str(row[7]), "label": f"{row[2]} · {row[7]}"}
-                for row in rows]
+                for row in rows if drawable_endpoint(row[12])]
 
     def get_policy(self, tenant_id: str) -> int | None:
         row = self._run(tenant_id, "system", "studio_image_settings.read", lambda c: c.execute(
