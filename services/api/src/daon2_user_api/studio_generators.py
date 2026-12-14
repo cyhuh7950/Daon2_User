@@ -420,7 +420,10 @@ class SlidesGenerator(_Base):
 
         data = plan_deck()
         if len(V.as_list(data.get("slides"), count)) * 3 < count:  # 모델이 표지 등 한두 장만 쓰고 끝낸 답: 한 번만 다시 묻고 긴 쪽을 쓴다
-            again = plan_deck()
+            try:
+                again = plan_deck()
+            except StudioError:
+                again = {}  # 첫 답은 쓸 수 있으므로 그대로 쓴다(취소는 StudioCancelled라 그대로 멈춘다)
             if len(V.as_list(again.get("slides"), count)) > len(V.as_list(data.get("slides"), count)):
                 data = again
         body, warnings, used = SP.validate_v2(data, pack)

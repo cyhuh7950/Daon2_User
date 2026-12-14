@@ -107,7 +107,7 @@ def overlay_subtitle(png: bytes, text: str) -> bytes:
 
 
 def _above_band(png: bytes) -> bytes:
-    """자막 띠가 내용을 가리지 않게 그림을 띠 위로 줄여 올린다(비율 유지, 가운데). 남는 양옆은 그쪽 가장자리 색으로 채운다."""
+    """자막 띠가 내용을 가리지 않게 그림을 띠 위로 줄여 올린다(비율 유지, 가운데). 남는 양옆과 띠 자리는 가장자리 색으로 채운다."""
     from PIL import Image
     picture = Image.open(io.BytesIO(png)).convert("RGB")
     width, height = picture.size
@@ -118,11 +118,20 @@ def _above_band(png: bytes) -> bytes:
         column = sorted(picture.getpixel((x, y)) for y in range(0, height, 8))
         return column[len(column) // 2]
 
-    inset = width // 160  # 변환 때 가장자리 한두 줄이 흐려지므로 조금 안쪽 색을 쓴다
-    picture = picture.crop((2, 0, width - 2, height))
-    canvas = Image.new("RGB", (width, height), side(inset))
-    canvas.paste(side(width - 4 - inset), (width // 2, 0, width, height))
-    canvas.paste(picture.resize((wide, tall), Image.LANCZOS), ((width - wide) // 2, 0))
+    # 변환 때 가장자리 한두 줄이 흐려지고 대체 그림은 왼쪽에 14px 강조 막대가 있어 조금 안쪽 색을 쓴다
+    left, right = side(width // 50), side(width - 1 - width // 50)
+    if left == right:
+        split = width
+    else:  # 표지의 오른쪽 그림처럼 좌우 색이 다르면 왼쪽 색이 끝나는 곳에서 띠 색도 바꾼다
+        row = height - 1 - height // 50
+        split = next((x for x in range(width // 50, width)
+                      if max(abs(a - b) for a, b in zip(picture.getpixel((x, row)), left)) > 12), width)
+    margin = (width - wide) // 2
+    canvas = Image.new("RGB", (width, height), left)
+    canvas.paste(right, (width - margin - 1, 0, width, height))
+    if split < width:
+        canvas.paste(right, (margin + split * tall // height, tall, width, height))
+    canvas.paste(picture.crop((2, 0, width - 2, height)).resize((wide, tall), Image.LANCZOS), (margin, 0))
     out = io.BytesIO()
     canvas.save(out, "PNG")
     return out.getvalue()

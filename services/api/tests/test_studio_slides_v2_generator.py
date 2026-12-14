@@ -7,6 +7,8 @@ import pytest
 
 from daon2_user_api import studio_slide_render as render
 from daon2_user_api.studio_generators import SlidesGenerator
+from daon2_user_api.studio_v2_generation import StudioCancelled
+from daon2_user_api.studio_workspace import StudioError
 from test_studio_v2_generation import FakeReader, ScriptedLLM, gen_ctx
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
@@ -217,3 +219,19 @@ def test_답이_청한_장_수의_삼분의_일에_못_미치면_한_번만_다�
     llm = ScriptedLLM(two, short)  # 다시 물어도 짧으면 더 묻지 않고 처음 답을 쓴다
     result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "normal"})[0])
     assert len(result.content["body"]["slides"]) == 2 and len(llm.prompts) == 2
+
+
+@pytest.mark.parametrize("code", ["STUDIO_LLM_TIMEOUT", "STUDIO_CANCELLED"])
+def test_다시_묻기가_실패하면_첫_답을_쓰고_취소는_그대로_멈춘다(strip, code):
+    class SecondFails(ScriptedLLM):
+        def generate(self, context, prompt, cancel_check=None):
+            if self.prompts:
+                raise StudioCancelled() if code == "STUDIO_CANCELLED" else StudioError(code, 504)
+            return super().generate(context, prompt, cancel_check)
+    generator = SlidesGenerator(FakeReader(), SecondFails({"slides": PLAN_3["slides"][:2]}))
+    context = gen_ctx("slides", {"length": "normal"})[0]
+    if code == "STUDIO_CANCELLED":
+        with pytest.raises(StudioCancelled):
+            generator.generate(context)
+    else:
+        assert len(generator.generate(context).content["body"]["slides"]) == 2

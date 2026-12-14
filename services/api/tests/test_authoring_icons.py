@@ -37,3 +37,13 @@ def test_prompt_catalog_lists_every_icon():
     text = icons.prompt_catalog()
     assert all(f"{name}(" in text for name in icons.ICON_NAMES)
     assert "\n" not in text
+
+
+def test_pick_matches_words_not_fragments():
+    """제목 낱말 속에 우연히 든 글자로 엉뚱한 아이콘을 고르지 않는다."""
+    for title in ("의사결정", "의사소통", "문화재", "불만 처리"):
+        assert icons.pick(None, title) is None, title
+    assert icons.pick(None, "정보 보안") in ("shield-check", "lock")
+    assert icons.pick(None, "도서 지역") == "map"
+    assert icons.pick(None, "전문의 상담") == "message-circle"
+    assert icons.pick(None, "농가에서") == icons.pick(None, "농가") == "wheat"

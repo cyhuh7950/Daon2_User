@@ -270,3 +270,26 @@ def test_above_band_fills_each_side_with_its_own_color_ignoring_blurred_edge():
     image.save(buffer, "PNG")
     out = Image.open(io.BytesIO(F._above_band(buffer.getvalue()))).convert("RGB")
     assert out.getpixel((20, 300)) == (30, 40, 70) and out.getpixel((1260, 300)) == (200, 180, 160)
+
+
+def _banded(draw):
+    image = Image.new("RGB", (1280, 720), (255, 255, 255))
+    draw(image)
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return Image.open(io.BytesIO(F._above_band(buffer.getvalue()))).convert("RGB")
+
+
+def test_above_band_ignores_thin_accent_bar():
+    """대체 그림은 왼쪽에 폭 14px 강조 막대가 있다. 그 색으로 여백과 띠를 채우면 큰 색 덩어리가 된다."""
+    out = _banded(lambda image: image.paste((40, 90, 220), (0, 0, 14, 720)))
+    assert out.getpixel((20, 300)) == (255, 255, 255) and out.getpixel((300, 680)) == (255, 255, 255)
+
+
+def test_above_band_splits_band_where_picture_starts():
+    def cover(image):
+        image.paste((30, 40, 70), (0, 0, 800, 720))
+        image.paste((200, 180, 160), (800, 0, 1280, 720))
+    out = _banded(cover)
+    edge = 106 + round(800 * 600 / 720)
+    assert out.getpixel((edge - 12, 680)) == (30, 40, 70) and out.getpixel((edge + 12, 680)) == (200, 180, 160)

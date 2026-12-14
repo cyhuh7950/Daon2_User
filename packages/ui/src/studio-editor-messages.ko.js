@@ -51,6 +51,8 @@ export const EDITOR_MESSAGES = {
   "editor.slides.center": "슬라이드 {n} 가운데 글",
   "editor.slides.center.short": "가운데 글",
   "editor.slides.center.required": "가운데 글 (필수)",
+  "editor.slides.center.blank": "비우면 카드로 저장",
+  "editor.slides.axis.blank": "비우면 네 칸으로 저장",
   "editor.slides.axis.0": "슬라이드 {n} 가로 기준",
   "editor.slides.axis.0.short": "가로 기준 (필수)",
   "editor.slides.axis.1": "슬라이드 {n} 세로 기준",

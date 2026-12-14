@@ -295,7 +295,7 @@ const PICTURE_RETRIES = 30;
 
 // v2 슬라이드(디자인 1단계): 장별 그림을 세로로 이은 PNG 하나에서 현재 장을 배경 위치로 잘라 보이고, 아래에 글을 둔다.
 // 그림이 없거나 불러오지 못하면 글 카드만 보인다.
-function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision }) {
+function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision, edited }) {
   const slides = content.body?.slides ?? [];
   const [index, setIndex] = useState(0);
   const [notes, setNotes] = useState(false);
@@ -307,7 +307,7 @@ function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesP
     let timer = null;
     setPicture(null);
     setPending(false);
-    // 처음 만든 판(1판)은 그림과 함께 저장되므로 없으면 기다리지 않는다. 편집한 판만 그림이 뒤따라온다.
+    // 만들기·다시 만들기는 그림과 함께 저장되므로 없으면 기다리지 않는다. 편집한 판만 그림이 뒤따라온다.
     const load = (left) => Promise.resolve().then(() => onLoadSlidesPreview?.()).then((file) => {
       if (!alive) return;
       setPending(false);
@@ -320,9 +320,9 @@ function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesP
       setPending(wait);
       if (wait) timer = globalThis.setTimeout(() => { void load(left - 1); }, PICTURE_RETRY_MS);
     });
-    void load(revision > 1 ? PICTURE_RETRIES : 0);
+    void load(edited ? PICTURE_RETRIES : 0);
     return () => { alive = false; globalThis.clearTimeout(timer); if (objectUrl) globalThis.URL.revokeObjectURL(objectUrl); };
-  }, [onLoadSlidesPreview, revision]);
+  }, [onLoadSlidesPreview, revision, edited]);
   const slide = slides[index];
   if (!slide) return <p>{msg("viewer.slides.none")}</p>;
   const count = slides.length;
@@ -354,8 +354,8 @@ function DesignedSlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesP
   </div>;
 }
 
-export function SlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision }) {
-  if (content.schema === SLIDES_V2) return <DesignedSlidesViewer content={content} evidence={evidence} onOpenEvidence={onOpenEvidence} onLoadSlidesPreview={onLoadSlidesPreview} revision={revision} />;
+export function SlidesViewer({ content, evidence, onOpenEvidence, onLoadSlidesPreview, revision, edited }) {
+  if (content.schema === SLIDES_V2) return <DesignedSlidesViewer content={content} evidence={evidence} onOpenEvidence={onOpenEvidence} onLoadSlidesPreview={onLoadSlidesPreview} revision={revision} edited={edited} />;
   const slides = content.body?.slides ?? [];
   const [index, setIndex] = useState(0);
   const [notes, setNotes] = useState(false);
@@ -591,7 +591,7 @@ export function StudioViewer({ output, research = false, onConfirmOutline, onCan
     case "mind_map": return <MindMapViewer {...common} onAskAboutNode={onAskAboutNode} />;
     case "flashcards": return <FlashcardsViewer {...common} onAttempt={(payload) => onAttempt?.("flashcard", payload)} />;
     case "quiz": return <QuizViewer {...common} onAttempt={(payload) => onAttempt?.("quiz", payload)} />;
-    case "slides": return <SlidesViewer {...common} onLoadSlidesPreview={onLoadSlidesPreview} revision={output.current_revision} />;
+    case "slides": return <SlidesViewer {...common} onLoadSlidesPreview={onLoadSlidesPreview} revision={output.current_revision} edited={output.revision.revision_type === "user_edit"} />;
     case "infographic": return <InfographicViewer {...common} onLoadImage={onLoadImage} />;
     case "audio_overview": return <AudioViewer {...common} onLoadAudio={onLoadAudio} />;
     case "video_overview": return <VideoViewer {...common} onLoadVideo={onLoadVideo} onLoadCaptions={onLoadCaptions} confirmedOutline={Boolean(output.settings?.confirmed_outline)} />;

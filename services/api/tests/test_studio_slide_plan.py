@@ -268,3 +268,15 @@ def test_도식의_숫자_없는_값은_지운다():
     items = [{"title": t, "text": "무인 대출 기기", "value": v, "icon": None} for t, v in (("농가", "농가"), ("학교", "12%"), ("시장", "맨 위"))]
     body, _, _ = _validated(_diagram("hub", items, center="부엌"))
     assert [(i["title"], i["value"]) for i in body["slides"][1]["items"]] == [("농가", None), ("학교", "12%"), ("시장", None)]
+
+
+def test_숫자_없는_전후_값은_지우지_않고_다른_도식의_값은_설명으로_옮긴다():
+    items = [{"title": t, "text": "", "value": v, "icon": None} for t, v in (("도입 전", "종이"), ("도입 후", "전자"))]
+    body, _, _ = _validated(_diagram("before_after", items))
+    assert [i["value"] for i in body["slides"][1]["items"]] == ["종이", "전자"]
+    items = [{"title": t, "text": "", "value": v, "icon": None} for t, v in (("안 사람", "수천 명"), ("온 사람", "수백 명"), ("남은 사람", "열 명"))]
+    body, _, _ = _validated(_diagram("funnel", items))
+    assert [i["value"] for i in body["slides"][1]["items"]] == ["수천 명", "수백 명", "열 명"]
+    items = [{"title": t, "text": "", "value": v, "icon": None} for t, v in (("농가", "농가"), ("학교", "급식"), ("시장", None))]
+    body, _, _ = _validated(_diagram("hub", items, center="부엌"))
+    assert [(i["value"], i["text"]) for i in body["slides"][1]["items"]] == [(None, ""), (None, "급식"), (None, "")]

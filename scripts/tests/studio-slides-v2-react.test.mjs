@@ -183,8 +183,14 @@ test("v2 편집 화면의 구성 목록에 도식 7종이 있고 저장된 도�
     assert.ok(!reactProps(option("funnel")).disabled);
 
     await change("슬라이드 2 가로 기준", "주민 호응");
+    assert.equal(text(view.container).includes("비우면 네 칸으로 저장"), false);
+    await change("슬라이드 2 세로 기준", "");
+    assert.ok(text(view.container).includes("비우면 네 칸으로 저장"));
+    await change("슬라이드 2 세로 기준", "부담");
     await change("슬라이드 3 구성", "hub");
+    assert.ok(text(view.container).includes("비우면 카드로 저장"));
     await change("슬라이드 3 가운데 글", "부엌");
+    assert.equal(text(view.container).includes("비우면 카드로 저장"), false);
     await view.click(buttonByText(view.container, "저장"));
     await view.settle();
     const { slides } = studio.calls.find((c) => c[0] === "revision")[2].content.body;
@@ -202,7 +208,7 @@ test("편집 저장 뒤 그림이 아직 없으면 「그림 만드는 중」을
       return { bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" };
     });
     const read = studio.getOutput;
-    studio.getOutput = async (id) => ({ ...(await read(id)), current_revision: 2 });
+    studio.getOutput = async (id) => { const o = await read(id); return { ...o, current_revision: 2, revision: { ...o.revision, revision_type: "user_edit" } }; };
     const timers = []; const prior = globalThis.setTimeout;
     const view = await mount(studio);
     globalThis.setTimeout = (run, ms, ...rest) => (ms >= 1000 ? (timers.push(run), 0) : prior(run, ms, ...rest));
@@ -213,5 +219,20 @@ test("편집 저장 뒤 그림이 아직 없으면 「그림 만드는 중」을
       assert.ok(byLabel(view.container, "슬라이드 그림"));
       assert.equal(text(view.container).includes("그림 만드는 중"), false);
     } finally { globalThis.setTimeout = prior; await view.close(); }
+  });
+});
+
+test("다시 만든 판은 그림이 없어도 기다리지 않는다", async () => {
+  await withBlobUrls(async () => {
+    let loads = 0;
+    const studio = fakeStudio(V2, () => { loads += 1; const error = new Error("x"); error.code = "RESOURCE_UNAVAILABLE"; throw error; });
+    const read = studio.getOutput;
+    studio.getOutput = async (id) => { const o = await read(id); return { ...o, current_revision: 3, revision: { ...o.revision, revision_type: "regenerated" } }; };
+    const view = await mount(studio);
+    try {
+      await openSlides(view);
+      assert.equal(loads, 1);
+      assert.equal(text(view.container).includes("그림 만드는 중"), false);
+    } finally { await view.close(); }
   });
 });

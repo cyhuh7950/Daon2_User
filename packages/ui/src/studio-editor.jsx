@@ -65,6 +65,8 @@ function DesignedSlidesEditor({ body, onChange }) {
       {(slide.visual === "cycle" || slide.visual === "hub") && <input aria-label={msg("editor.slides.center", { n })} placeholder={msg(slide.visual === "hub" ? "editor.slides.center.required" : "editor.slides.center.short")} value={slide.center ?? ""} maxLength={CENTER_MAX} onChange={(event) => set(index, { center: event.target.value })} />}
       {slide.visual === "matrix" && [0, 1].map((axis) => <input key={axis} aria-label={msg(`editor.slides.axis.${axis}`, { n })} placeholder={msg(`editor.slides.axis.${axis}.short`)} value={slide.axes?.[axis] ?? ""} maxLength={AXIS_MAX}
         onChange={(event) => set(index, { axes: [0, 1].map((i) => (i === axis ? event.target.value : slide.axes?.[i] ?? "")) })} />)}
+      {slide.visual === "hub" && !slide.center?.trim() && <small role="status">{msg("editor.slides.center.blank")}</small>}
+      {slide.visual === "matrix" && [0, 1].some((axis) => !slide.axes?.[axis]?.trim()) && <small role="status">{msg("editor.slides.axis.blank")}</small>}
       {items.map((item, itemIndex) => {
         const m = itemIndex + 1;
         return <div key={itemIndex} className="studio-row">

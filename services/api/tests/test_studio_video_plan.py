@@ -164,3 +164,11 @@ def test_video_plan_keeps_values_when_funnel_becomes_cards():
     body, _, _ = validate_video_plan({"title": "T", "slides": [scene("cover", "표지"), funnel]}, pack(["S1"], "접수 3일 안에 지급"), max_scenes=10)
     got = body["scenes"][1]
     assert got["visual"] == "cards" and got["items"][0]["title"].endswith(" 3일") and got["items"][0]["value"] is None
+
+
+def test_제목이_빈_표지도_제_내레이션을_읽는다():
+    cover = {**scene("cover", "", "표지 말"), "speech": "표지 소리"}
+    data = {"title": "제목", "scenes": [cover, scene("cards", "제목", "둘째 말", items=ITEMS)]}
+    body, warnings, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
+    assert [x["narration"] for x in body["scenes"]] == ["표지 말", "둘째 말"] and body["scenes"][0]["speech"] == "표지 소리"
+    assert not any(w["code"] == "NARRATION_FALLBACK" for w in warnings)

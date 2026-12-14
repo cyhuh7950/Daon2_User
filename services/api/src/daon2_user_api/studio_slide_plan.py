@@ -107,10 +107,20 @@ def _placed_matrix(slide: dict[str, Any], raw: Mapping[str, Any]) -> dict[str, A
 
 
 def _numbers_only(slide: dict[str, Any]) -> dict[str, Any]:
-    """생성한 도식에서 숫자가 없는 값(이름표를 되풀이한 「농가」, 「맨 위」 등)을 지운다. 도식은 값을 크게 그린다."""
+    """생성한 도식에서 숫자가 없는 값(이름표를 되풀이한 「농가」, 「맨 위」 등)을 값 자리에서 뺀다. 도식은 값을 크게 그린다.
+    이름표와 같으면 지우고 아니면 설명으로 옮긴다. 값을 견주는 전후 비교·깔때기는 「종이」, 「수천 명」 같은 값도 그대로 둔다."""
     if slide["visual"] not in DIAGRAM_VISUALS:
         return slide
-    return {**slide, "items": [{**i, "value": i["value"] if any(c.isdigit() for c in str(i["value"] or "")) else None} for i in slide["items"]]}
+
+    def clean(item: dict[str, Any]) -> dict[str, Any]:
+        value, text = str(item["value"] or "").strip(), str(item["text"] or "")
+        if not value or any(c.isdigit() for c in value):
+            return item
+        repeated = value == str(item["title"] or "").strip()
+        if slide["visual"] in ("before_after", "funnel") and not repeated:
+            return item
+        return {**item, "value": None, "text": text if repeated or value in text else f"{value} {text}".strip()}
+    return {**slide, "items": [clean(i) for i in slide["items"]]}
 
 
 def _without_center(slide: dict[str, Any]) -> dict[str, Any]:
