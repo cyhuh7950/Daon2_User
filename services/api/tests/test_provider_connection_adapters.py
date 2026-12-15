@@ -181,6 +181,10 @@ class FakeTransport:
             "https://api.upstage.ai/v1/models": TransportResponse(200, {"data": [{"id": "solar-pro3"}]}),
             "https://omniroute.example/v1/responses": TransportResponse(200, {"output_text": "ready"}),
             "http://eoul-gateway:8080/v1/chat/completions": TransportResponse(200, {}),
+            "http://eoul-gateway:8080/v1/models": TransportResponse(200, {"object": "list", "has_more": False, "data": [
+                {"id": "assistant-default", "object": "model", "type": "model", "owned_by": "eoul"},
+                {"id": "auto", "object": "model", "type": "model", "owned_by": "eoul"},
+            ]}),
             "http://media-bridge.internal:8080/v1/models": TransportResponse(
                 200, {"data": [{"id": "media-bridge-vision"}]}
             ),
@@ -316,15 +320,61 @@ def test_media_bridge_malformed_probe_response_is_not_verified(fake_transport: F
         adapter.verify(connection("MEDIA_BRIDGE"), None)
 
 
-def test_eoul_gateway_empty_discovery_cannot_be_verified(monkeypatch: pytest.MonkeyPatch) -> None:
-    transport = FakeTransport()
-    adapter = AdapterRegistry(transport, logical_models={"eoul_gateway": ("assistant-default",)}).adapter("EOUL_GATEWAY")
-    monkeypatch.setattr(adapter, "discover_models", lambda _connection, _credential: ())
+def test_eoul_gateway_reads_its_own_model_list_without_registered_models(fake_transport: FakeTransport) -> None:
+    adapter = AdapterRegistry(fake_transport).adapter("EOUL_GATEWAY")
 
-    with pytest.raises(AdapterError, match="^PROVIDER_LOGICAL_MODEL_INVALID$"):
-        adapter.verify(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
+    models = adapter.discover_models(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
+    result = adapter.verify(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
 
-    assert transport.requests == []
+    assert [model.model_id for model in models] == ["assistant-default", "auto"]
+    assert {(model.catalog_origin, model.routing_owner, model.daon_fallback_allowed, model.reported_capabilities) for model in models} == {
+        ("upstream", "gateway", False, ("text_generation",))}
+    assert result.status == "ready"
+    assert {(request.method, request.url) for request in fake_transport.requests} == {("GET", "http://eoul-gateway:8080/v1/models")}
+    assert all(request.headers == {"authorization": f"Bearer {TEST_CREDENTIAL}"} for request in fake_transport.requests)
+
+
+def test_eoul_gateway_base_url_may_already_end_with_v1(fake_transport: FakeTransport) -> None:
+    models = AdapterRegistry(fake_transport).adapter("EOUL_GATEWAY").discover_models(
+        connection("EOUL_GATEWAY", base_url="http://eoul-gateway:8080/v1"), TEST_CREDENTIAL)
+
+    assert models and fake_transport.requests[-1].url == "http://eoul-gateway:8080/v1/models"
+
+
+def test_eoul_gateway_probes_every_selected_model_with_an_accepted_output_limit(fake_transport: FakeTransport) -> None:
+    registry = AdapterRegistry(fake_transport, logical_models={"eoul_gateway": ("assistant-default", "auto")})
+
+    registry.adapter("EOUL_GATEWAY").verify(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
+
+    bodies = [request.body for request in fake_transport.requests if request.method == "POST"]
+    assert [(body["model"], body["max_tokens"]) for body in bodies if body is not None] == [("assistant-default", 16), ("auto", 16)]
+
+
+def test_eoul_gateway_names_the_selected_model_the_key_cannot_use(fake_transport: FakeTransport) -> None:
+    registry = AdapterRegistry(fake_transport, logical_models={"eoul_gateway": ("gone-model",)})
+
+    with pytest.raises(AdapterError, match="^PROVIDER_ALLOWED_MODEL_UNKNOWN$") as captured:
+        registry.adapter("EOUL_GATEWAY").verify(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
+
+    assert captured.value.details == {"model_id": "gone-model"}
+
+
+def test_eoul_gateway_model_without_text_is_not_reported_as_a_rejected_key(fake_transport: FakeTransport) -> None:
+    fake_transport.responses["http://eoul-gateway:8080/v1/chat/completions"] = TransportResponse(
+        403, {"error": {"code": "CAPABILITY_MISMATCH"}})
+    registry = AdapterRegistry(fake_transport, logical_models={"eoul_gateway": ("auto",)})
+
+    with pytest.raises(AdapterError, match="^PROVIDER_CAPABILITY_UNSUPPORTED$") as captured:
+        registry.adapter("EOUL_GATEWAY").verify(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
+
+    assert captured.value.details == {"model_id": "auto"}
+
+
+def test_eoul_gateway_key_without_models_says_so(fake_transport: FakeTransport) -> None:
+    fake_transport.responses["http://eoul-gateway:8080/v1/models"] = TransportResponse(200, {"object": "list", "data": []})
+
+    with pytest.raises(AdapterError, match="^PROVIDER_CATALOG_EMPTY$"):
+        AdapterRegistry(fake_transport).adapter("EOUL_GATEWAY").verify(connection("EOUL_GATEWAY"), TEST_CREDENTIAL)
 
 
 def test_omniroute_verification_requires_api_key_even_without_provider_models(

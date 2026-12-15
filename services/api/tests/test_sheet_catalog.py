@@ -136,8 +136,8 @@ def test_company_sheets_are_only_for_company_items():
     book = read_book(template())
     cell = next(cell for cell in book.sheets[book.choices[0]].cells if cell.role == "headline")
     cell.text = "가. 제안사 연혁 및 일반 현황"
-    assert book.for_topic(["추진 배경과 목표"]).choices == book.choices[1:]
-    assert book.for_topic(["제안사 일반 현황"]).choices == book.choices
+    assert book.for_topic(["추진 일정"]).choices == book.choices[1:]
+    assert book.for_topic(["제안사 일반 현황과 추진 일정"]).choices == book.choices
 
 
 def test_form_table_asks_for_values_in_the_header():

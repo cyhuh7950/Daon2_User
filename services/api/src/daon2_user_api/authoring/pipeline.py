@@ -816,7 +816,7 @@ class AuthoringPipeline:
                 break
         if (lacking and template.template_id in {"rfp_response_proposal", "reference_proposal_draft"}
                 and chapter == "price" and not section_ids
-                and f"price_schedule: {PLACEHOLDER}" in unresolved_inputs(session["assumptions"])):
+                and any(item.get("key") == "price_schedule" and item.get("default") == PLACEHOLDER for item in session["assumptions"])):
             # 사용자가 가격 입력을 건너뛴 경우에만, 확인할 수 없는 금액이나 산정 근거를 본문에 남기지 않는다.
             text = f"사업비와 세부 산정 조건: {PLACEHOLDER}"
             paragraphs = [{"text": text, "refs": [], "origin": "new"}]
@@ -1630,7 +1630,7 @@ class AuthoringPipeline:
             checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
         checks.append(flagged_check(session))
         checks.append(self.ruleset(ctx, template, document_sections, outline=session.get("outline") if outline_meta else None))
-        checks.append(evidence_integrity(document_sections, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
+        checks.append(evidence_integrity(answers, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
         checks.append(style_match_check(session.get("style_profile"), document_sections))
         checks.append(self._terms_units(ctx, session, document_sections))
         if template.style == "contract":

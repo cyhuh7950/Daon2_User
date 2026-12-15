@@ -232,6 +232,9 @@ class _BaseAdapter:
         status = response.status_code
         if 300 <= status < 400:
             raise AdapterError("PROVIDER_REDIRECT_BLOCKED", 503)
+        if status == 403 and _safe_upstream_error(response.payload).get("code") == "CAPABILITY_MISMATCH":
+            # Eoul Gateway: Key는 맞지만 이 모델로는 글을 만들 수 없다. Key 거부로 안내하지 않는다.
+            raise AdapterError("PROVIDER_CAPABILITY_UNSUPPORTED", 409)
         if status in {401, 403}:
             raise AdapterError("PROVIDER_AUTHENTICATION_FAILED", 401)
         if status == 429:
@@ -601,25 +604,53 @@ class OmniRouteAdapter(_RoutingGatewayAdapter):
 class EoulGatewayAdapter(_RoutingGatewayAdapter):
     provider_code = "EOUL_GATEWAY"
 
+    def discover_models(
+        self,
+        connection: ProviderConnection,
+        credential: str | bytes | None,
+    ) -> tuple[DiscoveredModel, ...]:
+        """게이트웨이가 이 Key에 열어 준 모델 목록을 읽는다(모델을 미리 등록해 둘 필요가 없다)."""
+        base = self._validate_connection(connection)
+        secret = _credential_text(credential)
+        payload = self._request(
+            "GET", _append_path(base, "/v1/models"), {"authorization": f"Bearer {secret}"},
+        )
+        try:
+            rows = ProviderCatalog.usable_omniroute_rows(payload, secret)
+            listed = ProviderCatalog.from_payload(connection.connection_id, "CUSTOM", {"data": rows})
+        except ProviderCatalogError as error:
+            raise AdapterError(error.args[0], 503) from None
+        if not listed:
+            raise AdapterError("PROVIDER_CATALOG_EMPTY", 409)
+        return tuple(replace(
+            model, provider_code=self.provider_code, routing_owner=self.routing_owner,
+            daon_fallback_allowed=self.daon_fallback_allowed, catalog_origin="upstream",
+        ) for model in listed)
+
     def verify(
         self,
         connection: ProviderConnection,
         credential: str | bytes | None,
     ) -> VerificationResult:
-        models = self.discover_models(connection, credential)
-        if not models:
-            raise AdapterError("PROVIDER_LOGICAL_MODEL_INVALID", 409)
-        return self._probe(
-            connection,
-            credential,
-            "/v1/chat/completions",
-            {
-                "model": models[0].model_id,
-                "messages": [{"role": "user", "content": "health-check"}],
-                "max_tokens": 1,
-                "stream": False,
-            },
-        )
+        listed = {model.model_id: model for model in self.discover_models(connection, credential)}
+        # 고른 모델이 없으면 목록을 읽은 것으로 주소와 Key를 확인한 것이다. 고른 모델은 하나씩 글을 만들어 본다.
+        for model_id in self._logical_models.get(connection.connection_id, ()):
+            if model_id not in listed:
+                raise AdapterError("PROVIDER_ALLOWED_MODEL_UNKNOWN", 409, details={"model_id": model_id})
+            if "text_generation" not in listed[model_id].reported_capabilities:
+                continue
+            try:
+                self._probe(connection, credential, "/v1/chat/completions", {
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": "health-check"}],
+                    # 게이트웨이 뒤의 OpenAI 모델은 16보다 작은 출력 한도를 거절한다.
+                    "max_tokens": 16,
+                    "stream": False,
+                })
+            except AdapterError as error:
+                error.details = {"model_id": model_id, **error.details}
+                raise
+        return self._ready(connection)
 
 
 class MediaBridgeAdapter(OpenRouterAdapter):

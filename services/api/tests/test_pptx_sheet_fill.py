@@ -208,6 +208,31 @@ def test_schedule_bars_are_painted_where_the_values_say():
     assert painted == [[True, True, False, False], [False, True, True, True], [False] * 4]
 
 
+def test_schedule_columns_follow_the_project_months():
+    sheet, slide = _open(5)
+    before = [column.width for column in _table(slide).table.columns]
+    values = _values(sheet)
+    values["tables"][sheet.tables[0].id] = {"columns": ["구분", "업무", "기간", "", "", "", ""],
+                                           "rows": [["1단계", "분석", "2M", "", "", "", ""], ["2단계", "구축", "5M", "", "", "", ""]],
+                                           "bars": [[0, 1], [2, 6]], "periods": ["M", *(f"M+{n}" for n in range(1, 7))]}
+    result = fill_sheet(slide, sheet, values)
+    table = _table(slide).table
+    assert not result.dropped
+    assert [cell.text for cell in table.rows[0].cells] == ["구분", "업무", "기간", "M", "M+1", "M+2", "M+3", "M+4", "M+5", "M+6"]
+    assert [cell.text for cell in table.rows[2].cells] == ["2단계", "구축", "5M"] + [""] * 7
+    assert [fill_of(cell._tc) == "8F93E6" for cell in list(table.rows[2].cells)[3:]] == [False, False, True, True, True, True, True]
+    widths = [column.width for column in table.columns]
+    assert widths[:3] == before[:3] and abs(sum(widths) - sum(before)) < 20
+
+
+def test_schedule_columns_can_be_fewer():
+    sheet, slide = _open(5)
+    values = _values(sheet)
+    values["tables"][sheet.tables[0].id] = {"rows": [["1단계", "분석", "2M", "", "", "", ""]], "bars": [[0, 2]], "periods": ["M", "M+1", "M+2"]}
+    fill_sheet(slide, sheet, values)
+    assert [cell.text for cell in _table(slide).table.rows[0].cells][3:] == ["M", "M+1", "M+2"]
+
+
 def test_merged_table_keeps_its_rows():
     prs = opened()
     shape = next(item for item in prs.slides[4].shapes if item.has_table)

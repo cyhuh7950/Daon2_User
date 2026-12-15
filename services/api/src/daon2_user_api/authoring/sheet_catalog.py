@@ -16,8 +16,8 @@ from pptx import Presentation
 
 from .pptx_clone import clone_slide
 from .pptx_render import _delete_slide
-from .pptx_sheet_fill import FillResult, fill_sheet
-from .pptx_sheets import GUIDE, Block, Cell, Sheet, read_sheets
+from .pptx_sheet_fill import FillResult, can_refit, fill_sheet
+from .pptx_sheets import GUIDE, Block, Cell, Sheet, SheetTable, read_sheets
 from .slide_plan import slide_shape
 from .template_maker import clean_sheets
 
@@ -27,6 +27,7 @@ HINT_LEAD = 14
 SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed", "old"})
 _COMPANY = re.compile(r"일반\s*현황|연혁|(?:회사|제안사)\s*(?:소개|개요|현황)|재무\s*현황|(?:수행|유사|주요)\s*실적")
 _COMPANY_TOPIC = re.compile(_COMPANY.pattern + r"|제안사|회사|업체|기업|사업자")
+_SCHEDULE_TOPIC = re.compile(r"일정|기간|로드맵|마일스톤|WBS|단계별|착수|(?:추진|수행|이행|전환|투입)\s*(?:계획|단계|절차)")
 _ROLE = {"key_message": "핵심 메시지(문장)", "heading": "구역 제목"}
 
 
@@ -47,10 +48,11 @@ class SheetBook:
         self._prs = None
 
     def for_topic(self, texts: Iterable[str]) -> SheetBook:
-        """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를 설명하는 항목에서만 고른다."""
-        if any(_COMPANY_TOPIC.search(str(text)) for text in texts):
-            return self
-        left = [index for index in self.choices if not self.company(index)]
+        """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를, 일정표 장표는 일정을 설명하는 항목에서만 고른다."""
+        titles = " / ".join(map(str, texts))
+        company, schedule = bool(_COMPANY_TOPIC.search(titles)), bool(_SCHEDULE_TOPIC.search(titles))
+        left = [index for index in self.choices if (company or not self.company(index))
+                and (schedule or not any(table.period for table in self.sheets[index].tables))]
         return replace(self, choices=left) if left and len(left) < len(self.choices) else self
 
     def company(self, index: int) -> bool:
@@ -59,8 +61,8 @@ class SheetBook:
     def menu(self) -> str:
         return "\n".join(f"- 장표 {index}: {_summary(self.sheets[index])}" for index in self.choices)
 
-    def spec(self, index: int) -> str:
-        return _spec(self.sheets[index])
+    def spec(self, index: int, months: int | None = None) -> str:
+        return _spec(self.sheets[index], months)
 
     def kind(self, index: int) -> str:
         return "table" if self.sheets[index].tables else "cards"
@@ -172,7 +174,22 @@ def _block_spec(block: Block, depth: int) -> list[str]:
     return out
 
 
-def _spec(sheet: Sheet) -> str:
+PERIODS_MAX = 12  # 이보다 긴 사업은 한 열에 여러 달을 묶는다
+
+
+def period_labels(table: SheetTable, months: int | None) -> list[str]:
+    """일정 열 머리 글: 사업 기간(개월)을 알고 템플릿이 달로 나눈 표면 그 달 수만큼, 아니면 템플릿 그대로."""
+    names = table.period_names
+    if not months or not can_refit(table) or not all(re.fullmatch(r"M(?:\s*\+\s*\d+)?|\d+\s*개월", name) for name in names):
+        return names
+    step = -(-months // PERIODS_MAX)
+    spans = [(at, min(at + step, months) - 1) for at in range(0, months, step)]
+    if names[0].startswith("M"):
+        return [("M" if not a else f"M+{a}") + ("" if a == b else f"~{b}" if a else f"~+{b}") for a, b in spans]
+    return [f"{a + 1}개월" if a == b else f"{a + 1}~{b + 1}개월" for a, b in spans]
+
+
+def _spec(sheet: Sheet, months: int | None = None) -> str:
     out = ["- " + _line(cell) for cell in sheet.cells if cell.role not in SERVER_ROLES]
     for block in sheet.blocks:
         out += _block_spec(block, 0)
@@ -191,8 +208,9 @@ def _spec(sheet: Sheet) -> str:
         if form:
             out.append("  이름과 값이 번갈아 놓인 표입니다. columns의 (값) 자리에도 실제 값을 쓰고, rows에는 그다음 줄부터 씁니다")
         if table.period:
-            out.append(f"  일정 열 {len(table.period)}개({', '.join(table.columns[index] or str(number) for number, index in enumerate(table.period, 1))}): "
-                       f"행마다 bars에 [시작, 끝](0~{len(table.period) - 1})")
+            names = period_labels(table, months)
+            out.append(f"  일정 열 {len(names)}개({', '.join(name or str(number) for number, name in enumerate(names, 1))}): "
+                       f"행마다 bars에 [시작, 끝](0~{len(names) - 1}). 기간 칸에는 bars 값이 아니라 「{names[0]} ~ {names[1]}」처럼 씁니다")
     return "\n".join(out)
 
 
@@ -213,7 +231,7 @@ def full_rows(sheet: Sheet, tables: Mapping[str, Any]) -> dict[str, Any]:
                 full[index] = cell
             return full
         out[table.id] = {"columns": spread(value.get("columns") or []), "rows": [spread(row) for row in value.get("rows") or []],
-                         "bars": value.get("bars") or []}
+                         "bars": value.get("bars") or [], **({"periods": value["periods"]} if value.get("periods") else {})}
     return out
 
 

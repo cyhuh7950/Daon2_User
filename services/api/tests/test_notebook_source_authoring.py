@@ -416,7 +416,7 @@ def test_three_paths_through_routes_worker_reload_references_and_docx(writing, t
     else:
         assert PROPOSAL in body
         assert ("부록 A. 요구사항 대응표" in body) == (template == "rfp_response_proposal")
-        assert "price_schedule: [작성 필요]" in completed["document"]["open_items"]
+        assert "가격과 일정 정보: [작성 필요]" in completed["document"]["open_items"]
         assert "미결 항목 없음" not in body
         if template == "rfp_response_proposal":
             coverage = completed["document"]["coverage"]
@@ -743,7 +743,7 @@ def test_skipped_proposal_price_remains_open_when_automatic_grounding_fails(writ
     worker._process(repo.jobs.pop())
     result = client.get(output).json()["data"]
     assert result["state"] == "completed"
-    assert "price_schedule: [작성 필요]" in result["document"]["open_items"]
+    assert "가격과 일정 정보: [작성 필요]" in result["document"]["open_items"]
     assert "999원" not in str(result["document"])
 
 
@@ -806,11 +806,11 @@ def test_legacy_proposal_docx_keeps_skipped_inputs_open(analysis, key):
     output = {"type_id": "authored_document", "output_id": "fixture", "title": doc["title"], "revision": {"content": {"document": doc}}}
     with ZipFile(io.BytesIO(export_v2("docx", output).content)) as archive:
         body = archive.read("word/document.xml").decode()
-    assert f"{key}: [작성 필요]" in body
-    assert body.count(f"{key}:") == 1
+    assert f"{session.INPUT_NAMES[key]}: [작성 필요]" in body
+    assert body.count(f"{session.INPUT_NAMES[key]}:") == 1 and f"{key}:" not in body
     assert "미결 항목 없음" not in body
     view = _view({"document": doc}, 37, "completed")["document"]
-    assert view["open_items"] == [f"{key}: [작성 필요]"]
+    assert view["open_items"] == [f"{session.INPUT_NAMES[key]}: [작성 필요]"]
     assert doc["open_items"] == []
 
 
