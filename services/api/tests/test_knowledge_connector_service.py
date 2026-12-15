@@ -19,6 +19,18 @@ DSN = os.environ.get("DAON_STUDIO_V2_TEST_DSN")
 KEY = b"connector-test-key-0123456789abcdef01"
 
 
+def _only_local(port):
+    """시험용: 지정한 이 컴퓨터 포트로만 실제 접속하고 나머지 주소는 접속 거부로 처리한다."""
+    import socket
+    real = socket.create_connection
+
+    def connect(address, *args, **kwargs):
+        if address[1] != port:
+            raise ConnectionRefusedError
+        return real(address, *args, **kwargs)
+    return connect
+
+
 class SettingsFromEnvTests(unittest.TestCase):
     def test_virtual_qa_switch_only_relaxes_production_when_explicit(self):
         from unittest import mock
@@ -151,6 +163,110 @@ class EndpointValidationTests(unittest.TestCase):
                     service.register(context, {**spec, "oauth": {**oauth, **override}})
             with self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
                 service.register(context, {**spec, "oauth": None, "token": "test-token"})
+
+    def test_private_document_oauth_accepts_the_exact_configured_private_http_address(self):
+        endpoint = "http://192.168.40.84:8670/rag/mcp"
+        oauth = {"token_url": "http://192.168.40.84:8670/oauth/token", "resource": endpoint,
+                 "scope": "rag.mcp.evidence.read", "client_id": "client-test", "client_secret": "secret-test"}
+
+        class ApprovedRegistrationReached(Exception):
+            pass
+
+        class Store:
+            def _transaction(self, scope):
+                raise ApprovedRegistrationReached
+
+        def service(configured):
+            return KnowledgeConnectorService(Store(), ProviderCredentialCipher(KEY, encryption_key_version=1),
+                                             production=True, private_document_mcp_endpoint=configured)
+
+        context = ConnectorContext("admin", "actor")
+        spec = {"kind": "daon2_rag", "name": "RAG", "endpoint_url": endpoint, "oauth": oauth}
+        with self.assertRaises(ApprovedRegistrationReached):
+            service(endpoint).register(context, spec)
+        with self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
+            service(None).register(context, spec)
+        for change in (
+            {"endpoint_url": "http://192.168.40.85:8670/rag/mcp"},
+            {"endpoint_url": "http://192.168.40.84:8671/rag/mcp"},
+            {"endpoint_url": "http://192.168.40.84:8670/mcp"},
+            {"kind": "daon2"},
+            {"oauth": None, "token": "test-token"},
+            {"oauth": {**oauth, "token_url": "http://192.168.40.85:8670/oauth/token"}},
+            {"oauth": {**oauth, "token_url": "https://192.168.40.84:8670/oauth/token"}},
+            {"oauth": {**oauth, "resource": "http://192.168.40.84:8670/mcp"}},
+            {"oauth": {**oauth, "scope": "knowledge.read"}},
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
+                service(endpoint).register(context, {**spec, **change})
+
+    def test_private_document_http_setting_rejects_anything_but_a_private_ipv4_rag_address(self):
+        for configured in (
+            "http://8.8.8.8:8670/rag/mcp", "http://127.0.0.1:8670/rag/mcp", "http://169.254.1.1:8670/rag/mcp",
+            "http://0.0.0.0:8670/rag/mcp", "http://daon2.internal:8670/rag/mcp", "http://192.168.40.84/rag/mcp",
+            "http://192.168.40.84:8670/mcp", "http://192.168.40.84:8670/rag/mcp/", "http://192.168.40.84:08670/rag/mcp",
+            "https://192.168.40.84:8670/rag/mcp",
+        ):
+            with self.subTest(configured=configured), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_INVALID"):
+                KnowledgeConnectorService(object(), ProviderCredentialCipher(KEY, encryption_key_version=1),
+                                          production=True, private_document_mcp_endpoint=configured)
+
+    def test_private_document_http_calls_go_direct_for_both_the_token_and_the_documents(self):
+        """사내 주소로 가는 비밀값과 문서가 서버의 프록시 설정을 타지 않는다."""
+        import json
+        from contextlib import contextmanager
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unittest import mock
+
+        proxied = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_POST(self):
+                proxied.append(self.path)
+                self.send_response(502)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        proxy = HTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+
+        endpoint = "http://192.168.40.84:8670/rag/mcp"
+        oauth = {"token_url": "http://192.168.40.84:8670/oauth/token", "resource": endpoint,
+                 "scope": "rag.mcp.evidence.read", "client_id": "client-test", "client_secret": "secret-test"}
+        cipher = ProviderCredentialCipher(KEY, encryption_key_version=1)
+        sealed = cipher.encrypt("kc-test", "CUSTOM", 1, json.dumps(oauth).encode())
+        row = ("kc-test", "daon2_rag", "RAG", endpoint, None, ["list_knowledge_scopes"], [], False, "registered", None, None, 1, True, {},
+               sealed.ciphertext, sealed.nonce, 1, sealed.encryption_key_version, "oauth_client_credentials")
+
+        class Connection:
+            def execute(self, *_):
+                return self
+
+            def fetchone(self):
+                return row
+
+        class Store:
+            @contextmanager
+            def _transaction(self, scope):
+                yield Connection()
+
+        url = f"http://127.0.0.1:{proxy.server_address[1]}"
+        with mock.patch.dict(os.environ, {"http_proxy": url, "HTTP_PROXY": url, "no_proxy": "", "NO_PROXY": ""}):
+            service = KnowledgeConnectorService(Store(), cipher, production=True, private_document_mcp_endpoint=endpoint)
+            client, _ = service._client(ConnectorContext("admin", "actor"), "kc-test")  # noqa: SLF001
+            transport = client._transport  # noqa: SLF001
+            with mock.patch("socket.create_connection", side_effect=_only_local(proxy.server_address[1])):
+                with self.assertRaisesRegex(McpError, "MCP_TOKEN_UNAVAILABLE"):
+                    transport._token_provider()  # noqa: SLF001
+                transport._token_provider = None  # noqa: SLF001
+                with self.assertRaisesRegex(McpError, "MCP_UNAVAILABLE"):
+                    transport.request("tools/list")
+        self.assertEqual(proxied, [])
+
 
 @unittest.skipUnless(DSN, "DAON_STUDIO_V2_TEST_DSN required")
 class KnowledgeConnectorServiceIntegration(unittest.TestCase):

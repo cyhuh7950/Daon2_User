@@ -113,6 +113,18 @@ def validate_endpoint(url: str, *, allow_private: bool) -> str:
     return url
 
 
+def _is_private_http_address(endpoint: str, path: str) -> bool:
+    """`http://<사설 IPv4>:<포트><path>` 모양 그대로인가. 이름·공인 주소·이 컴퓨터 주소는 거부한다."""
+    parsed = urlsplit(endpoint)
+    try:
+        address = ipaddress.IPv4Address(parsed.hostname or "")
+        port = parsed.port
+    except ValueError:
+        return False
+    return (address.is_private and not (address.is_loopback or address.is_link_local or address.is_unspecified or address.is_reserved)
+            and port is not None and endpoint == f"http://{address}:{port}{path}")
+
+
 def _view(row: Sequence[Any]) -> dict[str, Any]:
     return {"connector_id": row[0], "kind": row[1], "name": row[2], "endpoint_url": row[3], "protocol_version": row[4], "allowed_tools": list(row[5] or []),
             "allowed_scopes": row[6], "virtual": bool(row[7]), "status": row[8], "last_checked_at": row[9].isoformat() if isinstance(row[9], datetime) else None,
@@ -136,16 +148,7 @@ class KnowledgeConnectorService:
         self._private_approved_endpoint = private_approved_knowledge_endpoint
         if private_approved_knowledge_endpoint:
             endpoint = validate_endpoint(private_approved_knowledge_endpoint, allow_private=True)
-            parsed = urlsplit(endpoint)
-            try:
-                address = ipaddress.IPv4Address(parsed.hostname or "")
-                valid = (address.is_private and not (address.is_loopback or address.is_link_local
-                         or address.is_unspecified or address.is_reserved) and parsed.port is not None
-                         and parsed.scheme == "http" and parsed.path == "/mcp"
-                         and endpoint == f"http://{address}:{parsed.port}/mcp")
-            except ValueError:
-                valid = False
-            if not valid:
+            if not _is_private_http_address(endpoint, "/mcp"):
                 raise ConnectorError("CONNECTOR_ENDPOINT_INVALID")
         self._private_document_endpoint = private_document_mcp_endpoint
         self._private_document_token_url = None
@@ -153,11 +156,14 @@ class KnowledgeConnectorService:
         if private_document_mcp_endpoint:
             endpoint = validate_endpoint(private_document_mcp_endpoint, allow_private=True)
             parsed = urlsplit(endpoint)
-            if (parsed.scheme != "https" or parsed.path != "/rag/mcp" or parsed.port is None
+            if _is_private_http_address(endpoint, "/rag/mcp"):  # https가 없는 사내 서버. 인증서를 쓰지 않는다.
+                self._private_document_token_url = f"http://{parsed.netloc}/oauth/token"
+            elif (parsed.scheme != "https" or parsed.path != "/rag/mcp" or parsed.port is None
                     or endpoint != f"https://{parsed.netloc}/rag/mcp" or not private_document_mcp_ca_file):
                 raise ConnectorError("CONNECTOR_ENDPOINT_INVALID")
-            self._private_document_token_url = f"https://{parsed.netloc}/oauth/token"
-            self._private_document_tls = ssl.create_default_context(cafile=private_document_mcp_ca_file)
+            else:
+                self._private_document_token_url = f"https://{parsed.netloc}/oauth/token"
+                self._private_document_tls = ssl.create_default_context(cafile=private_document_mcp_ca_file)
         self._timeout = call_timeout_seconds
         self._egress_gate = egress_gate
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -299,7 +305,7 @@ class KnowledgeConnectorService:
                         document_private = self._is_private_document_oauth(view["kind"], view["endpoint_url"], oauth)
                         validate_endpoint(oauth["token_url"], allow_private=self._allow_private or view["virtual"] or document_private)
                         token_source = ClientCredentialsTokenSource(
-                            **oauth, tls_context=self._private_document_tls if document_private else None)
+                            **oauth, direct=document_private, tls_context=self._private_document_tls if document_private else None)
                         token_provider = token_source.token
                         self._token_urls[key] = oauth["token_url"]
                     else:
