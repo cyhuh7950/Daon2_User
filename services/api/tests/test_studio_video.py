@@ -15,7 +15,7 @@ from daon2_user_api.studio_context_builder import build_pack
 from daon2_user_api.studio_validation import validate_video_scenes
 from daon2_user_api.studio_workspace import StudioError
 from daon2_user_api.tts_engines import AudioResult, TtsError, load_config
-from test_studio_v2_generation import FakeReader, ScriptedLLM, gen_ctx, source
+from test_studio_v2_generation import TEXT_A, TEXT_B, FakeReader, ScriptedLLM, gen_ctx, source
 from test_tts_audio import FakeClient, StubGate, config_file
 
 HAS_FFMPEG = video.ffmpeg_path() is not None
@@ -961,3 +961,14 @@ class VideoIllustrationTests(_VideoHarness, unittest.TestCase):
         self.assertEqual(body["illustration_choice"], {"wanted": 4, "max": 2, "org_max": 3})
         self.assertEqual((len(body["outline_review"]), body["scenes"]), (4, []))
         self.assertEqual((service.client_obj.draws, self.client.calls, self.composed), (0, [], {}))
+
+    def test_scene_made_up_outside_the_sources_is_asked_again_then_dropped(self):
+        made_up = _plan_scene("cards", "동네마당 행사 참여가 공동체 가입으로 이어진다",
+                              [_item("버드나무 모임", "이웃이 동네마당 행사에서 함께 결심했다"), _item("느티나무 모임", "이웃이 다음 행사에도 찾아왔다")],
+                              "버드나무 이웃이 늘었습니다.", ["S28"])
+        bad = {**PLAN, "slides": [*PLAN["slides"][:2], made_up, *PLAN["slides"][2:]]}
+        generator = self.make(llm=ScriptedLLM(bad, bad))
+        generator._reader = FakeReader((source(texts=(TEXT_A, TEXT_B * 25)),))  # 짧은 소스는 판단하지 않는다
+        result = self.run_generator(generator)
+        self.assertEqual([s["headline"] for s in result.content["body"]["scenes"]], [s["headline"] for s in PLAN["slides"]])
+        self.assertEqual(len(self.llm.prompts), 2)

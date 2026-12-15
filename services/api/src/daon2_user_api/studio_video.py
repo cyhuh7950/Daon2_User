@@ -19,7 +19,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .studio_audio import _EgressModel
 from .studio_egress import StudioEgressGate, mask_text
-from .studio_generators import _Base, confirmed_list
+from .studio_generators import _Base, _user_block, confirmed_list, styled
+from .studio_grounding import grounding
 from .studio_illustrations import illustrations_for
 from .studio_infographic import _font, _width, wrap
 from .studio_slide_words import with_short_words
@@ -553,7 +554,8 @@ class VideoOverviewGenerator(_Base):
             ctx.progress(8, "장면 작성")
             data = better_plan(lambda reminder: self._ask(ctx, plan_prompt(lo, hi, span) + reminder, VIDEO_PLAN_SCHEMA, pack,
                                                           tokens=self.max_tokens), hi, StudioError,
-                               source="\n".join(p.text for p in pack.passages))
+                               source="\n".join(p.text for p in pack.passages),
+                               grounded=grounding(pack, said=_user_block(ctx), styled=styled(ctx)))
             body, warnings, used = validate_video_plan(data, pack, max_scenes=hi + 4,
                                                        words=lambda scenes: with_short_words(scenes, self._shortener(ctx)))
             if ctx.settings.get("confirm_outline") == "yes" or (plan is not None and plan.mode == "pick"):

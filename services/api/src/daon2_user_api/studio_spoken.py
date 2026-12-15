@@ -9,6 +9,8 @@ import re
 from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from .studio_grounding import Grounded
+
 _END = re.compile(r"(?<=[.!?。])\s+")
 _ABOUT_SLIDE = re.compile(
     r"^(이|이번|본) ?(슬라이드|장|장면|그림|도식|표지|표|네 칸)(은|는|이|가|에서는|에서) "
@@ -35,6 +37,8 @@ _MANY = {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "cycle", 
 
 THIN_REMINDER = (" 앞서 쓴 답은 items에 항목을 하나만 쓰거나 비워 둔 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
                  "소스에 여럿이 나오면(기관, 단계, 층, 할 일 등) 그 장의 items에 하나도 빼지 않고 모두 적습니다.")
+STRANGE_REMINDER = (" 앞서 쓴 답에는 소스에 없는 이야기나 숫자를 지어낸 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
+                    "headline과 items는 그 장의 refs에 적은 구간에 나온 내용과 숫자로만 씁니다.")
 REMINDER = (" 앞서 쓴 답은 notes·narration이 발표자에게 이르는 말투였습니다. 이번에는 모든 장을 빠짐없이 쓰되 "
             "'순환이라고 말합니다'가 아니라 '순환입니다'처럼 청중에게 하는 말로만 씁니다. 소스에 나온 사람이나 자료의 말은 누가 한 말인지 그대로 밝힙니다.")
 
@@ -141,19 +145,27 @@ def _filled(data: Mapping[str, Any]) -> list[int]:
 
 
 def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: type[Exception], *,
-                source: str = "", titles: Sequence[str] = (), few: Collection[str] = ()) -> Mapping[str, Any]:
-    """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐인 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
+                source: str = "", titles: Sequence[str] = (), few: Collection[str] = (),
+                grounded: Grounded | None = None) -> Mapping[str, Any]:
+    """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐이거나 지어낸 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
+    grounded는 지어낸 장을 빼고 그 수를 센다(`grounding`). 두 답 모두 뺀 것으로 견주고, 두 답 모두 표지만 남으면 판단이 틀린 것으로 보고 첫 답을 그대로 쓴다.
     다시 묻기가 실패하면 첫 답을 쓴다. 말투나 항목 때문에 다시 물은 답은 장·제목·말하는 글·근거·본문이 첫 답만큼 있을 때만 쓴다. 장이 한둘 적은 것은 받지만,
     확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다. few는 확정한 요지가 하나라 항목이 하나여도 되는 장의 제목이다."""
-    first = ask("")
+    check = grounded or (lambda data: (data, 0))
+    answer = ask("")
+    first, strange = check(answer)
     told, retell = _told(first, source)
     thin, short = _thin(first, few, bool(titles)), len(_rows(first)) * 3 < wanted
-    if not short and not retell and not thin:
+    if not short and not retell and not thin and not strange:
         return first
     try:
-        again = ask((REMINDER if retell else "") + (THIN_REMINDER if thin else ""))
+        again, strange_again = check(ask((REMINDER if retell else "") + (THIN_REMINDER if thin else "") + (STRANGE_REMINDER if strange else "")))
     except failed:
+        if strange and len(_rows(first)) < 2:
+            raise
         return first
+    if strange and len(_rows(first)) < 2 and len(_rows(again)) < 2:
+        return answer
     if short:
         return again if len(_rows(again)) > len(_rows(first)) else first
     share = 1.0 if titles else 0.8
@@ -161,6 +173,6 @@ def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: ty
     kept = {str(row.get("headline")) for row in _rows(first)} & set(titles) <= {str(row.get("headline")) for row in _rows(again)}
     told_again, retell_again = _told(again, source)
     thin_again = _thin(again, few, bool(titles))
-    worse = thin_again > thin or retell_again and told_again > told
-    better = thin_again < thin and _refilled(first, again, share) or retell and told_again < told
+    worse = strange_again > strange or thin_again > thin and strange_again == strange or retell_again and told_again > told
+    better = thin_again < thin and _refilled(first, again, share) or retell and told_again < told or strange_again < strange
     return again if better and not worse and whole and kept else first

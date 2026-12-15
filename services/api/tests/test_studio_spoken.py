@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daon2_user_api.studio_spoken import REMINDER, THIN_REMINDER, better_plan, paired_without_rules, spoken_notes, without_rules
+from daon2_user_api.studio_spoken import REMINDER, STRANGE_REMINDER, THIN_REMINDER, better_plan, paired_without_rules, spoken_notes, without_rules
 
 TOLD = ["나눔은 순환이라고 말합니다.", "효과가 크다고 덧붙입니다.", "깔때기 모양이라는 점을 짚어 줍니다."]
 PLAIN = ["나눔은 순환입니다.", "효과가 큽니다.", "깔때기 모양입니다."]
@@ -218,3 +218,46 @@ def test_표지에_항목이_늘어난_것은_모자란_장을_채운_것이_아
     again["slides"][1]["visual"] = "text"
     again["slides"][0]["items"] = [{"title": "가"}, {"title": "나"}]
     assert asked(first, again)[0] == first
+
+
+def without_made_up(data):
+    """시험용 가려내기: 제목이 「지어낸」으로 시작하는 장을 뺀다."""
+    rows = data.get("slides") or []
+    kept = [row for row in rows if not row["headline"].startswith("지어낸")]
+    return {**data, "slides": kept}, len(rows) - len(kept)
+
+
+def made_up(data, *indexes):
+    return {"slides": [{**row, "headline": f"지어낸 {i}"} if i in indexes else row for i, row in enumerate(data["slides"])]}
+
+
+def test_지어낸_장이_있으면_한_번_다시_물어_지어낸_장이_적은_쪽을_쓴다():
+    good = plan(*PLAIN)
+    assert asked(made_up(good, 1), good, grounded=without_made_up) == (good, ["", STRANGE_REMINDER])
+    assert asked(good, grounded=without_made_up) == (good, [""])
+
+
+def test_다시_물어도_지어냈거나_실패하면_그_장을_빼고_쓴다():
+    good = plan(*PLAIN)
+    left = {"slides": [good["slides"][0], good["slides"][2]]}
+    for again in (made_up(good, 1), made_up(good, 1, 2), ValueError(), {}):
+        assert asked(made_up(good, 1), again, grounded=without_made_up)[0] == left
+
+
+def test_통째로_지어낸_답은_장이_적은_다음_답으로_바꾼다():
+    first, again = made_up(plan(*PLAIN * 5), *range(1, 15)), plan(*PLAIN)
+    assert asked(first, again, wanted=9, grounded=without_made_up)[0] == again
+
+
+def test_두_답에서_표지만_남으면_판단이_틀린_것으로_보고_첫_답을_그대로_쓴다():
+    """풀어 쓰거나 비유한 답을 지어낸 것으로 잘못 봐도 생성이 실패하지 않는다."""
+    first = made_up(plan(*PLAIN), 1, 2)
+    assert asked(first, first, grounded=without_made_up)[0] == first
+    with pytest.raises(ValueError):  # 다시 묻지 못했으면 지어낸 답을 내지 않는다
+        asked(first, ValueError(), grounded=without_made_up)
+
+
+def test_지어낸_장이_줄었으면_항목이_모자란_장이_하나_늘어도_받는다():
+    good = {"slides": [{"headline": f"제목 {i}", "visual": "cards", "items": [{"text": "가"}, {"text": "나"}], "refs": ["S1"], "notes": "글"} for i in range(6)]}
+    thin = {"slides": [*good["slides"][:5], {**good["slides"][5], "items": [{"text": "가"}]}]}
+    assert asked(made_up(good, 1, 2, 3), thin, wanted=6, grounded=without_made_up)[0] == thin
