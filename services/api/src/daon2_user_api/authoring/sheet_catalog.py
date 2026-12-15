@@ -81,7 +81,7 @@ class SheetBook:
             self._prs = Presentation(io.BytesIO(self.content))
         slide = clone_slide(self._prs, self._prs.slides[index])
         try:
-            return fill_sheet(slide, self.sheets[index], values)
+            return fill_sheet(slide, self.sheets[index], values, spill=True)  # 넘친 행은 다음 장으로 이어진다
         finally:
             _delete_slide(self._prs, slide)
 

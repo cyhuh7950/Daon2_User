@@ -83,7 +83,6 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
 
 CONTINUED = " (계속)"
 _LEAST_ROWS = 3  # 이어지는 장의 표에 적어도 이만큼은 둔다
-_MORE_PAGES = 20
 
 
 def _continued(template: bytes, sheets: list[Sheet], pages: list[dict], title: str, agency: str, proposer: str) -> tuple[list[dict], list[int]]:
@@ -94,7 +93,8 @@ def _continued(template: bytes, sheets: list[Sheet], pages: list[dict], title: s
     origins: list[int] = []
     for index, page in enumerate(pages):
         rest: dict | None = page
-        for _ in range(_MORE_PAGES if page["kind"] == "body" else 0):
+        count = sum(len(table.get("rows") or []) for table in ((page.get("values") or {}).get("tables") or {}).values())
+        for _ in range(1 + count if page["kind"] == "body" else 0):  # 한 장에 적어도 한 행은 들어간다
             assert rest is not None
             now, rest = _split_page(maker, index, rest, sheets[int(page["sheet"])])
             out.append(now)
@@ -150,6 +150,7 @@ class _Maker:
         self.prs, self.sheets, self.originals = prs, sheets, originals
         self.title, self.agency, self.proposer = title, agency, proposer
         self.issues: list[dict] = []
+        self.continued = {index: str(page.get("headline") or "").endswith(CONTINUED) for index, page in enumerate(pages)}  # 남은 행만 있는 장은 비어 보여도 된다
         self.by_kind = {sheet.kind: sheet for sheet in reversed(sheets)}
         bodies = [sheet for sheet in sheets if sheet.kind in ("body", "matrix")]
         if not bodies:
@@ -214,7 +215,7 @@ class _Maker:
         return {cell.id: given.get(cell.role, "") for cell in sheet.cells if cell.role in given}
 
     def _fill(self, index: int, slide: Any, sheet: Sheet, values: dict, body: bool = False) -> list[str]:
-        return self._report(index, fill_sheet(slide, sheet, values), body)
+        return self._report(index, fill_sheet(slide, sheet, values), body and not self.continued.get(index, False))
 
     def _report(self, index: int, result: FillResult, body: bool) -> list[str]:
         for text in result.dropped:
@@ -298,18 +299,20 @@ class _Maker:
         """요구마다 답하는 자리. 맡은 장의 글에 번호가 없으면 다른 장을 찾고, 어디에도 없으면 쪽 대신 「미기재」."""
         given: dict[str, dict] = {}
         named: dict[str, dict] = {}
+        others: list[tuple[str, dict]] = []
         for index, page in enumerate(pages):
             if page["kind"] != "body":
                 continue
             here = {"place": str(page.get("section_title") or ""), "page": self.labels[index]}
             mine = [number for number in page.get("requirements") or re.split(r"[,\s]+", str(page.get("requirement") or "")) if number]
-            shown = named_requirements(" ".join([str(page.get("requirement") or ""), *_texts_of(page.get("values") or {})]))
+            shown = named_requirements(" ".join(_texts_of(page.get("values") or {})))
             for number in mine:
                 given.setdefault(number, here)
-                if number in shown or number.startswith("REQ-"):  # REQ-는 원문에 없던 번호라 글에 쓰지 않는다
+                if number in shown or number.startswith("REQ-") or mine == [number]:  # REQ-는 원문에 없던 번호라 글에 쓰지 않는다. 한 요구만 맡은 장은 머리에 번호가 있다
                     named.setdefault(number, here)
-            for number in shown:
-                named.setdefault(number, here)
+            others += [(number, here) for number in sorted(shown)]
+        for number, here in others:  # 맡은 장을 다 본 뒤에 다른 장을 찾는다
+            named.setdefault(number, here)
         self.unanswered = [number for number in given if number not in named]
         return {**{number: {**given[number], "page": UNANSWERED} for number in self.unanswered}, **named}
 
@@ -438,20 +441,25 @@ def _right_tab(body: Any, position: int) -> None:
 
 MATRIX_NAME = 40
 UNANSWERED = "미기재"  # 본문 어디에도 번호가 없는 요구의 쪽 칸
-_REQUIREMENT = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,5}-\d{2,4}(?!\d)")
-_ID_RUN = re.compile(r"([A-Z]{2,5}-)(\d{2,4})((?:\s*[~∼〜～,·/]\s*(?:\1)?\d{2,4}(?!\d))+)")
+_REQUIREMENT = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,5}-)(\d{1,4})(-\d{1,3})?(?!\d)")
+_AMOUNT = r"(?:%|초|분|시간|일|개|명|건|회|년|월|종|식|대|원|억|만|배|점|[GMTK]B)"
+_NEXT_ID = re.compile(rf"\s*([~∼〜～,·/])\s*([A-Z]{{2,5}}-)?(\d{{2,4}})(?!\d)(?!{_AMOUNT}|\s+{_AMOUNT}(?![가-힣]))")
 
 
 def named_requirements(text: str) -> set[str]:
     """글에 적은 요구 번호. 「SFR-001~003」·「SFR-001, 002」처럼 줄여 적은 것도 푼다."""
-    found = set(_REQUIREMENT.findall(text))
-    for run in _ID_RUN.finditer(text):
-        last = int(run[2])
-        for mark, digits in re.findall(r"([~∼〜～,·/])\s*(?:[A-Z]+-)?(\d+)", run[3]):
-            end = int(digits)
-            numbers = range(last, end + 1) if mark in "~∼〜～" and last <= end <= last + 200 else [last, end]
-            found.update(f"{run[1]}{number:0{len(run[2])}d}" for number in numbers)
-            last = end
+    found = set()
+    for first in _REQUIREMENT.finditer(text):
+        found.add(first[0])
+        last, width, at = int(first[2]), len(first[2]), first.end()
+        while not first[3]:
+            after = _NEXT_ID.match(text, at)
+            span = after is not None and after[1] in "~∼〜～"
+            if after is None or after[2] not in (None, first[1]) or not (span or after[2] or len(after[3]) == width):
+                break  # 「SFR-003, 10초」의 10은 번호가 아니다
+            end = int(after[3])
+            found.update(f"{first[1]}{number:0{width}d}" for number in (range(last, end + 1) if span and last <= end <= last + 200 else [end]))
+            last, at = end, after.end()
     return found
 
 

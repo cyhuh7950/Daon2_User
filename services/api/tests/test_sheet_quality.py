@@ -6,10 +6,10 @@ import io
 import pytest
 from pptx import Presentation
 
-from daon2_user_api.authoring.pptx_sheet_deck import render_sheets
-from daon2_user_api.authoring.sheet_evidence import COMMON, goal_conflicts, unknown_companies
+from daon2_user_api.authoring.pptx_sheet_deck import named_requirements, render_sheets
+from daon2_user_api.authoring.sheet_evidence import COMMON, goal_conflicts, old_companies, unknown_companies
 from daon2_user_api.authoring.sheet_pages import draw
-from daon2_user_api.authoring.sheet_story import NUMBER_FLAG, check_sheets
+from daon2_user_api.authoring.sheet_story import NUMBER_FLAG, _without_refs, check_sheets, smaller_sheet
 from pptx_sheet_fixture import template
 from test_sheet_pipeline import BOOK as DECK_BOOK, REQUIREMENTS, SheetLlm, TEMPLATE, exported, generate, session_of
 from test_sheet_story import BOOK, LAYERS, RESPONSE, SCHEDULE, check, checked, company, evidence, filled, plan, row_of
@@ -200,3 +200,89 @@ def test_the_same_sheet_never_follows_itself():
     sheets = [row["sheet"] for row in rows]
     assert issues and all(a != b for a, b in zip(sheets, sheets[1:]))
     assert checked(plan([LAYERS]), 1, previous_sheets=[LAYERS])[0][0]["sheet"] != LAYERS
+
+
+# ---------------------------------------------------------------- 독립 검토에서 나온 것
+
+@pytest.mark.parametrize(("text", "asked", "wrong"), [
+    ("정확도 검증을 위해 전체 문서의 10% 표본 점검", "정확도 90% 이상, 10% 표본 점검", False),
+    ("만족도 90% 이상", "만족도 조사 결과에 따라 대금의 10% 유보", False),
+    ("악성코드 탐지율 95%", "오탐지율 5% 이하", False),
+    ("공정률 100% 완료 시 잔금", "공정률 50% 시점 중간보고", False),
+    ("정확도를 85%에서 90% 이상으로 높임", "정확도 90% 이상", False),
+    ("음성인식 정확도 90% 이상", "음성인식 정확도 95% 이상, 질의응답 정확도 90% 이상", True),
+    ("질의응답 정확도 90% 이상", "음성인식 정확도 95% 이상, 질의응답 정확도 90% 이상", False)])
+def test_goals_of_other_things_are_not_mixed_up(text, asked, wrong):
+    assert bool(goal_conflicts(text, [asked], [asked])) is wrong
+
+
+OWN = "회사명: (주)한결시스템, 대표 홍길동, 설립 2010. 3. 서울 강남구"
+
+
+@pytest.mark.parametrize(("name", "value", "kept"), [
+    ("임직원 수", "10명", False), ("매출", "3억", False), ("설립연도", "2010년 3월", True), ("회사명", "주식회사 한결시스템", True),
+    ("대표자", "홍길동 대표이사", True), ("주소", "서울시 강남구", True), ("대표자", "김철수 대표이사", False), ("대표자", "대표이사", False)])
+def test_company_values_are_compared_by_meaning(name, value, kept):
+    _, table = company(["회사명", "-", "대표자", "-"], [[name, value, "비고", "-"]], given=evidence(own=[OWN]))
+    assert table["rows"][0][1] == (value if kept else "-")
+
+
+def test_only_real_company_names_count_as_old_companies():
+    old = ["작업기간(주) 4", "소요 기간(주) 단계별 산출물", "일반현황(제안사)", "회사소개(주관사)", "㈜다온이노는 협력사다", "㈜한빛"]
+    assert old_companies("작업기간 단계별 제안사 주관사", old, []) == []
+    assert old_companies("다온이노의 경험", old, []) == ["다온이노"]
+    assert old_companies("한빛(주)와 협력", old, []) == ["한빛"] and old_companies("한빛 같은 속도", old, []) == []
+
+
+def test_runs_of_numbers_stop_at_amounts():
+    assert named_requirements("SFR-003, 10초 이내") == {"SFR-003"} and named_requirements("SER-001, 24시간") == {"SER-001"}
+    assert named_requirements("SFR-003, 100건 처리") == {"SFR-003"}
+    assert named_requirements("SFR-001, 002 개발") == {"SFR-001", "SFR-002"} and named_requirements("SFR-001~003, 005") == {"SFR-001", "SFR-002", "SFR-003", "SFR-005"}
+    assert named_requirements("SFR-009-1 대응") == {"SFR-009-1"}
+
+
+def test_matrix_points_at_the_page_in_charge():
+    def body(number, text, names):
+        made = page(RESPONSE, [[text, "가", "나"]])
+        return {**made, "section_title": f"{number}. 절", "requirement": names[0], "requirements": names}
+    rows = [{"no": f"SFR-{n:03d}", "name": "요구"} for n in (1, 2, 3)]
+    pages = [{"kind": "matrix", "section_title": "대응표", "groups": [{"title": "기능", "rows": rows}]},
+             body(1, "SFR-001~002 전체 이행", ["SFR-001"]), body(2, "SFR-002 상세", ["SFR-002", "SFR-001"]), body(3, "번호 없음", ["SFR-003", "SFR-001"])]
+    made = render_sheets(BOOK.content, pages, title="", agency="", proposer="")
+    lines = exported_text(made.content)
+    assert any("SFR-002" in line and "I-2" in line for line in lines), lines
+    assert [issue["text"] for issue in made.issues if issue["kind"] == "unanswered"] == ["SFR-003"]
+
+
+def exported_text(content):
+    slide = list(Presentation(io.BytesIO(content)).slides)[0]
+    tables = [" ".join(cell.text for cell in row.cells) for shape in slide.shapes if shape.has_table for row in shape.table.rows]
+    return tables + texts(slide).split("\n")
+
+
+def test_rows_that_go_to_the_next_page_are_not_too_long():
+    data = filled(RESPONSE)
+    data["slides"][0]["tables"][0]["rows"] = [[f"{n}번", "짧은 글", "짧은 글"] for n in range(TABLE.max_rows + 3)]
+    result = check(data)
+    assert not result.long and not any("표를 넘습니다" in text or "글이 많습니다" in text for text in result.issues)
+    assert len(next(iter(result.values["tables"].values()))["rows"]) == TABLE.max_rows + 3
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("객체 저장소(S3)", "객체 저장소(S3)"), ("기준(S3; K2)", "기준"), ("기준(S3, K2 기반)", "기준"), ("기준(S1, SFR-001~003)", "기준 (SFR-001~003)"),
+    ("기준(S1 / SFR-001, 002)", "기준 (SFR-001, 002)")])
+def test_evidence_marks_in_other_shapes(text, kept):
+    assert _without_refs(text, {"S1": "", "S3": "", "K2": ""}) == kept
+
+
+def test_a_smaller_sheet_is_not_the_one_next_door():
+    result = check({"slides": [{"slide_no": 1, "cells": [], "tables": [], "notes": "", "refs": []}]}, LAYERS)
+    first = smaller_sheet(BOOK, result)
+    assert first is not None and smaller_sheet(BOOK, result, avoid={first}) != first
+
+
+def test_every_row_of_a_very_long_table_is_drawn():
+    rows = [[f"{n}번", LONG * 3, LONG * 3] for n in range(1, 41)]
+    made, slides = deck([page(RESPONSE, rows)])
+    assert first_cells(slides) == [row[0] for row in rows]
+    assert not [issue for issue in made.issues if issue["kind"] == "blank"]

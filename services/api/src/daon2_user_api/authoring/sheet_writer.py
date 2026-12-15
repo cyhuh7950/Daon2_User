@@ -191,6 +191,7 @@ class SheetWriter:
         generation = self._ask(sheet_write_prompt(batch, self.book, **options))
         terms = list(_terms(generation.data))
         done = check_sheets(generation.data, batch, self.book, evidence, kind=kind, used=used)
+        sheets = {int(row["slide_no"]): row["sheet"] for row in [*(unit.get("slides") or []), *batch] if isinstance(row.get("sheet"), int) and row.get("slide_no")}
         for turn in range(REWRITES):
             again, issues = [], []
             for row in batch:
@@ -201,7 +202,10 @@ class SheetWriter:
                     again.append(row)
                     issues.append(f"{row['slide_no']}번 장표가 없습니다")
                     continue
-                smaller = smaller_sheet(shrink, found) if found.sparse and not found.copied else None
+                number = int(row["slide_no"])
+                smaller = smaller_sheet(shrink, found, {sheets[near] for near in (number - 1, number + 1) if near in sheets}) \
+                    if found.sparse and not found.copied else None
+                sheets[number] = found.sheet if smaller is None else smaller
                 row = {**row, "sheet": found.sheet}
                 again.append(row if smaller is None else {**row, "sheet": smaller})
                 issues += found.issues if smaller is None else \

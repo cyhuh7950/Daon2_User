@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Sequence
 
 COMMON, BUSINESS = "common", "business"
@@ -127,51 +128,77 @@ def unknown_companies(text: str, sources: Sequence[str]) -> list[str]:
                               if not _NOT_COMPANY.match(match[1]) and not known(match[1])))
 
 
-_OLD_COMPANY = re.compile(r"(?:㈜|\(주\)|주식회사)[^\S\n]*([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})|([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})[^\S\n]*(?:㈜|\(주\))"
+_OLD_COMPANY = re.compile(r"(?<![가-힣A-Za-z0-9])(?:㈜|\(주\)|주식회사)[^\S\n]*([가-힣A-Za-z][가-힣A-Za-z0-9]+)|([가-힣A-Za-z][가-힣A-Za-z0-9]+)[^\S\n]*(?:㈜|\(주\))"
                           r"|(?:일반\s*현황|연혁|연력|회사\s*소개)[^()\n]{0,15}\(([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})\)")
+_COMMON_WORD = re.compile(r"(?:제안|주관|수행|참여|협력|공동|당|자|원도급|하도급)(?:사|업체|기관|수급사|수급인|수급체)|회사|업체|기업|컨소시엄|발주(?:처|기관|자)"
+                          r"|.*(?:기간|공수|일수|일정|소요|투입|주기|인원|단위)")
+_LAST_PARTICLE = re.compile(r"(?:에서|은|는|이|가|을|를|의|와|과|로|도)$")
 
 
 def old_companies(text: str, old: Sequence[str], allowed: Sequence[str]) -> list[str]:
-    """기존 제안서(old)에 회사로 적힌 이름 중 이 사업 자료(allowed)에는 없는데 text에 나온 것."""
+    """기존 제안서(old)에 회사로 적힌 이름 중 이 사업 자료(allowed)에는 없는데 text에 나온 것. 두 글자 이름은 (주)가 붙은 것만 본다."""
     names = dict.fromkeys(name for source in old for match in _OLD_COMPANY.finditer(source) for name in match.groups() if name)
     here, fresh = _tight(text), _tight("\n".join(allowed))
-    return [name for name in names if not _NOT_COMPANY.match(name) and name in here and name not in fresh]
+    out: dict[str, None] = {}
+    for full in names:
+        if _NOT_COMPANY.match(full) or _COMMON_WORD.fullmatch(full):
+            continue
+        short = _LAST_PARTICLE.sub("", full)
+        for name in (full, short) if len(short) > 2 else (full,):
+            shown = name in here if len(name) > 2 else re.search(rf"(?:㈜|\(주\)|주식회사){re.escape(name)}|(?<![가-힣A-Za-z0-9]){re.escape(name)}(?:㈜|\(주\))", here)
+            if shown and name not in fresh and not _COMMON_WORD.fullmatch(name):
+                out[short if len(short) > 2 else full] = None
+                break
+    return list(out)
 
 
 _GOAL_NAME = r"[가-힣A-Za-z]{0,8}(?:정확도|만족도|신뢰도|정밀도|가용성|(?<![효비환세요])(?:율|률))"
-_GOAL_BOUND = r"(\d+(?:\.\d+)?)(?:%|퍼센트)(이상|초과|이하|미만|이내)?"
-_GOAL_AFTER = re.compile(f"({_GOAL_NAME})((?:(?!{_GOAL_NAME}).){{0,30}}?){_GOAL_BOUND}")  # 정확도 90% 이상
+_GOAL_BOUND = r"(\d+(?:\.\d+)?)(?:%|퍼센트)(?!에서|보다)(이상|초과|이하|미만|이내)?"
+_GOAL_AFTER = re.compile(f"({_GOAL_NAME})((?:(?!{_GOAL_NAME}).){{0,20}}?){_GOAL_BOUND}")  # 정확도 90% 이상
 _GOAL_BEFORE = re.compile(f"{_GOAL_BOUND}의({_GOAL_NAME})")  # 90% 이상의 정확도
 _LOW = ("이상", "초과")
+_NEAR = 4  # 「이상·이하」가 없는 값은 지표 이름에 이만큼 붙어 있어야 그 지표의 값으로 본다
 
 
-def _goals(text: str) -> list[tuple[str, str, float, str]]:
+@lru_cache(maxsize=256)
+def _goals(text: str) -> tuple[tuple[str, str, float, str], ...]:
     """글에서 (지표 이름, 같은 지표인지 가리는 말, %, 이상·이하)를 찾는다."""
     tight = re.sub(r"[\s|]", "", text)
     front = list(_GOAL_BEFORE.finditer(tight))
+    ends = {match.end(3) for match in front}
     found = [(match[3], match[1], match[2]) for match in front]
-    found += [(match[1], match[3], match[4]) for match in _GOAL_AFTER.finditer(tight) if not any(one.end() == match.end(1) for one in front)]
+    found += [(match[1], match[3], match[4]) for match in _GOAL_AFTER.finditer(tight)
+              if match.end(1) not in ends and (match[4] or len(match[2]) <= _NEAR)]
     out = []
     for name, value, bound in found:
-        core = name[-3:].replace("률", "율")
-        out.append((name, "정확도" if core in ("정답율", "정확율") else core, float(value), bound or ""))
-    return out
+        name = name.replace("률", "율")
+        core = "정확도" if name[-3:] in ("정답율", "정확율") else name[-4:] if name[-4:-3] in ("오", "미") else name[-3:]
+        out.append((name, core, float(value), bound or ""))
+    return tuple(out)
+
+
+def _nearest(name: str, rows: list[tuple[str, str, float, str]]) -> list[tuple[str, str, float, str]]:
+    """앞말까지 같은 지표(「음성인식 정확도」)가 있으면 그것만 견준다."""
+    def alike(other: str) -> int:
+        return next((at for at, (a, b) in enumerate(zip(reversed(name), reversed(other))) if a != b), min(len(name), len(other)))
+    best = max((alike(row[0]) for row in rows), default=0)
+    return [row for row in rows if alike(row[0]) == best] if best >= 5 else rows
 
 
 def goal_conflicts(text: str, request: Sequence[str], others: Sequence[str]) -> list[str]:
-    """제안요청서(request)나 다른 근거(others)에 적힌 같은 지표의 값과 맞지 않는 목표치. 「정확도 85% 이상(제안요청서 90% 이상)」."""
-    asked = [goal for source in request for goal in _goals(source)]
-    known = [*asked, *(goal for source in others for goal in _goals(source))]
+    """제안요청서(request)나 다른 근거(others)에 「이상·이하」로 적힌 같은 지표의 기준과 맞지 않는 목표치. 「정확도 85% 이상(제안요청서는 90% 이상)」."""
+    asked = [goal for source in request for goal in _goals(source) if goal[3]]
+    known = [*asked, *(goal for source in others for goal in _goals(source) if goal[3])]
     out = []
     for line in text.split("\n"):
         for name, core, value, bound in _goals(line):
             def same(rows: list[tuple[str, str, float, str]]) -> list[tuple[str, str, float, str]]:
-                return [row for row in rows if row[1] == core and (not bound or not row[3] or (row[3] in _LOW) == (bound in _LOW))]
-            base = same(asked)
-            met = not base or any(value >= row[2] if row[3] in _LOW else value <= row[2] if row[3] else value == row[2] for row in base)
-            if same(known) and not (met and value in [row[2] for row in same(known)]):
-                row = (base or same(known))[0]
-                out.append(f"{name} {value:g}%{' ' + bound if bound else ''}({'제안요청서' if base else '근거'}는 {row[2]:g}%{' ' + row[3] if row[3] else ''})")
+                return _nearest(name, [row for row in rows if row[1] == core and (not bound or (row[3] in _LOW) == (bound in _LOW))])
+            base, every = same(asked), same(known)
+            met = not base or any(value >= row[2] if row[3] in _LOW else value <= row[2] for row in base)
+            if every and not (met and value in [row[2] for row in every]):
+                row = (base or every)[0]
+                out.append(f"{name} {value:g}%{' ' + bound if bound else ''}({'제안요청서' if base else '근거'}는 {row[2]:g}% {row[3]})")
     return list(dict.fromkeys(out))
 
 

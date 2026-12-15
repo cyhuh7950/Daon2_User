@@ -77,3 +77,60 @@ def test_names_get_their_spaces_back_only_when_the_letters_are_the_same():
 def test_another_file_without_numbers_is_still_read():
     rows, _ = scan([rfp(), source("교육을 반드시 2회 실시해야 한다.", name="특수조건.pdf")], Llm())
     assert len(rows) == 8 and rows[-1]["source_name"] == "특수조건.pdf" and rows[-1]["id"].startswith("REQ-")
+
+
+# ---------------------------------------------------------------- 번호가 겹치거나 모양이 다른 파일
+
+def by_id(rows):
+    return {row["id"]: row["text"] for row in rows}
+
+
+def test_the_same_number_in_two_files_keeps_both_contents():
+    other = source(*(block(n, f"다른업무{n}", f"전혀 다른 {n}번째 내용") for n in range(1, 7)), name="추가.pdf")
+    rows, _ = scan([rfp(), other], Llm())
+    assert len(rows) == 13 and len({row["id"] for row in rows}) == 13
+    assert all(any(f"다른업무{n}" in row["text"] for row in rows) for n in range(1, 7))
+    assert len(scan([rfp(), rfp()], Llm())[0]) == 7  # 같은 내용은 한 번만
+
+
+def test_a_detailed_number_beats_a_name_only_number_of_another_file():
+    other = source(*(block(n, f"목록에만있는요구{n}" if n != 7 else "목록에만있는요구", "자세한 내용") for n in range(7, 13)), name="추가.pdf")
+    rows, _ = scan([rfp(), other], Llm())
+    assert "자세한 내용" in by_id(rows)["SFR-007"] and len(rows) == 12
+
+
+def test_a_repeated_head_continues_the_same_requirement():
+    first = block(9, "이어지는요구", "앞부분")
+    for head in ("요구사항고유번호 SFR-009\n뒷부분", "요구사항고유번호\nSFR-009\n요구사항명칭\n이어지는요구\n세부내용\n뒷부분"):
+        text = by_id(official_requirements(rfp(first.split("\n산출정보")[0], head)))["SFR-009"]
+        assert "앞부분 뒷부분" in text and "고유번호" not in text
+
+
+def test_two_contents_under_one_number_are_both_kept():
+    rows, _ = scan([rfp(block(9, "첫째요구", "가나다"), block(9, "둘째요구", "라마바"))], Llm())
+    assert any("첫째요구" in row["text"] for row in rows) and any("둘째요구" in row["text"] for row in rows)
+
+
+def test_a_number_inside_the_details_does_not_cut_them():
+    text = by_id(official_requirements(rfp(block(9, "참조요구", "다음 요구와 연계", "SFR-002", "이력을 5년 보관", "암호화한다"))))["SFR-009"]
+    assert "이력을 5년 보관" in text and "암호화한다" in text
+
+
+def test_other_shapes_of_numbers_are_read():
+    more = [block(9, name, "내용").replace("SFR-009", number) for name, number in (("긴줄표", "SER–001"), ("한자리", "PER-1"), ("가지번호", "SFR-009-1"))]
+    assert {"SER-001", "PER-1", "SFR-009-1"} <= set(by_id(official_requirements(rfp(*more))))
+
+
+def test_names_and_labels_are_not_mixed_up():
+    listed = "요구사항목록\nSFR-003\n이름 변경 이력 관리"
+    details = [block(n, name) for n, name in enumerate(NAMES, 1)]
+    details[0] = details[0].replace("세부내용", "상세내용").replace("상세설명\n정의\n", "")
+    details[1] += "\n관련요구사항\nPER-001\n요구사항출처\n사업부서"
+    found = by_id(official_requirements(source(listed, *details)))
+    assert found["SFR-003"].startswith("회의록작성: ") and "PER-001" not in found
+    assert found["SFR-001"].startswith("근거기반질의응답: ")
+
+
+def test_a_list_in_another_file_is_not_added_again():
+    other = source("\n".join(f"SFR-{n:03d} {name} 기능을 제공해야 한다" for n, name in enumerate(NAMES, 1)), name="목록.pdf")
+    assert len(scan([rfp(), other], Llm())[0]) == 7

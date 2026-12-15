@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from ..studio_text_generation import StudioPrompt
 from .pptx_sheet_deck import named_requirements
@@ -241,7 +241,8 @@ _LIMIT_MARK = re.compile(r"\s*\(\d+자\)\s*$")  # 열 이름 뒤에 붙여 준 �
 COPY_LEAST = 15  # 이보다 짧은 예시는 이름표로 보고 그대로 써도 둔다
 _REF_MARK = re.compile(r"\s*\[[SKL]\d+(?:\s*,\s*[SKL]\d+)*\]")
 _REF_GROUP = re.compile(r"\s*[(（\[]([^()（）\[\]]{2,60})[)）\]]")
-_REF_WORDS = frozenset({"근거", "개요", "참조", "참고", "및", "출처"})
+_REF_WORDS = frozenset({"근거", "개요", "참조", "참고", "및", "출처", "기반", "기준"})
+_STORAGE = re.compile(r"(?:저장소|스토리지|버킷|AWS|아마존|호환|오브젝트)$", re.I)  # 뒤의 「(S3)」는 근거 번호가 아니라 저장소 이름이다
 _MARK = re.compile(r"^\s*[•·▪■\-–○●*]\s+")
 
 
@@ -254,9 +255,12 @@ def _plain(text: Any) -> str:
 def _without_refs(text: Any, refs: Mapping[str, str]) -> Any:
     """「(S3 K29)」·「(S1, K46 근거)」처럼 괄호에 적은 내부 근거 번호를 뺀다. 같이 적은 요구 번호는 남긴다."""
     def cleaned(match: re.Match[str]) -> str:
-        parts = [part for part in re.split(r"[\s,·/~:]+", match[1]) if part]
-        ids = [part for part in parts if part not in refs and part not in _REF_WORDS]
-        if len(ids) == len(parts) or not any(part in refs for part in parts) or any(not named_requirements(part) for part in ids):
+        parts = [part for part in re.split(r"[\s,·/:;]+", re.sub(r"\s*[~∼〜～]\s*", "~", match[1])) if part]
+        marks = [part for part in parts if all(one in refs for one in part.split("~"))]
+        ids = [part for part in parts if part not in marks and part not in _REF_WORDS]
+        if not marks or any(not named_requirements(part) and not (at and part.isdigit()) for at, part in enumerate(ids)):
+            return match[0]
+        if parts == ["S3"] and _STORAGE.search(match.string[:match.start()]):
             return match[0]
         return f" ({', '.join(ids)})" if ids else ""
     return _REF_GROUP.sub(cleaned, text) if isinstance(text, str) else text
@@ -504,7 +508,7 @@ def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline
             named = True
     if not named:
         for table in sheet.tables:
-            issue(f"표 {table.id}의 글이 표를 넘습니다. 칸마다 적힌 글자 수와 {table.max_rows}행 안으로 줄이세요")
+            issue(f"표 {table.id}의 글이 표를 넘습니다. 행은 그대로 두고 칸마다 적힌 글자 수 안으로 줄이세요")
     return len(result.dropped) + len(result.overflow)
 
 
@@ -513,7 +517,7 @@ def _crowded(sheet: Sheet, values: Mapping[str, Any]) -> str:
     parts = [("칸", sum(map(len, values["cells"].values())), sum(cell.limit for cell in writable(sheet)))]
     for table in sheet.tables:
         rows = (values["tables"].get(table.id) or {}).get("rows") or []
-        parts.append((f"표 {table.id}", sum(len(cell) for row in rows for cell in row), sum(table.limits) * table.rows))
+        parts.append((f"표 {table.id}", sum(len(cell) for row in rows for cell in row), sum(table.limits) * max(table.rows, len(rows))))
     return " / ".join(f"{name}의 글이 많습니다({count}자). {int(room * SHOWN)}자쯤으로 줄이고 되풀이한 말을 빼세요"
                       for name, count, room in parts if room and count > room * 1.05)
 
@@ -528,20 +532,30 @@ _OWN = re.compile(r"회사명|상호|업체명|대표|설립|연혁|실적|매�
 
 def _own_values(sheet: Sheet, tables: Mapping[str, Mapping[str, Any]], pending: list[str], given: str) -> None:
     """회사 정보 표의 연혁·실적·대표자 등은 작성자가 준 글(given)에 있는 값만 두고, 나머지는 비워 확인할 값으로 남긴다."""
-    tight = _letters(given)
     for table in sheet.tables:
         places = value_places(table)
         for line in [tables[table.id]["columns"], *tables[table.id]["rows"]] if places and table.id in tables else []:
             for at in places:
-                if line[at] not in ("", "-") and _OWN.search(line[at - 1]) and not _said(line[at], tight):
+                if line[at] not in ("", "-") and _OWN.search(line[at - 1]) and not _said(line[at], given):
                     line[at] = "-"
                     pending.append(line[at - 1])
 
 
-def _said(value: str, tight: str) -> bool:
-    """값의 낱말과 숫자가 모두 준 글에 있는가(「2010년」과 「2010. 3.」처럼 적는 모양은 달라도 된다)."""
-    words = re.findall(r"\d+|[^\W\d_]{2,}", value.lower())
-    return bool(words) and all(word in tight for word in words)
+_TITLE = re.compile(r"주식회사|\(주\)|㈜|대표이사|대표자|(?<=\s)(?:대표|이사|사장|회장|원장)(?=\s|$)|^(?:대표|이사|사장|회장|원장)(?=\s|$)")
+_COUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(명|인|억|만|천|원|건|개|%)?")
+
+
+def _said(value: str, given: str) -> bool:
+    """값의 낱말과 숫자가 모두 준 글에 있는가(「2010년」과 「2010. 3.」, 「주식회사 한결」과 「(주)한결」처럼 적는 모양은 달라도 된다)."""
+    plain, pool = _TITLE.sub(" ", value.replace(",", "").lower()), given.replace(",", "").lower()
+    tight = _letters(pool)
+    words = re.findall(r"[^\W\d_]{2,}", _COUNT.sub(" ", plain))
+    counts = _COUNT.findall(plain)
+
+    def counted(number: str, unit: str) -> bool:
+        return re.search(rf"(?<![\d.]){re.escape(number)}(?!\d)" + (rf"\s*{unit}" if unit else ""), pool) is not None
+    return bool(words or counts) and all(word in tight or (len(word) > 2 and re.sub(r"(?:특별시|광역시|시|도)$", "", word) in tight) for word in words) \
+        and all(counted(number, unit) for number, unit in counts)
 
 
 def _name_value_head(table: SheetTable, head: list[str], rows: list[list[str]], pending: list[str]) -> None:
@@ -644,9 +658,9 @@ def _size(book: SheetBook, index: int) -> int:
     return len(book.cells(index)) + 3 * len(book.sheets[index].tables)
 
 
-def smaller_sheet(book: SheetBook, written: Written) -> int | None:
-    """빈 칸이 많은 장을 옮길, 칸이 더 적은 장표(같은 종류 먼저, 쓴 양에 가장 가까운 것). 일정 장표로는 옮기지 않는다. 없으면 None."""
-    less = [index for index in book.choices if _size(book, index) < _size(book, written.sheet)
+def smaller_sheet(book: SheetBook, written: Written, avoid: Collection[int] = ()) -> int | None:
+    """빈 칸이 많은 장을 옮길, 칸이 더 적은 장표(같은 종류 먼저, 쓴 양에 가장 가까운 것). 일정 장표와 앞뒤 장의 장표(avoid)로는 옮기지 않는다. 없으면 None."""
+    less = [index for index in book.choices if index not in avoid and _size(book, index) < _size(book, written.sheet)
             and not any(table.period for table in book.sheets[index].tables)]
     less = [index for index in less if book.kind(index) == book.kind(written.sheet)] or less
     return min(less, key=lambda index: (abs(_size(book, index) - _filled(written.values)), index), default=None)
