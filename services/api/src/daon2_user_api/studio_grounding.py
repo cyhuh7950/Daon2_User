@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterator, Mapping
 
+from .authoring.slide_plan import _refs
 from .studio_context_builder import ContextPack
 
 Grounded = Callable[[Mapping[str, Any]], tuple[int, int, int]]
@@ -86,12 +87,12 @@ def grounding(pack: ContextPack, *, said: str = "", styled: bool = False) -> Gro
         return all(amount in allowed or amount[0] in bare or (spelled := _spelled(*amount)) is not None and spelled.search(source) is not None
                    for amount in _amounts(text))
 
-    def made_up(row: Mapping[str, Any], refs: list[str], headline: str) -> bool:
+    def made_up(row: Mapping[str, Any], headline: str, share: float) -> bool:
         words = _WORD.findall(" ".join(strings([headline, row.get("items"), row.get("table"), row.get("chart")])))
         if len(words) < (WORDS_MIN if backed(headline) else 2):
             return False
         found = sum(any(word[:size] in flat for size in range(2, len(word) + 1)) for word in words)
-        return found < len(words) * (SHARE_UNCITED if refs and not any(ref in known for ref in refs) else SHARE_MIN)
+        return found < len(words) * share
 
     def check(data: Mapping[str, Any]) -> tuple[int, int, int]:
         key = next((key for key in ("slides", "scenes") if isinstance(data.get(key), list) and data[key]), None)
@@ -99,13 +100,13 @@ def grounding(pack: ContextPack, *, said: str = "", styled: bool = False) -> Gro
         for i, row in enumerate(data[key] if key else ()):
             if not isinstance(row, Mapping):
                 continue
-            refs = [ref for ref in row["refs"] if isinstance(ref, str)] if isinstance(row.get("refs"), list) else []
+            refs = _refs(row.get("refs"))
             texts = "\n".join(known[ref] for ref in refs if ref in known)
             cited += bool(texts)
             headline = row.get("headline") if isinstance(row.get("headline"), str) else ""
             if i and readable and (_korean(texts) if texts else not translated):
-                odd = made_up(row, refs, headline) or not backed(headline)
-                strange += odd
-                invented += odd and bool(refs) and not texts
+                fake = bool(refs) and not texts
+                strange += made_up(row, headline, SHARE_UNCITED if fake else SHARE_MIN) or not backed(headline)
+                invented += fake and made_up(row, headline, SHARE_MIN)  # 풀어 쓴 바른 장이 번호만 틀린 것일 수 있어 더 엄하게 본다
         return strange, cited, invented
     return check

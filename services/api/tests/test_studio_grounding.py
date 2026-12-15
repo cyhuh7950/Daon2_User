@@ -44,14 +44,21 @@ def test_소스의_말로_쓴_답은_그대로_둔다():
 
 def test_있는_근거를_댄_장과_가짜_근거를_댄_지어낸_장의_수도_준다():
     """다시 물은 답의 근거가 모두 없는 번호이면 생성이 실패하므로 두 답을 견줄 때 쓴다."""
-    rows = [COVER, {**GOOD, "refs": ["S9", "S1"]}, {**GOOD, "refs": ["S9"]}, {**GOOD, "refs": []}, {**GOOD, "refs": "S1"}, MADE_UP, {**MADE_UP, "refs": ["S28"]}, {**MADE_UP, "refs": []}]
-    assert grounding(pack())({"slides": rows}) == (3, 3, 1)
+    rows = [COVER, {**GOOD, "refs": ["S9", "S1"]}, {**GOOD, "refs": ["S9"]}, {**GOOD, "refs": []}, {**GOOD, "refs": None}, MADE_UP, {**MADE_UP, "refs": ["S28"]}, {**MADE_UP, "refs": []},
+            {**BORDER, "refs": ["S28"]}]  # 마지막은 풀어 쓴 바른 장이 번호만 틀린 것일 수 있어 가짜로 세지 않는다
+    assert grounding(pack())({"slides": rows}) == (4, 3, 1)
 
 
 def test_어중간하게_겹치는_장은_근거_번호가_모두_가짜일_때만_센다():
     assert check(COVER, BORDER) == 0
     assert check(COVER, {**BORDER, "refs": ["S1", "S28"]}) == 0
     assert check(COVER, {**BORDER, "refs": ["S28"]}) == 1
+
+
+@pytest.mark.parametrize("refs", [["[S1]"], ["[S1, S1]"], ["S1: 2"], "S1", ["[S9][S1]"]])
+def test_근거_번호를_검증_단계와_같게_읽는다(refs):
+    """2026-12-15 재검토: 「[S1]」로 적은 바른 덱이 없는 번호를 댄 것으로 세어져 장이 줄었다."""
+    assert grounding(pack())({"slides": [COVER, {**BORDER, "refs": refs}]}) == (0, 2, 0)
 
 
 def test_말이_몇_개뿐인_장과_표지는_판단하지_않는다():
