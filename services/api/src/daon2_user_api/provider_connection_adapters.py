@@ -633,23 +633,11 @@ class EoulGatewayAdapter(_RoutingGatewayAdapter):
         credential: str | bytes | None,
     ) -> VerificationResult:
         listed = {model.model_id: model for model in self.discover_models(connection, credential)}
-        # 고른 모델이 없으면 목록을 읽은 것으로 주소와 Key를 확인한 것이다. 고른 모델은 하나씩 글을 만들어 본다.
+        # Daon2의 연결 시험과 같은 기준이다. 목록을 읽으면 주소와 Key는 확인된 것이다. 모델 호출이 되는지는
+        # 게이트웨이가 호출마다 정하므로 연결 상태와 섞지 않는다(막히면 그 호출이 이유를 알린다).
         for model_id in self._logical_models.get(connection.connection_id, ()):
             if model_id not in listed:
                 raise AdapterError("PROVIDER_ALLOWED_MODEL_UNKNOWN", 409, details={"model_id": model_id})
-            if "text_generation" not in listed[model_id].reported_capabilities:
-                continue
-            try:
-                self._probe(connection, credential, "/v1/chat/completions", {
-                    "model": model_id,
-                    "messages": [{"role": "user", "content": "health-check"}],
-                    # 게이트웨이 뒤의 OpenAI 모델은 16보다 작은 출력 한도를 거절한다.
-                    "max_tokens": 16,
-                    "stream": False,
-                })
-            except AdapterError as error:
-                error.details = {"model_id": model_id, **error.details}
-                raise
         return self._ready(connection)
 
 
