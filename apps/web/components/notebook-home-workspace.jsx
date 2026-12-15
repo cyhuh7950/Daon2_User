@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NotebookHome } from "@daon2-user/ui/notebook-home";
-import { createNotebook, getCurrentNotebookSession, listNotebooks, requestNotebookDeletion, getNotebookDeletion } from "../lib/notebook-api.js";
+import { createNotebook, getCurrentNotebookSession, listNotebooks, requestNotebookDeletion, waitForNotebookDeletion } from "../lib/notebook-api.js";
 import { listSessionTenants, logoutCurrentSession, switchSessionTenant } from "../lib/auth-api.js";
 import { concealProtectedRoute, revealProtectedRoute } from "../lib/protected-route-guard.js";
 
@@ -175,12 +175,7 @@ export function NotebookHomeWorkspace({
     const result = await requestNotebookDeletion(workspaceId, notebook.notebook_id, titleConfirmation, {
       idempotencyKey: notebookOperationKey("notebook-delete"), etag: notebook.etag,
     });
-    let current = result.data;
-    while (current.status === "accepted" || current.status === "deleting") {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      current = (await getNotebookDeletion(workspaceId, notebook.notebook_id, current.deletion_request_id)).data;
-    }
-    if (current.status !== "completed") throw new Error(current.safe_error_code || "NOTEBOOK_DELETE_FAILED");
+    await waitForNotebookDeletion(workspaceId, notebook.notebook_id, result.data.deletion_request_id);
     setNotebooks((items) => items.filter((item) => item.notebook_id !== notebook.notebook_id));
   };
 
