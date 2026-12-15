@@ -369,7 +369,7 @@ def make_kpi_baseline() -> dict:
 def test_kpi_without_figure_is_unchanged(index: int, size) -> None:  # type: ignore[no-untyped-def]
     """그림 조건에 맞지 않는 kpi는 숫자 그림 이전(61599abe) 그리기와 도형 하나하나가 같다(기준 fixture)."""
     baseline = json.loads(KPI_BASELINE.read_text(encoding="utf-8"))
-    slide, _ = _render(PLAIN_KPI[index], size, figures=index != 1)  # 1은 긴 값이 있어 스튜디오에서는 한 줄로 줄인다(아래 시험)
+    slide, _ = _render(PLAIN_KPI[index], size, figures=not index)  # 숫자가 있는 1·2는 스튜디오에서 크기 단계가 다르다(아래 시험)
     assert [list(box) for box in _boxes(slide)] == baseline[f"{index}@{size[0]}x{size[1]}"]
 
 
