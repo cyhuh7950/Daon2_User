@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from .studio_grounding import Grounded
+from .studio_grounding import Grounded, strings
 
 _END = re.compile(r"(?<=[.!?。])\s+")
 _ABOUT_SLIDE = re.compile(
@@ -145,9 +145,19 @@ def _filled(data: Mapping[str, Any]) -> list[int]:
                                             for keys in (("headline",), ("refs",), ("items", "table", "chart")))]
 
 
-def _as_full(first: Sequence[float], again: Sequence[float], share: float) -> bool:
-    """다시 물은 답의 장 수 따위가 첫 답의 share만큼 있다(나누어떨어지지 않으면 내린다). share가 1이면 하나도 적지 않다."""
-    return all(new >= math.floor(old * share + 1e-9) for new, old in zip(again, first))
+def _as_full(first: Mapping[str, Any], again: Mapping[str, Any], share: float, few: Collection[str]) -> bool:
+    """다시 물은 답이 첫 답의 share만큼 온전하다: 장·말하는 글·제목·근거·본문이 있는 장과 모자라지 않은 장의 수가 적지 않고(나누어떨어지지 않으면 내린다),
+    항목 수와 본문 글자 수도 크게 줄지 않았다(설명을 비운 항목이나 줄이 준 표는 수로는 드러나지 않는다)."""
+    def rows_of(data: Mapping[str, Any]) -> list[int]:
+        rows = _rows(data)
+        return [*_filled(data), len(rows) - _thin(data, few), sum(_charted(row) or _count(row) > 0 for row in rows),
+                sum(bool(str(row.get("headline") or "").strip()) for row in rows)]
+
+    def amounts(data: Mapping[str, Any]) -> list[int]:
+        body = [row.get(key) for row in _rows(data) for key in ("items", "table", "chart")]
+        return [sum(map(_count, _rows(data))), sum(len(text.strip()) for text in strings(body))]
+    return all(new >= math.floor(old * share + 1e-9) for new, old in zip(rows_of(again), rows_of(first))) \
+        and all(new >= old * share * 0.8 for new, old in zip(amounts(again), amounts(first)))
 
 
 def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: type[Exception], *,
@@ -175,11 +185,9 @@ def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: ty
     if strange:
         strange_again, cited_again, _ = check(again)
         rows, rows_again, share = len(_rows(first)), len(_rows(again)), 1.0
-        if invented * 2 >= rows and rows_again * 3 >= wanted and not titles:  # 거의 통째로 지어냈고 근거도 가짜다: 장이 적어도 그 안에서 온전하면 된다
-            share = min(1.0, min(rows_again, wanted) / rows)
-        old, new = ([*_filled(one), known, len(_rows(one)) - _thin(one, few)] for one, known in ((first, cited), (again, cited_again)))
-        items, items_again = (sum(map(_count, _rows(one))) for one in (first, again))
-        if strange_again < strange and _as_full(old, new, share) and items_again >= items * share * 0.8 and kept and not (retell_again and told_again > told):
+        if invented * 2 >= rows and strange_again * 4 <= rows_again and cited_again * 2 >= rows_again and rows_again * 3 >= wanted and not titles:
+            share = min(1.0, min(rows_again, wanted) / rows)  # 거의 통째로 지어냈고 근거도 가짜다: 장이 적어도 근거가 있고 그 안에서 온전하면 된다
+        if strange_again < strange and cited_again >= cited and _as_full(first, again, share, few) and kept and not (retell_again and told_again > told):
             return again
     if short:
         return again if len(_rows(again)) > len(_rows(first)) else first

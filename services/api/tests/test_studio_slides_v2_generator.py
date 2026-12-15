@@ -270,7 +270,8 @@ def test_노트가_이르는_말투면_한_번_다시_물은_답을_쓴다(strip
 def test_소스에_없는_이야기를_지어낸_장이_있으면_다시_묻고_나은_답을_쓴다(strip, confirmed, mended):
     made_up = {**PLAN_3["slides"][2], "headline": "동네마당 행사 참여가 공동체 가입으로 이어진다", "refs": ["S28"],
                "items": [{"title": f"{who} 모임", "text": f"{who} 이웃이 동네마당 행사에서 함께 결심했다", "value": None} for who in ("버드나무", "느티나무", "은행나무")]}
-    fixed = {**PLAN_3["slides"][2], "headline": made_up["headline"]}
+    fixed = {**PLAN_3["slides"][2], "headline": made_up["headline"],
+             "items": [{"title": "지급 기한", "text": "청구서류 접수일부터 3일 이내에 보험금을 지급한다", "value": None}] * 3}
     deck = {"title": "T", "slides": [*PLAN_3["slides"], made_up]}
     settings = {"length": "short"}
     if confirmed:

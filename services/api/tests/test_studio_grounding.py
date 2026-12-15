@@ -115,12 +115,18 @@ def test_금액은_띄어_써도_같은_금액이다():
     assert check(COVER, {**GOOD, "headline": "기기값 4,800만원, 총 3억원"}, source=source) == 0
 
 
-@pytest.mark.parametrize("headline,ok", [("통신비는 월 3만 원까지", True), ("입사 3개월 뒤 신청", True), ("위반 2회면 6개월 제한", True), ("면담은 20분", True), ("정원은 12명", True),
+@pytest.mark.parametrize("headline,ok", [("통신비는 월 3만 원까지", True), ("입사 3개월 뒤 신청", True), ("위반 2회면 6개월 제한", True), ("면담은 20분", True), ("정원은 12명", True), ("8시간 동안 일한다", True), ("4개월마다 점검", True),
                                          ("통신비는 월 4만 원까지", False), ("입사 5개월 뒤 신청", False), ("면담은 30분", False), ("정원은 2명", False)])
 def test_소스가_한글로_적은_수는_숫자로_적어도_된다(headline, ok):
     """실제 모델 답: 「삼만 원」·「석 달」·「여섯 달」을 「3만 원」·「3개월」·「6개월」로 적은 바른 제목이 걸렸다."""
-    source = pack(SOURCE, "통신비는 달마다 삼만 원까지 돌려준다. 입사한 지 석 달이 지나야 한다. 어기면 여섯 달 동안 쉰다. 면담은 이십 분이고 정원은 열두 명이다.")
+    source = pack(SOURCE, "통신비는 달마다 삼만 원까지 돌려준다. 입사한 지 석 달이 지나야 한다. 어기면 여섯 달 동안 쉰다. 면담은 이십 분이고 정원은 열두 명이다. 1일 여덟 시간 일하고 4달마다 점검한다.")
     assert check(COVER, {**GOOD, "headline": headline}, source=source) == (not ok)
+
+
+@pytest.mark.parametrize("headline", ["운영 2시간", "처리 4시간", "참여 9%", "정원 2명", "정원 4명", "대기 2분", "대기 3분", "응답 2초", "비용 4원", "교육 1시간"])
+def test_다른_낱말이_이어져_수처럼_보이는_말은_수가_아니다(headline):
+    source = pack(SOURCE, "이 시간에는 행사 시간과 연구 프로젝트를 정한다. 이 명단은 사명감으로 적는다. 이 분야의 삼분의 일은 이 초안을 따른다. 사원 교육에 필요한 시간을 둔다.")
+    assert check(COVER, {**GOOD, "headline": headline}, source=source) == 1
 
 
 @pytest.mark.parametrize("headline,ok", [("4319068583원으로 구축한다", True), ("참여율 37.5%", True), ("운영 시간 10초", False), ("운영 시간 20명", False)])

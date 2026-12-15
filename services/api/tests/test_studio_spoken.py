@@ -236,7 +236,7 @@ def each(data, **more):
 
 
 def cards(count, items=3, **more):
-    return {"slides": [{"headline": f"제목 {i}", "visual": "cards" if i else "cover", "items": [{"text": "가"}] * (items if i else 0), "refs": ["S1"], "notes": "글", **more}
+    return {"slides": [{"headline": f"제목 {i}", "visual": "cards" if i else "cover", "items": [{"title": "이름", "text": "설명 글"}] * (items if i else 0), "refs": ["S1"], "notes": "글", **more}
                        for i in range(count)]}
 
 
@@ -261,7 +261,8 @@ def test_반_넘게_지어내고_근거도_가짜인_답은_짧아도_온전한_
     longer["slides"][5]["items"] = [{"text": "가"}]
     for again in (cards(9), cards(6), longer):
         assert asked(first, again, wanted=9, grounded=graded)[0] == again
-    for again in (cards(2), each(cards(9), items=[]), each(cards(9), refs=[]), cards(9, 1), made_up(each(cards(16), refs=["S28"]), *range(1, 16))):
+    for again in (cards(2), each(cards(9), items=[]), each(cards(9), refs=[]), cards(9, 1), made_up(each(cards(16), refs=["S28"]), *range(1, 16)),
+                  made_up(each(cards(9), refs=["S28"]), *range(1, 9)), made_up(cards(9), 1, 2, 3), each(cards(9), refs=["S28"])):
         assert asked(first, again, wanted=9, grounded=graded)[0] == first
 
 
@@ -272,7 +273,8 @@ def test_근거가_있거나_비었으면_시킨_것보다_길어도_줄어든_�
 
 
 @pytest.mark.parametrize("worse", [cards(9), cards(5), each(cards(10), items=[]), each(cards(10), refs=["S9"]), each(cards(10), refs=[]), each(cards(10), notes=""),
-                                   cards(10, 1), each(cards(10), headline=""), each(cards(10), notes=TOLD[0])])
+                                   cards(10, 1), each(cards(10), headline=""), each(cards(10), headline=" "), each(cards(10), notes=TOLD[0]),
+                                   each(cards(10), items=[{"title": "이름", "text": ""}] * 3)])
 @pytest.mark.parametrize("flagged", [(3,), tuple(range(1, 10))])
 @pytest.mark.parametrize("titles", [(), tuple(f"제목 {i}" for i in range(10))])
 def test_바른_답을_지어낸_것으로_잘못_봐도_첫_답만_못한_답은_쓰지_않는다(worse, flagged, titles):
@@ -294,3 +296,9 @@ def test_짧거나_모자라거나_이르는_말투인_답은_다음_답이_의�
     """의심은 전부터 있던 고르기를 바꾸지 않는다: 잘 채운 장일수록 낱말이 많아 의심받기 쉽다."""
     again = made_up(again, *range(1, 10))
     assert asked(first, again, wanted=10, grounded=graded)[0] == again
+
+
+@pytest.mark.parametrize("rows", [[], [["가", "나"]]])
+def test_표의_줄이_준_답은_의심이_적어도_쓰지_않는다(rows):
+    first, again = (each(cards(6, 0), visual="table", items=[], table={"columns": ["구분", "내용"], "rows": one}) for one in ([["가", "나"]] * 3, rows))
+    assert asked(made_up(first, 1, 2), again, wanted=6, grounded=graded)[0] == made_up(first, 1, 2)

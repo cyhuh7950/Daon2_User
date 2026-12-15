@@ -24,21 +24,23 @@ _AMOUNT = re.compile(r"(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(시간|분(?![기야�
 _BARE = re.compile(r"(?<![\d.,])(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\d|[ \t]*[가-힣%A-Za-z])")  # 단위 없이 적힌 숫자(표 머리에만 단위가 있거나 생략한 것)
 _MARK = re.compile(r"(?m)^[ \t]*(?:\d{1,3}[.)](?!\d)|-\s*\d{1,3}\s*-)")  # 「10. 검수」 같은 항목 번호와 「- 20 -」 같은 쪽 번호
 _SAME_UNIT = {"퍼센트": "%", "인": "명"}
-_SPELLED_UNIT = {"개월": ("개월", "달"), "명": ("명", "사람"), "%": ("퍼센트", "프로")}
+# 한글로 적은 수 뒤의 단위. 「이 분야」·「이 명단」·「삼분의 일」처럼 다른 낱말이 이어진 것은 아니다.
+_SPELLED_UNIT = {"시간": "시간", "분": "분(?![기야류의할석리량])", "초": "초(?![기안과등보])", "개월": "(?:개월|달)", "명": "(?:명(?![단감])|사람)", "%": "퍼센트",
+                 "천원": r"천\s?원", "만원": r"만\s?원", "억원": r"억\s?원", "백만원": r"백만\s?원"}
 _ONES = ("", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구")
 _NATIVE = (("",), ("한",), ("두",), ("세", "석"), ("네", "넉"), ("다섯",), ("여섯",), ("일곱",), ("여덟",), ("아홉",))
 _NATIVE_TENS = ("", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
 
 
-def _strings(value: object) -> Iterator[str]:
+def strings(value: object) -> Iterator[str]:
     if isinstance(value, str):
         yield value
     elif isinstance(value, Mapping):
         for one in value.values():
-            yield from _strings(one)
+            yield from strings(one)
     elif isinstance(value, (list, tuple)):
         for one in value:
-            yield from _strings(one)
+            yield from strings(one)
 
 
 def _number(text: str) -> str:
@@ -50,14 +52,15 @@ def _amounts(text: str) -> set[tuple[str, str]]:
     return {(_number(number), _SAME_UNIT.get(unit, re.sub(r"\s", "", unit))) for number, unit in _AMOUNT.findall(text)}
 
 
-def _spelled(number: str, unit: str) -> list[str]:
-    """한글로 적은 같은 수: ('6', '개월') → 육개월·여섯달. 아흔아홉까지만 본다."""
-    if not number.isdigit() or not 0 < int(number) < 100:
-        return []
+def _spelled(number: str, unit: str) -> re.Pattern[str] | None:
+    """한글로 적은 같은 수를 찾는 식: ('6', '개월') → 육 개월·여섯 달·6달. 아흔아홉까지만 본다. 「이 시간」이 흔해 시간은 여덟 시간처럼만 적는 것으로 본다."""
+    if unit not in _SPELLED_UNIT or not number.isdigit() or not 0 < int(number) < 100:
+        return None
     tens, ones = divmod(int(number), 10)
-    sino = (_ONES[tens] if tens > 1 else "") + ("십" if tens else "") + _ONES[ones]
-    native = ["스무"] if number == "20" else [_NATIVE_TENS[tens] + one for one in _NATIVE[ones]]
-    return [one + name for one in (sino, *native) for name in _SPELLED_UNIT.get(unit, (unit,))]
+    words = [number, *(["스무"] if number == "20" else [_NATIVE_TENS[tens] + one for one in _NATIVE[ones]])]
+    if unit != "시간":
+        words.append((_ONES[tens] if tens > 1 else "") + ("십" if tens else "") + _ONES[ones])
+    return re.compile(rf"(?<![가-힣\d.,])(?:{'|'.join(words)})\s?{_SPELLED_UNIT[unit]}")
 
 
 def _hangul(text: str) -> int:
@@ -80,11 +83,11 @@ def grounding(pack: ContextPack, *, said: str = "", styled: bool = False) -> Gro
     translated = any(not _korean(text) for text in known.values() if sum(map(str.isalpha, text)) >= 100)  # 옮겨 쓸 만한 다른 말 구간이 있다
 
     def backed(text: str) -> bool:
-        return all(amount in allowed or amount[0] in bare or any(re.search(rf"(?<![일이삼사오육칠팔구십백천열물른흔쉰순든]){one}", flat) for one in _spelled(*amount))
+        return all(amount in allowed or amount[0] in bare or (spelled := _spelled(*amount)) is not None and spelled.search(source) is not None
                    for amount in _amounts(text))
 
     def made_up(row: Mapping[str, Any], refs: list[str], headline: str) -> bool:
-        words = _WORD.findall(" ".join(_strings([headline, row.get("items"), row.get("table"), row.get("chart")])))
+        words = _WORD.findall(" ".join(strings([headline, row.get("items"), row.get("table"), row.get("chart")])))
         if len(words) < (WORDS_MIN if backed(headline) else 2):
             return False
         found = sum(any(word[:size] in flat for size in range(2, len(word) + 1)) for word in words)

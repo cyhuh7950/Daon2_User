@@ -966,7 +966,7 @@ class VideoIllustrationTests(_VideoHarness, unittest.TestCase):
         made_up = _plan_scene("cards", "동네마당 행사 참여가 공동체 가입으로 이어진다",
                               [_item("버드나무 모임", "이웃이 동네마당 행사에서 함께 결심했다"), _item("느티나무 모임", "이웃이 다음 행사에도 찾아왔다")],
                               "버드나무 이웃이 늘었습니다.", ["S28"])
-        fixed = _plan_scene("cards", "보험금 지급 한도", [_item("한도", "한도 1,000,000원"), _item("기한", "접수일부터 3일 이내")], "한도는 사고당 1,000,000원입니다.", ["S1"])
+        fixed = _plan_scene("cards", "보험금 지급 한도", [_item("지급 한도", "한도는 사고당 1,000,000원으로 정한다"), _item("지급 기한", "접수일부터 3일 이내에 지급한다")], "한도는 사고당 1,000,000원입니다.", ["S1"])
         bad, good = ({**PLAN, "slides": [*PLAN["slides"][:2], one, *PLAN["slides"][2:]]} for one in (made_up, fixed))
         generator = self.make(llm=ScriptedLLM(bad, good))
         generator._reader = FakeReader((source(texts=(TEXT_A, TEXT_B * 25)),))  # 짧은 소스는 판단하지 않는다
