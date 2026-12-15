@@ -23,15 +23,17 @@ class ClientCredentialsTokenSource:
     """호출 대상 하나(resource)와 그 scope에 대한 토큰을 받아 만료 직전까지 재사용한다."""
 
     def __init__(self, *, token_url: str, client_id: str, client_secret: str, resource: str, scope: str, timeout_seconds: float = 10.0,
-                 opener: Any = None, clock: Callable[[], float] = time.monotonic,
+                 opener: Any = None, clock: Callable[[], float] = time.monotonic, direct: bool = False,
                  tls_context: ssl.SSLContext | None = None) -> None:
         self._url = token_url
         self._form = urlencode({"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret,
                                 "resource": resource, "scope": scope}).encode("ascii")
         self._timeout = timeout_seconds
         handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
+        if direct or tls_context is not None:
+            handlers.append(urllib.request.ProxyHandler({}))
         if tls_context is not None:
-            handlers.extend([urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls_context)])
+            handlers.append(urllib.request.HTTPSHandler(context=tls_context))
         self._opener = opener or urllib.request.build_opener(*handlers)
         self._clock = clock
         self._lock = threading.Lock()
