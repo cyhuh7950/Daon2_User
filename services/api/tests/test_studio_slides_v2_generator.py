@@ -9,7 +9,7 @@ from daon2_user_api import studio_slide_render as render
 from daon2_user_api.studio_generators import SlidesGenerator
 from daon2_user_api.studio_v2_generation import StudioCancelled
 from daon2_user_api.studio_workspace import StudioError
-from test_studio_v2_generation import FakeReader, ScriptedLLM, gen_ctx
+from test_studio_v2_generation import TEXT_A, TEXT_B, FakeReader, ScriptedLLM, gen_ctx, source
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
 
@@ -263,3 +263,22 @@ def test_노트가_이르는_말투면_한_번_다시_물은_답을_쓴다(strip
     llm = ScriptedLLM(deck("지급이 빠르다고 말합니다.", "바로 알린다고 덧붙입니다."), deck("지급이 빠릅니다.", "바로 알립니다."))
     result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", settings)[0])
     assert [x["notes"] for x in result.content["body"]["slides"][1:]] == ["지급이 빠릅니다.", "바로 알립니다."] and len(llm.prompts) == 2
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("mended", [False, True])
+def test_소스에_없는_이야기를_지어낸_장이_있으면_다시_묻고_나은_답을_쓴다(strip, confirmed, mended):
+    made_up = {**PLAN_3["slides"][2], "headline": "동네마당 행사 참여가 공동체 가입으로 이어진다", "refs": ["S28"],
+               "items": [{"title": f"{who} 모임", "text": f"{who} 이웃이 동네마당 행사에서 함께 결심했다", "value": None} for who in ("버드나무", "느티나무", "은행나무")]}
+    fixed = {**PLAN_3["slides"][2], "headline": made_up["headline"],
+             "items": [{"title": "지급 기한", "text": "청구서류 접수일부터 3일 이내에 보험금을 지급한다", "value": None}] * 3}
+    deck = {"title": "T", "slides": [*PLAN_3["slides"], made_up]}
+    settings = {"length": "short"}
+    if confirmed:
+        outline = {"title": "T", "slides": [*({"title": x["headline"], "points": []} for x in PLAN_3["slides"]), {"title": made_up["headline"], "points": ["확정한 요지"]}]}
+        settings = {"confirm_outline": "no", "confirmed_outline": json.dumps(outline, ensure_ascii=False)}
+    llm = ScriptedLLM(deck, {"title": "T", "slides": [*PLAN_3["slides"], fixed]} if mended else deck)
+    reader = FakeReader((source(texts=(TEXT_A, TEXT_B * 25)),))  # 짧은 소스는 판단하지 않는다
+    slides = SlidesGenerator(reader, llm).generate(gen_ctx("slides", settings)[0]).content["body"]["slides"]
+    assert len(llm.prompts) == 2 and len(slides) == 4  # 다시 물어도 그대로면 장을 지우지 않는다
+    assert ("느티나무" in json.dumps(slides, ensure_ascii=False)) == (not mended)

@@ -5,9 +5,12 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
+
+from .studio_grounding import Grounded, strings
 
 _END = re.compile(r"(?<=[.!?。])\s+")
 _ABOUT_SLIDE = re.compile(
@@ -35,6 +38,8 @@ _MANY = {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "cycle", 
 
 THIN_REMINDER = (" 앞서 쓴 답은 items에 항목을 하나만 쓰거나 비워 둔 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
                  "소스에 여럿이 나오면(기관, 단계, 층, 할 일 등) 그 장의 items에 하나도 빼지 않고 모두 적습니다.")
+STRANGE_REMINDER = (" 앞서 쓴 답에는 소스에 없는 이야기나 숫자를 지어낸 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
+                    "headline과 items는 그 장의 refs에 적은 구간에 나온 내용과 숫자로만 씁니다.")
 REMINDER = (" 앞서 쓴 답은 notes·narration이 발표자에게 이르는 말투였습니다. 이번에는 모든 장을 빠짐없이 쓰되 "
             "'순환이라고 말합니다'가 아니라 '순환입니다'처럼 청중에게 하는 말로만 씁니다. 소스에 나온 사람이나 자료의 말은 누가 한 말인지 그대로 밝힙니다.")
 
@@ -140,27 +145,54 @@ def _filled(data: Mapping[str, Any]) -> list[int]:
                                             for keys in (("headline",), ("refs",), ("items", "table", "chart")))]
 
 
+def _as_full(first: Mapping[str, Any], again: Mapping[str, Any], share: float, few: Collection[str]) -> bool:
+    """다시 물은 답이 첫 답의 share만큼 온전하다: 장·말하는 글·제목·근거·본문이 있는 장과 모자라지 않은 장의 수가 적지 않고(나누어떨어지지 않으면 내린다),
+    항목 수와 본문 글자 수도 크게 줄지 않았다(설명을 비운 항목이나 줄이 준 표는 수로는 드러나지 않는다)."""
+    def rows_of(data: Mapping[str, Any]) -> list[int]:
+        rows = _rows(data)
+        return [*_filled(data), len(rows) - _thin(data, few), sum(_charted(row) or _count(row) > 0 for row in rows),
+                sum(bool(str(row.get("headline") or "").strip()) for row in rows)]
+
+    def amounts(data: Mapping[str, Any]) -> list[int]:
+        body = [row.get(key) for row in _rows(data) for key in ("items", "table", "chart")]
+        return [sum(map(_count, _rows(data))), sum(len(text.strip()) for text in strings(body))]
+    return all(new >= math.floor(old * share + 1e-9) for new, old in zip(rows_of(again), rows_of(first))) \
+        and all(new >= old * share * 0.8 for new, old in zip(amounts(again), amounts(first)))
+
+
 def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: type[Exception], *,
-                source: str = "", titles: Sequence[str] = (), few: Collection[str] = ()) -> Mapping[str, Any]:
-    """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐인 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
+                source: str = "", titles: Sequence[str] = (), few: Collection[str] = (),
+                grounded: Grounded | None = None) -> Mapping[str, Any]:
+    """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐이거나 지어낸 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
+    grounded(`grounding`)는 어림한 판단이라 틀릴 수 있다. 다른 까닭으로 고르는 규칙은 바꾸지 않고, 지어낸 장이 준 답이 첫 답만큼 온전할 때만 그것으로 바꾼다.
+    장이 적은 답은 첫 답이 반 넘게 지어낸 데다 근거 번호까지 가짜일 때만 받는다.
     다시 묻기가 실패하면 첫 답을 쓴다. 말투나 항목 때문에 다시 물은 답은 장·제목·말하는 글·근거·본문이 첫 답만큼 있을 때만 쓴다. 장이 한둘 적은 것은 받지만,
     확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다. few는 확정한 요지가 하나라 항목이 하나여도 되는 장의 제목이다."""
+    check = grounded or (lambda data: (0, 0, 0))
     first = ask("")
+    strange, cited, invented = check(first)
     told, retell = _told(first, source)
     thin, short = _thin(first, few, bool(titles)), len(_rows(first)) * 3 < wanted
-    if not short and not retell and not thin:
+    if not short and not retell and not thin and not strange:
         return first
     try:
-        again = ask((REMINDER if retell else "") + (THIN_REMINDER if thin else ""))
+        again = ask((REMINDER if retell else "") + (THIN_REMINDER if thin else "") + (STRANGE_REMINDER if strange else ""))
     except failed:
         return first
+    kept = {str(row.get("headline")) for row in _rows(first)} & set(titles) <= {str(row.get("headline")) for row in _rows(again)}
+    told_again, retell_again = _told(again, source)
+    thin_again = _thin(again, few, bool(titles))
+    if strange:
+        strange_again, cited_again, _ = check(again)
+        rows, rows_again, share = len(_rows(first)), len(_rows(again)), 1.0
+        if invented * 2 >= rows and strange_again * 4 <= rows_again and cited_again * 2 >= rows_again and rows_again * 3 >= wanted and not titles:
+            share = min(1.0, min(rows_again, wanted) / rows)  # 거의 통째로 지어냈고 근거도 가짜다: 장이 적어도 근거가 있고 그 안에서 온전하면 된다
+        if strange_again < strange and cited_again >= cited and _as_full(first, again, share, few) and kept and not (retell_again and told_again > told):
+            return again
     if short:
         return again if len(_rows(again)) > len(_rows(first)) else first
     share = 1.0 if titles else 0.8
     whole = all(new >= old * share for new, old in zip(_filled(again), _filled(first)))
-    kept = {str(row.get("headline")) for row in _rows(first)} & set(titles) <= {str(row.get("headline")) for row in _rows(again)}
-    told_again, retell_again = _told(again, source)
-    thin_again = _thin(again, few, bool(titles))
     worse = thin_again > thin or retell_again and told_again > told
     better = thin_again < thin and _refilled(first, again, share) or retell and told_again < told
     return again if better and not worse and whole and kept else first

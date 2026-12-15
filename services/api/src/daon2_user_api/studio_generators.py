@@ -17,6 +17,7 @@ from . import studio_illustrations as IL
 from .studio_image_settings import DEFAULT_ON_FAILURE, DEFAULT_INSPECT, DEFAULT_ORG_MAX, DEFAULT_USER_MAX, ImageSettings, effective
 from .studio_knowledge import UNIT_EVIDENCE_LIMIT
 from .studio_source_reader import StudioSourceReader
+from .studio_grounding import grounding
 from .studio_slide_words import with_short_words
 from .studio_spoken import better_plan
 from .studio_workspace import StudioContext, StudioError
@@ -66,6 +67,11 @@ def _user_block(ctx: GenerationContext) -> str:
     language = "한국어" if ctx.language == "ko" else "English"
     extra.append(f"[출력 언어] {language}")
     return "\n\n".join(extra)
+
+
+def styled(ctx: GenerationContext) -> bool:
+    """비유나 말투를 시켰을 수 있는 자유 지시가 있다(포커스는 주제만 좁힌다)."""
+    return bool(ctx.customization.strip() or str(ctx.settings.get("custom_instruction", "")).strip())
 
 
 def confirmed_list(ctx: GenerationContext, type_id: str) -> dict[str, Any] | None:
@@ -429,7 +435,8 @@ class SlidesGenerator(_Base):
         ctx.progress(15, "슬라이드 구성")
         data = better_plan(lambda reminder: self._ask(ctx, SP.plan_prompt(f"발표 자료 슬라이드 {count}장을 만드세요") + reminder, SP.STUDIO_SLIDE_SCHEMA,
                                                       pack, tokens=min(6000, 450 * count + 600)), count, StudioError,
-                           source="\n".join(p.text for p in pack.passages))
+                           source="\n".join(p.text for p in pack.passages),
+                           grounded=grounding(pack, said=_user_block(ctx), styled=styled(ctx)))
         body, warnings, used = SP.validate_v2(data, pack)
         return self._designed(ctx, pack, body, warnings, used, split=True)
 
@@ -516,7 +523,8 @@ class SlidesGenerator(_Base):
                                                       tokens=min(9000, 450 * len(items) + 600)), len(items), StudioError,
                            source="\n".join(p.text for p in pack.passages),
                            titles=[str(item["title"]) for item in items],
-                           few=[str(item["title"]) for item in items if len(item["points"]) == 1])
+                           few=[str(item["title"]) for item in items if len(item["points"]) == 1],
+                           grounded=grounding(pack, said=f"{_user_block(ctx)}\n{plan}", styled=styled(ctx)))
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}
