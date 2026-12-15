@@ -239,3 +239,14 @@ export async function getNotebookDeletion(workspaceId, notebookId, requestId, { 
   if (!exact(payload, ["data", "meta"]) || !validDeletion(payload.data)) throw new Error("NOTEBOOK_RESPONSE_INVALID");
   return payload;
 }
+
+/** 노트북이 지워질 때까지 기다린다. DB에서 지워지고 파일만 남으면 서버가 끝까지 지우므로 더 기다리지 않는다. */
+export async function waitForNotebookDeletion(workspaceId, notebookId, requestId, { fetchImpl = fetch, signal,
+  pause = () => new Promise((resolve) => setTimeout(resolve, 500)) } = {}) {
+  for (;;) {
+    await pause();
+    const { data } = await getNotebookDeletion(workspaceId, notebookId, requestId, { fetchImpl, signal });
+    if (data.status === "completed" || (data.status === "deleting" && data.current_step === "objects")) return;
+    if (data.status === "failed") throw new Error(data.safe_error_code || "NOTEBOOK_DELETE_FAILED");
+  }
+}

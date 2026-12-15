@@ -6,11 +6,15 @@ object deleter so the API never receives direct database/object-store access.
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
+from threading import Event
 from typing import Callable, Protocol
 
 from .cloud_storage import CloudAccessContext, CloudDatabaseError, PostgresCloudStore
 from .notebook import NotebookContext, NotebookDeletionView, NotebookError
 from .object_queue import ObjectKeyPolicy, ObjectStorageError, ObjectStoragePort
+
+_logger = logging.getLogger(__name__)
 
 
 class NotebookDeletionStore(Protocol):
@@ -18,6 +22,7 @@ class NotebookDeletionStore(Protocol):
     def delete_scoped(self, context: NotebookContext, request_id: str) -> None: ...
     def mark_completed(self, context: NotebookContext, request_id: str) -> NotebookDeletionView: ...
     def mark_failed(self, context: NotebookContext, request_id: str, code: str) -> NotebookDeletionView: ...
+    def due_requests(self) -> tuple[tuple[str, str, str, str], ...]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,10 +33,9 @@ class NotebookDeletionResult:
 
 
 class NotebookDeletionWorker:
-    def __init__(self, store: NotebookDeletionStore, *, object_delete: Callable[[str], None] | None = None, startup_context_factory: Callable[[str, str, str, str], NotebookContext] | None = None) -> None:
+    def __init__(self, store: NotebookDeletionStore, *, object_delete: Callable[[str], None] | None = None) -> None:
         self._store = store
         self._object_delete = object_delete
-        self._startup_context_factory = startup_context_factory
 
     def process(self, context: NotebookContext, request_id: str) -> NotebookDeletionResult:
         try:
@@ -49,16 +53,19 @@ class NotebookDeletionWorker:
             count += 1
         return count
 
-    def resume_startup(self) -> int:
-        """Claim pending scopes with SKIP LOCKED when deployment supplies a context factory."""
-        claim = getattr(self._store, "claim_pending_startup", None)
-        if not callable(claim) or self._startup_context_factory is None:
-            return 0
+    def resume_due(self, stop: Event | None = None) -> int:
+        """저장소 오류나 재시작으로 끝나지 않은 삭제를 이어 간다. 하나가 깨져도 나머지는 계속한다."""
         count = 0
-        for tenant_id, workspace_id, actor_id, request_id in claim():
-            context = self._startup_context_factory(tenant_id, workspace_id, actor_id, request_id)
-            self.process(context, request_id)
-            count += 1
+        for tenant_id, workspace_id, actor_id, request_id in self._store.due_requests():
+            if stop is not None and stop.is_set():
+                break
+            try:
+                self.process(NotebookContext(
+                    tenant_id, workspace_id, actor_id, request_id, "notebook-deletion-retry",
+                ), request_id)
+                count += 1
+            except Exception:
+                _logger.warning("노트북 삭제 재시도 실패 request=%s", request_id)
         return count
 
 
@@ -69,30 +76,16 @@ class PostgresNotebookDeletionStore:
         self._store = store
         self._object_storage = object_storage
 
-    STARTUP_CLAIM_SQL = (
-        "WITH candidates AS ("
-        " SELECT request_id,tenant_id,workspace_id,actor_id FROM notebook_deletion_requests"
-        " WHERE state IN ('accepted','deleting') ORDER BY requested_at,request_id"
-        " FOR UPDATE SKIP LOCKED LIMIT 32)"
-        " UPDATE notebook_deletion_requests d SET state='deleting',current_step='claimed',attempts=d.attempts+1"
-        " FROM candidates c WHERE d.request_id=c.request_id AND d.tenant_id=c.tenant_id AND d.workspace_id=c.workspace_id"
-        " RETURNING c.tenant_id,c.workspace_id,c.actor_id,c.request_id"
-    )
-
-    def claim_pending_startup(self) -> tuple[tuple[str, str, str, str], ...]:
-        """Claim a bounded batch through the migration-owned privileged function."""
+    def due_requests(self) -> tuple[tuple[str, str, str, str], ...]:
+        """다시 시도할 때가 된 요청을 작업공간에 상관없이 찾는다(0097의 좁은 함수만 쓴다)."""
         context = CloudAccessContext(
-            "startup-claim", "startup-claim", "startup-worker", "notebook.delete",
+            "notebook-deletion-retry", "notebook-deletion-retry", "notebook-deletion-retry", "notebook.delete",
         )
-        try:
-            with self._store._transaction(context) as connection:
-                rows = connection.execute(
-                    "SELECT tenant_id,workspace_id,actor_id,request_id "
-                    "FROM claim_notebook_deletion_startup()",
-                ).fetchall()
-            return tuple((str(row[0]), str(row[1]), str(row[2]), str(row[3])) for row in rows)
-        except CloudDatabaseError as error:
-            raise NotebookError("NOTEBOOK_UNAVAILABLE", 503) from error
+        with self._store._transaction(context) as connection:
+            rows = connection.execute(
+                "SELECT tenant_id,workspace_id,actor_id,request_id FROM due_notebook_deletions(32)",
+            ).fetchall()
+        return tuple((str(row[0]), str(row[1]), str(row[2]), str(row[3])) for row in rows)
 
     @staticmethod
     def _access(context: NotebookContext) -> CloudAccessContext:
@@ -121,100 +114,137 @@ class PostgresNotebookDeletionStore:
             raise NotebookError("NOTEBOOK_UNAVAILABLE", 503) from error
 
     def delete_scoped(self, context: NotebookContext, request_id: str) -> None:
-        object_keys: list[str] = []
+        """DB 기록을 지우면서 지울 파일을 같은 거래로 적어 두고, 적어 둔 파일을 지운다.
+
+        current_step='objects'는 「DB는 끝났고 파일만 남음」이다. 그 뒤로는 몇 번을 불러도 파일 단계만 이어 간다.
+        """
+        scope = (context.tenant_id, context.workspace_id, request_id)
         try:
             with self._store._transaction(self._access(context)) as connection:
                 request = connection.execute(
-                    "SELECT notebook_id,state FROM notebook_deletion_requests "
-                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s FOR UPDATE",
-                    (context.tenant_id, context.workspace_id, request_id),
+                    "SELECT notebook_id,state,current_step FROM notebook_deletion_requests "
+                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s FOR UPDATE", scope,
                 ).fetchone()
                 if request is None:
                     raise NotebookError("NOTEBOOK_DELETION_NOT_FOUND", 404)
                 if str(request[1]) == "completed":
                     return
+                if str(request[2]) != "objects":
+                    self._delete_records(connection, context, request_id, str(request[0]))
+                # 지우다가 서버가 꺼져도 이 시각이 지나면 다시 시도한다.
                 connection.execute(
-                    "UPDATE notebook_deletion_requests SET state='deleting',current_step='database',attempts=attempts+1 "
-                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s",
-                    (context.tenant_id, context.workspace_id, request_id),
+                    "UPDATE notebook_deletion_requests SET attempts=attempts+1,next_attempt_at=now()+interval '1 minute' "
+                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s", scope,
                 )
-                # 이 노트북 소스로 만든 문서 템플릿은 소스 판이 사라지기 전에 같은 거래에서 지운다.
-                # 다른 노트북도 연결한 Source는 남으므로(0092) 그 판으로 만든 템플릿도 남긴다.
-                template_rows = connection.execute(
-                    "DELETE FROM document_templates WHERE tenant_id=%s AND workspace_id=%s AND origin='generated' "
-                    "AND source_version_id IN (SELECT b.version_id FROM notebook_bindings b WHERE b.tenant_id=%s "
-                    "AND b.workspace_id=%s AND b.notebook_id=%s AND b.binding_kind='source' "
-                    "AND NOT EXISTS (SELECT 1 FROM notebook_bindings other WHERE other.tenant_id=b.tenant_id "
-                    "AND other.workspace_id=b.workspace_id AND other.binding_kind='source' "
-                    "AND other.record_id=b.record_id AND other.notebook_id<>b.notebook_id)) RETURNING object_key",
-                    (context.tenant_id, context.workspace_id, context.tenant_id, context.workspace_id, str(request[0])),
-                ).fetchall()
-                rows = connection.execute(
-                    "SELECT object_key FROM delete_notebook_scope(%s,%s,%s) WHERE object_key IS NOT NULL",
-                    (context.tenant_id, context.workspace_id, str(request[0])),
-                ).fetchall()
-                object_keys = [str(row[0]) for row in rows] + [str(row[0]) for row in template_rows]
+                # 미뤄 둔 사이 같은 키로 새 파일이 올라왔으면 그 파일은 지우지 않는다.
                 connection.execute(
-                    "UPDATE notebook_deletion_requests SET current_step='objects' "
-                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s",
-                    (context.tenant_id, context.workspace_id, request_id),
+                    "DELETE FROM notebook_deletion_objects o WHERE o.tenant_id=%s AND o.workspace_id=%s AND o.request_id=%s "
+                    "AND EXISTS (SELECT 1 FROM object_records r WHERE r.tenant_id=o.tenant_id "
+                    "AND r.workspace_id=o.workspace_id AND o.object_key IN (r.object_key,r.staging_key))", scope,
                 )
-            self._delete_objects(object_keys)
-        except NotebookError:
-            raise
-        except ObjectStorageError as error:
-            raise NotebookError(error.code, 503 if error.retryable else 409) from error
+                keys = [str(row[0]) for row in connection.execute(
+                    "SELECT object_key FROM notebook_deletion_objects "
+                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s ORDER BY object_key", scope,
+                ).fetchall()]
+            removed, failure = self._delete_objects(keys)
+            if removed:
+                with self._store._transaction(self._access(context)) as connection:
+                    connection.execute(
+                        "DELETE FROM notebook_deletion_objects "
+                        "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s AND object_key=ANY(%s)",
+                        (*scope, removed),
+                    )
         except CloudDatabaseError as error:
             raise NotebookError("NOTEBOOK_UNAVAILABLE", 503) from error
+        if failure is not None:
+            raise NotebookError(failure.code, 503 if failure.retryable else 409) from failure
 
-    def _delete_objects(self, final_keys: list[str]) -> None:
-        """정식 사본과 올릴 때 만든 임시 사본을 모두 지운다.
+    def _delete_records(self, connection, context: NotebookContext, request_id: str, notebook_id: str) -> None:  # type: ignore[no-untyped-def]
+        scope = (context.tenant_id, context.workspace_id, request_id)
+        connection.execute(
+            "UPDATE notebook_deletion_requests SET state='deleting',current_step='database' "
+            "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s", scope,
+        )
+        # 이 노트북 소스로 만든 문서 템플릿은 소스 판이 사라지기 전에 같은 거래에서 지운다.
+        # 다른 노트북도 연결한 Source는 남으므로(0092) 그 판으로 만든 템플릿도 남긴다.
+        template_rows = connection.execute(
+            "DELETE FROM document_templates WHERE tenant_id=%s AND workspace_id=%s AND origin='generated' "
+            "AND source_version_id IN (SELECT b.version_id FROM notebook_bindings b WHERE b.tenant_id=%s "
+            "AND b.workspace_id=%s AND b.notebook_id=%s AND b.binding_kind='source' "
+            "AND NOT EXISTS (SELECT 1 FROM notebook_bindings other WHERE other.tenant_id=b.tenant_id "
+            "AND other.workspace_id=b.workspace_id AND other.binding_kind='source' "
+            "AND other.record_id=b.record_id AND other.notebook_id<>b.notebook_id)) RETURNING object_key",
+            (context.tenant_id, context.workspace_id, context.tenant_id, context.workspace_id, notebook_id),
+        ).fetchall()
+        rows = connection.execute(
+            "SELECT object_key FROM delete_notebook_scope(%s,%s,%s) WHERE object_key IS NOT NULL",
+            (context.tenant_id, context.workspace_id, notebook_id),
+        ).fetchall()
+        # 정식 사본과 올릴 때 만든 임시 사본을 모두 적는다.
+        finals = {str(row[0]) for row in [*rows, *template_rows]}
+        connection.execute(
+            "INSERT INTO notebook_deletion_objects (tenant_id,workspace_id,request_id,object_key) "
+            "SELECT %s,%s,%s,unnest(%s::text[])",
+            (*scope, sorted(finals | {ObjectKeyPolicy.staging_of(key) for key in finals})),
+        )
+        connection.execute(
+            "UPDATE notebook_deletion_requests SET current_step='objects' "
+            "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s", scope,
+        )
 
-        DB 기록은 이미 사라져 다시 찾을 수 없으므로, 하나가 실패해도 나머지를 지운 뒤 첫 실패를 알린다.
-        """
-        if self._object_storage is None:
-            return
+    def _delete_objects(self, keys: list[str]) -> tuple[list[str], ObjectStorageError | None]:
+        """하나가 실패해도 나머지를 지우고, 지운 키와 첫 실패를 돌려준다."""
+        removed: list[str] = []
         failure: ObjectStorageError | None = None
-        finals = list(dict.fromkeys(final_keys))
-        for key in finals + [ObjectKeyPolicy.staging_of(key) for key in finals]:
+        for key in keys:
             try:
+                if self._object_storage is None:
+                    raise ObjectStorageError("OBJECT_STORAGE_UNAVAILABLE", retryable=True)
                 self._object_storage.delete(key)
             except ObjectStorageError as error:
-                failure = failure or error
-        if failure is not None:
-            raise failure
+                if error.code != "OBJECT_NOT_FOUND":
+                    failure = failure or error
+                    continue
+            removed.append(key)
+        return removed, failure
 
     def mark_completed(self, context: NotebookContext, request_id: str) -> NotebookDeletionView:
         now = datetime.now(timezone.utc)
-        try:
-            with self._store._transaction(self._access(context)) as connection:
-                row = connection.execute(
-                    "UPDATE notebook_deletion_requests SET state='completed',current_step='completed',completed_at=%s "
-                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s "
-                    "RETURNING request_id,notebook_id,state,current_step,attempts,safe_error_code,requested_at,completed_at",
-                    (now, context.tenant_id, context.workspace_id, request_id),
-                ).fetchone()
-                if row is None:
-                    raise NotebookError("NOTEBOOK_DELETION_NOT_FOUND", 404)
-                return self._view(row)
-        except NotebookError:
-            raise
-        except CloudDatabaseError as error:
-            raise NotebookError("NOTEBOOK_UNAVAILABLE", 503) from error
+        return self._mark(context, request_id, (
+            "UPDATE notebook_deletion_requests SET state='completed',current_step='completed',"
+            "completed_at=coalesce(completed_at,%s),safe_error_code=NULL,next_attempt_at=NULL ", (now,), "",
+        ))
 
     def mark_failed(self, context: NotebookContext, request_id: str, code: str) -> NotebookDeletionView:
+        """노트북이 남아 있으면 실패로 끝내고, 이미 지워졌으면 파일을 다시 지우도록 남겨 둔다."""
+        view = self._mark(context, request_id, (
+            # 1분, 2분, 4분 … 최대 1시간 간격
+            "UPDATE notebook_deletion_requests SET safe_error_code=%s,"
+            "next_attempt_at=now()+least(interval '1 hour',interval '1 minute'*power(2,least(attempts,7)-1)) ",
+            (code,), " AND current_step='objects'",
+        ), (
+            "UPDATE notebook_deletion_requests SET state='failed',current_step='failed',safe_error_code=%s ",
+            (code,), " AND state IN ('accepted','deleting')",
+        ), (
+            # 같은 요청을 동시에 처리한 다른 쪽이 이미 끝냈으면 그 결과를 그대로 알린다.
+            "UPDATE notebook_deletion_requests SET next_attempt_at=next_attempt_at ", (), "",
+        ))
+        if view.state == "deleting":
+            _logger.warning("노트북 삭제 파일 정리 보류 request=%s code=%s attempts=%s", request_id, code, view.attempts)
+        return view
+
+    def _mark(self, context: NotebookContext, request_id: str, *updates: tuple[str, tuple, str]) -> NotebookDeletionView:
+        """조건에 맞는 첫 갱신만 적용하고 요청의 새 상태를 돌려준다."""
         try:
             with self._store._transaction(self._access(context)) as connection:
-                row = connection.execute(
-                    "UPDATE notebook_deletion_requests SET state='failed',current_step='failed',safe_error_code=%s "
-                    "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s "
-                    "RETURNING request_id,notebook_id,state,current_step,attempts,safe_error_code,requested_at,completed_at",
-                    (code, context.tenant_id, context.workspace_id, request_id),
-                ).fetchone()
-                if row is None:
-                    raise NotebookError("NOTEBOOK_DELETION_NOT_FOUND", 404)
-                return self._view(row)
-        except NotebookError:
-            raise
+                for update, params, condition in updates:
+                    row = connection.execute(
+                        update + "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s" + condition +
+                        " RETURNING request_id,notebook_id,state,current_step,attempts,safe_error_code,requested_at,completed_at",
+                        (*params, context.tenant_id, context.workspace_id, request_id),
+                    ).fetchone()
+                    if row is not None:
+                        return self._view(row)
+                raise NotebookError("NOTEBOOK_DELETION_NOT_FOUND", 404)
         except CloudDatabaseError as error:
             raise NotebookError("NOTEBOOK_UNAVAILABLE", 503) from error

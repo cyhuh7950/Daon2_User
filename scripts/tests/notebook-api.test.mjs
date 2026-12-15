@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createNotebook, getCurrentNotebookSession, getNotebook, getNotebookContext, listNotebooks, updateNotebookTitle } from "../../apps/web/lib/notebook-api.js";
+import { createNotebook, getCurrentNotebookSession, getNotebook, getNotebookContext, listNotebooks, updateNotebookTitle, waitForNotebookDeletion } from "../../apps/web/lib/notebook-api.js";
 import { listWorkspaceSources } from "../../packages/ui/src/product-workspace-api.js";
 import { createNotebookContextWorkspaceAdapter, projectNotebookSelectedContext } from "../../packages/ui/src/notebook-context-adapter.js";
 
@@ -381,4 +381,33 @@ test('승인 지식 답변이 저장된 노트북도 다시 열리고 문서명�
   assert.equal(projectNotebookSelectedContext(context(withoutName)).conversation.answer.citations[0].document_name, undefined);
   assert.equal('document_name' in projectNotebookSelectedContext(context(withoutName)).conversation.answer.citations[0], false);
   assert.throws(() => projectNotebookSelectedContext(context({ ...external, origin:'raw_source' })), /NOTEBOOK_CONTEXT_INVALID/u);
+});
+
+function deletionServer(steps) {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(String(url));
+    const [status, current_step, safe_error_code = null] = steps[Math.min(urls.length, steps.length) - 1];
+    return json({ data: { request_id: "request-1", notebook_id: "notebook-1", status, current_step, attempts: 1,
+      safe_error_code, requested_at: "2026-12-16T00:00:00Z", completed_at: null }, meta: META });
+  };
+  return { urls, options: { fetchImpl, pause: async () => {} } };
+}
+
+test("노트북 삭제가 오래 걸려도 같은 요청 번호로 끝까지 확인한다", async () => {
+  const { urls, options } = deletionServer([["accepted", "accepted"], ["deleting", "database"], ["completed", "completed"]]);
+  await waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", options);
+  assert.equal(urls.length, 3);
+  assert.ok(urls.every((url) => url.endsWith("/notebooks/notebook-1/deletion-requests/request-1")));
+});
+
+test("노트북이 지워지고 파일만 남았으면 화면은 기다리지 않는다", async () => {
+  const { urls, options } = deletionServer([["deleting", "objects", "OBJECT_STORAGE_UNAVAILABLE"]]);
+  await waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", options);
+  assert.equal(urls.length, 1);
+});
+
+test("노트북 삭제가 실패하면 이유를 알린다", async () => {
+  const { options } = deletionServer([["failed", "failed", "RETENTION_HOLD"]]);
+  await assert.rejects(waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", options), /RETENTION_HOLD/u);
 });
