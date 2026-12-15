@@ -386,8 +386,7 @@ class OpenAICompatibleTextGenerationAdapter:
             choices = cast(list[object], response["choices"])
             message = cast(dict[str, object], cast(dict[str, object], choices[0])["message"])
             raw = message["content"]
-            value = json.loads(raw) if isinstance(raw, str) else raw
-            parsed = cast(dict[str, object], value)
+            parsed = cast(dict[str, object], self._decode_content(raw))
             self._validate_response_fields(parsed, grounded=True)
             answer = str(parsed["answer"]).strip()
             cited = tuple(str(item) for item in cast(list[object], parsed["cited_chunk_ids"]))
@@ -468,9 +467,12 @@ class OpenAICompatibleTextGenerationAdapter:
         return self._transport.post_json(
             url=url,
             api_key=self._api_key,
-            payload=openai_chat_payload(url, payload),
+            payload=openai_chat_payload(url, payload, provider_code=selection.provider_code),
             timeout_seconds=self._timeout_seconds,
         )
+
+    def _decode_content(self, raw: object) -> object:
+        return json.loads(raw) if isinstance(raw, str) else raw
 
     def _validate_response_fields(self, parsed: object, *, grounded: bool) -> None:
         """Provider-specific response validation hook; legacy parsing is unchanged."""
@@ -503,7 +505,7 @@ class OpenAICompatibleTextGenerationAdapter:
             choices = cast(list[object], response["choices"])
             message = cast(dict[str, object], cast(dict[str, object], choices[0])["message"])
             raw = message["content"]
-            parsed = cast(dict[str, object], json.loads(raw) if isinstance(raw, str) else raw)
+            parsed = cast(dict[str, object], self._decode_content(raw))
             self._validate_response_fields(parsed, grounded=False)
             if set(parsed) != {"answer"}:
                 raise ValueError
@@ -584,6 +586,17 @@ class AnthropicMessagesTextGenerationAdapter(OpenAICompatibleTextGenerationAdapt
             "choices": [{"message": {"content": "".join(blocks)}}],
             "usage": response.get("usage", {}),
         }
+
+
+class EoulGatewayTextGenerationAdapter(OpenAICompatibleTextGenerationAdapter):
+    """답 형식을 지시문으로만 요청하므로(openai_chat), 코드 펜스를 벗기고 값의 종류까지 직접 확인한다."""
+
+    _validate_response_fields = AnthropicMessagesTextGenerationAdapter._validate_response_fields
+
+    def _decode_content(self, raw: object) -> object:
+        if isinstance(raw, str) and raw.strip().startswith("```"):
+            raw = raw[raw.find("{"):raw.rfind("}") + 1]
+        return super()._decode_content(raw)
 
 
 class UpstageTextGenerationAdapter(OpenAICompatibleTextGenerationAdapter):
