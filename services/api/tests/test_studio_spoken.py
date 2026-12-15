@@ -220,21 +220,30 @@ def test_표지에_항목이_늘어난_것은_모자란_장을_채운_것이_아
     assert asked(first, again)[0] == first
 
 
-def without_made_up(data):
-    """시험용 가려내기: 제목이 「지어낸」으로 시작하는 장을 뺀다."""
+def graded(data):
+    """시험용 가려내기: 제목이 「지어낸」으로 시작하는 장의 수, 있는 근거(S1)를 댄 장의 수, 지어냈는데 근거 번호까지 없는 번호인 장의 수."""
     rows = data.get("slides") or []
-    kept = [row for row in rows if not row["headline"].startswith("지어낸")]
-    return {**data, "slides": kept}, len(rows) - len(kept)
+    strange = [row for row in rows if row["headline"].startswith("지어낸")]
+    return len(strange), sum("S1" in row["refs"] for row in rows), sum(bool(row["refs"]) and "S1" not in row["refs"] for row in strange)
 
 
 def made_up(data, *indexes):
     return {"slides": [{**row, "headline": f"지어낸 {i}"} if i in indexes else row for i, row in enumerate(data["slides"])]}
 
 
+def each(data, **more):
+    return {"slides": [data["slides"][0], *({**row, **more} for row in data["slides"][1:])]}
+
+
+def cards(count, items=3, **more):
+    return {"slides": [{"headline": f"제목 {i}", "visual": "cards" if i else "cover", "items": [{"text": "가"}] * (items if i else 0), "refs": ["S1"], "notes": "글", **more}
+                       for i in range(count)]}
+
+
 def test_지어낸_장이_있으면_한_번_다시_물어_지어낸_장이_적은_쪽을_쓴다():
     good = plan(*PLAIN)
-    assert asked(made_up(good, 1), good, grounded=without_made_up) == (good, ["", STRANGE_REMINDER])
-    assert asked(good, grounded=without_made_up) == (good, [""])
+    assert asked(made_up(good, 1), good, grounded=graded) == (good, ["", STRANGE_REMINDER])
+    assert asked(good, grounded=graded) == (good, [""])
 
 
 def test_다시_물어도_지어냈거나_실패하면_첫_답을_그대로_쓴다():
@@ -242,27 +251,46 @@ def test_다시_물어도_지어냈거나_실패하면_첫_답을_그대로_쓴�
     good = plan(*PLAIN)
     for bad in (made_up(good, 1), made_up(good, 1, 2)):
         for again in (bad, made_up(good, 1, 2), ValueError(), {}):
-            assert asked(bad, again, grounded=without_made_up)[0] == bad
+            assert asked(bad, again, grounded=graded)[0] == bad
 
 
-def test_통째로_지어낸_답은_장이_조금_적은_다음_답으로_바꾼다():
-    first = made_up(plan(*PLAIN * 5), *range(1, 15))
-    assert asked(first, plan(*PLAIN * 3), wanted=9, grounded=without_made_up)[0] == plan(*PLAIN * 3)
-    assert asked(first, plan(*PLAIN * 2), wanted=9, grounded=without_made_up)[0] == plan(*PLAIN * 2)  # 첫 답이 시킨 것보다 길면 시킨 장 수와 견준다
+def test_반_넘게_지어내고_근거도_가짜인_답은_짧아도_온전한_답으로_바꾼다():
+    """실제 모델 답: 16장 중 15장을 지어내고 없는 번호를 댔고, 다시 물은 답은 6장이나 9장이었다."""
+    first = made_up(each(cards(16), refs=["S28"]), *range(1, 16))
+    longer = cards(16)  # 시킨 것보다 길면 항목이 모자란 장이 하나 있어도 나머지가 시킨 만큼 온전하다
+    longer["slides"][5]["items"] = [{"text": "가"}]
+    for again in (cards(9), cards(6), longer):
+        assert asked(first, again, wanted=9, grounded=graded)[0] == again
+    for again in (cards(2), each(cards(9), items=[]), each(cards(9), refs=[]), cards(9, 1), made_up(each(cards(16), refs=["S28"]), *range(1, 16))):
+        assert asked(first, again, wanted=9, grounded=graded)[0] == first
 
 
-def test_바른_덱을_지어낸_것으로_잘못_봐도_절반_아래로_줄어든_답은_쓰지_않는다():
-    first = made_up(plan(*PLAIN * 2), 1, 2, 3, 4, 5)
-    assert asked(first, plan(*PLAIN[:2]), wanted=6, grounded=without_made_up)[0] == first
+@pytest.mark.parametrize("refs", [["S1"], []])
+def test_근거가_있거나_비었으면_시킨_것보다_길어도_줄어든_답은_쓰지_않는다(refs):
+    first = made_up(each(cards(13), refs=refs), *range(1, 13))
+    assert asked(first, cards(10), wanted=10, grounded=graded)[0] == first
 
 
-def test_제목의_숫자_때문에_다시_물은_답은_장이_하나라도_적으면_쓰지_않는다():
-    first = plan(*PLAIN * 3)
-    flag = lambda data: (data, int(len(data["slides"]) == 9))
-    assert asked(first, plan(*PLAIN * 2, *PLAIN[:2]), wanted=9, grounded=flag)[0] == first
+@pytest.mark.parametrize("worse", [cards(9), cards(5), each(cards(10), items=[]), each(cards(10), refs=["S9"]), each(cards(10), refs=[]), each(cards(10), notes=""),
+                                   cards(10, 1), each(cards(10), headline=""), each(cards(10), notes=TOLD[0])])
+@pytest.mark.parametrize("flagged", [(3,), tuple(range(1, 10))])
+@pytest.mark.parametrize("titles", [(), tuple(f"제목 {i}" for i in range(10))])
+def test_바른_답을_지어낸_것으로_잘못_봐도_첫_답만_못한_답은_쓰지_않는다(worse, flagged, titles):
+    """2026-12-15 재검토: 장·본문·근거가 준 답이 의심이 적다는 이유로 쓰였고, 근거가 없는 답은 생성이 실패했다."""
+    first = made_up(cards(10), *flagged)
+    assert asked(first, worse, wanted=10, titles=titles, grounded=graded)[0] == first
 
 
-def test_지어낸_장이_줄었으면_항목이_모자란_장이_하나_늘어도_받는다():
-    good = {"slides": [{"headline": f"제목 {i}", "visual": "cards", "items": [{"text": "가"}, {"text": "나"}], "refs": ["S1"], "notes": "글"} for i in range(6)]}
-    thin = {"slides": [*good["slides"][:5], {**good["slides"][5], "items": [{"text": "가"}]}]}
-    assert asked(made_up(good, 1, 2, 3), thin, wanted=6, grounded=without_made_up)[0] == thin
+def test_확정한_제목을_잃은_답은_지어낸_장이_적어도_쓰지_않는다():
+    first, again = cards(3), cards(3)
+    again["slides"][2]["headline"] = "다른 제목"
+    flag = lambda data: (int(data is first), 3, 0)
+    assert asked(first, again, titles=[f"제목 {i}" for i in range(3)], grounded=flag)[0] == first
+    assert asked(first, again, grounded=flag)[0] == again
+
+
+@pytest.mark.parametrize("first, again", [(cards(2), cards(10)), (cards(10, 1), cards(10)), (each(cards(10), notes="숫자를 그대로 말씀하시면 됩니다."), cards(10))])
+def test_짧거나_모자라거나_이르는_말투인_답은_다음_답이_의심받아도_전처럼_고친다(first, again):
+    """의심은 전부터 있던 고르기를 바꾸지 않는다: 잘 채운 장일수록 낱말이 많아 의심받기 쉽다."""
+    again = made_up(again, *range(1, 10))
+    assert asked(first, again, wanted=10, grounded=graded)[0] == again

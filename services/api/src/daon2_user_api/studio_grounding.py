@@ -12,7 +12,7 @@ from typing import Any, Callable, Iterator, Mapping
 
 from .studio_context_builder import ContextPack
 
-Grounded = Callable[[Mapping[str, Any]], tuple[Mapping[str, Any], int]]
+Grounded = Callable[[Mapping[str, Any]], tuple[int, int, int]]
 SOURCE_MIN = 500  # 소스의 한글 글자 수
 WORDS_MIN = 8  # 이보다 적으면 「마지막 장면」처럼 소스에 없는 말로 쓴 바른 장과 가릴 수 없다(제목의 숫자까지 지어냈을 때만 본다)
 SHARE_MIN = 0.4
@@ -22,8 +22,12 @@ _WORD = re.compile(r"[가-힣]{2,}")
 # 크기를 말하는 단위만 본다. 「4단계」·「2개 기준」은 항목 수를 센 말이고 「2026년」은 날짜를 줄인 말이라 소스에 그대로 없어도 된다.
 _AMOUNT = re.compile(r"(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(시간|분(?![기야류의할석리량])|초(?![기안과등보])|개월|퍼센트|%|명|인|[천만억]\s?원|백만\s?원|원(?![칙인본]))")
 _BARE = re.compile(r"(?<![\d.,])(\d[\d,]*(?:\.\d+)?)(?![\d.,]*\d|[ \t]*[가-힣%A-Za-z])")  # 단위 없이 적힌 숫자(표 머리에만 단위가 있거나 생략한 것)
-_MARK = re.compile(r"(?m)^\s*(?:\d{1,3}[.)](?!\d)|-\s*\d{1,3}\s*-)")  # 「10. 검수」 같은 항목 번호와 「- 20 -」 같은 쪽 번호
+_MARK = re.compile(r"(?m)^[ \t]*(?:\d{1,3}[.)](?!\d)|-\s*\d{1,3}\s*-)")  # 「10. 검수」 같은 항목 번호와 「- 20 -」 같은 쪽 번호
 _SAME_UNIT = {"퍼센트": "%", "인": "명"}
+_SPELLED_UNIT = {"개월": ("개월", "달"), "명": ("명", "사람"), "%": ("퍼센트", "프로")}
+_ONES = ("", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구")
+_NATIVE = (("",), ("한",), ("두",), ("세", "석"), ("네", "넉"), ("다섯",), ("여섯",), ("일곱",), ("여덟",), ("아홉",))
+_NATIVE_TENS = ("", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔")
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -46,6 +50,16 @@ def _amounts(text: str) -> set[tuple[str, str]]:
     return {(_number(number), _SAME_UNIT.get(unit, re.sub(r"\s", "", unit))) for number, unit in _AMOUNT.findall(text)}
 
 
+def _spelled(number: str, unit: str) -> list[str]:
+    """한글로 적은 같은 수: ('6', '개월') → 육개월·여섯달. 아흔아홉까지만 본다."""
+    if not number.isdigit() or not 0 < int(number) < 100:
+        return []
+    tens, ones = divmod(int(number), 10)
+    sino = (_ONES[tens] if tens > 1 else "") + ("십" if tens else "") + _ONES[ones]
+    native = ["스무"] if number == "20" else [_NATIVE_TENS[tens] + one for one in _NATIVE[ones]]
+    return [one + name for one in (sino, *native) for name in _SPELLED_UNIT.get(unit, (unit,))]
+
+
 def _hangul(text: str) -> int:
     return len(re.findall(r"[가-힣]", text))
 
@@ -55,18 +69,19 @@ def _korean(text: str) -> bool:
 
 
 def grounding(pack: ContextPack, *, said: str = "", styled: bool = False) -> Grounded:
-    """(지어낸 장을 뺀 계획, 지어낸 장과 지어낸 숫자가 든 제목의 수)를 주는 함수. said는 사용자가 쓴 말(지시와 확정한 구성, 거기 쓴 말은 지어낸 말이
-    아니다)이고, styled는 비유·말투를 시켰을 수 있는 자유 지시가 있다는 뜻이다. 첫 장(표지)은 보지 않는다."""
+    """(지어낸 장과 지어낸 숫자가 든 제목의 수, 있는 근거 번호를 댄 장의 수, 지어냈는데 근거 번호까지 모두 없는 번호인 장의 수)를 주는 함수.
+    said는 사용자가 쓴 말(지시와 확정한 구성, 거기 쓴 말은 지어낸 말이 아니다)이고, styled는 비유·말투를 시켰을 수 있는 자유 지시가 있다는 뜻이다. 첫 장(표지)은 보지 않는다."""
     known = {passage.ref: passage.text for passage in pack.passages}
     source = "\n".join([*known.values(), said])
     flat, allowed = re.sub(r"\s", "", source), _amounts(source)
     bare = {_number(number) for number in _BARE.findall(_MARK.sub(" ", source))}
-    texts = "\n".join(known.values())
-    readable = not styled and _korean(texts) and _hangul(texts) >= SOURCE_MIN
+    everything = "\n".join(known.values())
+    readable = not styled and _korean(everything) and _hangul(everything) >= SOURCE_MIN
     translated = any(not _korean(text) for text in known.values() if sum(map(str.isalpha, text)) >= 100)  # 옮겨 쓸 만한 다른 말 구간이 있다
 
     def backed(text: str) -> bool:
-        return all(amount in allowed or amount[0] in bare for amount in _amounts(text))
+        return all(amount in allowed or amount[0] in bare or any(re.search(rf"(?<![일이삼사오육칠팔구십백천열물른흔쉰순든]){one}", flat) for one in _spelled(*amount))
+                   for amount in _amounts(text))
 
     def made_up(row: Mapping[str, Any], refs: list[str], headline: str) -> bool:
         words = _WORD.findall(" ".join(_strings([headline, row.get("items"), row.get("table"), row.get("chart")])))
@@ -75,25 +90,19 @@ def grounding(pack: ContextPack, *, said: str = "", styled: bool = False) -> Gro
         found = sum(any(word[:size] in flat for size in range(2, len(word) + 1)) for word in words)
         return found < len(words) * (SHARE_UNCITED if refs and not any(ref in known for ref in refs) else SHARE_MIN)
 
-    def check(data: Mapping[str, Any]) -> tuple[Mapping[str, Any], int]:
+    def check(data: Mapping[str, Any]) -> tuple[int, int, int]:
         key = next((key for key in ("slides", "scenes") if isinstance(data.get(key), list) and data[key]), None)
-        if not readable or key is None:
-            return data, 0
-        kept: list[Any] = data[key][:1]
-        strange = 0
-        for row in data[key][1:]:
+        strange = cited = invented = 0
+        for i, row in enumerate(data[key] if key else ()):
             if not isinstance(row, Mapping):
-                kept.append(row)
                 continue
             refs = [ref for ref in row["refs"] if isinstance(ref, str)] if isinstance(row.get("refs"), list) else []
-            cited = "\n".join(known[ref] for ref in refs if ref in known)
+            texts = "\n".join(known[ref] for ref in refs if ref in known)
+            cited += bool(texts)
             headline = row.get("headline") if isinstance(row.get("headline"), str) else ""
-            if not _korean(cited) if cited else translated:
-                kept.append(row)
-            elif made_up(row, refs, headline):
-                strange += 1
-            else:
-                strange += not backed(headline)
-                kept.append(row)
-        return ({**data, key: kept}, strange) if strange else (data, 0)
+            if i and readable and (_korean(texts) if texts else not translated):
+                odd = made_up(row, refs, headline) or not backed(headline)
+                strange += odd
+                invented += odd and bool(refs) and not texts
+        return strange, cited, invented
     return check
