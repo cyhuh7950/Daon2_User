@@ -44,6 +44,8 @@ class Evidence:
     knowledge: list[tuple[str, str]] = field(default_factory=list)
     allowed: list[str] = field(default_factory=list)
     company_known: bool = True  # 작성자가 제안사 정보를 주었는가
+    request: list[str] = field(default_factory=list)  # 이 사업의 자료만(제안요청서 전체, 요청 글, 작성자 입력). 지식 문서는 뺀다
+    own: list[str] = field(default_factory=list)  # 작성자가 준 글(입력 칸, 요청 글). 제안사 값은 여기 있는 것만 쓴다
     old: list[str] = field(default_factory=list)  # 옛 고객 정보를 가리는 글(이름을 지우지 않은 기존 제안서·템플릿 원문)
 
     def texts(self) -> dict[str, str]:
@@ -123,6 +125,54 @@ def unknown_companies(text: str, sources: Sequence[str]) -> list[str]:
         return any(name[:end] in pool and _PARTICLES.fullmatch(name[end:]) for end in range(len(name), 1, -1))
     return list(dict.fromkeys(match.group(0) for match in _COMPANY_NAME.finditer(text)
                               if not _NOT_COMPANY.match(match[1]) and not known(match[1])))
+
+
+_OLD_COMPANY = re.compile(r"(?:㈜|\(주\)|주식회사)[^\S\n]*([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})|([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})[^\S\n]*(?:㈜|\(주\))"
+                          r"|(?:일반\s*현황|연혁|연력|회사\s*소개)[^()\n]{0,15}\(([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})\)")
+
+
+def old_companies(text: str, old: Sequence[str], allowed: Sequence[str]) -> list[str]:
+    """기존 제안서(old)에 회사로 적힌 이름 중 이 사업 자료(allowed)에는 없는데 text에 나온 것."""
+    names = dict.fromkeys(name for source in old for match in _OLD_COMPANY.finditer(source) for name in match.groups() if name)
+    here, fresh = _tight(text), _tight("\n".join(allowed))
+    return [name for name in names if not _NOT_COMPANY.match(name) and name in here and name not in fresh]
+
+
+_GOAL_NAME = r"[가-힣A-Za-z]{0,8}(?:정확도|만족도|신뢰도|정밀도|가용성|(?<![효비환세요])(?:율|률))"
+_GOAL_BOUND = r"(\d+(?:\.\d+)?)(?:%|퍼센트)(이상|초과|이하|미만|이내)?"
+_GOAL_AFTER = re.compile(f"({_GOAL_NAME})((?:(?!{_GOAL_NAME}).){{0,30}}?){_GOAL_BOUND}")  # 정확도 90% 이상
+_GOAL_BEFORE = re.compile(f"{_GOAL_BOUND}의({_GOAL_NAME})")  # 90% 이상의 정확도
+_LOW = ("이상", "초과")
+
+
+def _goals(text: str) -> list[tuple[str, str, float, str]]:
+    """글에서 (지표 이름, 같은 지표인지 가리는 말, %, 이상·이하)를 찾는다."""
+    tight = re.sub(r"[\s|]", "", text)
+    front = list(_GOAL_BEFORE.finditer(tight))
+    found = [(match[3], match[1], match[2]) for match in front]
+    found += [(match[1], match[3], match[4]) for match in _GOAL_AFTER.finditer(tight) if not any(one.end() == match.end(1) for one in front)]
+    out = []
+    for name, value, bound in found:
+        core = name[-3:].replace("률", "율")
+        out.append((name, "정확도" if core in ("정답율", "정확율") else core, float(value), bound or ""))
+    return out
+
+
+def goal_conflicts(text: str, request: Sequence[str], others: Sequence[str]) -> list[str]:
+    """제안요청서(request)나 다른 근거(others)에 적힌 같은 지표의 값과 맞지 않는 목표치. 「정확도 85% 이상(제안요청서 90% 이상)」."""
+    asked = [goal for source in request for goal in _goals(source)]
+    known = [*asked, *(goal for source in others for goal in _goals(source))]
+    out = []
+    for line in text.split("\n"):
+        for name, core, value, bound in _goals(line):
+            def same(rows: list[tuple[str, str, float, str]]) -> list[tuple[str, str, float, str]]:
+                return [row for row in rows if row[1] == core and (not bound or not row[3] or (row[3] in _LOW) == (bound in _LOW))]
+            base = same(asked)
+            met = not base or any(value >= row[2] if row[3] in _LOW else value <= row[2] if row[3] else value == row[2] for row in base)
+            if same(known) and not (met and value in [row[2] for row in same(known)]):
+                row = (base or same(known))[0]
+                out.append(f"{name} {value:g}%{' ' + bound if bound else ''}({'제안요청서' if base else '근거'}는 {row[2]:g}%{' ' + row[3] if row[3] else ''})")
+    return list(dict.fromkeys(out))
 
 
 def unknown_numbers(text: str, sources: Sequence[str]) -> list[str]:

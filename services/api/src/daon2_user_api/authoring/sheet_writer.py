@@ -158,7 +158,9 @@ class SheetWriter:
         found.knowledge = [(str(row["ref"]), str(row.get("text") or "")) for row in material if row not in past_rows]
         found.allowed = [section.text for source in self.rfp for section in source.sections]
         found.allowed += [str(current.get("request_text") or ""), *(text for _, text in found.knowledge), *self._inputs(current).values()]
-        found.allowed += [str(row.get("text") or "") for row in current.get("requirements") or []]
+        found.allowed += [f"{row.get('id') or ''} {row.get('text') or ''}" for row in current.get("requirements") or []]
+        found.own = [str(current.get("request_text") or ""), *self._inputs(current).values()]
+        found.request = [*(section.text for source in self.rfp for section in source.sections), *found.own]
         found.old = [section.text for source in self.references for section in source.sections]
         found.old += [str(row.get("text") or "") for row in past_rows]
         if not self.book.guide:  # 실제 제안서를 템플릿으로 쓰면 장표에 남은 글도 옛 사업의 글이다
@@ -193,7 +195,7 @@ class SheetWriter:
             again, issues = [], []
             for row in batch:
                 found = done.get(int(row["slide_no"]))
-                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long or found.wrong))):
+                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long or found.wrong or found.unanswered))):
                     continue
                 if found is None:
                     again.append(row)
@@ -219,8 +221,8 @@ class SheetWriter:
         return done, terms, provider
 
 
-def _worse(found: Written) -> tuple[bool, bool, bool, int, int]:
-    return found.sparse, found.copied, found.wrong, len(found.issues), found.long
+def _worse(found: Written) -> tuple[bool, bool, bool, int, int, int]:
+    return found.sparse, found.copied, found.wrong, found.unanswered, len(found.issues), found.long
 
 
 def _terms(data: Any) -> list[Any]:

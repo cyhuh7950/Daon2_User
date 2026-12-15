@@ -174,8 +174,15 @@ def _summary(sheet: Sheet) -> str:
     return " / ".join([*dict.fromkeys(names), *parts, f"모두 {total}자쯤"])
 
 
+SHOWN = 0.7  # 모델은 알려 준 글자 수를 다 채우거나 조금 넘긴다. 칸에 여백이 남게 줄여 알린다
+
+
+def shown_limit(limit: int) -> int:
+    return limit if limit <= 12 else max(12, int(limit * SHOWN))
+
+
 def _line(cell: Cell) -> str:
-    return (f"{cell.id}: {_ROLE.get(cell.role, '글')}, {cell.limit}자·{cell.lines}줄 이하"
+    return (f"{cell.id}: {_ROLE.get(cell.role, '글')}, {shown_limit(cell.limit)}자·{cell.lines}줄 이하"
             + (", 글머리표 줄" if cell.bullets else "") + _hint(cell))
 
 
@@ -225,9 +232,10 @@ def _spec(sheet: Sheet, months: int | None = None) -> str:
         form = [text[at] for at in value_places(table)] or [index for index in text if GUIDE.search(table.columns[index])]
         names = ", ".join(json.dumps("(값)" if index in form else " ".join(table.columns[index].split()) or f"열 {index + 1}", ensure_ascii=False)
                           for index in text)
-        limits = "·".join(str(table.limits[index]) for index in text)
+        limits = "·".join(str(shown_limit(table.limits[index])) for index in text)
         rows = f"행은 꼭 {table.rows}개" if table.merged else f"행 {min(3, table.max_rows)}~{table.max_rows}개"
-        out.append(f"- 표 {table.id}: 열 {len(text)}개, 칸 글자 수 {limits}자 이하, {rows}")
+        out.append(f"- 표 {table.id}: 열 {len(text)}개, 칸 글자 수 {limits}자 이하, {rows}"
+                   + (f"({table.rows}개보다 많이 쓰면 칸 글을 그만큼 더 짧게)" if not table.merged and table.max_rows > table.rows else ""))
         out.append(f"  머리 글(columns): [{names}]")
         if table.hidden:
             spots = [f"{at}행 {text.index(index) + 1}열" for at, index in sorted(table.hidden) if at and index in text]

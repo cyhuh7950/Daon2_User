@@ -33,6 +33,7 @@ class SheetDeck:
     content: bytes
     issues: list[dict] = field(default_factory=list)  # {"page": 쪽(1부터), "kind", "text"}
     pictures: int = 0  # 템플릿에서 따라온 그림 수(같은 그림은 하나로)
+    origins: list[int] = field(default_factory=list)  # 만든 쪽마다 받은 pages의 자리. 긴 표를 다음 장으로 이으면 같은 자리가 되풀이된다
 
 
 @dataclass
@@ -55,6 +56,7 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
     prs = Presentation(io.BytesIO(template))
     sheets = read_sheets(prs)
     originals = list(prs.slides)
+    pages, origins = _continued(template, sheets, pages, title, agency, proposer)
     maker = _Maker(prs, sheets, originals, pages, title, agency, proposer)
     for index, page in enumerate(pages):
         slide, notes = maker.make(index, page)
@@ -76,7 +78,70 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
     core.revision = 1
     buffer = io.BytesIO()
     prs.save(buffer)
-    return SheetDeck(_normalize_zip(buffer.getvalue()), maker.issues, len(pictures))
+    return SheetDeck(_normalize_zip(buffer.getvalue()), maker.issues, len(pictures), origins)
+
+
+CONTINUED = " (계속)"
+_LEAST_ROWS = 3  # 이어지는 장의 표에 적어도 이만큼은 둔다
+_MORE_PAGES = 20
+
+
+def _continued(template: bytes, sheets: list[Sheet], pages: list[dict], title: str, agency: str, proposer: str) -> tuple[list[dict], list[int]]:
+    """표가 길어 한 장에 다 들어가지 않는 쪽을 같은 장표의 다음 쪽으로 잇는다. (새 쪽 목록, 쪽마다 원래 자리)."""
+    prs = Presentation(io.BytesIO(template))
+    maker = _Maker(prs, sheets, list(prs.slides), pages, title, agency, proposer)
+    out: list[dict] = []
+    origins: list[int] = []
+    for index, page in enumerate(pages):
+        rest: dict | None = page
+        for _ in range(_MORE_PAGES if page["kind"] == "body" else 0):
+            assert rest is not None
+            now, rest = _split_page(maker, index, rest, sheets[int(page["sheet"])])
+            out.append(now)
+            origins.append(index)
+            if rest is None:
+                break
+        if rest is not None:
+            out.append(rest)
+            origins.append(index)
+    return out, origins
+
+
+def _split_page(maker: _Maker, index: int, page: dict, sheet: Sheet) -> tuple[dict, dict | None]:
+    """(이 장에 들어가는 만큼, 다음 장에 이을 나머지). 실제로 넣어 보고 나눈다."""
+    values = page.get("values") or {}
+    tables = values.get("tables") or {}
+    if not any(len(table.get("rows") or []) > 1 for table in tables.values()):
+        return page, None
+
+    def probe(wanted: dict) -> dict[str, int]:
+        slide = clone_slide(maker.prs, maker.originals[sheet.index])
+        try:
+            return fill_sheet(slide, sheet, maker.body_values(index, wanted), spill=True).shown
+        finally:
+            _delete_slide(maker.prs, slide)
+    first = probe(page)
+    if not first:
+        return page, None
+    tables = {name: {**table, "full": True} if name in first else table for name, table in tables.items()}
+    page = {**page, "values": {**values, "tables": tables}}
+    shown = probe(page)
+    if not shown:
+        return page, None
+    now, later = {}, {}
+    for name, table in tables.items():
+        rows, bars = list(table.get("rows") or []), list(table.get("bars") or [])
+        at = shown.get(name, len(rows))
+        if len(rows) - at < _LEAST_ROWS and at < len(rows):  # 한두 행만 남으면 앞 장에서 더 넘긴다
+            at = min(at, max(len(rows) - _LEAST_ROWS, (len(rows) + 1) // 2))
+        now[name] = {**table, "rows": rows[:at], "bars": bars[:at]}
+        if at < len(rows):
+            later[name] = {**{key: value for key, value in table.items() if key != "full"}, "rows": rows[at:], "bars": bars[at:]}
+    kept = {cell.id for cell in sheet.all_cells() if cell.role in ("heading", "key_message")}  # 핵심 메시지를 빼면 그 자리가 휑하게 빈다
+    headline = str(page.get("headline") or "")
+    more = {**page, "headline": headline if headline.endswith(CONTINUED) or not headline else headline + CONTINUED, "notes": "",
+            "values": {**values, "cells": {name: text for name, text in (values.get("cells") or {}).items() if name in kept}, "tables": later}}
+    return {**page, "values": {**values, "tables": now}}, more
 
 
 class _Maker:
@@ -186,14 +251,17 @@ class _Maker:
     def _body(self, index: int, page: dict) -> tuple[Any, list[str]]:
         sheet = self.sheets[int(page["sheet"])]
         slide = clone_slide(self.prs, self.originals[sheet.index])
+        return slide, self._fill(index, slide, sheet, self.body_values(index, page), body=True)
+
+    def body_values(self, index: int, page: dict) -> dict:
+        sheet = self.sheets[int(page["sheet"])]
         values = page.get("values") or {}
         frame = self._frame_values(sheet, index, int(page["chapter"]), str(page.get("chapter_title") or ""),
                                    str(page.get("section_title") or ""), str(page.get("requirement") or ""))
         headline = sheet.by_role("headline")
         if headline is not None and page.get("headline"):
             frame[headline.id] = str(page["headline"])
-        return slide, self._fill(index, slide, sheet, {"cells": {**(values.get("cells") or {}), **frame}, "tables": values.get("tables")},
-                                 body=True)
+        return {"cells": {**(values.get("cells") or {}), **frame}, "tables": values.get("tables")}
 
     # ------------------------------------------------------------ 요구 대응표
 
@@ -227,19 +295,31 @@ class _Maker:
         return out
 
     def _places(self, pages: list[dict]) -> dict[str, dict]:
-        out: dict[str, dict] = {}
+        """요구마다 답하는 자리. 맡은 장의 글에 번호가 없으면 다른 장을 찾고, 어디에도 없으면 쪽 대신 「미기재」."""
+        given: dict[str, dict] = {}
+        named: dict[str, dict] = {}
         for index, page in enumerate(pages):
-            if page["kind"] == "body":
-                for number in page.get("requirements") or re.split(r"[,\s]+", str(page.get("requirement") or "")):
-                    if number:
-                        out.setdefault(number, {"place": str(page.get("section_title") or ""), "page": self.labels[index]})
-        return out
+            if page["kind"] != "body":
+                continue
+            here = {"place": str(page.get("section_title") or ""), "page": self.labels[index]}
+            mine = [number for number in page.get("requirements") or re.split(r"[,\s]+", str(page.get("requirement") or "")) if number]
+            shown = named_requirements(" ".join([str(page.get("requirement") or ""), *_texts_of(page.get("values") or {})]))
+            for number in mine:
+                given.setdefault(number, here)
+                if number in shown or number.startswith("REQ-"):  # REQ-는 원문에 없던 번호라 글에 쓰지 않는다
+                    named.setdefault(number, here)
+            for number in shown:
+                named.setdefault(number, here)
+        self.unanswered = [number for number in given if number not in named]
+        return {**{number: {**given[number], "page": UNANSWERED} for number in self.unanswered}, **named}
 
     def _matrix(self, index: int, page: dict) -> tuple[Any, list[str]]:
         sheet = self.by_kind.get("matrix")
         name = str(page.get("section_title") or "요구사항 대응표")
         tables = self.matrix.pop(0) if self.matrix else []
         notes = []
+        if not self.matrix and self.unanswered:
+            self.issues.append({"page": index + 1, "kind": "unanswered", "text": ", ".join(self.unanswered)})
         if not self.matrix and self.left_over:
             missing = ", ".join(str(row.get("no") or row.get("name") or "") for row in self.left_over)
             self.issues.append({"page": index + 1, "kind": "matrix_left", "text": missing})
@@ -357,6 +437,28 @@ def _right_tab(body: Any, position: int) -> None:
 
 
 MATRIX_NAME = 40
+UNANSWERED = "미기재"  # 본문 어디에도 번호가 없는 요구의 쪽 칸
+_REQUIREMENT = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,5}-\d{2,4}(?!\d)")
+_ID_RUN = re.compile(r"([A-Z]{2,5}-)(\d{2,4})((?:\s*[~∼〜～,·/]\s*(?:\1)?\d{2,4}(?!\d))+)")
+
+
+def named_requirements(text: str) -> set[str]:
+    """글에 적은 요구 번호. 「SFR-001~003」·「SFR-001, 002」처럼 줄여 적은 것도 푼다."""
+    found = set(_REQUIREMENT.findall(text))
+    for run in _ID_RUN.finditer(text):
+        last = int(run[2])
+        for mark, digits in re.findall(r"([~∼〜～,·/])\s*(?:[A-Z]+-)?(\d+)", run[3]):
+            end = int(digits)
+            numbers = range(last, end + 1) if mark in "~∼〜～" and last <= end <= last + 200 else [last, end]
+            found.update(f"{run[1]}{number:0{len(run[2])}d}" for number in numbers)
+            last = end
+    return found
+
+
+def _texts_of(values: dict) -> list[str]:
+    tables = (values.get("tables") or {}).values()
+    return [*map(str, (values.get("cells") or {}).values()),
+            *(str(cell) for table in tables for line in [table.get("columns") or [], *(table.get("rows") or [])] for cell in line)]
 
 
 def pack_groups(groups: Sequence[tuple[str, list[dict]]], size: int, *, merge: bool = True) -> list[tuple[str, list[dict]]]:

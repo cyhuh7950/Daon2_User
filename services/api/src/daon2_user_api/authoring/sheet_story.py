@@ -12,10 +12,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from ..studio_text_generation import StudioPrompt
+from .pptx_sheet_deck import named_requirements
 from .pptx_sheet_fill import _CONTROL
 from .pptx_sheets import GUIDE, Sheet, SheetTable
-from .sheet_catalog import LEAST_CHOICES, SheetBook, full_rows, period_labels, shown_sample, value_places, view_of, writable
-from .sheet_evidence import BUSINESS, COMMON, Evidence, carried_facts, project_months, unknown_companies, unknown_identifiers, unknown_numbers
+from .sheet_catalog import LEAST_CHOICES, SHOWN, SheetBook, full_rows, period_labels, shown_sample, value_places, view_of, writable
+from .sheet_evidence import (BUSINESS, COMMON, Evidence, carried_facts, goal_conflicts, old_companies, project_months, unknown_companies,
+                             unknown_identifiers, unknown_numbers)
 from .slide_plan import MAX_RUN, _clip, _s, _unescaped
 from .storyline import (FALLBACK_FLAG, REQUIREMENT_LINES, USED_HEADLINES, _duplicate_of, _glossary_block, _lines, _norm,
                         _row, _unique_headline)
@@ -43,7 +45,7 @@ _PLAN_SYSTEM = (
     "1) sheet에는 <sheets>의 장표 번호 중 그 장의 내용을 가장 잘 담는 것을 고릅니다. 비교·대응은 표가 있는 장표, 구성·흐름은 층이나 "
     "묶음이 있는 장표, 일정은 일정 막대가 있는 장표, 목표·지표는 문제점과 전략이 나뉜 장표가 맞습니다. 일정 막대가 있는 장표는 일정을 "
     "설명할 때만 고릅니다. "
-    f"2) 같은 장표를 {MAX_RUN}장 넘게 이어 쓰지 않습니다([앞 장의 장표]에서 이어지는 것도 셉니다). "
+    "2) 바로 앞 장과 같은 장표를 쓰지 않습니다([앞 장의 장표]에서 이어지는 것도 셉니다). "
     f"3) headline은 그 장의 소제목입니다. 공공 제안서처럼 명사로 끝나는 {HEADLINE_CHARS}자 이내의 구로 쓰고 번호는 붙이지 않습니다"
     "(예: '데이터 수집·정제 자동화 방안'). [이미 쓴 소제목]과 겹치지 않습니다. "
     "4) purpose는 그 장에서 설명할 내용, needs는 내용을 쓰려고 찾을 근거를 짧게 씁니다. "
@@ -80,7 +82,7 @@ def sheet_plan_prompt(unit: Mapping[str, Any], n: int, book: SheetBook, *, label
 
 def _allowed_sheet(book: SheetBook, before: Sequence[int], wanted: int | None) -> int:
     """before 뒤에 놓을 수 있는 장표: 원한 것, 안 되면 같은 종류, 그다음 덜 쓴 것."""
-    run = len(book.choices) >= LEAST_CHOICES and len(before) >= MAX_RUN and len(set(before[-MAX_RUN:])) == 1
+    run = len(book.choices) >= LEAST_CHOICES and bool(before)
     free = [index for index in book.choices if not (run and index == before[-1])]
     if wanted is not None and wanted in free:
         return wanted
@@ -119,7 +121,7 @@ def validate_sheet_plan(data: Any, n: int, book: SheetBook, *, unit: Mapping[str
         wanted = wanted if isinstance(wanted, int) and not isinstance(wanted, bool) else None
         sheet = _allowed_sheet(book, before, wanted)
         if sheet != wanted and not flags:
-            issues.append(f"{index + 1}번 장표: " + (f"장표 {wanted}를 {MAX_RUN}장 넘게 이어 썼습니다" if wanted in book.choices
+            issues.append(f"{index + 1}번 장표: " + (f"바로 앞 장과 같은 장표 {wanted}를 썼습니다" if wanted in book.choices
                                                   else f"장표 번호 {wanted}는 고를 수 없습니다"))
         before.append(sheet)
         mine = [name for name in (str(value) for value in item.get("requirements") or []) if name in left]
@@ -151,12 +153,13 @@ _WRITE_SYSTEM = (
     "1) cells에는 spec에 있는 칸 번호와 글, tables에는 표 번호와 머리 글(columns)·행(rows)·일정 막대(bars)를 씁니다. spec에 없는 번호는 "
     "쓰지 않습니다. 「 」 안의 글은 그 칸에 무엇을 쓰는지 알려 주는 예시이므로 옮겨 쓰지 않고 새 내용으로 씁니다(「문제점」 같은 짧은 이름표는 "
     "내용에 맞으면 그대로 써도 됩니다). 괄호 안의 글자 수는 쓰지 않습니다. "
-    "2) 칸마다 적힌 글자 수와 줄 수를 넘지 않습니다. 내용이 있는 칸은 그 분량의 60~80%로 짧고 구체적으로 쓰고, 같은 뜻을 되풀이해 "
-    "늘리지 않습니다. 표는 내용에 필요한 만큼 행을 쓰고, 「답할 요구」마다 요구 번호를 적어 한 행씩 답합니다. 머리 글을 칸에 다시 쓰지 않습니다. "
+    "2) 칸마다 적힌 글자 수와 줄 수를 넘지 않습니다. 한 칸에는 핵심 요점 하나에서 셋만 짧고 구체적으로 쓰고, 같은 뜻을 되풀이해 "
+    "늘리지 않습니다. 표는 내용에 필요한 만큼 행을 쓰고, 「답할 요구」마다 요구 번호를 적어 답합니다. 요구가 많으면 비슷한 요구를 한 행에 묶어 "
+    "번호를 모두 적고, 표가 없는 장표면 답하는 칸 끝에 번호를 괄호로 적습니다. 머리 글을 칸에 다시 쓰지 않습니다. "
     "3) 핵심 메시지와 결론은 완결된 문장으로, 나머지 칸과 표는 공공 제안서의 개조식(명사형 끝맺음)으로 씁니다. 「글머리표 줄」 칸은 "
     "요점마다 줄을 바꾸고 글머리표 기호는 쓰지 않습니다. "
     "4) 「무엇을 한다」로 끝내지 말고 방법·절차·도구·산출물·담당처럼 평가자가 확인할 수 있는 내용을 씁니다. "
-    "5) 근거에 없는 사실·숫자·목표치·회사 이름·법령 조문·인증을 지어내지 않습니다. 목표치가 근거에 없으면 숫자 없이 무엇을 높이는지 씁니다. 꼭 필요한데 근거에 없는 값은 그 칸에 '[확인 필요]'와 필요한 값을 씁니다. "
+    "5) 근거에 없는 사실·숫자·목표치·회사 이름·법령 조문·인증을 지어내지 않습니다. 목표치가 근거에 없으면 숫자 없이 무엇을 높이는지 씁니다. 목표치는 <rfp>에서 같은 지표의 값을 찾아 그보다 낮추지 않고, 배점이나 다른 지표의 값을 가져오지 않습니다. 꼭 필요한데 근거에 없는 값은 그 칸에 '[확인 필요]'와 필요한 값을 씁니다. "
     "6) 회사 연혁·매출·인원·실적 같은 제안사 값은 <author_input>에 있는 것만 씁니다. 연도별 연혁처럼 값이 없는 묶음은 지어내지 말고 비웁니다. "
     "인력 칸에는 근거에 없는 인원 수 대신 담당 역할(예: 품질 담당)을 씁니다. "
     "7) <past_proposal>에만 있는 고객명·사업명·금액·날짜·사업 기간·인력 수·실적·다른 기관 이름은 쓰지 않습니다. 점검 주기나 단계 수 같은 "
@@ -220,6 +223,7 @@ class Written:
     sparse: bool = False
     copied: bool = False  # 예시를 옮겨서 뺀 글이 있다
     long: int = 0  # 칸을 넘어 뺀 줄 수
+    unanswered: int = 0  # 번호를 적어 답하지 않은 요구 수
     wrong: bool = False  # 근거에 없는 값이나 장표에 쓰면 안 되는 말이 남았다
 
 
@@ -236,6 +240,8 @@ _REF = re.compile(r"(?<![A-Za-z])[SKL]\d+(?!\d)")
 _LIMIT_MARK = re.compile(r"\s*\(\d+자\)\s*$")  # 열 이름 뒤에 붙여 준 글자 수
 COPY_LEAST = 15  # 이보다 짧은 예시는 이름표로 보고 그대로 써도 둔다
 _REF_MARK = re.compile(r"\s*\[[SKL]\d+(?:\s*,\s*[SKL]\d+)*\]")
+_REF_GROUP = re.compile(r"\s*[(（\[]([^()（）\[\]]{2,60})[)）\]]")
+_REF_WORDS = frozenset({"근거", "개요", "참조", "참고", "및", "출처"})
 _MARK = re.compile(r"^\s*[•·▪■\-–○●*]\s+")
 
 
@@ -243,6 +249,26 @@ def _plain(text: Any) -> str:
     lines = [_MARK.sub("", _REF_MARK.sub("", line).replace("**", "")).strip() for line in re.split(r"\r\n|[\r\n\v\f]", str(text or ""))]
     lines = [_CONTROL.sub("", line) for line in lines]
     return "\n".join(line for line in lines if line)
+
+
+def _without_refs(text: Any, refs: Mapping[str, str]) -> Any:
+    """「(S3 K29)」·「(S1, K46 근거)」처럼 괄호에 적은 내부 근거 번호를 뺀다. 같이 적은 요구 번호는 남긴다."""
+    def cleaned(match: re.Match[str]) -> str:
+        parts = [part for part in re.split(r"[\s,·/~:]+", match[1]) if part]
+        ids = [part for part in parts if part not in refs and part not in _REF_WORDS]
+        if len(ids) == len(parts) or not any(part in refs for part in parts) or any(not named_requirements(part) for part in ids):
+            return match[0]
+        return f" ({', '.join(ids)})" if ids else ""
+    return _REF_GROUP.sub(cleaned, text) if isinstance(text, str) else text
+
+
+def _clean_item(item: Mapping[str, Any], refs: Mapping[str, str]) -> dict[str, Any]:
+    def line(row: Any) -> Any:
+        return [_without_refs(cell, refs) for cell in row] if isinstance(row, list) else row
+    cells = [{**entry, "text": _without_refs(entry.get("text"), refs)} if isinstance(entry, Mapping) else entry for entry in _list(item.get("cells"))]
+    tables = [{**entry, "columns": line(entry.get("columns")), "rows": [line(row) for row in _list(entry.get("rows"))]}
+              if isinstance(entry, Mapping) else entry for entry in _list(item.get("tables"))]
+    return {**item, "cells": cells, "tables": tables}
 
 
 def _without_pending(text: str, pending: list[str]) -> str:
@@ -324,6 +350,7 @@ def _spoken(notes: str) -> str:
 
 def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook, evidence: Evidence, kind: str,
                used: UsedNames) -> Written:
+    item = _clean_item(item, evidence.texts())
     number, index = int(row["slide_no"]), int(row["sheet"])
     sheet = book.sheets[index]
     issues: list[str] = []
@@ -366,8 +393,16 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
     if len(again) >= SAME_NAMES:
         issue(f"칸 {', '.join(again)}의 이름이 앞 장표와 같습니다. 이 장의 내용에 맞는 이름으로 새로 쓰세요")
     tables = _tables(item, sheet, issue, pending, project_months(evidence.allowed))
-    if book.company(index) and not evidence.company_known:
-        _own_values(sheet, tables, pending, "\n".join([*evidence.allowed, *evidence.texts().values()]))
+    if book.company(index):
+        _own_values(sheet, tables, pending, "\n".join(evidence.own) if evidence.company_known else "")
+    body = "\n".join([*cells.values(), *(cell for table in tables.values() for line in [table["columns"], *table["rows"]] for cell in line)])
+    others = old_companies(body, [*evidence.old, *(text for _, text in evidence.past)], evidence.request)
+    for table in tables.values():
+        for line in [table["columns"], *table["rows"]]:
+            for at, cell in enumerate(line):
+                if any(name in re.sub(r"\s", "", cell) for name in others) and len(re.sub(r"\s", "", cell)) <= max(map(len, others)) + 6:
+                    line[at] = "-"  # 회사 이름만 적은 칸
+                    pending.append("회사 이름")
     values = {"cells": cells, "tables": full_rows(sheet, tables)}
     repeated = any("머리 글을 되풀이" in text for text in issues)
     if repeated:
@@ -400,21 +435,27 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
     if carried:
         flags.append(OLD_FACT_FLAG)
         issue(f"기존 제안서에만 있는 {', '.join(carried[:6])}은(는) 이 사업의 값이 아닙니다. 빼거나 이 사업 자료의 값으로 바꾸세요")
+    goals = goal_conflicts(body, evidence.request, [*evidence.allowed, *texts.values()])
+    if goals:
+        flags.append(NUMBER_FLAG)
+        issue(f"목표치 {', '.join(goals[:6])}가 같은 지표의 기준과 다릅니다. 괄호 안의 값에 맞추거나 숫자를 빼세요")
     unknown = unknown_numbers(body, [*evidence.allowed, *texts.values()])
     if unknown:
         flags.append(NUMBER_FLAG)
         issue(f"숫자 {', '.join(unknown)}이(가) 근거에 없습니다. 근거의 값으로 바꾸거나 숫자를 빼세요")
     strange = unknown_identifiers(body, [*evidence.allowed, *texts.values()])
-    companies = unknown_companies(_text_of(values, "\n"), [*evidence.allowed, *texts.values()])
+    companies = others + unknown_companies(_text_of(values, "\n"), [*evidence.allowed, *texts.values()])
     if companies:
         flags.append("ANCHOR_MISMATCH")
         issue(f"회사 이름 {', '.join(companies)}은(는) 근거에 없습니다. 빼거나 근거에 적힌 이름으로 바꾸세요")
     asked = [name for name in map(str, row.get("requirements") or []) if not name.startswith("REQ-")]
-    room = sum(table.max_rows for table in sheet.tables if not table.period)
-    answered = _answered(body)
-    missing = [name for name in asked if name not in body and name not in answered]
-    if len(asked) - len(missing) < min(len(asked), room):  # 표 행보다 많은 요구는 행 수만큼만 답해도 된다
-        issue(f"요구 {', '.join(missing[:12])}에 답한 행이 없습니다. 표에 요구 번호를 적고 답하세요. 행이 모자라면 비슷한 요구를 한 행에 묶어 번호를 모두 적으세요")
+    answered = named_requirements(body)
+    missing = [name for name in asked if name not in answered]
+    if missing:
+        issue(f"요구 {', '.join(missing[:12])}에 답한 행이 없습니다. 표(없으면 답하는 칸 끝의 괄호)에 요구 번호를 적고 답하세요. 행이 모자라면 비슷한 요구를 한 행에 묶어 번호를 모두 적으세요")
+    crowded = _crowded(sheet, values)
+    if crowded:
+        issue(crowded)
     if strange:
         flags = list(dict.fromkeys([*flags, "ANCHOR_MISMATCH"]))
         issue(f"{', '.join(strange)}은(는) 근거에 없는 번호·날짜입니다. 근거에 적힌 그대로 쓰세요")
@@ -434,8 +475,8 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         flags.append(NO_PAST_FLAG)
     if sparse:
         issue("칸의 절반 이상이 비었습니다. 근거에 있는 내용으로 더 채우세요")
-    return Written(index, values, slide, flags, issues, sparse, any("예시 글을" in text for text in issues), long,
-                   bool(carried or unknown or strange or companies or repeated or words or names or hanja))
+    return Written(index, values, slide, flags, issues, sparse, any("예시 글을" in text for text in issues), long, len(missing),
+                   bool(goals or carried or unknown or strange or companies or repeated or words or names or hanja))
 
 
 def _more_refs(body: str, refs: Sequence[str], texts: Mapping[str, str]) -> list[str]:
@@ -467,20 +508,14 @@ def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline
     return len(result.dropped) + len(result.overflow)
 
 
-_ID_RUN = re.compile(r"([A-Z]{2,5}-)(\d{2,4})((?:\s*[~∼〜,·/]\s*(?:\1)?\d{2,4}(?!\d))+)")
-
-
-def _answered(text: str) -> set[str]:
-    """「SFR-001~003」·「SFR-001, 002」처럼 줄여 적은 요구 번호를 풀어 낸다."""
-    found: set[str] = set()
-    for run in _ID_RUN.finditer(text):
-        last = int(run[2])
-        for mark, digits in re.findall(r"([~∼〜,·/])\s*(?:[A-Z]+-)?(\d+)", run[3]):
-            end = int(digits)
-            numbers = range(last, end + 1) if mark in "~∼〜" and last <= end <= last + 200 else [last, end]
-            found.update(f"{run[1]}{number:0{len(run[2])}d}" for number in numbers)
-            last = end
-    return found
+def _crowded(sheet: Sheet, values: Mapping[str, Any]) -> str:
+    """칸에는 들어가도 읽기 힘들 만큼 많은 글. 없으면 빈 글."""
+    parts = [("칸", sum(map(len, values["cells"].values())), sum(cell.limit for cell in writable(sheet)))]
+    for table in sheet.tables:
+        rows = (values["tables"].get(table.id) or {}).get("rows") or []
+        parts.append((f"표 {table.id}", sum(len(cell) for row in rows for cell in row), sum(table.limits) * table.rows))
+    return " / ".join(f"{name}의 글이 많습니다({count}자). {int(room * SHOWN)}자쯤으로 줄이고 되풀이한 말을 빼세요"
+                      for name, count, room in parts if room and count > room * 1.05)
 
 
 def _text_of(values: Mapping[str, Any], between: str = " ") -> str:
@@ -491,16 +526,22 @@ def _text_of(values: Mapping[str, Any], between: str = " ") -> str:
 _OWN = re.compile(r"회사명|상호|업체명|대표|설립|연혁|실적|매출|자본|인원|임직원|주소|연락|전화|종사|등록\s*번호")
 
 
-def _own_values(sheet: Sheet, tables: Mapping[str, Mapping[str, Any]], pending: list[str], pool: str) -> None:
-    """제안사 정보를 받지 못했으면 회사 정보 표에 모델이 쓴 연혁·실적·대표자 등은 비우고 확인할 값으로 남긴다."""
-    tight = _letters(pool)
+def _own_values(sheet: Sheet, tables: Mapping[str, Mapping[str, Any]], pending: list[str], given: str) -> None:
+    """회사 정보 표의 연혁·실적·대표자 등은 작성자가 준 글(given)에 있는 값만 두고, 나머지는 비워 확인할 값으로 남긴다."""
+    tight = _letters(given)
     for table in sheet.tables:
         places = value_places(table)
         for line in [tables[table.id]["columns"], *tables[table.id]["rows"]] if places and table.id in tables else []:
             for at in places:
-                if line[at] not in ("", "-") and _OWN.search(line[at - 1]) and _letters(line[at]) not in tight:
+                if line[at] not in ("", "-") and _OWN.search(line[at - 1]) and not _said(line[at], tight):
                     line[at] = "-"
                     pending.append(line[at - 1])
+
+
+def _said(value: str, tight: str) -> bool:
+    """값의 낱말과 숫자가 모두 준 글에 있는가(「2010년」과 「2010. 3.」처럼 적는 모양은 달라도 된다)."""
+    words = re.findall(r"\d+|[^\W\d_]{2,}", value.lower())
+    return bool(words) and all(word in tight for word in words)
 
 
 def _name_value_head(table: SheetTable, head: list[str], rows: list[list[str]], pending: list[str]) -> None:
