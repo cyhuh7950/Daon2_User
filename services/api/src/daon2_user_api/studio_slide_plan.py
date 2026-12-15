@@ -357,7 +357,7 @@ def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w:
     return slide
 
 
-_REF_HEAD = re.compile(r"근거|출처|증거|참고|참조|관련|비고|자료|\brefs?\b", re.I)
+_REF_HEAD = re.compile(r"근거|출처|증거|참고|참조|관련\s*(?:규정|근거|자료|조항)|비고|자료|\brefs?\b", re.I)
 _REFS_ONLY = re.compile(r"(?:출처|근거)?\s*[\[(（]?\s*S\d+(?:[\s·ㆍ,，/~&]+S\d+)*\s*[\])）]?")
 _SYMBOL = re.compile(r"(?<![A-Za-z0-9])S[\s-]?\d", re.I)
 

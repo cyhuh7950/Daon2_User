@@ -15,9 +15,10 @@ from .studio_text_generation import StudioPrompt
 
 _TIMES = ("cover", "section", "before_after", "compare", "timeline")  # 표지와, 이름이 때·방식을 나타내는 비교 장은 설명에 없는 말이 정상이다
 _ASK_MAX = 20
-_WHEN = re.compile(r"(?<![가-힣])(?:현재|지금|현행|기존|이전|이후|목표|향후|앞으로|종전|도입\s?[전후]|변경\s?[전후]|개선\s?[전후])(?![가-힣]{2})")  # 설명에 없어도 빠지면 뜻이 준다
+_WHEN = re.compile(r"(?<![가-힣])(?:현재|지금|상반기|하반기|현행|기존|이전|이후|목표|향후|앞으로|종전|도입\s?[전후]|변경\s?[전후]|개선\s?[전후])(?![가-힣]{2})")  # 설명에 없어도 빠지면 뜻이 준다
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+")
-_NOT = re.compile(r"않|없|못|아니|금지|불가|제외|제한|거부|거절|차단|중단|취소|(?<![가-힣])안(?=\s)")
+_CLAUSE = re.compile(r"(?<=[가-힣])(?:고|며|면서|지만|는데|은데|거나)(?=[\s,])|[.!?;](?:\s|$)")
+_NOT = re.compile(r"않|없|못|아니|금지|불가|제외|제한|거부|거절|차단|중단|취소|면제|(?<![가-힣])안(?=\s)")
 _SYSTEM = (
     "당신은 발표 자료에서 항목 이름이 잘못 적혔는지 보는 도구입니다. 항목마다 이름(title)과 설명(text)을 받습니다. "
     "verdict는 셋 중 하나입니다. opposite: 이름이 설명과 반대로 말합니다(설명은 줄인다는데 이름은 늘린다). "
@@ -51,6 +52,11 @@ def _same(word: str, said: str) -> bool:
 
 
 def _faithful(name: str, text: str) -> bool:
+    """설명의 한 절만으로 지은 이름인가. 절을 건너 이으면 뜻이 뒤집힌다(「비용이 줄고 품질이 늘어난다」 → 「비용 늘어남」)."""
+    return any(_from_clause(name, clause) for clause in _CLAUSE.split(text))
+
+
+def _from_clause(name: str, text: str) -> bool:
     if not 0 < len(name) <= LABEL_MAX or len(_NOT.findall(name)) != len(_NOT.findall(text)) or not amounts(name) <= amounts(text):
         return False
     said = iter(_WORD.findall(text))  # 앞에서 찾은 자리 뒤에서만 찾는다(「비용이 늘면 인력을 줄인다」 → 「인력 늘면 비용 줄임」은 안 된다)
