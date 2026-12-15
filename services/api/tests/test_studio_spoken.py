@@ -102,6 +102,16 @@ def test_항목이_하나여도_되는_장은_다시_묻지_않는다(visual):
     assert asked(picture(1, 1, 1, visual=visual))[1] == [""]
 
 
+def test_비운_숫자_장도_다시_묻는다():
+    """2026-12-15 실제 슬라이드: 「9분에서 6분 이하로 줄인다」 숫자 장이 항목 없이 와서 제목만 있는 빈 장이 됐다."""
+    first, again = picture(0, 1, visual="kpi"), picture(2, 1, visual="kpi")
+    assert asked(first, again) == (again, ["", THIN_REMINDER])
+    one = picture(1, 1, visual="kpi")  # 숫자 장은 하나여도 채워진 것이다
+    assert asked(first, one)[0] == one
+    blank = {"slides": [first["slides"][0], {**first["slides"][1], "items": [{"title": "", "text": ""}]}, first["slides"][2]]}
+    assert asked(blank, one)[0] == one
+
+
 def test_표나_차트가_있는_장은_항목이_없어도_다시_묻지_않는다():
     plan = picture(0, 5, 5)
     plan["slides"][1]["table"] = {"columns": ["가"], "rows": [["나"]]}

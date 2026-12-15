@@ -17,6 +17,7 @@ from . import studio_illustrations as IL
 from .studio_image_settings import DEFAULT_ON_FAILURE, DEFAULT_INSPECT, DEFAULT_ORG_MAX, DEFAULT_USER_MAX, ImageSettings, effective
 from .studio_knowledge import UNIT_EVIDENCE_LIMIT
 from .studio_source_reader import StudioSourceReader
+from .studio_slide_words import with_short_words
 from .studio_spoken import better_plan
 from .studio_workspace import StudioContext, StudioError
 from .studio_text_generation import StudioPrompt, StudioTextGenerator
@@ -223,6 +224,17 @@ class _Base:
         if not pack.passages:
             raise StudioError("STUDIO_NO_READY_SOURCE", 409)
         return pack
+
+    def _shortener(self, ctx: GenerationContext) -> Callable[[StudioPrompt], Mapping[str, Any] | None]:
+        """글 줄이기 요청. 줄이기는 덤이다: 실패하면 None이고 줄이지 않은 계획으로 그린다(문서 작성 pipeline과 같은 처리)."""
+        def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
+            try:
+                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
+            except StudioCancelled:
+                raise
+            except (StudioError, ValueError, KeyError, TypeError):
+                return None
+        return shorten
 
     def _ask(self, ctx: GenerationContext, task: str, schema: Mapping[str, object], pack: ContextPack, *, tokens: int | None = None) -> Mapping[str, object]:
         ctx.cancel_check()
@@ -439,15 +451,8 @@ class SlidesGenerator(_Base):
         편집형이면 고른 장에 삽화를 그려 렌더에 넣고 그림 묶음(json 자산)을 더한다(디자인 3단계)."""
         ctx.progress(85, "슬라이드 디자인")
 
-        def shorten(prompt: StudioPrompt) -> Mapping[str, Any] | None:
-            # 줄이기는 덤이다: 실패하면 줄이지 않은 계획으로 그린다(문서 작성 pipeline과 같은 처리).
-            try:
-                return self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
-            except StudioCancelled:
-                raise
-            except (StudioError, ValueError, KeyError, TypeError):
-                return None
-
+        shorten = self._shortener(ctx)
+        body = {**body, "slides": with_short_words(body["slides"], shorten, headlines=headlines is None)}
         # validate_v2가 continued를 빼지만 fit_plan(연속 깨기)은 읽으므로 기본값을 채워 넘기고, 끝나면 거짓 값은 다시 뺀다
         slides, _ = fit_plan([{**s, "continued": bool(s.get("continued"))} for s in body["slides"]], None, shorten=shorten,
                              cancel_check=ctx.cancel_check, split=split, **slide_render.FIT)
@@ -521,7 +526,8 @@ class SlidesGenerator(_Base):
             if source is None and index < len(raw) and V.text_field(raw[index].get("headline"), 100) not in titles:
                 source = raw[index]
             source = dict(source or {})
-            if not source.get("items") and index > 0:
+            if index > 0 and not any(str(value or "").strip() for one in V.as_list(source.get("items"), 20)
+                                     for value in (one.values() if isinstance(one, Mapping) else (one,))):
                 # 모델이 빠뜨린 장, 또는 항목 없이 표·차트만 둔 장은 확정한 요지를 항목으로 둔다(차트 숫자가 빠져도 장이 남는다).
                 points = list(item["points"]) or [item["title"]]
                 filled = [{"title": "", "text": p, "value": None} for p in points[:4]]

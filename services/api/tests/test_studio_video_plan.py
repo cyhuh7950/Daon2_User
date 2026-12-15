@@ -195,3 +195,16 @@ def test_내레이션과_읽는_글에_섞인_지시문_말은_뺀다():
     row = {**scene("cards", "가", f"안전은 바탕부터 쌓습니다. {leaked}"), "speech": f"안전은 바탕부터 쌓읍니다. {leaked}"}
     body, _, _ = validate_video_plan({"title": "T", "scenes": [scene("cover", "표지"), row]}, pack(["S1"]), max_scenes=5)
     assert body["scenes"][1]["narration"] == "안전은 바탕부터 쌓습니다." and body["scenes"][1]["speech"] == "안전은 바탕부터 쌓읍니다."
+
+
+@pytest.mark.parametrize("visual, count", [("cycle", 6), ("funnel", 3), ("pyramid", 4)])
+def test_번호뿐인_도식은_이름을_받아_도식으로_남는다(visual, count):
+    """이름을 붙이기 전에 넘침을 재면 긴 설명 때문에 카드로 바뀐다."""
+    from daon2_user_api.studio_slide_words import with_short_words
+    rows = [{"title": str(i), "text": "상담 이력을 한 화면에서 시간 순서로 모아 담당자에게 바로 보여 주는 단계입니다", "value": None} for i in range(1, count + 1)]
+    data = {"title": "T", "slides": [scene("cover", "표지"), scene(visual, "흐름", "흐름을 설명합니다", items=rows)]}
+    names = {"items": [{"id": f"1:items.{k}.title", "text": f"이름{'가나다라마바'[k]}"} for k in range(count)]}
+    body, _, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10, words=lambda slides: with_short_words(slides, lambda prompt: names))
+    shown = body["scenes"][1]
+    assert shown["visual"] == visual and all(item["title"].startswith("이름") for item in shown["items"])
+    assert shown["narration"] == "흐름을 설명합니다"
