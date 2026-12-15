@@ -83,3 +83,13 @@ test("긴 제목의 Notebook 카드가 좁은 화면에서 칸을 넓히지 않�
   assert.match(css, /\.notebook-card\{[^}]*min-width:0/u);
   assert.match(css, /@media\(max-width:1100px\)\{\.notebook-collection\.grid\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/u);
 });
+
+test("노트북 삭제 창은 함께 지워지는 자료를 ⓘ 도움말로 알린다", async () => {
+  const component = await read("packages/ui/src/notebook-home.jsx");
+  const dialog = component.slice(component.indexOf("function DeleteDialog"), component.indexOf("function NotebookCard"));
+  assert.match(component, /import \{ InfoTip \} from "\.\/info-tip\.jsx"/u);
+  const tip = dialog.match(/<InfoTip label="노트북 삭제">([^<]+)<\/InfoTip>/u)?.[1] ?? "";
+  assert.match(tip, /동기화한 자료/u);
+  assert.match(tip, /다른 노트북/u);
+  assert.match(tip, /PC/u);
+});

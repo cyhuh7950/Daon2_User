@@ -76,7 +76,7 @@ class SyncSourceIndexer:
                 canon, notebook_id=notebook_id, source_id=source_id, source_version_id=version_id,
                 object_id=record.object_id, filename=filename,
                 digest_sha256=item.digest_sha256, byte_size=item.byte_size, content_type=item.content_type,
-                created_at=datetime.now(timezone.utc), deletion_policy="retain_after_notebook_delete",
+                created_at=datetime.now(timezone.utc), deletion_policy="delete_with_notebook",
             )
             with self._cloud._transaction(cap) as connection:
                 connection.execute(_SOURCE_ADVISORY_LOCK_SQL, (f"text-source-version|{scope[0]}|{scope[1]}|{source_id}",))

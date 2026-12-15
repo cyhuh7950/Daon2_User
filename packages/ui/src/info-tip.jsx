@@ -14,6 +14,8 @@ export function InfoTip({ label, children, className = "" }) {
   const id = useId();
   const rootRef = useRef(null);
   const buttonRef = useRef(null);
+  // 누르기 시작할 때 열려 있었는지. 누르면 초점이 먼저 풍선을 열므로, 뒤따르는 click은 이 값으로 여닫는다.
+  const openAtPressRef = useRef(null);
 
   const place = useCallback(() => {
     const rect = buttonRef.current?.getBoundingClientRect?.();
@@ -44,14 +46,16 @@ export function InfoTip({ label, children, className = "" }) {
     };
   }, [open, place]);
 
-  const toggle = (event) => { event.preventDefault(); event.stopPropagation(); if (open) setOpen(false); else show(); };
+  const toggle = (event, wasOpen = open) => { event.preventDefault(); event.stopPropagation(); if (wasOpen) setOpen(false); else show(); };
+  const press = (event) => { const wasOpen = openAtPressRef.current ?? open; openAtPressRef.current = null; toggle(event, wasOpen); };
 
   return (
     <span ref={rootRef} className={`info-tip${className ? ` ${className}` : ""}`} data-open={open ? "true" : "false"}
       onPointerEnter={(event) => { if (event.pointerType === "mouse") show(); }}
       onPointerLeave={(event) => { if (event.pointerType === "mouse") setOpen(false); }}>
       <span ref={buttonRef} role="button" tabIndex={0} className="info-tip-button" aria-label={`${label} 도움말`}
-        aria-describedby={id} aria-expanded={open} onClick={toggle}
+        aria-describedby={id} aria-expanded={open}
+        onPointerDown={() => { openAtPressRef.current = open; }} onPointerCancel={() => { openAtPressRef.current = null; }} onClick={press}
         onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") toggle(event); }}
         onFocus={show} onBlur={() => setOpen(false)}>ⓘ</span>
       <span role="tooltip" id={id} className="info-tip-bubble"
