@@ -267,6 +267,69 @@ class EndpointValidationTests(unittest.TestCase):
                     transport.request("tools/list")
         self.assertEqual(proxied, [])
 
+    def test_private_document_http_address_gives_a_token_and_then_the_documents(self):
+        import json
+        import socket
+        from contextlib import contextmanager
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unittest import mock
+
+        seen = []
+
+        class Server(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                seen.append((self.path, self.headers.get("Host"), self.headers.get("Authorization")))
+                answer = ({"access_token": "short-lived", "expires_in": 300, "token_type": "Bearer"} if self.path == "/oauth/token"
+                          else {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}})
+                body = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        endpoint = "http://192.168.40.84:8670/rag/mcp"
+        oauth = {"token_url": "http://192.168.40.84:8670/oauth/token", "resource": endpoint,
+                 "scope": "rag.mcp.evidence.read", "client_id": "client-test", "client_secret": "secret-test"}
+        cipher = ProviderCredentialCipher(KEY, encryption_key_version=1)
+        sealed = cipher.encrypt("kc-test", "CUSTOM", 1, json.dumps(oauth).encode())
+        row = ("kc-test", "daon2_rag", "RAG", endpoint, None, ["list_knowledge_scopes"], [], False, "registered", None, None, 1, True, {},
+               sealed.ciphertext, sealed.nonce, 1, sealed.encryption_key_version, "oauth_client_credentials")
+
+        class Connection:
+            def execute(self, *_):
+                return self
+
+            def fetchone(self):
+                return row
+
+        class Store:
+            @contextmanager
+            def _transaction(self, scope):
+                yield Connection()
+
+        dialed, real = [], socket.create_connection
+
+        def to_test_server(address, *args, **kwargs):
+            dialed.append(address)
+            return real(("127.0.0.1", server.server_address[1]), *args, **kwargs)
+
+        service = KnowledgeConnectorService(Store(), cipher, production=True, private_document_mcp_endpoint=endpoint)
+        client, _ = service._client(ConnectorContext("admin", "actor"), "kc-test")  # noqa: SLF001
+        with mock.patch("socket.create_connection", side_effect=to_test_server):
+            client._transport.request("tools/list")  # noqa: SLF001
+        self.assertEqual(set(dialed), {("192.168.40.84", 8670)})
+        self.assertEqual([path for path, _, _ in seen], ["/oauth/token", "/rag/mcp"])
+        self.assertEqual(seen[1][2], "Bearer short-lived")
+
 
 @unittest.skipUnless(DSN, "DAON_STUDIO_V2_TEST_DSN required")
 class KnowledgeConnectorServiceIntegration(unittest.TestCase):
