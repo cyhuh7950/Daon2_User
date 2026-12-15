@@ -210,6 +210,8 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(used, ["S1"] * 8)
         same = {**SCRIPT, "script": [{**row, "speech": row["text"]} for row in SCRIPT["script"]]}
         self.assertNotIn("speech", validate_audio_script(same, self.pack())[0]["script"][0])
+        other = {**SCRIPT, "script": [{**row, "speech": "전혀 다른 말을 한다."} for row in SCRIPT["script"]]}
+        self.assertNotIn("speech", validate_audio_script(other, self.pack())[0]["script"][0])
 
     def test_rejects_short_single_speaker_and_unreferenced(self):
         with self.assertRaises(StudioError):
@@ -287,7 +289,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(client.calls, [])
 
     def test_policy_masking_hides_personal_patterns_before_sending(self):
-        data = {**SCRIPT, "script": [{**row, "speech": "연락처는 010-1234-5678 입니다."} if i == 0 else row for i, row in enumerate(SCRIPT["script"])]}
+        data = {**SCRIPT, "script": [{**row, "text": "연락처는 010-1234-5678 입니다."} if i == 0 else row for i, row in enumerate(SCRIPT["script"])]}
         generator, client = self.make(gate=StubGate(True, masked=True), data=data)
         generator.generate(gen_ctx("audio_overview")[0])
         self.assertEqual(client.calls[0][0], "연락처는 [전화번호] 입니다.")

@@ -167,19 +167,19 @@ def test_video_plan_keeps_values_when_funnel_becomes_cards():
 
 
 def test_제목이_빈_표지도_제_내레이션을_읽는다():
-    cover = {**scene("cover", "", "표지 말"), "speech": "표지 소리"}
+    cover = {**scene("cover", "", "표지 1"), "speech": "표지 일"}
     data = {"title": "제목", "scenes": [cover, scene("cards", "제목", "둘째 말", items=ITEMS)]}
     body, warnings, _ = validate_video_plan(data, pack(["S1"]), max_scenes=10)
-    assert [x["narration"] for x in body["scenes"]] == ["표지 말", "둘째 말"] and body["scenes"][0]["speech"] == "표지 소리"
+    assert [x["narration"] for x in body["scenes"]] == ["표지 1", "둘째 말"] and body["scenes"][0]["speech"] == "표지 일"
     assert not any(w["code"] == "NARRATION_FALLBACK" for w in warnings)
 
 
 def test_내레이션은_문장을_빼거나_고치지_않는다():
     """「이 그림은 …보여 줍니다」는 미술·영화 자료에서 내용 그 자체다(2026-12-15 독립 검토)."""
     said = "신윤복의 미인도입니다. 이 그림은 조선 여인의 옷차림과 수줍은 마음을 보여 줍니다."
-    rows = [scene("cover", "표지"), {**scene("cards", "가", said), "speech": "읽는 글입니다."}]
+    rows = [scene("cover", "표지"), {**scene("cards", "가", said), "speech": "읽는 글입니다."}]  # 다른 말이라 쓰지 않는다
     body, _, _ = validate_video_plan({"title": "T", "scenes": rows}, pack(["S1"]), max_scenes=5)
-    assert (body["scenes"][1]["narration"], body["scenes"][1]["speech"]) == (said, "읽는 글입니다.")
+    assert body["scenes"][1]["narration"] == said and "speech" not in body["scenes"][1]
 
 
 @pytest.mark.parametrize("narration", [{"text": "늘었습니다."}, ["첫 문장입니다."], True])
@@ -192,9 +192,9 @@ def test_내레이션이_글이_아니면_대체_내레이션을_쓴다(narratio
 
 def test_내레이션과_읽는_글에_섞인_지시문_말은_뺀다():
     leaked = "layer는 맨 아래 바탕을 1로 한 층 번호입니다."
-    row = {**scene("cards", "가", f"안전은 바탕부터 쌓습니다. {leaked}"), "speech": f"안전은 바탕부터 쌓읍니다. {leaked}"}
+    row = {**scene("cards", "가", f"안전은 3층부터 쌓습니다. {leaked}"), "speech": f"안전은 삼 층부터 쌓습니다. {leaked}"}
     body, _, _ = validate_video_plan({"title": "T", "scenes": [scene("cover", "표지"), row]}, pack(["S1"]), max_scenes=5)
-    assert body["scenes"][1]["narration"] == "안전은 바탕부터 쌓습니다." and body["scenes"][1]["speech"] == "안전은 바탕부터 쌓읍니다."
+    assert body["scenes"][1]["narration"] == "안전은 3층부터 쌓습니다." and body["scenes"][1]["speech"] == "안전은 삼 층부터 쌓습니다."
 
 
 @pytest.mark.parametrize("visual, count", [("cycle", 6), ("funnel", 3), ("pyramid", 4)])
