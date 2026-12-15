@@ -249,3 +249,32 @@ def test_heading_goes_when_all_its_boxes_are_empty():
         "cells": cells, "tables": {sheet.tables[0].id: {"rows": [["가", "나", "다"]]}}}}], title="", agency="", proposer="")
     words = [shape.text_frame.text for shape in Presentation(io.BytesIO(made.content)).slides[0].shapes if shape.has_text_frame]
     assert [f"글 {cell.id}" in words for cell in heads] == [True, False]
+
+
+def hinted(sample):
+    book = read_book(template())
+    index = book.choices[1]
+    cell = next(cell for cell in book.cells(index) if cell.role not in ("heading", "key_message"))
+    cell.text = cell.hint = sample
+    return next(part for part in book.spec(index).replace(" | ", "\n").split("\n") if f"{cell.id}:" in part)
+
+
+def test_sample_numbers_are_hidden_from_the_model():
+    shown = hinted("정량 목표를 입력하세요 (예: 응답 속도 3초 이하, 가용성 99.9% 보장)")
+    assert "3초" not in shown and "99.9" not in shown and "○○초 이하" in shown and "○○% 보장" in shown
+
+
+def test_long_samples_are_cut_between_words():
+    assert "「객관적 정량…」" in hinted("객관적 정량 진도관리(EVM) 체계 수립")
+
+
+def test_name_value_table_shows_every_value_place():
+    book = read_book(template("cover", "section", "profile"))
+    assert '["회사명", "(값)", "대표자", "(값)"]' in book.spec(book.choices[0])
+
+
+def test_history_sheet_is_left_out_when_the_company_is_unknown():
+    book = read_book(template("cover", "section", "profile", "layers", "response", "schedule"))
+    history = next(sheet.index for sheet in book.sheets if sheet.kind == "body")
+    titles = ["Ⅰ-2 용역업체의 조직 및 인원"]
+    assert history in book.for_topic(titles).choices and history not in book.for_topic(titles, company_known=False).choices

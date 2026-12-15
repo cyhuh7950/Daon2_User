@@ -92,6 +92,15 @@ test("allocateOutline 서버 allocate 예와 같음", () => {
   assert.deepEqual(allocateOutline(plain, null, "docx", META), { alloc: { o4: 2, o5: 2 }, target: 2 + 4 });
 });
 
+test("요구가 많은 항목으로 장을 옮기는 값이 서버 session_allocate 예와 같음", () => {
+  counter = 0;
+  const items = outline([[1, "A"], [1, "B"], [1, "C", 4], [1, "D"]]);
+  const meta = { ...META, requirement_counts: { o1: 20, o2: 0, o3: 30, o4: 6 } };
+  assert.deepEqual(allocateOutline(items, 19, "pptx", META), { alloc: { o1: 3, o2: 3, o3: 4, o4: 3 }, target: 19 });
+  assert.deepEqual(allocateOutline(items, 19, "pptx", meta), { alloc: { o1: 4, o2: 2, o3: 4, o4: 3 }, target: 19 });
+  assert.deepEqual(allocateOutline(items, 19, "docx", meta), allocateOutline(items, 19, "docx", META));
+});
+
 test("요구사항 대응표는 장 구분 쪽이 없고 워드에는 없다", () => {
   const items = [{ key: "o90", level: 1, title: "요구사항 대응표", pages: 2, source: "default", fill: "matrix" }, ...outline([[1, "가"], [2, "가1", 3]])];
   // 표지 1 + 목차 1 + 장 구분 1(서버 fixed_pages와 같은 값) + 본문 5

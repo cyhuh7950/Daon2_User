@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from daon2_user_api.authoring.outline import validate_outline
-from daon2_user_api.authoring.outline_pages import allocate, estimate, fixed_pages, outline_units
+from daon2_user_api.authoring.outline_pages import allocate, estimate, fixed_pages, outline_units, session_allocate
 from daon2_user_api.authoring.templates import AuthoringError
 
 NONE = {"cover": False, "toc": False, "divider": False}
@@ -28,6 +28,22 @@ class FixedPagesTests(unittest.TestCase):
         outline = _outline([(1, "가", None)])
         self.assertEqual(fixed_pages(outline, "pptx", {"cover": True, "toc": True, "divider": False}),
                          {"cover": 0, "toc": 0, "divider": 1})
+
+
+class RequirementPagesTests(unittest.TestCase):
+    """화면 packages/ui/src/authoring-outline.js의 allocateOutline과 같은 값."""
+
+    def test_pages_move_to_items_with_many_requirements(self):
+        outline = _outline([(1, "A", None), (1, "B", None), (1, "C", 4), (1, "D", None)])
+        meta = {"requirement_counts": {"o1": 20, "o2": 0, "o3": 30, "o4": 6}}
+        # 고정 6, 목표 19 -> 본문 13, C 4, 남은 9를 3씩. A는 20건이라 4장이 필요해 남는 잎에서 받는다(목표·정한 장은 그대로)
+        self.assertEqual(session_allocate(outline, {}, "pptx", 19), ({"o1": 3, "o2": 3, "o3": 4, "o4": 3}, 19))
+        self.assertEqual(session_allocate(outline, meta, "pptx", 19), ({"o1": 4, "o2": 2, "o3": 4, "o4": 3}, 19))
+        self.assertEqual(session_allocate(outline, meta, "docx", 19)[0], session_allocate(outline, {}, "docx", 19)[0])
+
+    def test_no_page_moves_when_nothing_is_spare(self):
+        outline = _outline([(1, "A", None), (1, "B", None)])
+        self.assertEqual(session_allocate(outline, {"requirement_counts": {"o1": 40}}, "pptx", 6)[0], {"o1": 1, "o2": 1})
 
 
 class AllocateTests(unittest.TestCase):

@@ -416,3 +416,94 @@ def test_chinese_words_from_the_rfp_are_allowed_and_conclusion_labels_are_droppe
     assert not any("한자" in issue for issue in check(filled(RESPONSE, "檢索 기능 제공"), given=given).issues)
     values = check(filled(RESPONSE, "핵심 결론: 검색을 제공합니다")).values["cells"].values()
     assert values and all("핵심 결론" not in text for text in values)
+
+
+def test_table_cells_that_repeat_the_header_are_blanked_and_asked_again():
+    data = filled(RESPONSE)
+    head = ["구분", "적용 표준 / 세부 요구사항", "제안사 대응 방안 및 기대효과"]
+    data["slides"][0]["tables"][0].update(columns=head, rows=[head, ["서버", "연산 장비 도입", "적용 표준 / 세부 요구사항"], ["저장소", "증설", "단계별 증설"]])
+    result = check(data)
+    rows = next(iter(result.values["tables"].values()))["rows"]
+    assert rows == [["서버", "연산 장비 도입", "-"], ["저장소", "증설", "단계별 증설"]]
+    assert result.wrong and SAMPLE_FLAG in result.flags and any("머리 글" in text for text in result.issues)
+
+
+def company(columns, rows, sheets=("cover", "section", "profile"), given=None, **more):
+    book = read_book(template(*sheets))
+    index = next(sheet.index for sheet in book.sheets if sheet.kind == "body")
+    table = book.sheets[index].tables[0]
+    data = {"slides": [{"slide_no": 1, "cells": [], "tables": [{"id": table.id, "columns": columns, "rows": rows, "bars": []}], "notes": "", "refs": [], **more}]}
+    result = check_sheets(data, [row_of(index)], book, given or evidence(), kind=COMMON)[1]
+    return result, next(iter(result.values["tables"].values()))
+
+
+def test_company_table_takes_values_written_one_line_below():
+    _, table = company(["회사명", "(값)", "대표자", "대표자명"], [["회사명", "한결", "대표자", "김하나"], ["사업 분야", "데이터", "설립연도", "-"]])
+    assert table["columns"] == ["회사명", "한결", "대표자", "김하나"] and table["rows"] == [["사업 분야", "데이터", "설립연도", "-"]]
+
+
+def test_unknown_company_values_are_left_open_and_reported():
+    result, table = company(["회사명", "(값)", "대표자", "대표자명"], [["사업 분야", "데이터", "설립연도", "[확인 필요]"]])
+    assert table["columns"] == ["회사명", "-", "대표자", "-"]
+    assert PENDING_FLAG in result.flags and "회사명" in result.slide["notes"] and "대표자" in result.slide["notes"]
+
+
+def test_invented_company_facts_are_removed_when_the_author_gave_none():
+    rows = [["사업 분야", "데이터", "주요 연혁", "대규모 구축 사업 수행"], ["주소", "서울", "전화", "-"]]
+    given = evidence(company_known=False)
+    result, table = company(["회사명", "한결시스템", "대표자", "(값)"], rows, given=given)
+    assert table["columns"] == ["회사명", "-", "대표자", "-"] and table["rows"] == [["사업 분야", "데이터", "주요 연혁", "-"], ["주소", "-", "전화", "-"]]
+    assert "주요 연혁" in result.slide["notes"]
+    assert company(["회사명", "한결시스템", "대표자", "(값)"], rows)[1]["columns"][1] == "한결시스템"
+
+
+def test_a_cut_sample_copied_without_its_dots_is_dropped():
+    book, cell = sampled("객관적 정량 진도관리(EVM) 체계 수립")
+    data = filled(RESPONSE)
+    next(item for item in data["slides"][0]["cells"] if item["id"] == cell.id)["text"] = "객관적 정량"
+    result = check(data, book=book)
+    assert cell.id not in result.values["cells"] and result.issues
+
+
+def test_companies_without_evidence_are_reported():
+    data = filled(RESPONSE)
+    data["slides"][0]["cells"][1]["text"] = "㈜이통사의 지식"
+    result = check(data)
+    assert result.wrong and any("㈜이통사" in text for text in result.issues)
+    assert not check(data, given=evidence(allowed=["제안사: (주) 이통사, 응답 3초"])).wrong
+
+
+def test_left_over_requirements_are_spread_over_the_sheets():
+    data = plan([LAYERS, RESPONSE, SCHEDULE])
+    rows, _ = checked(data, 3, requirement_ids=[f"SFR-{n:03d}" for n in range(1, 7)])
+    assert [len(row["requirements"]) for row in rows] == [2, 2, 2]
+
+
+def test_missing_requirement_numbers_are_asked_for():
+    names = ["SFR-001", "SFR-002", "REQ-003"]
+    data = filled(RESPONSE)
+    data["slides"][0]["tables"][0]["rows"][0] = ["SFR-001", "검색", "색인 구축"]
+    given = evidence(allowed=[*names, "응답 3초"])
+    issues = check_sheets(data, [row_of(RESPONSE, requirements=names)], BOOK, given, kind=BUSINESS)[1].issues
+    assert any("SFR-002" in text and "SFR-001" not in text and "REQ-003" not in text for text in issues)
+
+
+def test_names_already_used_on_the_same_sheet_are_written_again():
+    data = filled(RESPONSE)
+    group = [cell.id for cell in BOOK.cells(RESPONSE) if cell.role not in ("heading", "key_message")]
+    used = {name: {"업무 절차 개선 방안"[:BOOK_LIMIT[name]]} for name in group}
+    result = check_sheets(data, [row_of(RESPONSE)], BOOK, evidence(), kind=BUSINESS, used={RESPONSE: used})[1]
+    assert any("앞 장표" in text for text in result.issues) and not check(data).issues
+    user = sheet_write_prompt([row_of(RESPONSE)], BOOK, unit=UNIT, label="구성", overview="", glossary=[], evidence=evidence(), kind=BUSINESS,
+                              used={RESPONSE: {group[0]: {"사전 예방"}}}).user
+    assert "사전 예방" in user
+
+
+def test_too_long_text_is_asked_to_be_clearly_shorter():
+    data = filled(RESPONSE)
+    cell = BOOK.cells(RESPONSE)[-1]
+    next(item for item in data["slides"][0]["cells"] if item["id"] == cell.id)["text"] = "\n".join(["아주 긴 설명이 이어지는 줄입니다"] * 15)
+    assert any(cell.id in text and f"{int(cell.limit * 0.8)}자쯤" in text for text in check(data).issues)
+
+
+BOOK_LIMIT = {cell.id: cell.limit for cell in BOOK.cells(RESPONSE)}

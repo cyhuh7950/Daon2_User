@@ -43,6 +43,7 @@ class Evidence:
     past: list[tuple[str, str]] = field(default_factory=list)
     knowledge: list[tuple[str, str]] = field(default_factory=list)
     allowed: list[str] = field(default_factory=list)
+    company_known: bool = True  # 작성자가 제안사 정보를 주었는가
     old: list[str] = field(default_factory=list)  # 옛 고객 정보를 가리는 글(이름을 지우지 않은 기존 제안서·템플릿 원문)
 
     def texts(self) -> dict[str, str]:
@@ -106,6 +107,17 @@ def carried_facts(text: str, old: Sequence[str], allowed: Sequence[str]) -> list
     found = [match.group(0).strip() for pattern in (_FACTS, _ORGS) for match in pattern.finditer(text)]
     found += [name for source in old for name in (match.group(1).strip() for match in _NAMED.finditer(source)) if _tight(name) in here]
     return list(dict.fromkeys(fact for fact in found if _has(past, fact) and not _has(fresh, fact)))
+
+
+_COMPANY_NAME = re.compile(r"(?:㈜|\(주\)|주식회사)\s*([가-힣A-Za-z0-9]{2,})")
+_PARTICLE = re.compile(r"(?:에서|으로|은|는|이|가|을|를|의|와|과|에|로|도)$")
+
+
+def unknown_companies(text: str, sources: Sequence[str]) -> list[str]:
+    """「㈜한결」처럼 회사로 적은 이름 중 sources 어디에도 없는 것."""
+    pool = _tight("\n".join(sources))
+    return list(dict.fromkeys(match.group(0) for match in _COMPANY_NAME.finditer(text)
+                              if match[1] not in pool and (len(_PARTICLE.sub("", match[1])) < 2 or _PARTICLE.sub("", match[1]) not in pool)))
 
 
 def unknown_numbers(text: str, sources: Sequence[str]) -> list[str]:

@@ -11,6 +11,7 @@ const AGENDA_PER_SLIDE = 8;
 const TOC_LINES_PER_PAGE = 40;
 const DEFAULT_LEAF_PAGES = { pptx: 3, docx: 2 };
 const SLIDE_BATCH = 3;
+const REQUIREMENTS_PER_SLIDE = 6; // 서버 outline_pages.py와 같은 값
 // 예상 시간: 호출 종류별 가중치(초) — 장표 기획(잎마다), 장표 3장 묶음, 워드 단위. 서버 outline_pages의 PLAN_SECONDS 등과 같은 값.
 export const ESTIMATE_SECONDS = Object.freeze({ plan: 40, slideBatch: 20, docxUnit: 40 });
 // 워드 목차 세션 1쪽 = 본문 1,000자(서버 outline_pages.DOCX_CHARS_PER_PAGE와 같은 값).
@@ -228,6 +229,20 @@ function outlineScores(outline, meta) {
 
 const pageLimitOf = (meta) => (Number.isInteger(meta?.page_limit) ? meta.page_limit : null);
 
+/** 요구가 몰린 잎(free 중)에 남는 잎의 장을 하나씩 옮긴다. 전체 장수는 그대로. 서버 follow_requirements와 같다. */
+function followRequirements(alloc, free, counts) {
+  if (!free.length) return;
+  const need = (key) => Math.max(1, Math.ceil((counts[key] ?? 0) / REQUIREMENTS_PER_SLIDE));
+  const most = (gap) => free.reduce((best, key) => (gap(key) > gap(best) ? key : best));
+  for (;;) {
+    const short = most((key) => need(key) - alloc[key]);
+    const spare = most((key) => alloc[key] - need(key));
+    if (need(short) <= alloc[short] || alloc[spare] <= need(spare)) return;
+    alloc[short] += 1;
+    alloc[spare] -= 1;
+  }
+}
+
 /** 잎마다 쪽수(alloc)와 실제 목표(고정 쪽 + 본문). 서버 session_allocate와 같다. */
 export function allocateOutline(outline, target, fmt, meta) {
   const items = keyed(outline);
@@ -242,6 +257,7 @@ export function allocateOutline(outline, target, fmt, meta) {
   const pages = { ...pinned };
   rest.forEach((key, i) => { pages[key] = shares[i]; });
   const alloc = Object.fromEntries(leafKeys(items).map((key) => [key, pages[key]]));
+  if (format === "pptx" && meta?.requirement_counts) followRequirements(alloc, rest, meta.requirement_counts);
   return { alloc, target: fixedTotal + sumValues(alloc) };
 }
 

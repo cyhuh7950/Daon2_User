@@ -19,6 +19,12 @@ _GROUPS = (("SFR", "기능 요구사항"), ("PER", "성능 요구사항"), ("SIR
            ("INR", "인터페이스 요구사항"), ("IFR", "인터페이스 요구사항"), ("DAR", "데이터 요구사항"), ("TER", "시험 요구사항"), ("SER", "보안 요구사항"),
            ("QUR", "품질 요구사항"), ("COR", "제약사항"), ("PMR", "프로젝트 관리 요구사항"), ("PSR", "프로젝트 지원 요구사항"))
 _AGENCY = re.compile(r"(?:발주|주관|수요)\s*(?:기관|처)(?:명)?\s*[:：|\t]\s*([^\n,/|(\t]{2,30})")
+_LINE_HEAD = r"^[^\S\n]*(?:[□■○●◦·▪※\-]|\d+[.)]|[가-하][.)])?[^\S\n]*"
+_LINE_VALUE = r"[^\S\n]*\n[^\S\n]*([^\n:：|\t]{2,60}?)[^\S\n]*$"  # 이름 다음 줄에 적은 값(표를 옮긴 원문)
+_AGENCY_BELOW = re.compile(_LINE_HEAD + r"(?:발주|주관|수요)\s*기관(?:명)?" + _LINE_VALUE, re.M)
+_PROJECT = re.compile(_LINE_HEAD + r"(?:사업|과업|용역)\s*명\s*[:：|\t]\s*([^\n|\t]{4,60}?)[^\S\n]*$", re.M)
+_PROJECT_BELOW = re.compile(_LINE_HEAD + r"(?:사업|과업|용역)\s*명" + _LINE_VALUE, re.M)
+_NOT_VALUE = re.compile(r"^(?:사업|과업|용역|계약|입찰)\s*(?:명|기간|비|금액|예산|방법|방식)|담당|(?:다|함|음)\.?$")
 _COMPANY = re.compile(r"(?:회사명|제안사(?:명)?|업체명|상호)\s*[:：|\t]\s*([^\n,/|\t]{2,30})")
 _CORPORATE = re.compile(r"(?:㈜|\(주\)|주식회사)\s?[가-힣A-Za-z0-9]{2,20}|[가-힣A-Za-z0-9]{2,20}\s?(?:㈜|\(주\))")
 
@@ -38,12 +44,30 @@ def all_sheets(content: Mapping[str, Any]) -> bool:
     return all(isinstance(row.get("sheet"), int) and (not row.get("slide") or isinstance(row.get("values"), Mapping)) for row in rows)
 
 
+def _below(pattern: re.Pattern[str], texts: Sequence[str]) -> str:
+    return next((found[1].strip() for text in texts for found in pattern.finditer(text) if not _NOT_VALUE.search(found[1].strip())), "")
+
+
+def labelled_project(rfp: Sequence[str], spoken: Sequence[str] = ()) -> str:
+    """제안요청서에 「사업명」으로 적힌 이름. 원문에서 띄어쓰기가 사라졌으면 작성자가 쓴 글(spoken)의 띄어쓰기를 따른다."""
+    name = next((found[1].strip() for text in rfp for found in _PROJECT.finditer(text)), "") or _below(_PROJECT_BELOW, rfp)
+    if not name:
+        return ""
+    letters = r"\s*".join(re.escape(letter) for letter in re.sub(r"\s", "", name))
+    same = [re.sub(r"\s+", " ", found[0]) for text in spoken for found in re.finditer(letters, text)]
+    return max([name, *same], key=lambda text: text.count(" "))
+
+
+def proposer_name(profile: str) -> str:
+    named = _COMPANY.search(profile) or _CORPORATE.search(profile)
+    return (named[1] if named.re is _COMPANY else named[0]).strip() if named else ""
+
+
 def cover_of(project: str, title: str, date: str, rfp: Sequence[str], profile: str) -> dict[str, str]:
     """표지·머리말 값. 발주기관은 제안요청서에서, 제안사는 작성자 입력에서만 찾고 없으면 비운다."""
-    agency = next((found[1].strip() for text in rfp for found in [_AGENCY.search(text)] if found), "")
-    named = _COMPANY.search(profile) or _CORPORATE.search(profile)
+    agency = next((found[1].strip() for text in rfp for found in [_AGENCY.search(text)] if found), "") or _below(_AGENCY_BELOW, rfp)
     return {"title": "제안서" if project else title, "project": project, "date": date, "agency": agency,
-            "proposer": (named[1] if named and named.re is _COMPANY else named[0]).strip() if named else ""}
+            "proposer": proposer_name(profile)}
 
 
 def requirement_groups(requirements: Sequence[Mapping[str, Any]], name_limit: int = 60) -> list[dict[str, Any]]:
@@ -73,11 +97,12 @@ def matrix_pages(requirements: Sequence[Mapping[str, Any]], book: SheetBook | No
 def matrix_rows(content: Mapping[str, Any], n: int) -> list[dict[str, Any]]:
     """대응표 잎의 장표 행(모델을 부르지 않는다). 쪽 번호는 덱을 만들 때 넣는다."""
     rows = [[row["no"], _matrix_cell("명칭", row)] for group in requirement_groups(content.get("requirements") or []) for row in group["rows"]]
-    size = max(1, ceil(len(rows) / n))
+    size, more = divmod(len(rows), n)  # 앞 장부터 하나씩 더 담아 빈 장이 생기지 않게 한다
     out = []
     for index in range(n):
         headline = MATRIX_TITLE if n == 1 else f"{MATRIX_TITLE} {index + 1}/{n}"
-        part = rows[index * size:(index + 1) * size]
+        start = index * size + min(index, more)
+        part = rows[start:start + size + (index < more)]
         slide = slide_shape({"visual": "table" if part else "text", "headline": headline, "items": [],
                              "table": {"columns": ["번호", "요구사항"], "rows": part} if part else None})
         out.append({"slide_no": index + 1, "headline": headline, "type": "table", "purpose": "", "needs": "", "status": "done", "slide": slide,

@@ -44,12 +44,12 @@ from .session import SESSION_SCHEMA, generation_versions, outline_version, refer
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, progress_text
+from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, follow_requirements, outline_scores, outline_units, progress_text
 from .slide_capacity import WIDE
 from .sheet_catalog import SheetBook, read_book
 from .sheet_evidence import with_kinds
 from .sheet_outline import add_matrix, promised, template_books
-from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, matrix_rows
+from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
@@ -1508,6 +1508,15 @@ class AuthoringPipeline:
             plan["sections"] = plan_from_outline(content.get("outline") or outline, mapping)
             content["plan"] = plan
             content["outline_meta"] = {**content["outline_meta"], "requirements_for": signature}
+            alloc = content.get("outline_alloc")
+            if mapping and alloc and content.get("output_formats") == ["pptx"] \
+                    and all(unit.get("status") == "pending" and not unit.get("slides") for unit in content.get("units") or []):
+                # 요구가 어느 잎에 몰리는지는 여기서 처음 안다: 쓰기 전에 남는 장을 옮긴다(전체 장수는 그대로)
+                counts = {key: len(ids) for key, ids in mapping.items()}
+                content["outline_meta"]["requirement_counts"] = counts
+                content["outline_alloc"] = follow_requirements(outline, alloc, outline_scores(outline, content["outline_meta"]), counts)
+                content["units"] = [{**unit, "requirement_ids": list(mapping.get(unit["outline_key"], []))} for unit in
+                                    outline_units(outline, content["outline_alloc"], fmt="pptx", previous_units=content["units"])]
             return content
 
         return self._store(ctx, session, merge)
@@ -1780,7 +1789,9 @@ class AuthoringPipeline:
         if book is None:
             return None
         sources = name_sources(template.draft_title, pack.passages)
-        business = _business_name(str(session.get("request_text") or ""), list(sources), titles=getattr(sources, "titles", None))
+        request = str(session.get("request_text") or "")
+        business = _business_name(request, list(sources), titles=getattr(sources, "titles", None)) \
+            or labelled_project([p.text for p in pack.passages], [request, *(str(p.heading) for p in pack.passages if p.heading)])
         today = _today()
         profile = (session.get("inputs") or {}).get("proposer_profile")
         cover = cover_of(business, template.draft_title, f"{today.year}. {today.month}. {today.day}", [p.text for p in pack.passages],

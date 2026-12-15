@@ -12,6 +12,7 @@ from ..studio_workspace import StudioError
 from .outline import ancestors
 from .sheet_catalog import SheetBook
 from .sheet_evidence import BUSINESS, COMMON, Evidence, content_kind, is_past_proposal
+from .sheet_pages import proposer_name
 from .sheet_story import Written, check_sheets, sheet_plan_prompt, sheet_write_prompt, smaller_sheet, validate_sheet_plan
 from .storyline import storyline_chunks
 from .style_profile import _REFERENCE_PARTY
@@ -48,6 +49,29 @@ def sheet_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tup
     return sheets, used
 
 
+def company_known(session: Mapping[str, Any]) -> bool:
+    """작성자가 제안사 정보를 주었는가(입력 칸 또는 요청 글의 회사명)."""
+    profile = (session.get("inputs") or {}).get("proposer_profile")
+    return bool(isinstance(profile, str) and profile.strip()) or bool(proposer_name(str(session.get("request_text") or "")))
+
+
+NAME_CHARS = 30
+
+
+def used_names(session: Mapping[str, Any], unit: Mapping[str, Any], batch: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, set[str]]]:
+    """지금 쓰는 장을 뺀 모든 장표에서 칸마다 쓴 짧은 이름(장표 번호 → 칸 번호 → 이름)."""
+    now = {row["slide_no"] for row in batch}
+    found: dict[int, dict[str, set[str]]] = {}
+    for other in session.get("units") or []:
+        for row in other.get("slides") or []:
+            if not isinstance(row.get("sheet"), int) or (other.get("key") == unit.get("key") and row.get("slide_no") in now):
+                continue
+            for name, text in ((row.get("values") or {}).get("cells") or {}).items():
+                if len(text) <= NAME_CHARS:
+                    found.setdefault(row["sheet"], {}).setdefault(name, set()).add(text)
+    return found
+
+
 @dataclass
 class SheetWriter:
     """한 작업(장표 덱 하나)에서 쓰는 장표 기획·쓰기."""
@@ -73,7 +97,7 @@ class SheetWriter:
         texts = {str(row["id"]): str(row.get("text") or "") for row in current.get("requirements") or []}
         needs = [(str(name), texts[str(name)]) for name in unit.get("requirement_ids") or [] if str(name) in texts]
         sheets, used = sheet_neighbours(current, unit)
-        book = self.book.for_topic([label, unit.get("title") or ""])
+        book = self.book.for_topic([label, unit.get("title") or ""], company_known=company_known(current))
         chunks = storyline_chunks(n)
         rows: list[dict[str, Any]] = []
         for start, size in chunks:
@@ -150,10 +174,13 @@ class SheetWriter:
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence": evidence, "kind": kind,
                    "author_input": "\n".join(f"- {self.questions.get(name, name)}\n{value}" for name, value in self._inputs(current).items()),
                    "requirements": needs, "has_rfp": bool(self.rfp), "ending": sentence_end(current.get("style_profile"))}
-        shrink = self.book.for_topic([label, unit.get("title") or ""])
+        evidence.company_known = company_known(current)
+        used = used_names(current, unit, batch)
+        options["used"] = used
+        shrink = self.book.for_topic([label, unit.get("title") or ""], company_known=evidence.company_known)
         generation = self._ask(sheet_write_prompt(batch, self.book, **options))
         terms = list(_terms(generation.data))
-        done = check_sheets(generation.data, batch, self.book, evidence, kind=kind)
+        done = check_sheets(generation.data, batch, self.book, evidence, kind=kind, used=used)
         for turn in range(REWRITES):
             again, issues = [], []
             for row in batch:
@@ -176,7 +203,7 @@ class SheetWriter:
             except StudioError:
                 _LOG.warning("AUTHORING_SHEET_REWRITE_FAILED")  # 앞 답을 쓴다
                 break
-            for number, found in check_sheets(second.data, again, self.book, evidence, kind=kind).items():
+            for number, found in check_sheets(second.data, again, self.book, evidence, kind=kind, used=used).items():
                 if number not in done or _worse(found) < _worse(done[number]):
                     done[number] = found
             terms += _terms(second.data)
