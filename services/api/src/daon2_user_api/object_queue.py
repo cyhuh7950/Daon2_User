@@ -161,7 +161,12 @@ class ObjectKeyPolicy:
 
     def staging_key(self, scope: CloudAccessContext, area: str, object_id: str) -> str:
         self._validate(scope, area, object_id)
-        return f"_staging/{scope.tenant_id}/{scope.workspace_id}/{area}/{object_id}"
+        return self.staging_of(self.final_key(scope, area, object_id))
+
+    @staticmethod
+    def staging_of(final_key: str) -> str:
+        """정식 사본의 키에서 올릴 때 만든 임시 사본의 키를 얻는다."""
+        return f"_staging/{final_key}"
 
     def validate_final(self, scope: CloudAccessContext, area: str, key: str) -> None:
         if not isinstance(key, str) or not key.isascii() or any(ord(char) < 32 for char in key):
