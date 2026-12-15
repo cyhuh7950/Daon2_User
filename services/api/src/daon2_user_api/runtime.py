@@ -261,6 +261,7 @@ WEB_SESSION_COOKIE = "__Host-daon_session"
 WEB_SESSION_COOKIE_MAX_AGE = 10 * 365 * 24 * 60 * 60
 _ADMIN_AUDIT_RETRY_INTERVAL_SECONDS = 60.0
 _ADMIN_AUDIT_RETRY_SHUTDOWN_SECONDS = 5.0
+_NOTEBOOK_DELETION_RETRY_INTERVAL_SECONDS = 60.0
 _TRACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _TRACEPARENT = re.compile(
     r"^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$"
@@ -2904,14 +2905,18 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         finally:
             finished.set_result(None)
 
+    def notebook_deletion_retry_loop(stop: threading.Event) -> None:
+        # 저장소 오류나 재시작으로 파일이 남은 노트북 삭제를 이어 간다. 저장소가 느려도 감사·알림을 막지 않게 따로 돈다.
+        worker = dependencies.notebook_deletion_worker
+        while worker is not None and not stop.is_set():
+            try:
+                worker.resume_due(stop)
+            except Exception:
+                _runtime_logger.warning("노트북 삭제 재시도 주기 실패")
+            stop.wait(_NOTEBOOK_DELETION_RETRY_INTERVAL_SECONDS)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        # Resume durable deletion requests after the process is ready. The
-        # request path also schedules newly accepted work; this hook is kept
-        # injectable so deployment workers can provide tenant-scoped contexts.
-        resume = getattr(dependencies.notebook_deletion_worker, "resume_startup", None)
-        if callable(resume):
-            await asyncio.to_thread(resume)
         nonlocal provider_health_task,host_capacity_task
         if host_capacity_collector is not None:
             host_capacity_task=asyncio.create_task(_host_capacity_loop(host_capacity_collector,host_capacity_stop))
@@ -2929,9 +2934,15 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         )
         if admin_audit_thread is not None:
             admin_audit_thread.start()
+        notebook_deletion_stop = threading.Event()
+        if dependencies.notebook_deletion_worker is not None:
+            # 중간에 꺼져도 적어 둔 목록으로 이어 가므로 종료할 때 기다리지 않는다.
+            threading.Thread(target=notebook_deletion_retry_loop, args=(notebook_deletion_stop,),
+                name="notebook-deletion-retry", daemon=True).start()
         try:
             yield
         finally:
+            notebook_deletion_stop.set()
             admin_audit_stop.set()
             provider_health_stop.set()
             host_capacity_stop.set()
