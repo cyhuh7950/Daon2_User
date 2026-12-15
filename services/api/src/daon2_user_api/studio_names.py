@@ -28,6 +28,9 @@ _COMMON = frozenset((
     "도로 교통 도시 시설 주택 토지 건설 건축 금융 신용 예금 보험 연금 근로 노동 고용 소상 중소 기업 창업 벤처 무역 수출 관광 체육 예술 언론 방송 통신 인터 전자 "
     "전기 전력 가스 석유 석탄 원자 에너 기후 안전 재난 소방 경찰 국방 군인 보훈 법률 변호 세무 회계 소비 품질 표준 특허 저작 개인 디지 인공 데이 "
     "선임 책임 수석 전임 전문 전담 보조 공동 참여 객원 초빙 위촉 외부 내부 연구 학술 장학 복지 자원 평생 통합 종합 생명 공인 경제 식품 직업 대학 자동 자연 미래 "
+    "달성 기장 울주 강화 옹진 홍천 횡성 영월 평창 정선 철원 화천 양구 인제 고성 보은 옥천 영동 증평 진천 괴산 음성 단양 금산 부여 서천 청양 홍성 예산 태안 "
+    "완주 진안 무주 장수 임실 순창 고창 부안 담양 곡성 구례 고흥 보성 화순 장흥 강진 해남 영암 무안 함평 영광 장성 완도 진도 신안 "
+    "의성 청송 영양 영덕 청도 고령 성주 칠곡 예천 봉화 울진 울릉 의령 함안 창녕 남해 하동 산청 함양 거창 합천 가평 양평 연천 교보 "
     "미국 일본 중국 영국 독일 유럽 아시 삼성 롯데 포스 현대 두산 한화 농협 신한 우리 하나 엘지 에스"
 ).split())
 
@@ -36,7 +39,8 @@ def source_names(data: Any, pack: ContextPack, said: str = "") -> Any:
     """모델 답의 글에서 잘못 옮긴 기관 이름을 소스의 이름으로 바꾼 새 값. said(사용자 지시·확정한 구성)에 있는 이름은 그대로 둔다."""
     source = "\n".join(passage.text for passage in pack.passages)
     files = "\n".join(dict.fromkeys(passage.filename for passage in pack.passages))
-    flat = re.sub(r"\s", "", f"{source}\n{files}\n{said}")
+    text = re.sub(r"\s", "", f"{source}\n{said}")
+    flat = f"{text}\n{re.sub(r'\s', '', files)}"
     names = {found.group(): found["kind"] for found in _NAME.finditer(source)}
 
     def right(found: re.Match[str]) -> str:
@@ -48,9 +52,11 @@ def source_names(data: Any, pack: ContextPack, said: str = "") -> Any:
             return once
         head = name[:2]
         alike = [one for one in names if one.startswith(head)]
-        if head in _COMMON or kind == _PERSON or len(alike) != 1 or names[alike[0]] != kind or len(alike[0]) != len(name) or flat.count(head) != flat.count(alike[0]):
+        if head in _COMMON or kind == _PERSON or len(alike) != 1 or names[alike[0]] != kind or len(alike[0]) != len(name) or text.count(head) != text.count(alike[0]):
             return name
-        return name if name[len(commonprefix((name, alike[0]))):] in flat else alike[0]
+        rest = name[len(commonprefix((name, alike[0]))):]
+        listed = re.search(re.escape(rest.removesuffix(kind)) + r"[·ㆍ,/]", flat)  # 「복지·시설·교육공단」
+        return name if rest in flat or listed else alike[0]
 
     def walk(value: Any) -> Any:
         if isinstance(value, str):
