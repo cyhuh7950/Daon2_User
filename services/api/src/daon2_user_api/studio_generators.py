@@ -18,6 +18,7 @@ from .studio_image_settings import DEFAULT_ON_FAILURE, DEFAULT_INSPECT, DEFAULT_
 from .studio_knowledge import UNIT_EVIDENCE_LIMIT
 from .studio_source_reader import StudioSourceReader
 from .studio_grounding import grounding
+from .studio_names import source_names
 from .studio_slide_words import with_short_words
 from .studio_spoken import better_plan
 from .studio_workspace import StudioContext, StudioError
@@ -106,6 +107,7 @@ class _Base:
     prompt_version = "studio-v1"
     _knowledge = None
     unit_knowledge = True
+    fix_names = False  # 잘못 옮긴 기관 이름을 소스대로 고친다. 소스 일부만 주는 보고서와 틀린 보기를 쓰는 퀴즈에는 쓰지 않는다
     _image_service = None
     _image_settings = None
 
@@ -249,7 +251,7 @@ class _Base:
                               schema_name=self.schema_name)
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
         self._last = generation
-        return generation.data
+        return source_names(generation.data, pack, f"{task}\n{_user_block(ctx)}") if self.fix_names else generation.data
 
     def _finish(self, ctx: GenerationContext, pack: ContextPack, body: dict[str, object], warnings: list[dict[str, object]],
                 used: list[str], *, schema: str | None = None, assets: tuple[Mapping[str, object], ...] = (),
@@ -411,6 +413,7 @@ class QuizGenerator(_Base):
 
 class SlidesGenerator(_Base):
     type_id = "slides"
+    fix_names = True
     SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}, "slides": {"type": "array", "items": {"type": "object", "properties": {
         "layout": {"type": "string", "enum": ["title", "bullets", "two_column", "table"]}, "title": {"type": "string"},
         "bullets": {"type": "array", "items": {"type": "string"}}, "notes": {"type": "string"}, "refs": _REFS,
