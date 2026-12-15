@@ -446,7 +446,7 @@ class GeneratorTests(unittest.TestCase):
             generator.generate(gen_ctx("video_overview")[0])
         self.assertEqual(caught.exception.code, "EGRESS_DESTINATION_DENIED")
         self.assertEqual(client.calls, [])
-        pii = {**PLAN, "slides": [{**s, "speech": "연락처 010-1234-5678"} if i == 0 else s for i, s in enumerate(PLAN["slides"])]}
+        pii = {**PLAN, "slides": [{**s, "narration": "연락처 010-1234-5678"} if i == 0 else s for i, s in enumerate(PLAN["slides"])]}
         generator, client = self.make(gate=StubGate(True, masked=True), data=pii)
         generator.generate(gen_ctx("video_overview")[0])
         self.assertEqual(client.calls[0][0], "연락처 [전화번호]")

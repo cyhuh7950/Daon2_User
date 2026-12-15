@@ -13,6 +13,7 @@ from .studio_context_builder import ContextPack
 from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, validate_v2
 from .studio_slide_render import FIT
 from .studio_slide_words import Words
+from .studio_reading import reads_same
 from .studio_spoken import paired_without_rules
 from .studio_validation import Warnings, check_anchors, ensure_size, text_field
 from .studio_workspace import StudioError
@@ -132,7 +133,7 @@ def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
         check_anchors(narration, slide["refs"], pack, w, f"scenes[{index}].narration")
         scene = {**slide, "narration": narration}
         speech = text_field(read, NARRATION_MAX)
-        if speech and speech != narration:
+        if speech != narration and reads_same(narration, speech):
             scene["speech"] = speech
         scenes.append(_compat(scene))
     if len(scenes) < 2:

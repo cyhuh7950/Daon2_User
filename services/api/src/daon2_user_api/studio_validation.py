@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from .document_understanding_adapter import _evidence_anchors
 from .studio_context_builder import ContextPack
+from .studio_reading import reads_same
 from .studio_workspace import StudioError
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -357,7 +358,7 @@ def validate_audio_script(data: Mapping[str, object], pack: ContextPack, *, min_
         check_anchors(text, refs, pack, w, f"script[{index}]")
         item: dict[str, object] = {"speaker": row["speaker"], "text": text, "refs": refs}
         speech = text_field(row.get("speech"), MAX_LINE_CHARS)
-        if speech and speech != text:
+        if speech != text and reads_same(text, speech):
             item["speech"] = speech
         lines.append(item)
     if len(lines) < min_lines or len({line["speaker"] for line in lines}) < 2:
@@ -392,7 +393,7 @@ def validate_video_scenes(data: Mapping[str, object], pack: ContextPack, *, max_
         scene = {k: v for k, v in slide.items() if k != "notes"}
         scene["narration"] = narration
         speech = text_field(source_row.get("speech"), 600)
-        if speech and speech != narration:
+        if speech != narration and reads_same(narration, speech):
             scene["speech"] = speech
         scenes.append(scene)
     if len(scenes) < 3:
