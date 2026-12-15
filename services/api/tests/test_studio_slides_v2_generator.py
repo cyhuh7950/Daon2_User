@@ -189,7 +189,7 @@ def test_카드도_장에_없는_설명_때문에_줄이거나_나누지_않는�
 
 
 def test_정말_넘치는_도식은_카드로_바꾸고_원문을_잃지_않는다(strip):
-    source = _ring_slide("hub", title="청구서류 접수일부터 이내에 지급하는 보험금의 지급 한도 " * 2)
+    source = _ring_slide("hub", title="아주 긴 이름표라서 둘레 자리에 도저히 들어가지 않는 글 " * 2)
     slides, llm = _generated(source, {"items": []})
     body = slides[1:]
     assert {s["visual"] for s in body} == {"cards"} and all("center" not in s for s in body)
@@ -199,7 +199,7 @@ def test_정말_넘치는_도식은_카드로_바꾸고_원문을_잃지_않는�
 
 
 def test_확정한_구성의_넘치는_도식은_장_수를_지키고_카드로_바꾼다(strip):
-    source = {**_ring_slide("hub", title="청구서류 접수일부터 이내에 지급하는 보험금의 지급 한도 " * 2), "headline": "기한 정리"}
+    source = {**_ring_slide("hub", title="아주 긴 이름표라서 둘레 자리에 도저히 들어가지 않는 글 " * 2), "headline": "기한 정리"}
     confirmed = [{"title": "보험 안내", "points": []}, {"title": "기한 정리", "points": ["3일 이내 지급"]}]
     slides, _ = _generated(source, {"items": []}, settings=_confirmed(confirmed))
     assert [s["visual"] for s in slides] == ["cover", "cards"] and len(slides[1]["items"]) == 5
@@ -266,18 +266,18 @@ def test_노트가_이르는_말투면_한_번_다시_물은_답을_쓴다(strip
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
-def test_소스에_없는_이야기를_지어낸_장은_다시_묻고_그래도_남으면_쓰지_않는다(strip, confirmed):
+@pytest.mark.parametrize("mended", [False, True])
+def test_소스에_없는_이야기를_지어낸_장이_있으면_다시_묻고_나은_답을_쓴다(strip, confirmed, mended):
     made_up = {**PLAN_3["slides"][2], "headline": "동네마당 행사 참여가 공동체 가입으로 이어진다", "refs": ["S28"],
                "items": [{"title": f"{who} 모임", "text": f"{who} 이웃이 동네마당 행사에서 함께 결심했다", "value": None} for who in ("버드나무", "느티나무", "은행나무")]}
+    fixed = {**PLAN_3["slides"][2], "headline": made_up["headline"]}
     deck = {"title": "T", "slides": [*PLAN_3["slides"], made_up]}
     settings = {"length": "short"}
     if confirmed:
         outline = {"title": "T", "slides": [*({"title": x["headline"], "points": []} for x in PLAN_3["slides"]), {"title": made_up["headline"], "points": ["확정한 요지"]}]}
         settings = {"confirm_outline": "no", "confirmed_outline": json.dumps(outline, ensure_ascii=False)}
-    llm = ScriptedLLM(deck, deck)
+    llm = ScriptedLLM(deck, {"title": "T", "slides": [*PLAN_3["slides"], fixed]} if mended else deck)
     reader = FakeReader((source(texts=(TEXT_A, TEXT_B * 25)),))  # 짧은 소스는 판단하지 않는다
     slides = SlidesGenerator(reader, llm).generate(gen_ctx("slides", settings)[0]).content["body"]["slides"]
-    assert len(llm.prompts) == 2 and "느티나무" not in json.dumps(slides, ensure_ascii=False)
-    assert len(slides) == 3 + confirmed
-    if confirmed:
-        assert slides[3]["headline"] == made_up["headline"] and "확정한 요지" in json.dumps(slides[3], ensure_ascii=False)
+    assert len(llm.prompts) == 2 and len(slides) == 4  # 다시 물어도 그대로면 장을 지우지 않는다
+    assert ("느티나무" in json.dumps(slides, ensure_ascii=False)) == (not mended)

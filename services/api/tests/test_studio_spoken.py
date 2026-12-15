@@ -237,24 +237,29 @@ def test_지어낸_장이_있으면_한_번_다시_물어_지어낸_장이_적�
     assert asked(good, grounded=without_made_up) == (good, [""])
 
 
-def test_다시_물어도_지어냈거나_실패하면_그_장을_빼고_쓴다():
+def test_다시_물어도_지어냈거나_실패하면_첫_답을_그대로_쓴다():
+    """낱말로 어림한 판단이라 틀릴 수 있다: 장을 빼지 않고, 되던 생성이 실패하지 않는다."""
     good = plan(*PLAIN)
-    left = {"slides": [good["slides"][0], good["slides"][2]]}
-    for again in (made_up(good, 1), made_up(good, 1, 2), ValueError(), {}):
-        assert asked(made_up(good, 1), again, grounded=without_made_up)[0] == left
+    for bad in (made_up(good, 1), made_up(good, 1, 2)):
+        for again in (bad, made_up(good, 1, 2), ValueError(), {}):
+            assert asked(bad, again, grounded=without_made_up)[0] == bad
 
 
-def test_통째로_지어낸_답은_장이_적은_다음_답으로_바꾼다():
-    first, again = made_up(plan(*PLAIN * 5), *range(1, 15)), plan(*PLAIN)
-    assert asked(first, again, wanted=9, grounded=without_made_up)[0] == again
+def test_통째로_지어낸_답은_장이_조금_적은_다음_답으로_바꾼다():
+    first = made_up(plan(*PLAIN * 5), *range(1, 15))
+    assert asked(first, plan(*PLAIN * 3), wanted=9, grounded=without_made_up)[0] == plan(*PLAIN * 3)
+    assert asked(first, plan(*PLAIN * 2), wanted=9, grounded=without_made_up)[0] == plan(*PLAIN * 2)  # 첫 답이 시킨 것보다 길면 시킨 장 수와 견준다
 
 
-def test_두_답에서_표지만_남으면_판단이_틀린_것으로_보고_첫_답을_그대로_쓴다():
-    """풀어 쓰거나 비유한 답을 지어낸 것으로 잘못 봐도 생성이 실패하지 않는다."""
-    first = made_up(plan(*PLAIN), 1, 2)
-    assert asked(first, first, grounded=without_made_up)[0] == first
-    with pytest.raises(ValueError):  # 다시 묻지 못했으면 지어낸 답을 내지 않는다
-        asked(first, ValueError(), grounded=without_made_up)
+def test_바른_덱을_지어낸_것으로_잘못_봐도_절반_아래로_줄어든_답은_쓰지_않는다():
+    first = made_up(plan(*PLAIN * 2), 1, 2, 3, 4, 5)
+    assert asked(first, plan(*PLAIN[:2]), wanted=6, grounded=without_made_up)[0] == first
+
+
+def test_제목의_숫자_때문에_다시_물은_답은_장이_하나라도_적으면_쓰지_않는다():
+    first = plan(*PLAIN * 3)
+    flag = lambda data: (data, int(len(data["slides"]) == 9))
+    assert asked(first, plan(*PLAIN * 2, *PLAIN[:2]), wanted=9, grounded=flag)[0] == first
 
 
 def test_지어낸_장이_줄었으면_항목이_모자란_장이_하나_늘어도_받는다():

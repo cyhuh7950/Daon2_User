@@ -92,22 +92,10 @@ def test_영문이_섞인_한국어_소스도_판단하고_옮겨_쓴_장은_판
     assert check(COVER, MADE_UP, source=pack(chinese + "상담 기록"))[1] == 0
 
 
-def test_확정한_구성에서는_제목이_조금_달라도_자리를_지킨다():
-    renamed = {**MADE_UP, "headline": "2. 가입 배경"}
-    rows, strange = check(COVER, renamed, {**GOOD, "headline": " 지급 기준 14시간 "}, titles=["가입 배경", "지급 기준 14시간"])
-    assert strange == 1 and [r["headline"] for r in rows] == [COVER["headline"], "2. 가입 배경", " 지급 기준 14시간 "] and not rows[1]["items"]
-
-
-def test_확정한_제목의_장은_자리를_지키고_지어낸_본문만_비운다():
-    rows, strange = check(COVER, MADE_UP, GOOD, titles=[MADE_UP["headline"]])
-    assert strange == 1 and rows[0] == COVER and rows[2] == GOOD
-    assert rows[1]["headline"] == MADE_UP["headline"] and not any(rows[1].get(k) for k in ("items", "table", "chart", "notes")) and rows[1]["refs"] == ["S1"]
-
-
 @pytest.mark.parametrize("headline", ["운영 시간 14시간 동안 상담 이력을 찾는다", "예산 480,000원으로 구축한다", "동시 사용자 300명 조건", "가용률 98% 이상", "예산 5억 원", "월 300만 원"])
-def test_제목의_숫자와_단위가_소스에_없으면_항목_이름으로_바꾼다(headline):
-    [_, one], strange = check(COVER, {**GOOD, "headline": headline})
-    assert (one["headline"], strange) == ("상담 이력·규정 검색", 1)
+def test_제목의_숫자와_단위가_소스에_없으면_장은_두고_센다(headline):
+    one = {**GOOD, "headline": headline}
+    assert check(COVER, one) == ([COVER, one], 1)
 
 
 @pytest.mark.parametrize("headline", ["상담 시간을 9분에서 6분으로", "예산 480,000천원", "사용자 120인, 3 초 이내", "가용률 99.5% 이상", "4단계로 2개 기준을 확인한다", "3분기 3분야 3분의 1", "가용률 99.50%", "2026년에 상담 시스템 구축"])
@@ -120,30 +108,11 @@ def test_금액은_띄어_써도_같은_금액이다():
     assert check(COVER, {**GOOD, "headline": "기기값 4,800만원, 총 3억원"}, source=source)[1] == 0
 
 
-def test_항목_이름이_길면_앞_이름만_이어_제목으로_쓴다():
-    names = ("상담 이력 통합 조회", "규정 낱말과 뜻 검색", "답변 초안과 근거 추천")
-    one = {**GOOD, "headline": "상담 14시간 절감", "items": [{"title": n, "text": "상담 이력", "value": None} for n in names]}
-    assert check(COVER, one)[0][1]["headline"] == "상담 이력 통합 조회·규정 낱말과 뜻 검색"
-
-
 @pytest.mark.parametrize("headline,ok", [("4319068583원으로 구축한다", True), ("참여율 37.5%", True), ("운영 시간 10초", False), ("운영 시간 20명", False)])
 def test_소스에_단위_없이_적힌_숫자는_단위를_붙여도_된다(headline, ok):
     """금액을 「4,319,068,583(부가세포함)」으로 적거나 표 머리에만 단위를 적는 소스가 많다. 「10월」·「20시」의 숫자는 아니다."""
     source = pack(SOURCE, "사업금액: 4,319,068,583(부가세포함)\n참여율(%)\n37.5\n기간은 4월부터 10월까지, 08시부터 20시까지 운영한다")
     assert check(COVER, {**GOOD, "headline": headline}, source=source)[1] == (not ok)
-
-
-def test_이름표가_없으면_말하는_글의_첫_문장을_제목으로_쓴다():
-    one = {**GOOD, "headline": "운영 시간 14시간", "items": [{"title": "", "text": "상담 이력을 찾는다", "value": None}],
-           "narration": "상담 이력을 한곳에서 찾습니다. 규정도 찾습니다."}
-    assert check(COVER, one)[0][1]["headline"] == "상담 이력을 한곳에서 찾습니다"
-
-
-def test_바꿀_말이_없거나_확정한_제목이면_제목을_둔다():
-    bare = {**GOOD, "headline": "운영 시간 14시간", "items": [], "notes": ""}
-    assert check(COVER, bare) == ([COVER, bare], 1)
-    mine = {**GOOD, "headline": "운영 시간 14시간"}
-    assert check(COVER, mine, titles=["운영 시간 14시간"]) == ([COVER, mine], 0)
 
 
 @pytest.mark.parametrize("data", [{}, {"slides": None}, {"slides": ["글", None, {"headline": None, "items": "글", "refs": None}, {"items": [None, "글"]}]}, {"slides": [], "scenes": None}])

@@ -524,8 +524,7 @@ class SlidesGenerator(_Base):
                            source="\n".join(p.text for p in pack.passages),
                            titles=[str(item["title"]) for item in items],
                            few=[str(item["title"]) for item in items if len(item["points"]) == 1],
-                           grounded=grounding(pack, said=f"{_user_block(ctx)}\n{plan}", styled=styled(ctx),
-                                              titles=[str(item["title"]) for item in items]))
+                           grounded=grounding(pack, said=f"{_user_block(ctx)}\n{plan}", styled=styled(ctx)))
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}

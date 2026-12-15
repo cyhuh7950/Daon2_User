@@ -148,31 +148,31 @@ def better_plan(ask: Callable[[str], Mapping[str, Any]], wanted: int, failed: ty
                 source: str = "", titles: Sequence[str] = (), few: Collection[str] = (),
                 grounded: Grounded | None = None) -> Mapping[str, Any]:
     """계획을 묻고, 한두 장만 쓰고 끝냈거나 이르는 말투거나 항목이 하나뿐이거나 지어낸 장이 있으면 한 번만 다시 물어 나은 쪽을 쓴다.
-    grounded는 지어낸 장을 빼고 그 수를 센다(`grounding`). 두 답 모두 뺀 것으로 견주고, 두 답 모두 표지만 남으면 판단이 틀린 것으로 보고 첫 답을 그대로 쓴다.
+    grounded는 지어낸 장을 뺀 계획과 그 수를 준다(`grounding`). 어림한 판단이라 틀릴 수 있으므로 두 답을 견주는 데만 쓰고 장을 빼지 않는다. 지어낸 장이 준 답은
+    첫 답의 바른 장만큼 있고 첫 답(시킨 것보다 길면 시킨 장 수)의 절반보다 짧지 않을 때 쓴다.
     다시 묻기가 실패하면 첫 답을 쓴다. 말투나 항목 때문에 다시 물은 답은 장·제목·말하는 글·근거·본문이 첫 답만큼 있을 때만 쓴다. 장이 한둘 적은 것은 받지만,
     확정한 제목(titles)이 있으면 하나도 줄지 않고 그 제목이 첫 답만큼 다 있어야 한다. few는 확정한 요지가 하나라 항목이 하나여도 되는 장의 제목이다."""
     check = grounded or (lambda data: (data, 0))
-    answer = ask("")
-    first, strange = check(answer)
+    first = ask("")
+    sound, strange = check(first)
     told, retell = _told(first, source)
     thin, short = _thin(first, few, bool(titles)), len(_rows(first)) * 3 < wanted
     if not short and not retell and not thin and not strange:
         return first
     try:
-        again, strange_again = check(ask((REMINDER if retell else "") + (THIN_REMINDER if thin else "") + (STRANGE_REMINDER if strange else "")))
+        again = ask((REMINDER if retell else "") + (THIN_REMINDER if thin else "") + (STRANGE_REMINDER if strange else ""))
     except failed:
-        if strange and len(_rows(first)) < 2:
-            raise
         return first
-    if strange and len(_rows(first)) < 2 and len(_rows(again)) < 2:
-        return answer
+    sound_again, strange_again = check(again)
     if short:
-        return again if len(_rows(again)) > len(_rows(first)) else first
+        return max(first, again, key=lambda data: (len(_rows(sound if data is first else sound_again)), len(_rows(data))))
     share = 1.0 if titles else 0.8
-    whole = all(new >= old * share for new, old in zip(_filled(again), _filled(first)))
+    whole = all(new >= old * share for new, old in zip(_filled(again), _filled(sound))) and len(_rows(again)) * 2 >= min(len(_rows(first)), wanted)
+    if not retell and not thin:
+        whole = whole and len(_rows(again)) >= len(_rows(sound))
     kept = {str(row.get("headline")) for row in _rows(first)} & set(titles) <= {str(row.get("headline")) for row in _rows(again)}
     told_again, retell_again = _told(again, source)
     thin_again = _thin(again, few, bool(titles))
     worse = strange_again > strange or thin_again > thin and strange_again == strange or retell_again and told_again > told
-    better = thin_again < thin and _refilled(first, again, share) or retell and told_again < told or strange_again < strange
+    better = thin_again < thin and _refilled(sound, again, share) or retell and told_again < told or strange_again < strange
     return again if better and not worse and whole and kept else first
