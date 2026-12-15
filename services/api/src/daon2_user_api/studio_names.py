@@ -1,16 +1,18 @@
 """모델이 소스의 기관 이름을 잘못 옮긴 것을 바로잡는다(2026-12-15 실제 화면: 새솔복지공단 → 새솔시설공단).
 
 소스에 없는 이름이 소스의 이름과 앞 두 글자·끝말·길이가 같고 가운데만 다르거나, 같은 말이 겹친 것(정보정보)일 때만 고친다.
-「한국」·「서울」처럼 흔한 앞말은 실제로 다른 기관일 수 있고, 앞말이 같은 이름이 소스에 둘이면 어느 것인지 알 수 없으므로 그대로 둔다.
+「한국」·「서울」처럼 흔한 앞말은 실제로 다른 기관일 수 있고, 소스가 「새솔복지공단과 시설공단」처럼 앞말을 줄여 쓴 둘째 기관일 수도 있으며, 앞말이 같은 이름이 소스에 둘이면 어느 것인지 알 수 없으므로 그대로 둔다.
 """
 from __future__ import annotations
 
 import re
+from os.path import commonprefix
 from typing import Any, Mapping
 
 from .studio_context_builder import ContextPack
 
 _KIND = "공단|재단|협회|학회|진흥원|개발원|정보원|연구원"
+_PERSON = "연구원"  # 사람의 직함이기도 해서 겹친 말만 고친다
 _AFTER = r"(?:에서는|에서|에게는|에게|으로는|으로|로|이라는|이라고|이라|이며|이고|이다|입니다|과의|과는|과|와의|와는|와|의|은|는|이|가|을|를|도|만|에|까지|부터)?(?![가-힣])"
 _NAME = re.compile(rf"(?<![가-힣A-Za-z0-9])[가-힣]{{3,14}}?(?P<kind>{_KIND})(?={_AFTER})")
 _TWICE = re.compile(r"(.{2,4})\1")
@@ -25,14 +27,16 @@ _COMMON = frozenset((
     "사회 교육 문화 환경 산업 과학 기술 정보 의료 보건 건강 청소 청년 여성 노인 아동 장애 가족 주민 시민 지역 지방 농업 농어 어업 수산 산림 해양 항만 항공 철도 "
     "도로 교통 도시 시설 주택 토지 건설 건축 금융 신용 예금 보험 연금 근로 노동 고용 소상 중소 기업 창업 벤처 무역 수출 관광 체육 예술 언론 방송 통신 인터 전자 "
     "전기 전력 가스 석유 석탄 원자 에너 기후 안전 재난 소방 경찰 국방 군인 보훈 법률 변호 세무 회계 소비 품질 표준 특허 저작 개인 디지 인공 데이 "
-    "선임 책임 수석 전임 전문 전담 보조 공동 참여 객원 초빙 위촉 외부 내부 연구 학술 장학 복지 자원 평생 통합 종합"
+    "선임 책임 수석 전임 전문 전담 보조 공동 참여 객원 초빙 위촉 외부 내부 연구 학술 장학 복지 자원 평생 통합 종합 생명 공인 경제 식품 직업 대학 자동 자연 미래 "
+    "미국 일본 중국 영국 독일 유럽 아시 삼성 롯데 포스 현대 두산 한화 농협 신한 우리 하나 엘지 에스"
 ).split())
 
 
 def source_names(data: Any, pack: ContextPack, said: str = "") -> Any:
     """모델 답의 글에서 잘못 옮긴 기관 이름을 소스의 이름으로 바꾼 새 값. said(사용자 지시·확정한 구성)에 있는 이름은 그대로 둔다."""
     source = "\n".join(passage.text for passage in pack.passages)
-    flat = re.sub(r"\s", "", f"{source}\n{said}")
+    files = "\n".join(dict.fromkeys(passage.filename for passage in pack.passages))
+    flat = re.sub(r"\s", "", f"{source}\n{files}\n{said}")
     names = {found.group(): found["kind"] for found in _NAME.finditer(source)}
 
     def right(found: re.Match[str]) -> str:
@@ -44,9 +48,9 @@ def source_names(data: Any, pack: ContextPack, said: str = "") -> Any:
             return once
         head = name[:2]
         alike = [one for one in names if one.startswith(head)]
-        if head in _COMMON or len(alike) != 1 or names[alike[0]] != kind or len(alike[0]) != len(name) or flat.count(head) != flat.count(alike[0]):
+        if head in _COMMON or kind == _PERSON or len(alike) != 1 or names[alike[0]] != kind or len(alike[0]) != len(name) or flat.count(head) != flat.count(alike[0]):
             return name
-        return alike[0]
+        return name if name[len(commonprefix((name, alike[0]))):] in flat else alike[0]
 
     def walk(value: Any) -> Any:
         if isinstance(value, str):
