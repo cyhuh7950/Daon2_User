@@ -15,6 +15,7 @@ from .studio_text_generation import StudioPrompt
 
 _TIMES = ("cover", "section", "before_after", "compare")  # 표지와, 이름이 때·방식을 나타내는 비교 장은 설명에 없는 말이 정상이다
 _ASK_MAX = 20
+_WHEN = re.compile(r"(?<![가-힣])(?:현재|지금|현행|기존|이전|이후|목표|향후|앞으로|종전|도입\s?[전후]|변경\s?[전후]|개선\s?[전후])(?![가-힣]{2})")  # 설명에 없어도 빠지면 뜻이 준다
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+")
 _NOT = re.compile(r"않|없|못|아니|금지|(?<![가-힣])안(?=\s)")
 _SYSTEM = (
@@ -56,7 +57,7 @@ def with_true_labels(slides: Sequence[Mapping[str, Any]], ask: P.Shorten, source
     wanted: dict[str, dict[str, Any]] = {}
     for index, slide in enumerate(out):
         for k, item in enumerate(slide["items"] if slide["visual"] not in _TIMES else []):
-            if item["text"] and any(word[:2] not in known and not _said_in(word, item["text"]) for word in re.findall(r"[가-힣]{2,}", item["title"])):
+            if item["text"] and not _WHEN.search(item["title"]) and any(word[:2] not in known and not _said_in(word, item["text"]) for word in re.findall(r"[가-힣]{2,}", item["title"])):
                 wanted[f"{index}:{k}"] = item
     wanted = dict(list(wanted.items())[:_ASK_MAX])
     if not wanted:

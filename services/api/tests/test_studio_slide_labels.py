@@ -55,6 +55,11 @@ def test_이상한_답에도_원래_장을_둔다(data):
     assert with_true_labels(slides, lambda prompt: data, SOURCE) == slides
 
 
+@pytest.mark.parametrize("title", ["현재", "현재 처리 시간", "도입 이후", "목표 수준", "기존 문제점"])
+def test_때나_기준을_나타내는_이름은_묻지_않는다(title):
+    assert asked(title, "답변 초안") == (title, 0)
+
+
 def table(columns, rows, source=SOURCE, refs=("S1",)):
     pack = ContextPack(tuple(Passage(r, "sv-1", "src-1", "a.pdf", None, "page", "1", None, source) for r in ("S1", "S3", "S4")), False, 1)
     plan = {"title": "t", "slides": [s("cover", "표지"), {**s("table", "표", items=[], refs=list(refs)), "table": {"columns": columns, "rows": rows}},
