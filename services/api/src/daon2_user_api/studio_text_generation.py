@@ -216,7 +216,7 @@ class StudioTextGenerator:
                                                                                     "schema": dict(prompt.json_schema)}}}
             key = model.credential_text(required=False) if hasattr(model, "credential_text") else None
             url = _openai_url(model.base_url)
-            payload = openai_chat_payload(url, payload)
+            payload = openai_chat_payload(url, payload, provider_code=model.provider_code)
             if key:
                 return self._transport.post_json(url=url, api_key=key, payload=payload, timeout_seconds=timeout)
             return self._transport.post_json_no_auth(url=url, payload=payload, timeout_seconds=timeout)

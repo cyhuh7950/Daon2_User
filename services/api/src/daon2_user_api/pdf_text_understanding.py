@@ -173,7 +173,7 @@ class TextLayerDocumentAdapter:
         base = selection.base_url.rstrip("/")
         key = selection.credential_text(required=False)
         url = f"{base}/chat/completions"
-        payload = openai_chat_payload(url, payload)
+        payload = openai_chat_payload(url, payload, provider_code=selection.provider_code)
         response = (self._transport.post_json(url=url, api_key=key, payload=payload, timeout_seconds=120.0)
                     if key else self._transport.post_json_no_auth(url=url, payload=payload, timeout_seconds=120.0))
         choices = cast(list[object], response["choices"])
