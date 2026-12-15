@@ -18,7 +18,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 from lxml import etree
 from pptx import Presentation
@@ -31,8 +31,8 @@ from .pptx_fill import fill_pattern
 from pptx.dml.color import RGBColor
 
 from .pptx_geometry import theme_colors
-from .pptx_layouts import DEFAULT_THEME, draw, has_cover_title, is_section_layout, pick_layout, \
-    placeholders_fit, remove_placeholders, text_color_on
+from .pptx_layouts import DEFAULT_THEME, draw, has_cover_title, is_section_layout, is_statement, pick_layout, \
+    placeholders_fit, remove_placeholders, studio_title_pt, text_color_on
 from .pptx_frames import fill_frame, frame_type_of
 from .pptx_patterns import pattern_layout, pattern_type_of
 
@@ -55,7 +55,9 @@ class RenderResult:
 
 
 def render_deck(template: bytes | None, slides: list[dict], *, title: str, closing_note: str,
-                shrink_title: bool = False, figures: bool = False) -> RenderResult:
+                shrink_title: bool = False, figures: bool = False,
+                title_pt: float | None = None) -> RenderResult:
+    """shrink_title(스튜디오)이면 제목은 덱 전체가 한 크기를 쓴다: title_pt, 없으면 이 덱의 제목들로 정한다."""
     prs = Presentation(io.BytesIO(template)) if template else _fixed_theme_deck()
     patterns = [slide for slide in prs.slides if pattern_type_of(slide)]
     frames = {}
@@ -64,6 +66,8 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
     frames.pop(None, None)
     theme = {**DEFAULT_THEME, **theme_colors(prs)}
     size = (int(prs.slide_width or WIDE[0]), int(prs.slide_height or WIDE[1]))
+    if shrink_title and title_pt is None:
+        title_pt = deck_title(slides, size[0])
     used: list[str] = []
     overflow: list[int] = []
     section = 0
@@ -86,7 +90,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
                             template_title=template is not None, shrink_title=shrink_title,
-                            reveal=_reveal(spec), figures=figures)
+                            reveal=_reveal(spec), figures=figures, title_pt=title_pt)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -100,7 +104,7 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
                 fits = draw(slide, {**spec, "number": f"{section:02d}"} if visual == "section" else spec,
                             theme=theme, dark=_background_dark(slide, theme), size=size,
                             template_title=template is not None, shrink_title=shrink_title,
-                            reveal=_reveal(spec), figures=figures)
+                            reveal=_reveal(spec), figures=figures, title_pt=title_pt)
                 if not fits:
                     overflow.append(index + 1)
                 kind = "builtin"
@@ -116,6 +120,12 @@ def render_deck(template: bytes | None, slides: list[dict], *, title: str, closi
     buffer = io.BytesIO()
     prs.save(buffer)
     return RenderResult(_normalize_zip(buffer.getvalue()), used, overflow)
+
+
+def deck_title(slides: Iterable[Mapping[str, Any]], width: int = WIDE[0]) -> int:
+    """스튜디오 덱 내용 장들이 함께 쓰는 제목 크기(제목을 따로 정한 크기로 그리는 표지·장 구분·핵심 메시지 제외)."""
+    return studio_title_pt([str(slide.get("headline") or "") for slide in slides
+                            if slide.get("visual") not in ("cover", "section") and not is_statement(dict(slide))], width)
 
 
 def _reveal(spec: dict) -> int | None:

@@ -293,3 +293,14 @@ def test_above_band_splits_band_where_picture_starts():
     out = _banded(cover)
     edge = 106 + round(800 * 600 / 720)
     assert out.getpixel((edge - 12, 680)) == (30, 40, 70) and out.getpixel((edge + 12, 680)) == (200, 180, 160)
+
+
+def test_덩이로_나눠_그려도_제목_크기는_영상_전체에서_같다(monkeypatch):
+    sizes = []
+    monkeypatch.setattr(F, "RENDER_CHUNK", 1)
+    monkeypatch.setattr(F, "deck_pptx", lambda body, title_pt=None: (sizes.append(title_pt), (b"", []))[1])
+    monkeypatch.setattr(F, "slide_pngs", lambda pptx: [b"p"])
+    scenes = [{"visual": "cards", "headline": "짧은 제목", "items": []},
+              {"visual": "cards", "headline": "운영 위원회가 맨 위에 있고 그 아래 세 팀이 각각 일을 맡습니다", "items": []}]
+    assert F._render_steps(scenes, [1, 1]) == [[b"p"], [b"p"]]
+    assert len(set(sizes)) == 1 and sizes[0] < 32

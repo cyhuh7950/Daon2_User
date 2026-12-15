@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from math import ceil
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from lxml import etree
 from pptx.chart.data import CategoryChartData
@@ -52,6 +52,13 @@ TITLE_43, TITLE_169 = 36, 40  # 덱 단위 제목 크기(4:3·16:9, 그 사이 �
 TEXT_PT = 28  # text(핵심 메시지) 예외 크기
 TEXT_WIDTH = 0.8  # text 줄바꿈 폭(본문 영역 폭 비율)
 COVER_PT, SECTION_PT = 44, 40
+# 스튜디오 제목(shrink_title): 덱의 모든 제목이 한 줄에 드는 가장 큰 크기 하나를 쓴다. 가장 작은 크기로도 안 드는 제목만 두 줄
+STUDIO_TITLES = (32, 30, 28, 26, 24)
+STUDIO_COVER, STUDIO_SECTION, STUDIO_STATEMENT = (44, 40, 36, 32), (40, 36, 32, 28), (36, 32, 28)
+TITLE_TRACKING = 0.03  # 제목 자간을 글자 크기의 3%만큼 좁힌다
+# 제목 폭은 서버 글꼴(나눔고딕)이 아니라 더 넓은 맑은 고딕 굵게로 어림한다(PowerPoint에서도 한 줄). 글꼴 파일에서 잰 글자 폭(em)
+_HEAD_EM = {" ": 0.36, "m": 1.0, "w": 0.8, "M": 1.0, "W": 1.01, "%": 0.88,
+            "&": 0.86, "@": 0.98, "+": 0.72, "=": 0.72, "~": 0.72, "<": 0.72, ">": 0.72}
 # 삽화(디자인 3단계): 표지·장 구분은 글을 왼쪽 55% 폭에, 그림을 오른쪽 40% 폭에 둔다. 그 밖의 장은 옅은 전체 배경(불투명도 12%).
 ILLUSTRATION_TEXT, ILLUSTRATION_SIDE = 0.55, 0.40
 ILLUSTRATION_ALPHA = 12000  # a:alphaModFix amt(1/1000 %)
@@ -149,7 +156,8 @@ class _Ctx:
 
     title_size: float | None = None  # 틀 제목 글자 크기(틀 있는 덱). 없으면 덱 단위 크기
     title_grow: bool = False  # 최소 크기로도 줄 상한을 넘는 제목은 상자를 키운다(스튜디오 shrink_title)
-    figures: bool = False  # kpi 숫자 그림(막대·도넛, `pptx_figures`)을 쓴다(스튜디오만 켠다, 문서 작성 PPT는 끔)
+    # 스튜디오 모양(문서 작성 PPT는 끔): kpi 숫자 그림(막대·도넛, `pptx_figures`), 제목과 차이가 크지 않은 글자 크기 단계, 남색 글자
+    figures: bool = False
 
     @property
     def title_pt(self) -> float:
@@ -161,18 +169,23 @@ class _Ctx:
 
     @property
     def kpi_pt(self) -> int:
-        return 60 + 3 * (self.body - BODY_PT)
+        return (48 if self.figures else 60) + 3 * (self.body - BODY_PT)
 
     @property
     def label_pt(self) -> int:
-        return 14 + (self.body - BODY_PT) // 2
+        return 16 if self.figures else 14 + (self.body - BODY_PT) // 2
 
     def color(self, name: str) -> str:
         return (self.theme.get(name) or DEFAULT_THEME[name]).upper()
 
     def ink(self, fill: str) -> str:
-        """채움 위 글자 색(`text_color_on`)."""
-        return text_color_on(fill, self.theme)
+        """채움 위 글자 색(`text_color_on`). 스튜디오는 검정 자리에 짙은 남색(dk2, 대비 4.5 이상)이나 흰색을 쓴다.
+        흰색은 대비 3이면 된다(내장 테마에서 여기 걸리는 중간 밝기 채움은 깔때기처럼 크고 굵은 글자 자리다)."""
+        ink = text_color_on(fill, self.theme)
+        navy = self.color("dk2")
+        if not self.figures or ink != self.color("dk1"):
+            return ink
+        return navy if contrast(navy, fill) >= 4.5 else "FFFFFF" if contrast("FFFFFF", fill) >= 3 else ink
 
     def bg_ink(self) -> str:
         """배경 위 글자 색. dark는 렌더러가 실제 배경에 `text_color_on`을 적용한 결과(흰색이 이김)다."""
@@ -231,8 +244,10 @@ def _strip_style(shape: Any) -> None:
         shape._element.remove(style)
 
 
-def _set_run(run: Any, pt: float, color: str, *, bold: bool, major: bool) -> None:
+def _set_run(run: Any, pt: float, color: str, *, bold: bool, major: bool, tracking: float = 0) -> None:
     rpr = run._r.get_or_add_rPr()
+    if tracking:
+        rpr.set("spc", str(-round(pt * 100 * tracking)))
     rpr.set("lang", "ko-KR")
     rpr.set("sz", str(int(pt * 100)))
     rpr.set("b", "1" if bold else "0")
@@ -246,7 +261,7 @@ def _set_run(run: Any, pt: float, color: str, *, bold: bool, major: bool) -> Non
 
 
 def _write(frame: Any, text: str, pt: float, color: str, *, bold: bool = False, major: bool = False,
-           align: Any = PP_ALIGN.LEFT, anchor: Any = MSO_ANCHOR.TOP, wrap: bool = True) -> None:
+           align: Any = PP_ALIGN.LEFT, anchor: Any = MSO_ANCHOR.TOP, wrap: bool = True, tracking: float = 0) -> None:
     frame.word_wrap = wrap
     frame.auto_size = MSO_AUTO_SIZE.NONE
     frame.vertical_anchor = anchor
@@ -256,7 +271,7 @@ def _write(frame: Any, text: str, pt: float, color: str, *, bold: bool = False, 
         paragraph.alignment = align
         run = paragraph.add_run()
         run.text = line
-        _set_run(run, pt, color, bold=bold, major=major)
+        _set_run(run, pt, color, bold=bold, major=major, tracking=tracking)
 
 
 def _text(ctx: _Ctx, x: int, y: int, w: int, h: int, text: str, pt: float, color: str, **kw: Any) -> None:
@@ -371,11 +386,77 @@ def _arrow(ctx: _Ctx, x1: int, y1: int, x2: int, y2: int) -> None:
     etree.SubElement(connector.line._get_or_add_ln(), f"{{{_A}}}tailEnd", type="triangle")
 
 
+def _headline_em(text: str) -> float:
+    """제목 한 줄 폭(글자 크기의 배수): 맑은 고딕 굵게 글자 폭에서 자간을 뺀 값."""
+    return sum(_HEAD_EM.get(ch) or (1.0 if _is_wide(ch) or ord(ch) > 0x2000 else 0.8 if ch.isupper() else 0.63)
+               for ch in text) - TITLE_TRACKING * len(text)
+
+
+def _headline_lines(text: str, pt: float, width: int) -> int:
+    """글 상자 폭 width에서 제목이 몇 줄인가(낱말 단위 줄바꿈)."""
+    limit = (width - 2 * _INSET_LR) / _EMU_PT / pt
+    lines = 0
+    for paragraph in (text or " ").replace("\r\n", "\n").replace("\v", "\n").split("\n"):
+        current = ""
+        lines += 1
+        for word in paragraph.split():
+            joined = f"{current} {word}".strip()
+            if current and _headline_em(joined) > limit:
+                lines += 1
+                joined = word
+            lines += int(_headline_em(joined) / limit) if joined == word else 0  # 폭보다 긴 낱말은 글자 단위로 넘어간다
+            current = joined
+    return lines
+
+
+def studio_title_pt(headlines: Iterable[str], width: int) -> int:
+    """덱 전체가 함께 쓰는 제목 크기(슬라이드 폭 width): 한 줄로 쓸 수 있는 제목이 모두 한 줄에 드는 가장 큰 크기."""
+    box = width - 2 * MARGIN
+    single = [text for text in headlines if _headline_lines(text, STUDIO_TITLES[-1], box) == 1]
+    return next((pt for pt in STUDIO_TITLES if all(_headline_lines(text, pt, box) == 1 for text in single)), STUDIO_TITLES[-1])
+
+
+def _balanced_width(text: str, pt: float, width: int) -> int:
+    """줄 수를 늘리지 않는 가장 좁은 상자 폭(여유 4%). 마지막 줄에 낱말 하나만 남지 않게 한다. 한 줄이면 그대로."""
+    lines = _headline_lines(text, pt, width)
+    if lines == 1:
+        return width
+    low, high = width // 3, width
+    while high - low > 12700:
+        middle = (low + high) // 2
+        low, high = (low, middle) if _headline_lines(text, pt, middle) <= lines else (middle, high)
+    return min(width, high * 104 // 100)
+
+
+def _headline_height(ctx: _Ctx, text: str, pt: float, width: int) -> int:
+    lines = _headline_lines(text, pt, width)
+    height = round(lines * pt * 1.32 * _EMU_PT) + 2 * _INSET_TB
+    return height if lines == 1 else max(height, ctx.measure(text, pt, width, major=True))
+
+
+def _headline_fit(ctx: _Ctx, text: str, sizes: tuple[int, ...], width: int, limit: int) -> tuple[float, int, int]:
+    """표지·장 구분·핵심 메시지 제목의 (크기, 상자 폭, 높이). 한 줄에 드는 가장 큰 크기, 없으면 가운데 크기부터 높이
+    limit 안에 들 때까지 줄여 고르게 나눈 여러 줄."""
+    for pt in sizes:
+        if _headline_lines(text, pt, width) == 1:
+            return pt, width, _headline_height(ctx, text, pt, width)
+    pt = sizes[len(sizes) // 2]
+    while pt > TITLE_MIN_PT and _headline_height(ctx, text, pt, _balanced_width(text, pt, width)) > limit:
+        pt -= 2
+    box = _balanced_width(text, pt, width)
+    return pt, box, min(_headline_height(ctx, text, pt, box), limit)
+
+
+def _title_width(ctx: _Ctx, text: str) -> int:
+    width = ctx.w - 2 * MARGIN
+    return _balanced_width(text, ctx.title_pt, width) if ctx.title_grow else width
+
+
 def _title_height(ctx: _Ctx, text: str) -> int:
+    if ctx.title_grow:  # 글이 상자 밖으로 넘쳐 본문과 겹치지 않게 상자를 키운다(본문 영역은 그만큼 줄고, 안 들어가면 넘침 보고)
+        return min(_headline_height(ctx, text, ctx.title_pt, _title_width(ctx, text)), int(ctx.h * 0.5))
     width = ctx.w - 2 * MARGIN
     need = ctx.measure(text, ctx.title_pt, width, major=True)
-    if ctx.title_grow:  # 글이 상자 밖으로 넘쳐 본문과 겹치지 않게 상자를 키운다(본문 영역은 그만큼 줄고, 안 들어가면 넘침 보고)
-        return min(need, int(ctx.h * 0.5))
     cap = round(ctx.title_pt * 1.32 * _TITLE_LINES * _EMU_PT) + 2 * _INSET_TB
     return min(need, cap, int(ctx.h * 0.3))
 
@@ -383,11 +464,13 @@ def _title_height(ctx: _Ctx, text: str) -> int:
 TITLE_MIN_PT = 20  # 긴 헤드라인을 줄일 수 있는 가장 작은 제목 크기
 
 
-def _fit_title_pt(ctx: _Ctx, text: str) -> float:
-    """제목이 줄 상한(_TITLE_LINES) 안에 들어가는 가장 큰 크기. 덱 단위 크기부터 2pt씩 줄인다.
-    줄 상한을 넘는 긴 헤드라인이 상자 밖으로 넘쳐 아래 카드와 겹치지 않게 한다."""
+def _fit_title_pt(ctx: _Ctx, text: str, deck_pt: float) -> float:
+    """스튜디오 제목 크기: 한 줄에 들면 덱이 함께 쓰는 크기(deck_pt), 아니면 가장 작은 덱 제목 크기. 그래도 줄 상한(_TITLE_LINES)을
+    넘는 긴 헤드라인은 상자 밖으로 넘쳐 아래 카드와 겹치지 않게 2pt씩 더 줄인다."""
     width = ctx.w - 2 * MARGIN
-    pt = float(ctx.title_pt)
+    if _headline_lines(text, deck_pt, width) == 1:
+        return deck_pt
+    pt = float(STUDIO_TITLES[-1])
     while pt > TITLE_MIN_PT:
         cap = round(pt * 1.32 * _TITLE_LINES * _EMU_PT) + 2 * _INSET_TB
         if ctx.measure(text, pt, width, major=True) <= min(cap, int(ctx.h * 0.3)):
@@ -396,9 +479,19 @@ def _fit_title_pt(ctx: _Ctx, text: str) -> float:
     return max(pt, TITLE_MIN_PT)
 
 
+def is_statement(spec: dict) -> bool:
+    """항목 없는 핵심 메시지 장(제목만 따로 정한 크기로 크게 그린다)."""
+    return spec.get("visual") == "text" and not any(_label(item) for item in _items(spec))
+
+
 def _statement(ctx: _Ctx, headline: str) -> None:
     """항목 없는 핵심 메시지 장: 헤드라인을 메시지로 삼아 세로·가로 가운데에 크게 둔다."""
     width = round((ctx.w - 2 * MARGIN) * TEXT_WIDTH)
+    if ctx.title_grow:
+        pt, width, height = _headline_fit(ctx, headline, STUDIO_STATEMENT, width, ctx.h - 2 * MARGIN)
+        _text(ctx, (ctx.w - width) // 2, (ctx.h - height) // 2, width, height, headline, pt, ctx.bg_ink(),
+              bold=True, major=True, align=PP_ALIGN.CENTER, tracking=TITLE_TRACKING)
+        return
     pt = float(ctx.title_pt)
     while pt > TITLE_MIN_PT and ctx.measure(headline, pt, width, major=True) > ctx.h - 2 * MARGIN:
         pt -= 2
@@ -525,10 +618,15 @@ def _cover(ctx: _Ctx, spec: dict) -> None:
     ink = ctx.ink(fill)
     width = _text_width(ctx, spec, MARGIN)
     headline = str(spec.get("headline") or "")
-    pt = _side_title_pt(ctx, spec, headline, COVER_PT, width)
-    title_h = min(ctx.measure(headline, pt, width, major=True), int(ctx.h * 0.4))
-    top = max(MARGIN, int(ctx.h * 0.36) - title_h // 2)
-    _text(ctx, MARGIN, top, width, title_h, headline, pt, ink, bold=True, major=True)
+    if ctx.title_grow:
+        pt, box, title_h = _headline_fit(ctx, headline, STUDIO_COVER, width, int(ctx.h * 0.4))
+        top = max(MARGIN, int(ctx.h * 0.45) - title_h // 2)
+    else:
+        pt, box = _side_title_pt(ctx, spec, headline, COVER_PT, width), width
+        title_h = min(ctx.measure(headline, pt, width, major=True), int(ctx.h * 0.4))
+        top = max(MARGIN, int(ctx.h * 0.36) - title_h // 2)
+    _text(ctx, MARGIN, top, box, title_h, headline, pt, ink, bold=True, major=True,
+          tracking=TITLE_TRACKING if ctx.title_grow else 0)
     items = _items(spec)
     subtitle = items[0]["text"] or items[0]["title"] if items else ""
     if subtitle:
@@ -551,13 +649,17 @@ def _section(ctx: _Ctx, spec: dict) -> None:
         x = MARGIN + diameter + GAP
     width = _text_width(ctx, spec, x)
     headline = str(spec.get("headline") or "")
-    pt = _side_title_pt(ctx, spec, headline, SECTION_PT, width)
-    title_h = min(ctx.measure(headline, pt, width, major=True), int(ctx.h * 0.4))
+    if ctx.title_grow:
+        pt, box, title_h = _headline_fit(ctx, headline, STUDIO_SECTION, width, int(ctx.h * 0.4))
+    else:
+        pt, box = _side_title_pt(ctx, spec, headline, SECTION_PT, width), width
+        title_h = min(ctx.measure(headline, pt, width, major=True), int(ctx.h * 0.4))
     items = _items(spec)
     sub = items[0]["text"] or items[0]["title"] if items else ""
     sub_h = ctx.measure(sub, ctx.item, width) if sub else 0
     top = max(MARGIN, (ctx.h - title_h - (sub_h + GAP if sub else 0)) // 2)
-    _text(ctx, x, top, width, title_h, headline, pt, ink, bold=True, major=True)
+    _text(ctx, x, top, box, title_h, headline, pt, ink, bold=True, major=True,
+          tracking=TITLE_TRACKING if ctx.title_grow else 0)
     if sub:
         _text(ctx, x, top + title_h + GAP, width, min(sub_h, ctx.h - MARGIN - top - title_h - GAP), sub,
               ctx.item, ink)
@@ -1051,11 +1153,11 @@ REVEAL_VISUALS = frozenset({"agenda", "cards", "icon_rows", "steps", "timeline",
 
 def draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
          template_title: bool = False, shrink_title: bool = False, reveal: int | None = None,
-         figures: bool = False) -> bool:
+         figures: bool = False, title_pt: float | None = None) -> bool:
     """`_draw`로 그린 뒤, 표지·장 구분이 아닌 장에 삽화(선택 키 `illustration`, PNG 바이트)가 있으면 옅은 전체 배경으로 맨 뒤에 깐다.
     표지·장 구분의 삽화는 `_cover`·`_section`이 오른쪽에 넣는다."""
     fits = _draw(slide, slide_spec, theme=theme, dark=dark, size=size, template_title=template_title,
-                 shrink_title=shrink_title, reveal=reveal, figures=figures)
+                 shrink_title=shrink_title, reveal=reveal, figures=figures, title_pt=title_pt)
     png = slide_spec.get("illustration")
     if isinstance(png, bytes) and str(slide_spec.get("visual") or "") not in _FULL:
         faded_background(slide, png, size)
@@ -1095,7 +1197,7 @@ def faded_background(slide: Any, png: bytes, size: tuple[int, int]) -> None:
 
 def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, size: tuple[int, int],
           template_title: bool = False, shrink_title: bool = False, reveal: int | None = None,
-          figures: bool = False) -> bool:
+          figures: bool = False, title_pt: float | None = None) -> bool:
     """slide_spec(`visual`, `headline`, `items`, `table`, `chart`)을 내장 틀로 그린다. 자리표시자는 모두 지운다.
     `section`은 렌더러가 넣는 내부 키 `number`(장 번호)가 있으면 번호 원에 쓴다. 모르는 유형은 `text`로 그린다.
     제목은 덱 단위 크기(`deck_title_pt`). 본문은 제목의 절반부터 18pt까지 내용이 본문 영역에 들어가는 가장 큰
@@ -1111,7 +1213,8 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
     전체로 정하므로 보이는 도형은 전체를 그린 것과 위치·크기가 같다(동영상에서 장면을 겹쳐 바꿔 항목이 차례로 나타난다).
     제목은 늘 그린다.
 
-    figures: kpi 숫자 그림(막대·도넛)을 쓴다. 기본은 꺼짐(문서 작성 PPT는 이전과 같은 숫자 카드), 스튜디오가 켠다."""
+    figures: 스튜디오 모양(kpi 숫자 그림, 글자 크기 단계). 기본은 꺼짐(문서 작성 PPT는 이전 그대로), 스튜디오가 켠다.
+    title_pt: shrink_title일 때 덱이 함께 쓰는 제목 크기(`studio_title_pt`). 없으면 이 장 제목만 보고 정한다."""
     visual = str(slide_spec.get("visual") or "")
     title = _template_title(slide) if template_title and visual not in _FULL else None
     remove_placeholders(slide, (title.placeholder,) if title is not None and title.placeholder is not None else ())
@@ -1120,7 +1223,7 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
     ctx = _Ctx(slide, int(size[0]), int(size[1]), {**DEFAULT_THEME, **theme}, dark,
                (fonts.major_latin or fonts.major_ea, fonts.major_ea or None),
                (fonts.minor_latin or fonts.minor_ea, fonts.minor_ea or None))
-    ctx.figures = figures
+    ctx.figures, ctx.title_grow = figures, shrink_title and not template_title
     if visual in _FULL:
         _FULL[visual](ctx, slide_spec)
         return True
@@ -1136,12 +1239,12 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
                 remove_placeholders(slide)
             title, ctx.title_size = None, None
 
-    if title is None and visual == "text" and not [item for item in _items(slide_spec) if _label(item)]:
+    if title is None and is_statement(slide_spec):
         _statement(ctx, headline)
         return True
     if title is None and shrink_title:  # 스튜디오: 줄일 수 없는 긴 헤드라인은 글자를 줄여 상자 안에(문서 작성은 모델이 줄인다)
-        ctx.title_size = _fit_title_pt(ctx, headline)
         ctx.title_grow = True
+        ctx.title_size = _fit_title_pt(ctx, headline, title_pt or studio_title_pt([headline], ctx.w))
 
     def area() -> tuple[int, int]:
         top = (title.y + title_h if title is not None else MARGIN + _title_height(ctx, headline)) + GAP
@@ -1160,8 +1263,8 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
     ctx.body = -body
     top, avail = area()
     if title is None:
-        _text(ctx, MARGIN, MARGIN, width, _title_height(ctx, headline), headline, ctx.title_pt, ctx.bg_ink(),
-              bold=True, major=True)
+        _text(ctx, MARGIN, MARGIN, _title_width(ctx, headline), _title_height(ctx, headline), headline, ctx.title_pt,
+              ctx.bg_ink(), bold=True, major=True, tracking=TITLE_TRACKING if ctx.title_grow else 0)
     else:
         _put_template_title(ctx, title, headline, title_h)
     before = len(slide.shapes)

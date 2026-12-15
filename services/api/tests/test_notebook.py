@@ -213,3 +213,12 @@ def test_notebook_scope_requires_every_selected_binding_and_fails_closed() -> No
             _context("workspace-002"), notebook.notebook_id,
             (("source", "source-1", "source-version-1"),),
         )
+
+
+def test_postgres_output_count_includes_current_studio_outputs_but_not_deleted_ones() -> None:
+    """지금 스튜디오가 만든 산출물은 studio_v2_outputs에만 있다. 빼면 목록에 늘 「산출물 0」으로 보인다."""
+    sql = PostgresNotebookRepository._select()
+    assert "binding_kind='studio_output'" in sql
+    assert ("SELECT count(*) FROM studio_v2_outputs o WHERE o.tenant_id=n.tenant_id AND o.workspace_id=n.workspace_id "
+            "AND o.notebook_id=n.notebook_id AND o.deleted_at IS NULL") in sql
+    assert sql.index("studio_v2_outputs") < sql.index("m.version")

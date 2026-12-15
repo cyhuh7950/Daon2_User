@@ -29,6 +29,7 @@ _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _EMU_PT = 12700
 _INSET_LR = 91440
 _ACCENTS = ("accent1", "accent3", "accent5")  # 마디 원 색 순환(아이콘 카드와 같다)
+_LABEL_MAX, _CENTER_MAX = 22, 26  # 도식을 키워도 이름표·가운데 말이 제목(24~32pt)보다 커 보이지 않게 하는 상한
 _SIDE = 0.35  # |cos|가 이보다 작으면 마디 이름표를 위·아래에, 크면 옆에 둔다
 
 
@@ -65,13 +66,21 @@ def _label_need(ctx: Any, item: dict, width: int, pt: float | None = None, sub_p
     return height + (ctx.measure(sub, sub_pt or ctx.label_pt, width) if sub else 0)
 
 
+def _capped(ctx: Any, pt: int, limit: int) -> int:
+    """스튜디오 모양(`ctx.figures`)에서만 글자 크기 상한을 건다."""
+    return min(pt, limit) if ctx.figures else pt
+
+
 def _label(ctx: Any, x: int, y: int, width: int, item: dict, align: Any, color: str, pt: float | None = None,
            sub_pt: float | None = None) -> None:
     head, sub = _head(item)
     pt, sub_pt = pt or ctx.body, sub_pt or ctx.label_pt
+    # 옆 이름표는 어림한 줄 수보다 적게 나와도 짝이 되는 도형의 가운데에 온다(스튜디오 모양)
+    middle = MSO_ANCHOR.MIDDLE if ctx.figures and not sub and align != PP_ALIGN.CENTER else MSO_ANCHOR.TOP
     if head:
         head_h = ctx.measure(head, pt, width, major=True)
-        L._text(ctx, x, y, width, head_h, head, pt, color, bold=True, major=True, align=align)
+        L._text(ctx, x, y, width, head_h, head, pt, color, bold=True, major=True, align=align,
+                anchor=middle)
         y += head_h
     if sub:
         L._text(ctx, x, y, width, ctx.measure(sub, sub_pt, width), sub, sub_pt, color, align=align)
@@ -181,12 +190,13 @@ def _grow(base: float, k: float, share: float) -> int:
 def _ring_plan(ctx: Any, items: list[dict], center: str, hub: bool, k: float, chars: int, spoke: int) -> dict:
     """배율 k·이름표 chars자 폭일 때의 크기들과 최소 반지름. spoke는 허브 가운데 원과 마디 사이(잇는 선 자리)."""
     d = int(L._icon_size(ctx) * k)
-    pt, sub_pt = _grow(ctx.body, k, 0.4), _grow(ctx.label_pt, k, 0.4)
+    pt = _capped(ctx, _grow(ctx.body, k, 0.4), _LABEL_MAX)
+    sub_pt = ctx.label_pt if ctx.figures else _grow(ctx.label_pt, k, 0.4)
     lw = _label_w(pt, chars)
     lhs = [_label_need(ctx, item, lw, pt, sub_pt) for item in items]
     # 순환 가운데 말은 짧으면(4자 이하) 크게, 길면 항목 제목 크기 +2
     base = ctx.item if hub else ctx.item + (8 if L._units(center) <= 4 else 2)
-    center_pt = _grow(base, k, 0.5)
+    center_pt = _capped(ctx, _grow(base, k, 0.5), _CENTER_MAX)
     core = cw = ch = 0  # 가운데 말(허브는 가운데 원)의 반지름, 가운데 말 상자 폭·높이
     if center:
         # 원 글 영역은 안에 든 네모(지름의 70%)이므로 반지름은 글 상자 긴 변의 0.71배.
@@ -373,7 +383,7 @@ def _layers(ctx: Any, spec: dict, x: int, y: int, w: int, h: int, *, funnel: boo
         inside = [item["value"] or _head(item)[0] for item in items]
         sides = [{"title": item["title"] if item["value"] else "",
                   "text": item["text"] if item["value"] and item["title"] else ""} for item in items]
-        in_pt = ctx.item * 3 // 2  # 층 안 숫자가 주인공
+        in_pt = _capped(ctx, ctx.item * 3 // 2, _CENTER_MAX)  # 층 안 숫자가 주인공
     else:
         inside = [_head(item)[0] for item in items]
         sides = [{"title": "", "text": item["text"] if item["title"] else ""} for item in items]
@@ -605,7 +615,7 @@ def _before_after(ctx: Any, spec: dict, x: int, y: int, w: int, h: int) -> int:
         return 0
     arrow = ctx.circle
     pw = (w - arrow - 2 * L.GAP) // 2
-    value_pt = ctx.kpi_pt * 2 // 3
+    value_pt = ctx.kpi_pt * 5 // 6 if ctx.figures else ctx.kpi_pt * 2 // 3
     natural = max(_box_need(ctx, item, pw, value_pt=value_pt) for item in items)
     ph = max(natural, min(h, natural * 3 // 2))
     if ctx.dry:

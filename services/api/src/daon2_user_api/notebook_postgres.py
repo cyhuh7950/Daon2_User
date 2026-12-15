@@ -74,7 +74,9 @@ class PostgresNotebookRepository:
         return (
             "SELECT n.notebook_id,m.title,m.updated_at,"
             "(SELECT count(*) FROM notebook_bindings b WHERE b.tenant_id=n.tenant_id AND b.workspace_id=n.workspace_id AND b.notebook_id=n.notebook_id AND b.binding_kind='source'),"
-            "(SELECT count(*) FROM notebook_bindings b WHERE b.tenant_id=n.tenant_id AND b.workspace_id=n.workspace_id AND b.notebook_id=n.notebook_id AND b.binding_kind='studio_output'),m.version "
+            # 산출물 = 예전 스튜디오(연결 기록) + 지금 스튜디오(studio_v2_outputs, 스튜디오 목록과 같은 조건). v2는 연결 기록을 남기지 않는다
+            "(SELECT count(*) FROM notebook_bindings b WHERE b.tenant_id=n.tenant_id AND b.workspace_id=n.workspace_id AND b.notebook_id=n.notebook_id AND b.binding_kind='studio_output')"
+            "+(SELECT count(*) FROM studio_v2_outputs o WHERE o.tenant_id=n.tenant_id AND o.workspace_id=n.workspace_id AND o.notebook_id=n.notebook_id AND o.deleted_at IS NULL),m.version "
             "FROM notebooks n JOIN notebook_metadata_versions m ON m.tenant_id=n.tenant_id AND m.workspace_id=n.workspace_id AND m.notebook_id=n.notebook_id "
             + ("AND m.is_current=true " if current_only else "")
         )

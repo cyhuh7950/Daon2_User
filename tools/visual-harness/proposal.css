@@ -16,10 +16,8 @@ html[data-design="proposal"] .daon-auth-pane input:focus-visible, html[data-desi
 html[data-design="proposal"] .daon-auth-pane button[type="submit"], html[data-design="proposal"] .daon-auth-pane button:first-of-type { min-height: 42px; width: 100%; border-radius: 10px; font-size: 15px; }
 
 html[data-design="proposal"] .notebook-collection.grid { gap: 20px; }
-html[data-design="proposal"] .notebook-card { border-radius: 18px; overflow: hidden; border: 1px solid var(--daon-color-border, #e1e5ee); box-shadow: 0 1px 3px rgba(20, 30, 60, .08); transition: box-shadow .15s ease, transform .15s ease; }
+html[data-design="proposal"] .notebook-card { border-radius: 18px; border: 1px solid var(--daon-color-border, #e1e5ee); box-shadow: 0 1px 3px rgba(20, 30, 60, .08); transition: box-shadow .15s ease, transform .15s ease; }
 html[data-design="proposal"] .notebook-card:hover { box-shadow: 0 8px 22px rgba(20, 30, 60, .14); transform: translateY(-2px); }
-html[data-design="proposal"] .notebook-card-art { min-height: 120px; }
-html[data-design="proposal"] .notebook-card-body { padding: 14px 16px 16px; }
 
 html[data-design="proposal"] .connectors-pane { max-width: 960px; margin: 0 auto; padding: 22px 26px; border: 1px solid var(--daon-color-border, #d5dae5); border-radius: 18px; background: var(--daon-color-surface, #fff); }
 html[data-design="proposal"] .connectors-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
@@ -32,7 +30,3 @@ html[data-design="proposal"] .connector-status { padding: 2px 10px; border-radiu
 
 /* 보정: 로그인 입력은 1열, 노트북 카드 본문은 카드 폭을 채운다 */
 html[data-design="proposal"] .daon-auth-grid { grid-template-columns: 1fr; }
-html[data-design="proposal"] .notebook-card-grid { position: relative; }
-html[data-design="proposal"] .notebook-card-main { width: 100%; display: block; text-align: center; }
-html[data-design="proposal"] .notebook-card-art { display: grid; place-items: center; width: 100%; }
-html[data-design="proposal"] .notebook-card-menu-button { position: absolute; top: 8px; right: 8px; }
