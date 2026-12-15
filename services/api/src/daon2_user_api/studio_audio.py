@@ -25,6 +25,7 @@ class _EgressModel:
 
 class AudioOverviewGenerator(_Base):
     type_id = "audio_overview"
+    fix_names = True
     max_tokens = 6000
     SCHEMA = {"type": "object", "properties": {
         "title": {"type": "string"}, "summary": {"type": "string"},

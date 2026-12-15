@@ -453,6 +453,7 @@ class VideoOverviewGenerator(_Base):
     움직임 설정(장면 전환·항목 등장·자막 얹기)에 따라 그림 구간을 나눠 mp4로 합성한다.
     장면 출처: 슬라이드에서 만들기(from_slides_output_id, LLM 없음) > 확정 장면 목록 > LLM 장면 계획."""
     type_id = "video_overview"
+    fix_names = True
     max_tokens = 6000
 
     def __init__(self, reader, llm, config: "TtsConfig | Callable[[str], TtsConfig | None]", *, egress_gate: StudioEgressGate | None = None,  # type: ignore[no-untyped-def]
