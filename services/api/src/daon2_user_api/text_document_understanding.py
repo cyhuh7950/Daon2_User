@@ -311,7 +311,7 @@ class OpenAICompatibleTextDocumentAdapter:
         }
         key = selection.credential_text(required=False) if hasattr(selection, "credential_text") else None
         url = f"{base}/chat/completions"
-        payload = openai_chat_payload(url, payload)
+        payload = openai_chat_payload(url, payload, provider_code=selection.provider_code)
         if key:
             response = self._transport.post_json(url=url, api_key=key, payload=payload, timeout_seconds=120.0)
         else:

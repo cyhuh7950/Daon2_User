@@ -26,7 +26,7 @@ from .question_external_evidence import (
 from .document_index_postgres import IndexedEvidenceChunk
 from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors
 from .question_answering import (
-    AnthropicMessagesTextGenerationAdapter,
+    AnthropicMessagesTextGenerationAdapter, EoulGatewayTextGenerationAdapter,
     GeneralConversationRequest, GroundedQuestionRequest, GroundedTextResult, TextGenerationTransport,
     OllamaTextGenerationAdapter, OpenAICompatibleTextGenerationAdapter,
     TextModelSelection,
@@ -199,6 +199,7 @@ class QuestionAdapterRegistry:
         adapter_type = (
             AnthropicMessagesTextGenerationAdapter
             if selection.provider_code == "CUSTOM" and selection.adapter_type == "anthropic_compatible"
+            else EoulGatewayTextGenerationAdapter if selection.provider_code == "EOUL_GATEWAY"
             else OpenAICompatibleTextGenerationAdapter
         )
         external_adapter = adapter_type(
@@ -234,6 +235,7 @@ class QuestionAdapterRegistry:
             adapter_type = (
                 AnthropicMessagesTextGenerationAdapter
                 if selection.provider_code == "CUSTOM" and selection.adapter_type == "anthropic_compatible"
+                else EoulGatewayTextGenerationAdapter if selection.provider_code == "EOUL_GATEWAY"
                 else OpenAICompatibleTextGenerationAdapter
             )
             adapter = adapter_type(
