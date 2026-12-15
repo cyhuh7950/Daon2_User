@@ -83,6 +83,8 @@ class _CascadeConnection:
             if "state='completed'" in sql:
                 self.state, self.step, self.code = "completed", "completed", None
             elif "state='failed'" in sql:
+                if self.state not in ("accepted", "deleting"):
+                    return _Result([])
                 self.state, self.step, self.code = "failed", "failed", params[0]
             elif "safe_error_code=%s" in sql:
                 if self.step != "objects":
@@ -249,3 +251,25 @@ def test_resume_due_stops_between_requests_when_the_server_shuts_down():
     stop = threading.Event(); stop.set(); store = Due()
     assert NotebookDeletionWorker(store).resume_due(stop) == 0
     assert store.deleted == []
+
+
+def test_stopped_storage_ends_the_round_early():
+    """저장소가 통째로 멈췄으면 파일마다 기다리지 않고 이번 회차를 끝낸다. 목록은 그대로 남는다."""
+    class Down(_Objects):
+        def delete(self, key):
+            self.deleted.append(key)
+            raise ObjectStorageError("OBJECT_STORAGE_UNAVAILABLE", retryable=True)
+
+    db = _CascadeDb(); objects = Down()
+    result = NotebookDeletionWorker(PostgresNotebookDeletionStore(db, objects)).process(_CONTEXT, "request-1")
+    assert result.status == "deleting"
+    assert len(objects.deleted) == 3 and len(db.connection.files) == 4
+
+
+def test_request_already_reported_as_failed_is_not_run_again():
+    """실패로 알린 노트북은 사용자가 다시 요청할 때만 지운다."""
+    db = _CascadeDb(); db.connection.state = db.connection.step = "failed"; db.connection.code = "RETENTION_HOLD"
+    objects = _Objects()
+    result = NotebookDeletionWorker(PostgresNotebookDeletionStore(db, objects)).process(_CONTEXT, "request-1")
+    assert (result.status, result.safe_error_code) == ("failed", "RETENTION_HOLD")
+    assert db.connection.scope_deletes == 0 and objects.deleted == []

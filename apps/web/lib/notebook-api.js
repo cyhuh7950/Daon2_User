@@ -235,17 +235,31 @@ export async function getNotebookDeletion(workspaceId, notebookId, requestId, { 
   const response = await fetchImpl(`${basePath(workspaceId)}/${encodeURIComponent(notebookId)}/deletion-requests/${encodeURIComponent(requestId)}`, { method: "GET", credentials: "same-origin", cache: "no-store", signal });
   let payload;
   try { payload = await response.json(); } catch { throw new Error("NOTEBOOK_RESPONSE_INVALID"); }
-  if (!response.ok) throw new Error(typeof payload?.error?.code === "string" ? payload.error.code : "NOTEBOOK_UNAVAILABLE");
+  if (!response.ok) throw Object.assign(new Error(typeof payload?.error?.code === "string" ? payload.error.code : "NOTEBOOK_UNAVAILABLE"), { status: response.status });
   if (!exact(payload, ["data", "meta"]) || !validDeletion(payload.data)) throw new Error("NOTEBOOK_RESPONSE_INVALID");
   return payload;
 }
 
-/** 노트북이 지워질 때까지 기다린다. DB에서 지워지고 파일만 남으면 서버가 끝까지 지우므로 더 기다리지 않는다. */
+/**
+ * 노트북이 지워질 때까지 기다린다. DB에서 지워지고 파일만 남으면 서버가 끝까지 지우므로 더 기다리지 않는다.
+ * 서버가 다시 시작되는 동안 조회가 끊겨도 실패로 보지 않는다(이어서 60번, 약 30초까지).
+ */
 export async function waitForNotebookDeletion(workspaceId, notebookId, requestId, { fetchImpl = fetch, signal,
   pause = () => new Promise((resolve) => setTimeout(resolve, 500)) } = {}) {
+  let missed = 0;
   for (;;) {
     await pause();
-    const { data } = await getNotebookDeletion(workspaceId, notebookId, requestId, { fetchImpl, signal });
+    let data;
+    try {
+      ({ data } = await getNotebookDeletion(workspaceId, notebookId, requestId, { fetchImpl, signal }));
+      missed = 0;
+    } catch (error) {
+      // 중계 서버의 오류 화면(JSON 아님)과 네트워크 끊김도 일시 오류로 본다. 권한·입력 오류는 바로 알린다.
+      const transient = error instanceof TypeError || error.status >= 500 || error.message === "NOTEBOOK_RESPONSE_INVALID";
+      missed += 1;
+      if (!transient || signal?.aborted || missed >= 60) throw error;
+      continue;
+    }
     if (data.status === "completed" || (data.status === "deleting" && data.current_step === "objects")) return;
     if (data.status === "failed") throw new Error(data.safe_error_code || "NOTEBOOK_DELETE_FAILED");
   }

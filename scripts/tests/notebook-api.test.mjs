@@ -411,3 +411,28 @@ test("노트북 삭제가 실패하면 이유를 알린다", async () => {
   const { options } = deletionServer([["failed", "failed", "RETENTION_HOLD"]]);
   await assert.rejects(waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", options), /RETENTION_HOLD/u);
 });
+
+test("상태 조회가 잠깐 끊겨도 삭제 실패로 표시하지 않는다", async () => {
+  const { options } = deletionServer([["deleting", "database"], ["completed", "completed"]]);
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls += 1;
+    if (calls === 1) throw new TypeError("fetch failed");
+    if (calls === 2) return json({ error: { code: "UPSTREAM_UNAVAILABLE" } }, { status: 502 });
+    return options.fetchImpl(url);
+  };
+  await waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", { ...options, fetchImpl });
+  assert.equal(calls, 4);
+});
+
+test("상태 조회가 계속 안 되거나 권한이 없으면 알린다", async () => {
+  let calls = 0;
+  const down = async () => { calls += 1; return json({ error: { code: "UPSTREAM_UNAVAILABLE" } }, { status: 502 }); };
+  const pause = async () => {};
+  await assert.rejects(waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", { fetchImpl: down, pause }), /UPSTREAM_UNAVAILABLE/u);
+  assert.equal(calls, 60);
+  calls = 0;
+  const denied = async () => { calls += 1; return json({ error: { code: "AUTHENTICATION_REQUIRED" } }, { status: 401 }); };
+  await assert.rejects(waitForNotebookDeletion("workspace-1", "notebook-1", "request-1", { fetchImpl: denied, pause }), /AUTHENTICATION_REQUIRED/u);
+  assert.equal(calls, 1);
+});

@@ -113,6 +113,9 @@ def case():
     import psycopg
     store = PostgresCloudStore(DSN)
     with psycopg.connect(ADMIN, autocommit=True) as admin:
+        # 다른 데이터가 있는 DB에서는 아무것도 지우지 않는다.
+        others = admin.execute("SELECT count(*) FROM tenants WHERE tenant_id NOT LIKE 'qa-nbdel-%'").fetchone()[0]
+        assert others == 0, "일회용 시험 DB가 아닙니다"
         # 일회용 DB이므로 앞 시험이 남긴 요청이 이번 시험에 섞이지 않게 비운다.
         admin.execute("DELETE FROM notebook_deletion_objects")
         admin.execute("DELETE FROM notebook_deletion_requests")
@@ -226,3 +229,15 @@ def test_file_list_is_isolated_by_workspace_and_discovery_is_narrow(case):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             app.execute("UPDATE notebook_deletion_objects SET object_key='x'")
         app.rollback()
+
+
+@real_db
+def test_two_workers_on_the_same_request_remove_the_notebook_once(case):
+    """요청 처리와 주기 실행이 겹쳐도 노트북은 한 번만 지우고 실패로 바뀌지 않는다."""
+    from concurrent.futures import ThreadPoolExecutor
+    storage = _Storage()
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: case.worker(storage).process(case.context, case.request), range(4)))
+    assert {result.status for result in results} == {"completed"}
+    assert set(storage.deleted) == set(case.files)
+    assert case.ledger() == [] and case.notebooks() == 0 and case.row()[:2] == ("completed", "completed")

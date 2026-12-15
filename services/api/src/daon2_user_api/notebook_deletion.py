@@ -129,6 +129,8 @@ class PostgresNotebookDeletionStore:
                     raise NotebookError("NOTEBOOK_DELETION_NOT_FOUND", 404)
                 if str(request[1]) == "completed":
                     return
+                if str(request[1]) == "failed":  # 실패로 알린 노트북은 사용자가 다시 요청할 때만 지운다
+                    raise NotebookError("NOTEBOOK_DELETION_ENDED", 409)
                 if str(request[2]) != "objects":
                     self._delete_records(connection, context, request_id, str(request[0]))
                 # 지우다가 서버가 꺼져도 이 시각이 지나면 다시 시도한다.
@@ -193,9 +195,10 @@ class PostgresNotebookDeletionStore:
         )
 
     def _delete_objects(self, keys: list[str]) -> tuple[list[str], ObjectStorageError | None]:
-        """하나가 실패해도 나머지를 지우고, 지운 키와 첫 실패를 돌려준다."""
+        """하나가 실패해도 나머지를 지우고, 지운 키와 첫 실패를 돌려준다. 저장소가 멈췄으면 남기고 일찍 끝낸다."""
         removed: list[str] = []
         failure: ObjectStorageError | None = None
+        unavailable = 0
         for key in keys:
             try:
                 if self._object_storage is None:
@@ -204,7 +207,11 @@ class PostgresNotebookDeletionStore:
             except ObjectStorageError as error:
                 if error.code != "OBJECT_NOT_FOUND":
                     failure = failure or error
+                    unavailable = unavailable + 1 if error.retryable else 0
+                    if unavailable == 3:
+                        break
                     continue
+            unavailable = 0
             removed.append(key)
         return removed, failure
 
@@ -226,7 +233,7 @@ class PostgresNotebookDeletionStore:
             "UPDATE notebook_deletion_requests SET state='failed',current_step='failed',safe_error_code=%s ",
             (code,), " AND state IN ('accepted','deleting')",
         ), (
-            # 같은 요청을 동시에 처리한 다른 쪽이 이미 끝냈으면 그 결과를 그대로 알린다.
+            # 같은 요청을 동시에 처리한 다른 쪽이 이미 끝냈거나 전에 실패로 알린 요청이면 그 결과를 그대로 알린다.
             "UPDATE notebook_deletion_requests SET next_attempt_at=next_attempt_at ", (), "",
         ))
         if view.state == "deleting":
