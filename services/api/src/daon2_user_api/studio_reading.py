@@ -13,9 +13,10 @@ from functools import lru_cache
 from .studio_v2_types import strip_ref_labels
 
 _PLAIN = re.compile(r"[\s.,!?·…'\"“”‘’()\[\]「」『』〈〉《》:;。、，！？]+")
-_PIECE = re.compile(r"(?P<number>\d[\d,]*(?:\.\d+)?(?:\s?[십백천만억조]+)?)|(?P<latin>[A-Za-z]+)|(?P<word>[^\W\d_A-Za-z]+)|(?P<sign>[^\w\s]|_)")
-_SIGNS = {"", "퍼센트", "퍼센트포인트", "프로", "포인트", "에서", "부터", "내지", "대", "당", "분의", "슬래시", "및", "와", "과", "앤드", "플러스",
-          "더하기", "마이너스", "빼기", "곱하기", "바이", "도", "섭씨", "주식회사", "제곱미터", "원", "달러", "번", "항"}
+_PIECE = re.compile(r"(?P<number>\d[\d,]*(?:\.\d+)?(?:\s?[십백천만억조]+)?)|(?P<minus>(?<!\w)[-−](?=\d))|(?P<latin>[A-Za-z]+)|(?P<word>[^\W\d_A-Za-z]+)|(?P<sign>[^\w\s]|_)")
+_SIGNS = {"", "퍼센트", "퍼센트포인트", "프로", "포인트", "에서", "부터", "내지", "대", "당", "분의", "슬래시", "및", "와", "과", "앤드",
+          "곱하기", "바이", "도", "섭씨", "주식회사", "제곱미터", "번", "항"}
+_SIGNED = {"+": {"", "플러스", "더하기"}, "-": {"", "다시", "에서", "빼기"}, "−": {"", "빼기"}, "$": {"달러"}, "₩": {"원"}, "￦": {"원"}, "€": {"유로"}, "¥": {"엔"}}
 _ONES = {"영": 0, "공": 0, "일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "륙": 6, "칠": 7, "팔": 8, "구": 9}
 _COUNTS = {"하나": 1, "한": 1, "첫": 1, "둘": 2, "두": 2, "셋": 3, "세": 3, "석": 3, "넷": 4, "네": 4, "넉": 4, "다섯": 5, "여섯": 6,
            "일곱": 7, "여덟": 8, "아홉": 9}
@@ -44,13 +45,13 @@ def _whole(text: str) -> int | None:
         elif one in _TENS:
             section += _TENS[one]
         else:
-            last = int(one) if one.isdigit() else _ONES.get(one, _COUNTS.get(one))
+            last = int(one) if one.isdecimal() else _ONES.get(one, _COUNTS.get(one))
     return total + section + (last or 0) if text and end == len(text) else None
 
 
 def _spelled(text: str) -> str | None:
     """「일오팔팔」 → 「1588」. 숫자를 하나씩 읽은 글이 아니면 None."""
-    digits = [one if one.isdigit() else _ONES.get(one) for one in text]
+    digits = [one if one.isdecimal() else _ONES.get(one) for one in text]
     return None if not digits or None in digits else "".join(map(str, digits))
 
 
@@ -69,7 +70,9 @@ def _reads(kind: str, found: str, said: str) -> bool:
     if kind == "latin":
         return said.lower() == found.lower() or re.fullmatch(r"[가-힣]+", said) is not None
     if kind == "sign":
-        return said == found or said in _SIGNS
+        return said == found or said in _SIGNED.get(found, _SIGNS)
+    if kind == "minus":
+        return said in (found, "마이너스")
     number = _joined(found)
     return (_value(said) is not None and _value(said) == _value(number)) or _spelled(said) == number or (number, said) in {("10", "시"), ("6", "유")}
 
@@ -85,7 +88,7 @@ def reads_same(shown: str, read: str) -> bool:
         if kind == "word":
             ends = {end + len(found) for end in ends if text.startswith(found, end)}
         elif not _PLAIN.fullmatch(found):
-            most = {"latin": 4 * len(found) + 2, "sign": 6, "number": _LONGEST_NUMBER}[kind]
+            most = {"latin": 4 * len(found) + 2, "sign": 6, "minus": 4, "number": _LONGEST_NUMBER}[kind]
             ends = {end + size for end in ends for size in range(kind != "sign", min(most, len(text) - end) + 1)
                     if _reads(kind, found, text[end:end + size])}
         if not ends:
