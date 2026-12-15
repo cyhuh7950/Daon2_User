@@ -12,7 +12,7 @@ from pptx.util import Pt
 from daon2_user_api.authoring.pptx_sheet_deck import render_sheets
 from daon2_user_api.authoring.pptx_sheets import common_label
 from daon2_user_api.authoring.pptx_template_source import load_sheets
-from daon2_user_api.authoring.sheet_catalog import full_rows, read_book, view_of
+from daon2_user_api.authoring.sheet_catalog import full_rows, read_book, value_places, view_of
 from pptx_sheet_fixture import template, text
 
 
@@ -278,3 +278,20 @@ def test_history_sheet_is_left_out_when_the_company_is_unknown():
     history = next(sheet.index for sheet in book.sheets if sheet.kind == "body")
     titles = ["Ⅰ-2 용역업체의 조직 및 인원"]
     assert history in book.for_topic(titles).choices and history not in book.for_topic(titles, company_known=False).choices
+
+
+def test_only_tables_about_a_company_are_name_value_tables():
+    book = read_book(template("cover", "section", "profile"))
+    table = book.sheets[book.choices[0]].tables[0]
+    assert value_places(table) == [1, 3]
+    table.columns[:] = ["구분", "내용", "담당", "예: 산출물"]
+    assert value_places(table) == []
+
+
+def test_roadmap_sheet_stays_when_the_company_is_unknown():
+    book = read_book(template("cover", "section", "profile", "layers", "response", "schedule"))
+    index = next(sheet.index for sheet in book.sheets if sheet.kind == "body")
+    for cell in book.sheets[index].cells:
+        if cell.role in ("headline", "section_title"):
+            cell.text = "단계별 로드맵"
+    assert index in book.for_topic(["추진 전략"], company_known=False).choices

@@ -41,6 +41,11 @@ class RequirementPagesTests(unittest.TestCase):
         self.assertEqual(session_allocate(outline, meta, "pptx", 19), ({"o1": 4, "o2": 2, "o3": 4, "o4": 3}, 19))
         self.assertEqual(session_allocate(outline, meta, "docx", 19)[0], session_allocate(outline, {}, "docx", 19)[0])
 
+    def test_an_item_keeps_at_least_half_of_its_pages(self):
+        outline = _outline([(1, "A", 10), (1, "B", None), (1, "C", None)])
+        # 고정 5, 목표 35 -> 본문 30, A 10, 남은 20을 10씩. C가 150건이어도 B는 절반(5장)까지만 준다
+        self.assertEqual(session_allocate(outline, {"requirement_counts": {"o3": 150}}, "pptx", 35)[0], {"o1": 10, "o2": 5, "o3": 15})
+
     def test_no_page_moves_when_nothing_is_spare(self):
         outline = _outline([(1, "A", None), (1, "B", None)])
         self.assertEqual(session_allocate(outline, {"requirement_counts": {"o1": 40}}, "pptx", 6)[0], {"o1": 1, "o2": 1})

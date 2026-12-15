@@ -52,7 +52,7 @@ class SheetBook:
         제안사 정보를 받지 못했으면(company_known=False) 연도별 연혁 장표는 고르지 않는다(모델이 연혁을 지어낸다)."""
         titles = " / ".join(map(str, texts))
         company, schedule = bool(_COMPANY_TOPIC.search(titles)), bool(_SCHEDULE_TOPIC.search(titles))
-        left = [index for index in self.choices if (company or not self.company(index)) and (company_known or not self.history(index))
+        left = [index for index in self.choices if (company or not self.company(index)) and (company_known or not (self.company(index) and self.history(index)))
                 and (schedule or not any(table.period for table in self.sheets[index].tables))]
         return replace(self, choices=left) if left and len(left) < len(self.choices) else self
 
@@ -205,11 +205,15 @@ def period_labels(table: SheetTable, months: int | None) -> list[str]:
     return [f"{a + 1}개월" if a == b else f"{a + 1}~{b + 1}개월" for a, b in spans]
 
 
+_NAME_LABEL = re.compile(r"회사|상호|업체|기관|대표|성명|사업명|주소|설립")
+
+
 def value_places(table: SheetTable) -> list[int]:
     """이름과 값이 번갈아 놓인 표에서 값이 들어갈 머리 글 자리(일정 열을 뺀 순서). 그런 표가 아니면 빈 목록."""
     text = [index for index in range(len(table.limits)) if index not in table.period]
     guides = [at for at, index in enumerate(text) if GUIDE.search(table.columns[index])]
-    return list(range(1, len(text), 2)) if guides and len(text) % 2 == 0 and all(at % 2 for at in guides) else []
+    named = any(_NAME_LABEL.search(table.columns[index]) for index in text[::2])  # 「구분 | 내용 | 담당 | 예: 산출물」은 보통 표
+    return list(range(1, len(text), 2)) if guides and named and len(text) % 2 == 0 and all(at % 2 for at in guides) else []
 
 
 def _spec(sheet: Sheet, months: int | None = None) -> str:

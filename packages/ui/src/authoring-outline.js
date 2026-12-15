@@ -229,15 +229,16 @@ function outlineScores(outline, meta) {
 
 const pageLimitOf = (meta) => (Number.isInteger(meta?.page_limit) ? meta.page_limit : null);
 
-/** 요구가 몰린 잎(free 중)에 남는 잎의 장을 하나씩 옮긴다. 전체 장수는 그대로. 서버 follow_requirements와 같다. */
+/** 요구가 몰린 잎(free 중)에 남는 잎의 장을 하나씩 옮긴다. 전체 장수는 그대로고 주는 잎은 처음 장수의 절반은 남긴다. 서버 follow_requirements와 같다. */
 function followRequirements(alloc, free, counts) {
   if (!free.length) return;
   const need = (key) => Math.max(1, Math.ceil((counts[key] ?? 0) / REQUIREMENTS_PER_SLIDE));
+  const least = Object.fromEntries(free.map((key) => [key, Math.max(need(key), Math.ceil(alloc[key] / 2))]));
   const most = (gap) => free.reduce((best, key) => (gap(key) > gap(best) ? key : best));
   for (;;) {
     const short = most((key) => need(key) - alloc[key]);
-    const spare = most((key) => alloc[key] - need(key));
-    if (need(short) <= alloc[short] || alloc[spare] <= need(spare)) return;
+    const spare = most((key) => alloc[key] - least[key]);
+    if (need(short) <= alloc[short] || alloc[spare] <= least[spare]) return;
     alloc[short] += 1;
     alloc[spare] -= 1;
   }

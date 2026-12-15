@@ -44,7 +44,7 @@ from .session import SESSION_SCHEMA, generation_versions, outline_version, refer
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
-from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, follow_requirements, outline_scores, outline_units, progress_text
+from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, outline_units, progress_text, session_allocate
 from .slide_capacity import WIDE
 from .sheet_catalog import SheetBook, read_book
 from .sheet_evidence import with_kinds
@@ -1514,7 +1514,8 @@ class AuthoringPipeline:
                 # 요구가 어느 잎에 몰리는지는 여기서 처음 안다: 쓰기 전에 남는 장을 옮긴다(전체 장수는 그대로)
                 counts = {key: len(ids) for key, ids in mapping.items()}
                 content["outline_meta"]["requirement_counts"] = counts
-                content["outline_alloc"] = follow_requirements(outline, alloc, outline_scores(outline, content["outline_meta"]), counts)
+                target = content.get("target_pages")  # 멈춘 뒤 목차를 저장할 때와 같은 계산(같은 목차면 쓴 장을 지킨다)
+                content["outline_alloc"] = session_allocate(outline, content["outline_meta"], "pptx", target if isinstance(target, int) else None)[0]
                 content["units"] = [{**unit, "requirement_ids": list(mapping.get(unit["outline_key"], []))} for unit in
                                     outline_units(outline, content["outline_alloc"], fmt="pptx", previous_units=content["units"])]
             return content

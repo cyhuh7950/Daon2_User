@@ -1298,7 +1298,7 @@ test("점검 탭 flagged_review·outline_rfp_missing·outline_requirements·docx
   try {
     await view.flush();
     await view.click(buttonByText(view.container, "점검"));
-    for (const needle of ["확인 필요 2곳", "다시 열어 고치기", "Ⅰ-2 · 2/2 · 성과를 30% 높인다 — 근거와 다른 숫자·날짜", "Ⅱ 수행 방안 · Ⅱ. 수행 방안 — 쓸 자료 없음, 기타 확인 항목",
+    for (const needle of ["확인 필요 2곳", "다시 열어 고치기", "Ⅰ-2 · 2/2 · 성과를 30% 높인다 — 근거와 다른 숫자·날짜·이름", "Ⅱ 수행 방안 · Ⅱ. 수행 방안 — 쓸 자료 없음, 기타 확인 항목",
       "RFP 목차 중 내 목차에 없는 항목 1개", "Ⅳ. 지원 계획", "목차에 연결하지 못한 요구사항 1개", "REQ-007 교육 지원",
       "목표 20쪽 · 실제 약 15.2쪽", "Ⅰ-1 1. 배경 · 목표 6쪽 / 실제 약 3.1쪽", "목차 기준 참고"]) assert.ok(text(view).includes(needle), needle);
     assert.ok(!text(view).includes("대응 0 · 부분 0 · 누락 0"), "새 점검을 요구사항 대응 요약으로 잘못 보이지 않는다");

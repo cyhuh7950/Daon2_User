@@ -361,6 +361,7 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         issue(f"칸 {', '.join(same)}에 예시 글을 그대로 옮겼습니다. 예시는 모양만 보고, 이 사업의 구성 요소 이름으로 새로 쓰세요")
         samples.update({name: cells[name] for name in same})
     again = [name for name, text in cells.items() if known[name].role not in ("heading", "key_message")
+             and len(_letters(text)) >= 2 and not _letters(text).isdigit() and _letters(text) != _letters(known[name].text)
              and _letters(text) in {_letters(before) for before in used.get(index, {}).get(name, ())}]
     if len(again) >= SAME_NAMES:
         issue(f"칸 {', '.join(again)}의 이름이 앞 장표와 같습니다. 이 장의 내용에 맞는 이름으로 새로 쓰세요")
@@ -404,13 +405,16 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         flags.append(NUMBER_FLAG)
         issue(f"숫자 {', '.join(unknown)}이(가) 근거에 없습니다. 근거의 값으로 바꾸거나 숫자를 빼세요")
     strange = unknown_identifiers(body, [*evidence.allowed, *texts.values()])
-    companies = unknown_companies(body, [*evidence.allowed, *texts.values()])
+    companies = unknown_companies(_text_of(values, "\n"), [*evidence.allowed, *texts.values()])
     if companies:
         flags.append("ANCHOR_MISMATCH")
         issue(f"회사 이름 {', '.join(companies)}은(는) 근거에 없습니다. 빼거나 근거에 적힌 이름으로 바꾸세요")
-    missing = [name for name in map(str, row.get("requirements") or []) if not name.startswith("REQ-") and name not in body]
-    if missing and any(not table.period for table in sheet.tables):
-        issue(f"요구 {', '.join(missing[:12])}에 답한 행이 없습니다. 표에 요구 번호를 적고 답하세요")
+    asked = [name for name in map(str, row.get("requirements") or []) if not name.startswith("REQ-")]
+    room = sum(table.max_rows for table in sheet.tables if not table.period)
+    answered = _answered(body)
+    missing = [name for name in asked if name not in body and name not in answered]
+    if len(asked) - len(missing) < min(len(asked), room):  # 표 행보다 많은 요구는 행 수만큼만 답해도 된다
+        issue(f"요구 {', '.join(missing[:12])}에 답한 행이 없습니다. 표에 요구 번호를 적고 답하세요. 행이 모자라면 비슷한 요구를 한 행에 묶어 번호를 모두 적으세요")
     if strange:
         flags = list(dict.fromkeys([*flags, "ANCHOR_MISMATCH"]))
         issue(f"{', '.join(strange)}은(는) 근거에 없는 번호·날짜입니다. 근거에 적힌 그대로 쓰세요")
@@ -463,9 +467,25 @@ def _too_long(book: SheetBook, sheet: Sheet, values: Mapping[str, Any], headline
     return len(result.dropped) + len(result.overflow)
 
 
-def _text_of(values: Mapping[str, Any]) -> str:
+_ID_RUN = re.compile(r"([A-Z]{2,5}-)(\d{2,4})((?:\s*[~∼〜,·/]\s*(?:\1)?\d{2,4}(?!\d))+)")
+
+
+def _answered(text: str) -> set[str]:
+    """「SFR-001~003」·「SFR-001, 002」처럼 줄여 적은 요구 번호를 풀어 낸다."""
+    found: set[str] = set()
+    for run in _ID_RUN.finditer(text):
+        last = int(run[2])
+        for mark, digits in re.findall(r"([~∼〜,·/])\s*(?:[A-Z]+-)?(\d+)", run[3]):
+            end = int(digits)
+            numbers = range(last, end + 1) if mark in "~∼〜" and last <= end <= last + 200 else [last, end]
+            found.update(f"{run[1]}{number:0{len(run[2])}d}" for number in numbers)
+            last = end
+    return found
+
+
+def _text_of(values: Mapping[str, Any], between: str = " ") -> str:
     tables = [line for table in values["tables"].values() for line in [table["columns"], *table["rows"]]]
-    return "\n".join([*values["cells"].values(), *(" ".join(cell for cell in line if cell) for line in tables)])
+    return "\n".join([*values["cells"].values(), *(between.join(cell for cell in line if cell) for line in tables)])
 
 
 _OWN = re.compile(r"회사명|상호|업체명|대표|설립|연혁|실적|매출|자본|인원|임직원|주소|연락|전화|종사|등록\s*번호")
@@ -502,13 +522,13 @@ def _name_value_head(table: SheetTable, head: list[str], rows: list[list[str]], 
 def _without_header_copies(table: SheetTable, head: list[str], rows: list[list[str]]) -> tuple[list[list[str]], bool]:
     """(머리 글을 되풀이한 행을 빼고 칸을 비운 행들, 비운 칸이 있는가)."""
     line = [_letters(cell) for cell in head]
-    kept = [row for row in rows if [_letters(cell) for cell in row] != line or table.period] or rows
+    kept = [row for row in rows if [_letters(cell) for cell in row] != line] or rows
     names = {name for name in [*line, *(_letters(cell) for cell in table.columns)] if len(name) >= HEADER_LEAST}
     out = [[cell if not at or _letters(cell) not in names else "-" for at, cell in enumerate(row)] for row in kept]
     return out, out != kept
 
 
-HEADER_LEAST = 6  # 이보다 짧은 머리 글(「기간」·「대응 방안」)은 칸 글로도 쓴다
+HEADER_LEAST = 10  # 이보다 짧은 머리 글(「기간」·「현행 정보시스템」)은 칸 글로도 쓴다
 
 
 def _tables(item: Mapping[str, Any], sheet: Sheet, issue: Callable[[str], None], pending: list[str],
@@ -524,7 +544,11 @@ def _tables(item: Mapping[str, Any], sheet: Sheet, issue: Callable[[str], None],
             if len(cells) == len(table.limits) != len(text):  # 일정 열까지 준 행
                 cells = [cells[at] for at in text]
             return (cells + [""] * len(text))[:len(text)]
-        given_rows = _list(entry.get("rows"))
+        given_rows, given_bars = _list(entry.get("rows")), _list(entry.get("bars"))
+        titles = [_letters(cell) for cell in shaped(entry.get("columns"))]
+        if table.period and len(given_rows) > 1 and any(titles) and [_letters(cell) for cell in shaped(given_rows[0])] == titles:
+            given_bars = given_bars[1:] if len(given_bars) >= len(given_rows) else given_bars  # 머리 글을 되풀이한 첫 행은 막대와 함께 뺀다
+            given_rows = given_rows[1:]
         rows = []
         for row in given_rows:
             cells = [_without_pending(cell, pending) or ("-" if cell else "") for cell in shaped(row)]
@@ -554,12 +578,12 @@ def _tables(item: Mapping[str, Any], sheet: Sheet, issue: Callable[[str], None],
             continue
         names = period_labels(table, months)
         last = len(names) - 1
-        given_bars = [bar if isinstance(bar, list) and len(bar) == 2 and all(isinstance(end, int) for end in bar) else []
-                      for bar in _list(entry.get("bars"))]
-        bars = [sorted(min(max(end, 0), last) for end in bar) for bar in given_bars]
+        bar_ends = [bar if isinstance(bar, list) and len(bar) == 2 and all(isinstance(end, int) for end in bar) else []
+                      for bar in given_bars]
+        bars = [sorted(min(max(end, 0), last) for end in bar) for bar in bar_ends]
         if len(bars) < len(rows):
             issue(f"표 {table.id}의 일정 막대(bars)를 행마다 쓰세요")
-        if bars != [sorted(bar) for bar in given_bars]:
+        if bars != [sorted(bar) for bar in bar_ends]:
             issue(f"표 {table.id}의 일정 막대(bars)는 0~{last} 안에서 쓰세요")
         for row in rows:  # 「기간」 칸에 막대 값을 그대로 쓴 것은 머리 글로 바꾼다
             for at, cell in enumerate(row):

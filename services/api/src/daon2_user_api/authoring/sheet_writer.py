@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
@@ -12,7 +13,6 @@ from ..studio_workspace import StudioError
 from .outline import ancestors
 from .sheet_catalog import SheetBook
 from .sheet_evidence import BUSINESS, COMMON, Evidence, content_kind, is_past_proposal
-from .sheet_pages import proposer_name
 from .sheet_story import Written, check_sheets, sheet_plan_prompt, sheet_write_prompt, smaller_sheet, validate_sheet_plan
 from .storyline import storyline_chunks
 from .style_profile import _REFERENCE_PARTY
@@ -49,10 +49,18 @@ def sheet_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tup
     return sheets, used
 
 
+_NO_PROFILE = re.compile(r"[\s\-.]*(?:없음|없습니다|미정|해당\s*없음|모름)?[\s\-.]*")
+# 요청 글의 (주)는 발주처나 「기간(주)」일 수 있어 제안사라고 말한 것만 본다
+_SAID_COMPANY = re.compile(r"(?:회사명|제안사(?:명)?|업체명|상호)\s*[:：|\t]\s*[^\s,/|]{2,}"
+                           r"|(?:제안사|당사|우리\s*회사|저희\s*회사)(?:는|은|명은)?\s*(?:㈜|\(주\)|주식회사)\s*[가-힣A-Za-z]{2,}")
+
+
 def company_known(session: Mapping[str, Any]) -> bool:
     """작성자가 제안사 정보를 주었는가(입력 칸 또는 요청 글의 회사명)."""
     profile = (session.get("inputs") or {}).get("proposer_profile")
-    return bool(isinstance(profile, str) and profile.strip()) or bool(proposer_name(str(session.get("request_text") or "")))
+    if isinstance(profile, str) and not _NO_PROFILE.fullmatch(profile):
+        return True
+    return bool(_SAID_COMPANY.search(str(session.get("request_text") or "")))
 
 
 NAME_CHARS = 30

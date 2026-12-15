@@ -98,6 +98,9 @@ test("요구가 많은 항목으로 장을 옮기는 값이 서버 session_alloc
   const meta = { ...META, requirement_counts: { o1: 20, o2: 0, o3: 30, o4: 6 } };
   assert.deepEqual(allocateOutline(items, 19, "pptx", META), { alloc: { o1: 3, o2: 3, o3: 4, o4: 3 }, target: 19 });
   assert.deepEqual(allocateOutline(items, 19, "pptx", meta), { alloc: { o1: 4, o2: 2, o3: 4, o4: 3 }, target: 19 });
+  counter = 0;
+  const wide = outline([[1, "A", 10], [1, "B"], [1, "C"]]);
+  assert.deepEqual(allocateOutline(wide, 35, "pptx", { ...META, requirement_counts: { o3: 150 } }).alloc, { o1: 10, o2: 5, o3: 15 });
   assert.deepEqual(allocateOutline(items, 19, "docx", meta), allocateOutline(items, 19, "docx", META));
 });
 

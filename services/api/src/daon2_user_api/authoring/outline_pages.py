@@ -167,14 +167,15 @@ def allocate(outline: Sequence[Mapping[str, Any]], *, fmt: str, target: int | No
 
 def follow_requirements(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], scores: Mapping[str, float],
                         counts: Mapping[str, int]) -> dict[str, int]:
-    """요구가 몰린 잎에 남는 잎의 장을 하나씩 옮긴다. 전체 장수와 작성자가 정한 장수는 그대로다."""
+    """요구가 몰린 잎에 남는 잎의 장을 하나씩 옮긴다. 전체 장수와 작성자가 정한 장수는 그대로고, 주는 잎은 처음 장수의 절반은 남긴다."""
     pinned = _specified(outline, scores)
     need = {key: max(1, ceil(int(counts.get(key) or 0) / REQUIREMENTS_PER_SLIDE)) for key in alloc if key not in pinned}
+    least = {key: max(need[key], ceil(alloc[key] / 2)) for key in need}
     pages = dict(alloc)
     while True:
         short = max(need, key=lambda key: need[key] - pages[key], default=None)
-        spare = max(need, key=lambda key: pages[key] - need[key], default=None)
-        if short is None or spare is None or need[short] <= pages[short] or pages[spare] <= need[spare]:
+        spare = max(need, key=lambda key: pages[key] - least[key], default=None)
+        if short is None or spare is None or need[short] <= pages[short] or pages[spare] <= least[spare]:
             return pages
         pages[short] += 1
         pages[spare] -= 1
