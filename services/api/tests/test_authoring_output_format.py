@@ -280,7 +280,19 @@ def test_legacy_session_without_decision_still_confirms():
 
 def test_skipped_injected_inputs_are_not_open_items():
     assumptions = [{"key": k, "reason": "user_skipped", "default": "[작성 필요]"} for k in ("document_template", "style_references", "parties")]
-    assert S.unresolved_inputs(assumptions) == ["parties: [작성 필요]"]
+    assert S.unresolved_inputs(assumptions) == ["당사자: [작성 필요]"]
+
+
+def test_open_items_use_korean_names_for_saved_documents_too():
+    from daon2_user_api.authoring.export import result_document
+    doc = {"sections": [], "open_items": ["price_schedule: [작성 필요]", "제안사 소개 보완"],
+           "assumptions": [{"key": "price_schedule", "reason": "user_skipped", "default": "[작성 필요]"}]}
+    assert result_document(doc)["open_items"] == ["제안사 소개 보완", "가격과 일정 정보: [작성 필요]"]
+
+
+def test_every_template_input_has_a_korean_name():
+    keys = {item["key"] for template in REGISTRY._templates.values() for item in template.inputs}
+    assert keys and keys <= {*S.INPUT_NAMES, *S.INJECTED_INPUTS}
 
 
 # -- 파일 이름 조회 ------------------------------------------------------------

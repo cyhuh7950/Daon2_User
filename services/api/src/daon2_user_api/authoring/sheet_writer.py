@@ -31,6 +31,12 @@ def unit_kind(session: Mapping[str, Any], unit: Mapping[str, Any]) -> str:
     return content_kind([item["title"], *(row["title"] for row in ancestors(outline, item["key"]))])
 
 
+def sentence_end(profile: Mapping[str, Any] | None) -> str:
+    """학습한 기존 제안서가 주로 쓰는 문장 끝(nida·da). 섞어 쓰거나 모르면 빈 글."""
+    endings = ((profile or {}).get("stats") or {}).get("endings") or {}
+    return next((key for key in ("nida", "da") if float(endings.get(key) or 0) >= 0.6), "")
+
+
 def sheet_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tuple[list[int], list[str]]:
     """(같은 장 안 앞 잎들의 장표 번호, 다른 잎의 소제목). 장이 바뀌면 장 구분이 끼므로 이어지지 않는다."""
     units = list(session.get("units") or [])
@@ -143,7 +149,7 @@ class SheetWriter:
         evidence = self.evidence(current, unit, kind, f"{unit['title']} {topic} {asked}".strip(), gather(topic))
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence": evidence, "kind": kind,
                    "author_input": "\n".join(f"- {self.questions.get(name, name)}\n{value}" for name, value in self._inputs(current).items()),
-                   "requirements": needs, "has_rfp": bool(self.rfp)}
+                   "requirements": needs, "has_rfp": bool(self.rfp), "ending": sentence_end(current.get("style_profile"))}
         shrink = self.book.for_topic([label, unit.get("title") or ""])
         generation = self._ask(sheet_write_prompt(batch, self.book, **options))
         terms = list(_terms(generation.data))
@@ -152,7 +158,7 @@ class SheetWriter:
             again, issues = [], []
             for row in batch:
                 found = done.get(int(row["slide_no"]))
-                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long))):
+                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long or found.wrong))):
                     continue
                 if found is None:
                     again.append(row)
@@ -178,8 +184,8 @@ class SheetWriter:
         return done, terms, provider
 
 
-def _worse(found: Written) -> tuple[bool, bool, int, int]:
-    return found.sparse, found.copied, len(found.issues), found.long
+def _worse(found: Written) -> tuple[bool, bool, bool, int, int]:
+    return found.sparse, found.copied, found.wrong, len(found.issues), found.long
 
 
 def _terms(data: Any) -> list[Any]:

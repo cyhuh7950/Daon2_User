@@ -8,7 +8,7 @@ import re
 from typing import Any, Mapping
 
 from .rfp import best_subsection, matching_sections
-from .session import unresolved_inputs
+from .session import INPUT_NAMES, unresolved_inputs
 
 NOTICE = "AI 작성 초안, 전문가 검토 필요"
 STATUS_LABEL = {"covered": "대응", "partial": "부분 대응", "missing": "누락"}
@@ -134,7 +134,9 @@ def result_document(doc: Mapping[str, Any]) -> dict[str, Any]:
             key = subsection["key"] if subsection else None
         coverage.append({**row, "section_key": key})
     pending = unresolved_inputs(doc.get("assumptions") or [])
-    return {**doc, "coverage": coverage, "open_items": list(dict.fromkeys([*(doc.get("open_items") or []), *pending]))}
+    raw = {f"{key}: [작성 필요]" for key in INPUT_NAMES}  # 앞서 저장한 문서는 입력의 내부 이름으로 적혀 있다
+    kept = [item for item in doc.get("open_items") or [] if item not in raw]
+    return {**doc, "coverage": coverage, "open_items": list(dict.fromkeys([*kept, *pending]))}
 
 
 def authored_elements(output: Mapping[str, Any]) -> list[tuple]:

@@ -29,6 +29,10 @@ DOCUMENT_TEMPLATE = {"key": "document_template", "question": "문서 템플릿 �
 OUTLINE_DOCUMENT = {"key": "outline_document", "question": "목차 파일이 있으면 노트북에서 선택해 주세요.", "kind": "source_ref", "required": False, "max_sources": 1}
 # 노트북 소스 경로에서 _inputs가 붙이는 선택 입력. 질문 수 한도(MAX_QUESTIONS)에 세지 않고, 건너뛰어도 미결 항목으로 남기지 않는다.
 INJECTED_INPUTS = ("document_template", "style_references", "outline_document")
+# 화면·문서의 미결 항목에 보일 이름. 새 입력을 더하면 여기에도 더한다(없으면 키를 그대로 보인다).
+INPUT_NAMES = {"rfp_document": "제안요청서", "proposer_profile": "제안사 정보", "reference_proposals": "기존 제안서", "price_schedule": "가격과 일정 정보",
+               "purpose": "대상과 작성 목적", "document_goal": "문서 목적", "contract_type": "계약 유형", "base_contract": "기준 계약서", "parties": "당사자", "period_amount": "계약 기간과 금액",
+               "product_type": "상품 유형", "base_terms": "기준 약관", "changes": "바꾸려는 점"}
 _DROP_ON_SKIP = ("document_template", "outline_document")
 GROUNDING_WARNINGS = {"ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
@@ -474,7 +478,7 @@ def apply_outline_tree(session: Mapping[str, Any], outline: Sequence[Mapping[str
 
 def unresolved_inputs(assumptions: Sequence[Mapping[str, Any]]) -> list[str]:
     # 건너뛴 학습 문서·문서 템플릿·목차 파일은 본문에 채울 내용이 아니므로 미결 항목으로 남기지 않는다.
-    return [f"{item['key']}: [작성 필요]" for item in assumptions if item.get("default") == "[작성 필요]" and item.get("key") not in INJECTED_INPUTS]
+    return [f"{INPUT_NAMES.get(item['key'], item['key'])}: [작성 필요]" for item in assumptions if item.get("default") == "[작성 필요]" and item.get("key") not in INJECTED_INPUTS]
 
 
 def validate_review_edit(requirements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
