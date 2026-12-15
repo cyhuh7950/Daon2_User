@@ -1,8 +1,11 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from daon2_user_api.notebook import NotebookContext, NotebookDeletionView
+import pytest
+
+from daon2_user_api.notebook import NotebookContext, NotebookDeletionView, NotebookError
 from daon2_user_api.notebook_deletion import NotebookDeletionWorker, PostgresNotebookDeletionStore
+from daon2_user_api.object_queue import ObjectStorageError
 
 
 class FakeStore:
@@ -61,7 +64,7 @@ class _CascadeConnection:
         if sql.startswith("DELETE FROM document_templates"):
             return _Result([("t/ws/template/tpl-1",)])
         if "delete_notebook_scope" in sql:
-            return _Result([("t/ws/source/obj-1",)])
+            return _Result([("t/ws/source/obj-1",)] * 2)  # 두 판이 같은 파일을 쓰면 같은 키가 두 번 온다
         return _Result([])
 
 
@@ -98,4 +101,31 @@ def test_notebook_deletion_removes_generated_templates():
     assert "notebook_bindings" in sql and "binding_kind='source'" in sql and "version_id" in sql
     assert params == ("tenant", "workspace", "tenant", "workspace", "nb-1")
     # 템플릿 객체도 기존 소스 객체와 함께 지운다
-    assert sorted(objects.deleted) == ["t/ws/source/obj-1", "t/ws/template/tpl-1"]
+    assert sorted(objects.deleted) == ["_staging/t/ws/source/obj-1", "_staging/t/ws/template/tpl-1",
+                                       "t/ws/source/obj-1", "t/ws/template/tpl-1"]
+
+
+_CONTEXT = NotebookContext("tenant", "workspace", "actor", "trace", "policy")
+
+
+def test_notebook_deletion_removes_staged_copies_of_uploaded_originals():
+    """올릴 때 만든 임시 사본(_staging/…)이 남으면 「영구 삭제」 뒤에도 원문이 저장소에 남는다."""
+    objects = _Objects()
+    PostgresNotebookDeletionStore(_CascadeDb(), objects).delete_scoped(_CONTEXT, "request-1")
+    assert "_staging/t/ws/source/obj-1" in objects.deleted
+    assert len(objects.deleted) == len(set(objects.deleted))
+
+
+def test_one_failed_object_does_not_leave_the_others_behind():
+    """DB 기록이 먼저 사라지므로 하나가 실패해도 나머지 파일은 지우고, 실패는 그대로 알린다."""
+    class FailsOnce(_Objects):
+        def delete(self, key):
+            if key == "t/ws/source/obj-1":
+                raise ObjectStorageError("OBJECT_STORAGE_UNAVAILABLE", retryable=True)
+            super().delete(key)
+
+    objects = FailsOnce()
+    with pytest.raises(NotebookError) as error:
+        PostgresNotebookDeletionStore(_CascadeDb(), objects).delete_scoped(_CONTEXT, "request-1")
+    assert error.value.code == "OBJECT_STORAGE_UNAVAILABLE"
+    assert {"_staging/t/ws/source/obj-1", "t/ws/template/tpl-1"} <= set(objects.deleted)

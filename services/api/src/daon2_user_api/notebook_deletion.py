@@ -10,7 +10,7 @@ from typing import Callable, Protocol
 
 from .cloud_storage import CloudAccessContext, CloudDatabaseError, PostgresCloudStore
 from .notebook import NotebookContext, NotebookDeletionView, NotebookError
-from .object_queue import ObjectStorageError, ObjectStoragePort
+from .object_queue import ObjectKeyPolicy, ObjectStorageError, ObjectStoragePort
 
 
 class NotebookDeletionStore(Protocol):
@@ -159,15 +159,30 @@ class PostgresNotebookDeletionStore:
                     "WHERE tenant_id=%s AND workspace_id=%s AND request_id=%s",
                     (context.tenant_id, context.workspace_id, request_id),
                 )
-            if self._object_storage is not None:
-                for key in object_keys:
-                    self._object_storage.delete(key)
+            self._delete_objects(object_keys)
         except NotebookError:
             raise
         except ObjectStorageError as error:
             raise NotebookError(error.code, 503 if error.retryable else 409) from error
         except CloudDatabaseError as error:
             raise NotebookError("NOTEBOOK_UNAVAILABLE", 503) from error
+
+    def _delete_objects(self, final_keys: list[str]) -> None:
+        """정식 사본과 올릴 때 만든 임시 사본을 모두 지운다.
+
+        DB 기록은 이미 사라져 다시 찾을 수 없으므로, 하나가 실패해도 나머지를 지운 뒤 첫 실패를 알린다.
+        """
+        if self._object_storage is None:
+            return
+        failure: ObjectStorageError | None = None
+        finals = list(dict.fromkeys(final_keys))
+        for key in finals + [ObjectKeyPolicy.staging_of(key) for key in finals]:
+            try:
+                self._object_storage.delete(key)
+            except ObjectStorageError as error:
+                failure = failure or error
+        if failure is not None:
+            raise failure
 
     def mark_completed(self, context: NotebookContext, request_id: str) -> NotebookDeletionView:
         now = datetime.now(timezone.utc)
