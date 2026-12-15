@@ -8,7 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from .document_understanding_adapter import _evidence_anchors
 from .studio_context_builder import ContextPack
-from .studio_reading import reads_same
+from .studio_reading import spoken_form
 from .studio_workspace import StudioError
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -357,8 +357,8 @@ def validate_audio_script(data: Mapping[str, object], pack: ContextPack, *, min_
         used += refs
         check_anchors(text, refs, pack, w, f"script[{index}]")
         item: dict[str, object] = {"speaker": row["speaker"], "text": text, "refs": refs}
-        speech = text_field(row.get("speech"), MAX_LINE_CHARS)
-        if speech != text and reads_same(text, speech):
+        speech = spoken_form(text, text_field(row.get("speech"), MAX_LINE_CHARS))
+        if speech:
             item["speech"] = speech
         lines.append(item)
     if len(lines) < min_lines or len({line["speaker"] for line in lines}) < 2:
@@ -392,8 +392,8 @@ def validate_video_scenes(data: Mapping[str, object], pack: ContextPack, *, max_
         check_anchors(narration, slide["refs"], pack, w, f"scenes[{index}].narration")  # type: ignore[arg-type]
         scene = {k: v for k, v in slide.items() if k != "notes"}
         scene["narration"] = narration
-        speech = text_field(source_row.get("speech"), 600)
-        if speech != narration and reads_same(narration, speech):
+        speech = spoken_form(narration, text_field(source_row.get("speech"), 600))
+        if speech:
             scene["speech"] = speech
         scenes.append(scene)
     if len(scenes) < 3:

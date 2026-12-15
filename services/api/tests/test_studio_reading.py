@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from daon2_user_api.studio_reading import reads_same
+from daon2_user_api.studio_reading import reads_same, spoken_form
 
 
 @pytest.mark.parametrize("shown,read", [
@@ -15,6 +15,9 @@ from daon2_user_api.studio_reading import reads_same
     ("11일 안에 냅니다.", "십일일 안에 냅니다."),
     ("2024년 10월에 끝납니다.", "이천이십사 년 시월에 끝납니다."),
     ("전화·방문 상담입니다.", "전화 방문 상담입니다."),
+    ("한도는 1,000,000원입니다.", "한도는 100만 원입니다."), ("스물네 곳 가운데 24곳입니다.", "스물네 곳 가운데 스물네 곳입니다."),
+    ("제3조 제1항입니다.", "제삼조 제일항입니다."), ("안내는 1588번입니다.", "안내는 일오팔팔번입니다."),
+    ("The plan covers 90 days.", "The plan covers 90 days."),
     ("90일", "90일"), ("㈜가온은 3곳입니다.", "주식회사 가온은 세 곳입니다."),
 ])
 def test_숫자와_영문과_기호만_달리_읽으면_같은_글이다(shown, read):
@@ -29,10 +32,24 @@ def test_숫자와_영문과_기호만_달리_읽으면_같은_글이다(shown, 
     ("가용률은 99.5% 이상입니다.", "가용률은 995 이상입니다."),
     ("기한은 3일입니다.", "기한은 일입니다."),
     ("사업 예산은 많고 기간은 깁니다.", "사 업 예 산 은 많 고 기 간 은 깁 니 다."),
+    ("기한은 90일입니다.", "기한은 육십 일입니다."), ("가용률은 95%입니다.", "가용률은 오 퍼센트입니다."),
+    ("문의가 10% 줄었습니다.", "문의가 크게 늘지 않고 줄었습니다."), ("3일 안에 냅니다.", "삼십 일 안에 냅니다."),
+    ("The plan covers accidents for 90 days.", "The plan does not cover accidents for 90 days."),
+    ("事故を補償します。", "別の話をします。"),
     ("기한은 짧습니다.", ""), ("", "기한은 짧습니다."), ("3", "청약철회는 전화 한 통으로 끝납니다"),
 ])
 def test_내용이_다르거나_줄거나_늘면_같은_글이_아니다(shown, read):
     assert not reads_same(shown, read)
+
+
+@pytest.mark.parametrize("shown,read,spoken", [
+    ("면책은 90일입니다 [S1].", "면책은 구십 일입니다.", "면책은 구십 일입니다."),
+    ("면책은 90일입니다. [S1, S2]", "전혀 다른 말입니다.", "면책은 90일입니다."),
+    ("면책은 90일입니다.", "면책은 구십 일입니다 [S1].", "면책은 구십 일입니다."),
+    ("면책은 90일입니다.", "전혀 다른 말입니다.", ""), ("같다", "같다", ""), ("같다", "", ""),
+])
+def test_근거_표시는_읽지_않고_따로_읽을_글이_없으면_비운다(shown, read, spoken):
+    assert spoken_form(shown, read) == spoken
 
 
 def test_숫자가_많은_긴_글도_금방_견준다():
