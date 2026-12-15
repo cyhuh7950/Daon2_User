@@ -2604,8 +2604,8 @@ def test_eoul_gateway_without_models_can_be_tested_then_listed_then_selected(mon
         "assistant-default": "ready", "auto": "ready"}
 
     transport.requests.clear()
-    _eoul_test(service)
-    assert [request[3]["model"] for request in transport.requests if request[0] == "POST"] == ["auto"]
+    assert _eoul_test(service)["ok"] is True
+    assert {request[0] for request in transport.requests} == {"GET"}
 
 
 def test_eoul_gateway_relisting_ignores_models_that_disappeared(monkeypatch) -> None:
