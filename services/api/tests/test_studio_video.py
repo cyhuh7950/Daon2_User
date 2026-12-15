@@ -631,6 +631,20 @@ class VideoGeneratorV2Tests(_VideoHarness, unittest.TestCase):
             self.assertEqual([s["narration"] for s in body["scenes"]], [s["narration"] for s in PLAN["slides"]])
             self.assertEqual(len(llm.prompts), 2)
 
+    def test_long_title_and_numbered_steps_are_asked_once_for_short_words(self):
+        """2026-12-15 실제 동영상: 단계 이름이 「1」·「2」·「3」뿐이었고, 제목이 길면 두 줄이 된다. 내레이션은 그대로 둔다."""
+        long = "상담 이력 통합부터 규정 검색, 답변 초안 추천, 확인, 품질 관리까지 여섯 기능으로 구성한다"
+        steps = {**PLAN["slides"][2], "visual": "steps", "headline": long, "items": [
+            _item(str(n), "청구서류 접수일부터 3일 이내에 보험금을 지급하는 절차") for n in (1, 2, 3)]}
+        short = {"items": [{"id": "2:headline", "text": "접수부터 지급까지 세 단계다"},
+                           *({"id": f"2:items.{k}.title", "text": t} for k, t in enumerate(("서류 접수", "심사", "지급")))]}
+        llm = ScriptedLLM({**PLAN, "slides": [*PLAN["slides"][:2], steps, PLAN["slides"][3]]}, short)
+        scene = self.run_generator(self.make(llm=llm)).content["body"]["scenes"][2]
+        self.assertEqual((scene["headline"], scene["title"]), ("접수부터 지급까지 세 단계다",) * 2)
+        self.assertEqual([item["title"] for item in scene["items"]], ["서류 접수", "심사", "지급"])
+        self.assertTrue(scene["bullets"][0].startswith("서류 접수"))
+        self.assertEqual((scene["narration"], len(llm.prompts)), (PLAN["slides"][2]["narration"], 2))
+
     def test_video_generator_v2_body_and_assets(self):
         result = self.run_generator(self.make())
         self.assertEqual(result.content["schema"], "studio.video.v2")
