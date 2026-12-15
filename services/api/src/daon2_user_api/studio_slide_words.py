@@ -35,7 +35,7 @@ def _numbered(slide: Mapping[str, Any]) -> bool:
     return len(items) > 1 and all(item["text"] and _order(item["title"]) == k for k, item in enumerate(items, 1))
 
 
-def _amounts(text: str) -> set[tuple[str, str]]:
+def amounts(text: str) -> set[tuple[str, str]]:
     """숫자와 바로 뒤 단위의 첫 글자까지(「910,000천원」과 「910,000원」을 가른다)."""
     return {(number.replace(",", ""), re.sub(r"\s", "", unit)) for number, unit in _AMOUNT.findall(text)}
 
@@ -66,7 +66,7 @@ def with_short_words(slides: Sequence[Mapping[str, Any]], shorten: P.Shorten, *,
     for row in rows if isinstance(rows, list) else []:
         asked = wanted.get(str(row.get("id"))) if isinstance(row, Mapping) else None
         text = P._s(P._unescaped(row.get("text"))) if asked else ""
-        if not asked or not text or not _amounts(text) <= _amounts(asked["text"]):
+        if not asked or not text or not amounts(text) <= amounts(asked["text"]):
             continue
         index, slot = asked["id"].split(":", 1)
         if slot == "headline":

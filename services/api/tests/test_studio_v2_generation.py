@@ -35,11 +35,15 @@ class FakeReader:
 
 
 class ScriptedLLM:
+    labels = {"items": []}  # 항목 이름 확인(studio_slide_labels)의 답. 장을 만드는 답과 따로 센다
+
     def __init__(self, *responses):
         self.responses = list(responses)
         self.prompts = []
 
     def generate(self, context, prompt, cancel_check=None):
+        if prompt.schema_name == "studio_slide_labels":
+            return SimpleNamespace(data=self.labels, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
         self.prompts.append(prompt)
         data = self.responses.pop(0)
         return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
