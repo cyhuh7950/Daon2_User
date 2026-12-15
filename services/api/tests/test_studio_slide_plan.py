@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daon2_user_api.studio_context_builder import ContextPack, Passage
-from daon2_user_api.studio_slide_plan import SCHEMA_NAME, is_v2, plan_prompt, validate_v2
+from daon2_user_api.studio_slide_plan import SCHEMA_NAME, STUDIO_SLIDE_SCHEMA, is_v2, plan_prompt, validate_v2
 from daon2_user_api.studio_workspace import StudioError
 
 
@@ -226,7 +226,7 @@ def test_목록에_없는_아이콘_이름은_비슷한_이름이나_제목_낱�
 
 def test_요청문은_칸_기준과_전후_숫자를_묻는다():
     text = plan_prompt("발표 자료 슬라이드 6장")
-    assert "levels" in text and "효과 큼, 준비 부담 작음" in text
+    assert "cells" in text and "효과 큼, 준비 부담 작음" in text
     assert "pyramid는 첫 항목이 맨 위" in text
     assert "before_after" in text and "500kg" in text
 
@@ -361,3 +361,174 @@ def test_피라미드는_빈_항목이_섞여도_층_번호를_따른다():
     items = [{"title": t, "text": "무인 대출 기기" if t else "", "value": None, "icon": None, "layer": n} for t, n in zip(["", "가", "나", "다"], [None, 1, 2, 3])]
     body, _, _ = _validated(_diagram("pyramid", items))
     assert [i["title"] for i in body["slides"][1]["items"] if i["title"]] == ["다", "나", "가"]
+
+
+def _one(slide, **extra):
+    body, _, _ = validate_v2({"title": "T", "slides": [s("cover", "표지"), {**slide, **extra}]}, pack(["S1"]))
+    return body["slides"][1]
+
+
+def _named(*titles, text="무인 대출 기기"):
+    return [{"title": t, "text": text, "value": None, "icon": None} for t in titles]
+
+
+def test_hub_가운데_글도_낱말_중간에서_자르지_않는다():
+    assert _one(s("hub", "협력"), center="우리동네 공유부엌")["center"] == "공유부엌"
+
+
+def test_matrix에_섞인_기준_이름_항목은_뺀다():
+    raw = [{**i, "levels": f"효과 {a}, 준비 부담 {b}"} for i, (a, b) in
+                            zip(_named("가", "나", "다", "라"), [("큼", "작음"), ("큼", "큼"), ("작음", "작음"), ("작음", "큼")])]
+    extra = {"title": "효과", "text": "효과가 큼과 작음으로 나뉜 기준", "value": None, "icon": None, "levels": None}
+    slide = _one(s("matrix", "기준", items=[*raw, extra]), axes=["효과", "준비 부담"])
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+def test_matrix는_levels가_없으면_항목_글에서_칸을_찾는다():
+    cells = [("크고", "작은"), ("크고", "큰"), ("작고", "작은"), ("작고", "큰")]
+    items = [{**i, "text": f"효과는 {a} 준비 부담도 {b} 일"} for i, (a, b) in zip(_named("가", "나", "다", "라"), cells)]
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+    items[0]["text"] = "무인 대출 기기"
+    assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])["visual"] == "grid"
+
+
+@pytest.mark.parametrize("last", ["다시 시작", "다시 첫째로", "처음으로 돌아가기", "가 모으기"])
+def test_cycle에서_처음으로_돌아간다는_항목은_뺀다(last):
+    slide = _one(s("cycle", "순환", items=_named("가 모으기", "나누기", "요리", last)))
+    assert slide["visual"] == "cycle" and [i["title"] for i in slide["items"]] == ["가 모으기", "나누기", "요리"]
+
+
+@pytest.mark.parametrize("last", ["반복", "다시 돌아오기", "처음으로 열매 맺기", "다시 반복 개선", "다시 시작하는 용기"])
+def test_cycle의_진짜_마지막_단계는_둔다(last):
+    assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "요리", last)))["items"]) == 4
+
+
+def test_cycle에서_다시로_시작하는_진짜_단계는_둔다():
+    assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "요리", "다시 심기")))["items"]) == 4
+    assert len(_one(s("cycle", "순환", items=_named("모으기", "나누기", "다시 시작")))["items"]) == 3
+
+
+@pytest.mark.parametrize("center, shown", [("식재료", None), ("나눔 순환", "나눔 순환"), ("cycle", None), ("순환", "순환"),
+                                           ("우리동네 공유부엌", None),
+                                           ({"text": "나눔"}, None), (["나눔 순환"], None), (True, None)])
+def test_cycle_가운데_글이_한_단계의_낱말이면_비운다(center, shown):
+    slide = _one(s("cycle", "순환", items=_named("식재료 모으기", "나누기", "요리")), center=center)
+    assert slide["visual"] == "cycle" and slide.get("center") == shown
+
+
+def test_지시문은_전하는_말투와_순환_가운데_글을_일러_준다():
+    text = plan_prompt("만드세요")
+    assert "라고 말합니다" in text and "다시 시작" in text
+
+
+def test_matrix_글에서_다른_속성의_크기나_부정문을_읽지_않는다():
+    def visual(*texts):
+        items = [{**i, "text": t} for i, t in zip(_named("가", "나", "다", "라"), texts)]
+        return _one(s("matrix", "기준", items=items), axes=["중요도", "긴급도"])
+    texts = ["중요도가 높고 긴급도가 높은데 비용이 작은 일", "중요도가 높고 긴급도가 낮은데 비용이 큰 일", "중요도가 낮고 긴급도가 낮음", "중요도가 낮고 긴급도가 높음"]
+    assert visual(*texts)["visual"] == "grid"
+    assert [i["title"] for i in visual("중요도가 높고 긴급도가 높은 일", "중요도가 높고 긴급도가 낮은 일", *texts[2:])["items"]] == ["라", "가", "다", "나"]
+    assert visual(*(f"중요도가 {a} 편이 아니고 긴급도가 {b} 일" for a in ("큰", "작은") for b in ("큰", "작은")))["visual"] == "grid"
+    assert visual(*(f"중요도가 {a} 편이고 처리 긴급도가 {b} 일" for a in ("큰", "작은") for b in ("큰", "작은")))["visual"] == "matrix"
+
+
+def test_matrix_기준_이름이_두_낱말이면_끝_낱말만_같은_다른_기준은_받지_않는다():
+    items = [{**i, "text": f"효과가 {a} 비용 부담이 {b} 일"} for i, (a, b) in
+             zip(_named("가", "나", "다", "라"), [("크고", "작은"), ("크고", "큰"), ("작고", "작은"), ("작고", "큰")])]
+    assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"])["visual"] == "grid"
+
+
+@pytest.mark.parametrize("note", ["피고는 계약이 무효라고 말합니다.", "임대인 이씨는 보증금을 이미 돌려주었다고 말합니다.", "산불이 나면 바로 떠나라고 안내합니다.",
+                                  "민원 전화를 겁니다. 접수 번호를 그대로 말씀하시면 됩니다."])
+def test_노트의_말은_고쳐_쓰지_않는다(note):
+    """규칙으로 고쳐 쓰면 남의 말이 사실이 된다(2026-12-15 독립 검토). 말투는 모델에게 다시 묻는다(studio_spoken)."""
+    slides = [s("cover", "표지"), *({**s("cards", h), "notes": note} for h in "가나다")]
+    body, _, _ = validate_v2({"title": "T", "slides": slides}, pack(["S1"]))
+    assert [x["notes"] for x in body["slides"][1:]] == [note] * 3
+
+
+def test_matrix는_장에_한_번_적은_cells로_칸을_찾는다():
+    """항목마다 적는 levels는 모델이 3번에 한 번꼴로 빼먹었다(2026-12-15 실제 모델 답 64개)."""
+    items = [{**i, "text": "효과와 부담은 작지만 꾸준히 이어 갑니다."} for i in _named("가", "나", "다", "라")]
+    cells = ["효과 큼, 준비 부담 작음", "효과 큼, 준비 부담 큼", "효과 작음, 준비 부담 작음", "효과 작음, 준비 부담 큼"]
+    for axes in (["효과", "준비 부담"], None):
+        slide = _one(s("matrix", "기준", items=items), axes=axes, cells=cells)
+        assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+        assert "cells" not in slide and slide["axes"] == ["효과", "준비 부담"]
+    five = [*items, {"title": "효과", "text": "", "value": None, "icon": None}]
+    assert _one(s("matrix", "기준", items=five), axes=["효과", "준비 부담"], cells=[*cells, ""])["visual"] == "matrix"
+    for wrong in (None, cells[:3], "효과 큼", [1, 2, 3, 4], [cells[0]] * 4, [{}] * 4):
+        assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=wrong)["visual"] == "grid"
+
+
+def test_cells는_모든_장에_적게_하고_항목의_levels는_묻지_않는다():
+    slide = STUDIO_SLIDE_SCHEMA["properties"]["slides"]["items"]
+    assert "cells" in slide["required"] and "levels" not in slide["properties"]["items"]["items"]["properties"]
+
+
+def test_지시문은_전후_비교_한_장에_한_가지_변화만_담게_한다():
+    assert "바뀐 것이 둘이면 장을 나눕니다" in plan_prompt("만드세요")
+
+
+@pytest.mark.parametrize("order", ["번갈아", "기준별로"])
+def test_matrix는_기준을_하나씩_쪼개_적은_cells_여덟_개도_읽는다(order):
+    """모델은 네 항목을 「효과 큼」·「준비 부담 작음」으로 쪼개 여덟 개로 적는 일이 잦다(실제 모델 답)."""
+    items = [{**i, "text": "꾸준히 이어 갑니다."} for i in _named("가", "나", "다", "라")]
+    effect, burden = ["효과 큼", "효과 큼", "효과 작음", "효과 작음"], ["부담 작음", "부담 큼", "부담 작음", "부담 큼"]
+    cells = [one for pair in zip(effect, burden) for one in pair] if order == "번갈아" else effect + burden
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+    for wrong in (cells[:7], ["효과 큼", "부담 작음"] * 2 + ["효과 큼", "효과 큼", "부담 큼", "부담 큼"], [effect[0]] * 8):
+        assert _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=wrong)["visual"] == "grid"
+
+
+def test_matrix는_기준별로_한_줄에_이어_적은_cells도_읽는다():
+    items = [{**i, "text": "꾸준히 이어 갑니다."} for i in _named("가", "나", "다", "라")]
+    cells = ["효과 큼 효과 큼 효과 작음 효과 작음", "부담 작음 부담 큼 부담 작음 부담 큼"]
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+def test_matrix는_cells에_한_기준만_있으면_설명의_말끝이_달라도_칸을_찾는다():
+    texts = ["효과는 크고 부담은 작습니다.", "효과는 크지만 준비 부담도 큽니다.", "효과는 작지만 부담도 작습니다.", "효과도 작고 준비 부담은 큽니다."]
+    items = [{**i, "text": t} for i, t in zip(_named("가", "나", "다", "라"), texts)]
+    cells = ["효과 큼", "효과 큼", "효과 작음", "효과 작음"]
+    slide = _one(s("matrix", "기준", items=items), axes=["효과", "준비 부담"], cells=cells)
+    assert slide["visual"] == "matrix" and [i["title"] for i in slide["items"]] == ["라", "나", "다", "가"]
+
+
+RIGHT_CELLS = ["효과 큼, 준비 부담 작음", "효과 큼, 준비 부담 큼", "효과 작음, 준비 부담 작음", "효과 작음, 준비 부담 큼"]
+
+
+def _cells_slide(cells, texts=("",) * 4, names=("가", "나", "다", "라"), axes=("효과", "준비 부담")):
+    items = [{"title": n, "text": t, "value": None, "icon": None} for n, t in zip(names, texts)]
+    slide = _one(s("matrix", "기준", items=items), axes=list(axes), cells=cells)
+    return slide["visual"], [i["title"] for i in slide["items"]]
+
+
+def test_cells가_항목_설명과_어긋나면_틀린_칸에_놓지_않고_grid로_둔다():
+    texts = ("효과가 작고 준비 부담이 큰 일", "효과가 작고 준비 부담이 작은 일", "효과가 크고 준비 부담이 큰 일", "효과가 크고 준비 부담이 작은 일")
+    assert _cells_slide(RIGHT_CELLS, texts)[0] == "grid"
+
+
+def test_cells에_이름표가_붙어_있으면_순서가_달라도_이름표로_찾는다():
+    named = [f"{n}: {c}" for n, c in zip(("가", "나", "다", "라"), RIGHT_CELLS)]
+    assert _cells_slide([named[3], named[2], named[1], named[0]]) == ("matrix", ["라", "나", "다", "가"])
+    assert _cells_slide(["다른 것: " + RIGHT_CELLS[0], *named[1:]])[1][3] == "가"
+
+
+@pytest.mark.parametrize("extra", [("효과",), ("효과", "준비 부담")])
+def test_기준_이름이_항목에_섞여도_네_개뿐인_cells를_쓴다(extra):
+    names = ("가", "나", "다", "라", *extra)
+    assert _cells_slide(RIGHT_CELLS, ("",) * len(names), names) == ("matrix", ["라", "나", "다", "가"])
+
+
+def test_cells에_부정하는_말이_있으면_칸을_정하지_않는다():
+    assert _cells_slide(["효과 큼, 준비 부담 높은 편 아님", *RIGHT_CELLS[1:]])[0] == "grid"
+
+
+def test_항목이_셋_이상인_compare는_cards로_바꿔_셋째부터_사라지지_않게_한다():
+    slide = _one(s("compare", "비교", items=_named("가", "나", "다")))
+    assert slide["visual"] == "cards" and [i["title"] for i in slide["items"]] == ["가", "나", "다"]
+    assert _one(s("compare", "비교", items=_named("가", "나")))["visual"] == "compare"

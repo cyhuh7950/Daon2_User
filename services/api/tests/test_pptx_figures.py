@@ -12,7 +12,7 @@ from pptx.util import Emu
 from daon2_user_api.authoring import pptx_layouts
 from daon2_user_api.authoring.pptx_checks import check_deck
 from daon2_user_api.authoring.pptx_render import render_deck
-from daon2_user_api.authoring.pptx_figures import draw_figure, figure_kind, parse_value, ratio_label
+from daon2_user_api.authoring.pptx_figures import _value_w, draw_figure, figure_kind, parse_value, ratio_label
 from daon2_user_api.authoring.pptx_layouts import DEFAULT_THEME, MARGIN, draw
 
 WIDE = (12192000, 6858000)
@@ -369,8 +369,31 @@ def make_kpi_baseline() -> dict:
 def test_kpi_without_figure_is_unchanged(index: int, size) -> None:  # type: ignore[no-untyped-def]
     """그림 조건에 맞지 않는 kpi는 숫자 그림 이전(61599abe) 그리기와 도형 하나하나가 같다(기준 fixture)."""
     baseline = json.loads(KPI_BASELINE.read_text(encoding="utf-8"))
-    slide, _ = _render(PLAIN_KPI[index], size)
+    slide, _ = _render(PLAIN_KPI[index], size, figures=index != 1)  # 1은 긴 값이 있어 스튜디오에서는 한 줄로 줄인다(아래 시험)
     assert [list(box) for box in _boxes(slide)] == baseline[f"{index}@{size[0]}x{size[1]}"]
+
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+def test_studio_kpi_cards_keep_values_on_one_line(size) -> None:  # type: ignore[no-untyped-def]
+    """스튜디오 숫자 카드는 「340가구」가 「340 / 가구」로 꺾이지 않게 카드 모두 같은 크기로 줄인다(2026-12-15 실제 화면)."""
+    values = ["340가구", "87%", "30%"]
+    slide, _ = _render(_kpi([_item("2025 참여 가구", values[0]), _item("이용자 만족도", values[1]), _item("쓰레기 감소", values[2])]), size)
+    shapes = [s for s in slide.shapes if s.has_text_frame and s.text_frame.text in values]
+    sizes = {run.font.size.pt for s in shapes for p in s.text_frame.paragraphs for run in p.runs}
+    assert len(shapes) == 3 and len(sizes) == 1
+    assert all(_value_w(s.text_frame.text, next(iter(sizes))) <= s.width for s in shapes)
+
+
+@pytest.mark.parametrize("items", [
+    [_item("만족도", "87%"), _item("가구", "340가구"), _item("예산", "1,200만 원")],
+    [_item("가구", "340가구"), _item("방문", "1,234,567명"), _item("기간", "30일")],
+    [_item("가구", "340가구"), _item("방문", "2025년 하반기 기준 누적 1,234,567명"), _item("기간", "30일")],
+])
+def test_studio_kpi_card_next_to_a_long_value_stays_on_one_line(items) -> None:  # type: ignore[no-untyped-def]
+    """값 하나가 길어도 나머지 카드의 값은 꺾이지 않는다."""
+    slide, _ = _render(_kpi(items), SIZES[0])
+    shape = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == "340가구")
+    assert _value_w("340가구", shape.text_frame.paragraphs[0].runs[0].font.size.pt) <= shape.width
 
 
 @pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
@@ -488,3 +511,33 @@ def test_도넛_가운데_값은_꺾이지_않는다():
     box = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == "87%")
     assert fits and box.text_frame.word_wrap is False
     assert figures._value_units("%") > figures._value_units("8")
+
+
+# ---------------------------------------------------------------- 다섯·일곱 개 카드(2026-12-15 실제 동영상에서 글자가 겹침)
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+@pytest.mark.parametrize("count", [5, 7])
+@pytest.mark.parametrize("visual", ["kpi", "cards"])
+def test_studio_cards_of_five_or_seven_use_several_columns(visual: str, count: int, size) -> None:  # type: ignore[no-untyped-def]
+    if (visual, count, size) == ("kpi", 7, NARROW):
+        pytest.skip("4:3 화면에는 숫자 카드 일곱 개가 다 들어가지 않는다(스튜디오 발표 자료·동영상은 16:9)")
+    items = [_item(f"항목 {i}", f"{i * 300}명" if visual == "kpi" else None) for i in range(1, count + 1)]
+    spec = {**_kpi(items), "visual": visual}
+    slide, fits = _render(spec, size)
+    cards = [s for s in slide.shapes if _prst(s) == "roundRect"]
+    assert fits and len(cards) == count
+    for i, a in enumerate(cards):
+        assert a.left >= MARGIN and a.left + a.width <= size[0] - MARGIN + 2 and a.top + a.height <= size[1]
+        assert not any(a.left < b.left + b.width and b.left < a.left + a.width and a.top < b.top + b.height and b.top < a.top + a.height
+                       for b in cards[i + 1:])
+    rows = sorted({c.top for c in cards})
+    last = [c for c in cards if c.top == rows[-1]]
+    assert len(rows) > 1 and abs(min(c.left for c in last) - (size[0] - max(c.left + c.width for c in last))) < 20000  # 마지막 줄은 가운데
+
+
+@pytest.mark.parametrize("visual", ["kpi", "cards"])
+def test_document_cards_of_five_stay_one_column(visual: str) -> None:
+    """문서 작성 PPT(figures 꺼짐)의 카드 배치는 그대로다."""
+    items = [_item(f"항목 {i}", f"{i * 300}명" if visual == "kpi" else None) for i in range(1, 6)]
+    slide, _ = _render({**_kpi(items), "visual": visual}, SIZES[0], figures=False)
+    assert len({s.left for s in slide.shapes if _prst(s) == "roundRect"}) == 1
