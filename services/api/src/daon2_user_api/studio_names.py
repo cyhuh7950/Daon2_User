@@ -38,9 +38,8 @@ _COMMON = frozenset((
 def source_names(data: Any, pack: ContextPack, said: str = "") -> Any:
     """모델 답의 글에서 잘못 옮긴 기관 이름을 소스의 이름으로 바꾼 새 값. said(사용자 지시·확정한 구성)에 있는 이름은 그대로 둔다."""
     source = "\n".join(passage.text for passage in pack.passages)
-    files = "\n".join(dict.fromkeys(passage.filename for passage in pack.passages))
     text = re.sub(r"\s", "", f"{source}\n{said}")
-    flat = f"{text}\n{re.sub(r'\s', '', files)}"
+    flat = text + "\n" + "\n".join(re.sub(r"\s", "", file) for file in dict.fromkeys(passage.filename for passage in pack.passages))
     names = {found.group(): found["kind"] for found in _NAME.finditer(source)}
 
     def right(found: re.Match[str]) -> str:
