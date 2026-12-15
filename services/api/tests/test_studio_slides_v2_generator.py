@@ -290,3 +290,13 @@ def test_설명과_반대인_항목_이름을_고쳐_쓴다(strip):
     llm.labels = {"items": [{"id": "1:0", "verdict": "opposite", "new_title": "3일 이내 지급"}]}
     body = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "short"})[0]).content["body"]
     assert [i["title"] for i in body["slides"][1]["items"]][0] == "3일 이내 지급"
+
+
+def test_확정한_구성에_적은_말은_틀린_이름으로_보지_않는다(strip):
+    confirmed = {"title": "발표", "slides": [{"title": "표지", "points": []}, {"title": "교육", "points": ["협력사 방문 교육"]}]}
+    item = {"title": "협력사 방문", "text": "청구서류 접수일부터 3일 이내 지급", "value": None}
+    llm = ScriptedLLM({"title": "x", "slides": [PLAN_3["slides"][0], {**PLAN_3["slides"][1], "headline": "교육", "items": [item, *items("지급 한도 1,000,000원")]}]})
+    llm.labels = {"items": [{"id": "1:0", "verdict": "unrelated", "new_title": "3일 이내 지급"}]}
+    settings = {"confirm_outline": "no", "confirmed_outline": json.dumps(confirmed, ensure_ascii=False)}
+    body = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", settings)[0]).content["body"]
+    assert body["slides"][1]["items"][0]["title"] == "협력사 방문"

@@ -14,7 +14,6 @@ from .authoring import slide_plan as P
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
 from .studio_spoken import spoken_notes
-from .studio_v2_types import strip_ref_labels
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
@@ -358,22 +357,19 @@ def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w:
     return slide
 
 
-_REFS_ONLY = re.compile(r"[\[(（]?\s*S\d+(?:[\s·ㆍ,，/~&]+S\d+)*\s*[\])）]?")
+_REF_HEAD = re.compile(r"근거|출처|증거|참고|참조|관련|비고|자료|\brefs?\b", re.I)
+_REFS_ONLY = re.compile(r"(?:출처|근거)?\s*[\[(（]?\s*S\d+(?:[\s·ㆍ,，/~&]+S\d+)*\s*[\])）]?")
+_SYMBOL = re.compile(r"(?<![A-Za-z0-9])S[\s-]?\d", re.I)
 
 
-def _without_ref_cells(table: Mapping[str, Any] | None, pack: ContextPack, said: str) -> dict[str, Any] | None:
-    """표에 적은 근거 번호(「S3·S4」)를 지우고, 번호만 있던 열은 뺀다. 소스에 그대로 있는 기호이거나 없는 번호면 내용이므로 둔다."""
-    if not table:
-        return None
-    known = {p.ref for p in pack.passages if not re.search(rf"(?<![A-Za-z0-9]){p.ref}(?![0-9])", said)}
-
-    def marks(cell: str) -> bool:
-        return bool(_REFS_ONLY.fullmatch(cell)) and set(re.findall(r"S\d+", cell)) <= known
-    rows = table["rows"]
-    kept = [k for k in range(len(table["columns"])) if not any(marks(row[k]) for row in rows) or any(row[k] and not marks(row[k]) for row in rows)]
-    if not kept:
-        return None
-    return {"columns": [table["columns"][k] for k in kept], "rows": [["" if marks(row[k]) else strip_ref_labels(row[k]) for k in kept] for row in rows]}
+def _without_ref_column(table: Mapping[str, Any], known: set[str]) -> dict[str, Any] | None:
+    """표에서 근거 번호(「S3·S4」)만 적은 열을 뺀다. 머리글이 근거를 적는 열이 아니거나 다른 글이 섞였으면 내용일 수 있으므로 둔다."""
+    def marks(k: int) -> bool:
+        cells = [row[k] for row in table["rows"] if row[k]]
+        return bool(cells and _REF_HEAD.search(table["columns"][k])) and all(
+            _REFS_ONLY.fullmatch(cell) and set(re.findall(r"S\d+", cell)) <= known for cell in cells)
+    kept = [k for k in range(len(table["columns"])) if not marks(k)]
+    return {"columns": [table["columns"][k] for k in kept], "rows": [[row[k] for k in kept] for row in table["rows"]]} if kept else None
 
 
 def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int = 2,
@@ -385,11 +381,13 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     shaped = P._shaped(list(raw)[:max_slides] if isinstance(raw, list) else [], [])
     used: list[str] = []
     said = "\n".join(p.text for p in pack.passages)
+    known = set() if _SYMBOL.search(said) else {p.ref for p in pack.passages}  # 소스가 S1 같은 기호를 쓰면 표의 S1도 내용이다
     slides: list[dict[str, Any]] = []
     raw_list = list(raw)[:max_slides] if isinstance(raw, list) else []
     for index, (number, slide) in enumerate(shaped):
         path = f"slides[{index}]"
-        slide = {**slide, "table": _without_ref_cells(slide["table"], pack, said)}
+        if slide["table"] and known:
+            slide = {**slide, "table": _without_ref_column(slide["table"], known)}
         if index == 0:
             slide = {**slide, "visual": "cover", "table": None, "chart": None}
         elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":

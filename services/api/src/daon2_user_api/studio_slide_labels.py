@@ -1,7 +1,7 @@
 """뜻이 틀린 항목 이름을 설명의 말로 고친다(2026-12-15 내려받은 PPTX: 설명은 「근거가 없으면 초안을 만들지 않습니다」인데 이름은 「근거 없으면 찬성」).
 
-소스에도 설명에도 없는 낱말이 든 이름만 모아 한 번 묻는다. 모델은 맞는 이름도 틀렸다고 하므로, 새 이름이 설명에 있는 낱말로만
-되어 있고 「않다·없다」의 수까지 같을 때만 받는다. 그래서 잘못 판단해도 설명과 다른 말이 들어가지 않는다. 답이 없으면 원래 이름을 둔다.
+소스에도 설명에도 없는 낱말이 든 이름만 모아 한 번 묻는다. 모델은 맞는 이름도 틀렸다고 하므로, 새 이름이 설명의 낱말을 설명에 나온
+순서대로 쓰고 부정하는 말(않다·불가·제한)의 수까지 같을 때만 받는다. 답이 없거나 조건에 안 맞으면 원래 이름을 둔다.
 """
 from __future__ import annotations
 
@@ -13,11 +13,11 @@ from .authoring import slide_plan as P
 from .studio_slide_words import LABEL_MAX, amounts
 from .studio_text_generation import StudioPrompt
 
-_TIMES = ("cover", "section", "before_after", "compare")  # 표지와, 이름이 때·방식을 나타내는 비교 장은 설명에 없는 말이 정상이다
+_TIMES = ("cover", "section", "before_after", "compare", "timeline")  # 표지와, 이름이 때·방식을 나타내는 비교 장은 설명에 없는 말이 정상이다
 _ASK_MAX = 20
 _WHEN = re.compile(r"(?<![가-힣])(?:현재|지금|현행|기존|이전|이후|목표|향후|앞으로|종전|도입\s?[전후]|변경\s?[전후]|개선\s?[전후])(?![가-힣]{2})")  # 설명에 없어도 빠지면 뜻이 준다
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+")
-_NOT = re.compile(r"않|없|못|아니|금지|(?<![가-힣])안(?=\s)")
+_NOT = re.compile(r"않|없|못|아니|금지|불가|제외|제한|거부|거절|차단|중단|취소|(?<![가-힣])안(?=\s)")
 _SYSTEM = (
     "당신은 발표 자료에서 항목 이름이 잘못 적혔는지 보는 도구입니다. 항목마다 이름(title)과 설명(text)을 받습니다. "
     "verdict는 셋 중 하나입니다. opposite: 이름이 설명과 반대로 말합니다(설명은 줄인다는데 이름은 늘린다). "
@@ -36,18 +36,26 @@ def _flat(text: str) -> str:
     return re.sub(r"\s", "", text)
 
 
-def _said_in(word: str, text: str) -> bool:
-    """낱말이 글에 있는가. 명사형으로 바꾼 말끝(만들지 → 만듦)은 첫 글자로 본다."""
-    if word[:2] in _flat(text):
-        return True
-    noun = "가" <= word[-1] <= "힣" and (ord(word[-1]) - ord("가")) % 28 in (10, 16)  # ㄻ·ㅁ 받침
-    return noun and any(one[0] == word[0] for one in _WORD.findall(text))
+def _open(letter: str) -> str:
+    """받침을 뗀 글자(줄임·줄입 → 줄이)."""
+    return chr(ord(letter) - (ord(letter) - ord("가")) % 28) if "가" <= letter <= "힣" else letter
+
+
+def _same(word: str, said: str) -> bool:
+    """이름의 낱말이 설명의 낱말인가. 조사·어미는 다를 수 있고, 명사형(만듦·줄임·않음)은 줄기로 본다."""
+    if len(word) == 1 or said[:2] == word[:2]:
+        return said.startswith(word[:2])
+    if word[-1] == "음":
+        return said.startswith(word[:-1])
+    return (ord(word[-1]) - ord("가")) % 28 in (10, 16) and len(said) > 1 and said[0] == word[0] and _open(said[1]) == _open(word[1])  # ㄻ·ㅁ 받침
 
 
 def _faithful(name: str, text: str) -> bool:
+    if not 0 < len(name) <= LABEL_MAX or len(_NOT.findall(name)) != len(_NOT.findall(text)) or not amounts(name) <= amounts(text):
+        return False
+    said = iter(_WORD.findall(text))  # 앞에서 찾은 자리 뒤에서만 찾는다(「비용이 늘면 인력을 줄인다」 → 「인력 늘면 비용 줄임」은 안 된다)
     words = [word for word in _WORD.findall(name) if word != "안"]
-    return (0 < len(name) <= LABEL_MAX and bool(words) and all(_said_in(word, text) for word in words)
-            and len(_NOT.findall(name)) == len(_NOT.findall(text)) and amounts(name) <= amounts(text))
+    return bool(words) and all(any(_same(word, one) for one in said) for word in words)
 
 
 def with_true_labels(slides: Sequence[Mapping[str, Any]], ask: P.Shorten, source: str) -> list[dict[str, Any]]:
@@ -57,7 +65,10 @@ def with_true_labels(slides: Sequence[Mapping[str, Any]], ask: P.Shorten, source
     wanted: dict[str, dict[str, Any]] = {}
     for index, slide in enumerate(out):
         for k, item in enumerate(slide["items"] if slide["visual"] not in _TIMES else []):
-            if item["text"] and not _WHEN.search(item["title"]) and any(word[:2] not in known and not _said_in(word, item["text"]) for word in re.findall(r"[가-힣]{2,}", item["title"])):
+            said = _WORD.findall(item["text"])
+            if said and not _WHEN.search(item["title"]) and not re.search(r"\d", item["title"]) and any(
+                    word[:2] not in known and word[:2] not in _flat(item["text"]) and not any(_same(word, one) for one in said)
+                    for word in re.findall(r"[가-힣]{2,}", item["title"])):
                 wanted[f"{index}:{k}"] = item
     wanted = dict(list(wanted.items())[:_ASK_MAX])
     if not wanted:

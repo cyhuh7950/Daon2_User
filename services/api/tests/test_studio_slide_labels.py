@@ -72,11 +72,27 @@ def test_근거_번호만_든_열은_뺀다():
         "columns": ["요구", "대응"], "rows": [["조회", "화면"], ["검색", "가림"], ["초안", "표시"]]}
 
 
-def test_다른_글과_섞인_열은_번호만_지운다():
-    assert table(["요구", "비고"], [["조회", "S3, S4"], ["검색 [S3]", "관리자만"]])["rows"] == [["조회", ""], ["검색", "관리자만"]]
+@pytest.mark.parametrize("head,cells", [("출처", ["S1·S3", "S4"]), ("근거", ["출처 S1", "(S3, S4)"]), ("refs", ["S1", ""]), ("관련 규정", ["[S3]", "S3"])])
+def test_근거를_적는_머리글_아래_번호만_있으면_뺀다(head, cells):
+    assert table(["요구", head], [["조회", cells[0]], ["검색", cells[1]]]) == {"columns": ["요구"], "rows": [["조회"], ["검색"]]}
 
 
-def test_소스에_적힌_기호나_없는_번호는_지우지_않는다():
-    rows = [["가", "S3"], ["나", "S4"]]
-    assert table(["모델", "등급"], rows, source=SOURCE + " 등급은 S3과 S4로 나눈다.")["rows"] == rows
-    assert table(["모델", "등급"], [["가", "S7"], ["나", "S9"]])["rows"] == [["가", "S7"], ["나", "S9"]]
+@pytest.mark.parametrize("source,head,cells", [
+    ("중대 장애 (S1)는 1시간, 경미 장애 (S2)는 4시간", "비고", ["중대 장애 (S1)", "경미 장애 (S3)"]), ("", "비고", ["S3", "관리자만"]), ("", "모델", ["S3", "S4"]),
+    ("등급은 S1~S4로 나눈다", "관련 등급", ["S3", "S4"]), ("등급은 S-1, S-2이다", "참고", ["S1", "S3"]), ("등급은 s1, s2이다", "참고", ["S1", "S3"]),
+    ("", "번호", ["S1", "W1"]), ("", "참고", ["S7", "S9"]), ("", "참고", ["", ""])])
+def test_내용일_수_있는_칸은_그대로_둔다(source, head, cells):
+    rows = [["가", cells[0]], ["나", cells[1]]]
+    assert table(["구분", head], rows, source=SOURCE + source) == {"columns": ["구분", head], "rows": rows}
+
+
+@pytest.mark.parametrize("title,text,new", [
+    ("외부 유출 차단", "고객 자료의 외부 반출은 불가합니다.", "고객 자료 외부 반출"), ("비밀 유지", "비공개 자료는 따로 보관합니다.", "공개 자료 보관"),
+    ("비용 아끼기", "비용이 늘면 인력을 줄입니다.", "인력 늘면 비용 줄임"), ("순서 바꾸기", "절차를 줄입니다.", "절감"), ("문 열기", "외부인 출입을 제한합니다.", "외부인 출입")])
+def test_모델이_잘못_답해도_반대_뜻이_되는_이름은_받지_않는다(title, text, new):
+    assert asked(title, new, text, verdict="unrelated") == (title, 1)
+
+
+@pytest.mark.parametrize("title,visual", [("2027년 상반기", "cards"), ("1단계 준비", "steps"), ("착수", "timeline")])
+def test_숫자가_든_이름과_일정은_묻지_않는다(title, visual):
+    assert asked(title, "답변 초안", visual=visual) == (title, 0)

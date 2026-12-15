@@ -468,7 +468,7 @@ class SlidesGenerator(_Base):
         ctx.progress(85, "슬라이드 디자인")
 
         shorten = self._shortener(ctx)
-        body = {**body, "slides": with_short_words(with_true_labels(body["slides"], shorten, _said(ctx, pack)), shorten, headlines=headlines is None)}
+        body = {**body, "slides": with_short_words(with_true_labels(body["slides"], shorten, f"{_said(ctx, pack)}\n{json.dumps(confirmed or {}, ensure_ascii=False)}"), shorten, headlines=headlines is None)}
         # validate_v2가 continued를 빼지만 fit_plan(연속 깨기)은 읽으므로 기본값을 채워 넘기고, 끝나면 거짓 값은 다시 뺀다
         slides, _ = fit_plan([{**s, "continued": bool(s.get("continued"))} for s in body["slides"]], None, shorten=shorten,
                              cancel_check=ctx.cancel_check, split=split, **slide_render.FIT)
