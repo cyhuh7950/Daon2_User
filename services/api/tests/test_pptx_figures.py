@@ -511,3 +511,33 @@ def test_도넛_가운데_값은_꺾이지_않는다():
     box = next(s for s in slide.shapes if s.has_text_frame and s.text_frame.text == "87%")
     assert fits and box.text_frame.word_wrap is False
     assert figures._value_units("%") > figures._value_units("8")
+
+
+# ---------------------------------------------------------------- 다섯·일곱 개 카드(2026-12-15 실제 동영상에서 글자가 겹침)
+
+@pytest.mark.parametrize("size", SIZES, ids=SIZE_IDS)
+@pytest.mark.parametrize("count", [5, 7])
+@pytest.mark.parametrize("visual", ["kpi", "cards"])
+def test_studio_cards_of_five_or_seven_use_several_columns(visual: str, count: int, size) -> None:  # type: ignore[no-untyped-def]
+    if (visual, count, size) == ("kpi", 7, NARROW):
+        pytest.skip("4:3 화면에는 숫자 카드 일곱 개가 다 들어가지 않는다(스튜디오 발표 자료·동영상은 16:9)")
+    items = [_item(f"항목 {i}", f"{i * 300}명" if visual == "kpi" else None) for i in range(1, count + 1)]
+    spec = {**_kpi(items), "visual": visual}
+    slide, fits = _render(spec, size)
+    cards = [s for s in slide.shapes if _prst(s) == "roundRect"]
+    assert fits and len(cards) == count
+    for i, a in enumerate(cards):
+        assert a.left >= MARGIN and a.left + a.width <= size[0] - MARGIN + 2 and a.top + a.height <= size[1]
+        assert not any(a.left < b.left + b.width and b.left < a.left + a.width and a.top < b.top + b.height and b.top < a.top + a.height
+                       for b in cards[i + 1:])
+    rows = sorted({c.top for c in cards})
+    last = [c for c in cards if c.top == rows[-1]]
+    assert len(rows) > 1 and abs(min(c.left for c in last) - (size[0] - max(c.left + c.width for c in last))) < 20000  # 마지막 줄은 가운데
+
+
+@pytest.mark.parametrize("visual", ["kpi", "cards"])
+def test_document_cards_of_five_stay_one_column(visual: str) -> None:
+    """문서 작성 PPT(figures 꺼짐)의 카드 배치는 그대로다."""
+    items = [_item(f"항목 {i}", f"{i * 300}명" if visual == "kpi" else None) for i in range(1, 6)]
+    slide, _ = _render({**_kpi(items), "visual": visual}, SIZES[0], figures=False)
+    assert len({s.left for s in slide.shapes if _prst(s) == "roundRect"}) == 1

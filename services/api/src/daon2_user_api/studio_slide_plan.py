@@ -351,6 +351,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     raw = [_tidied(one) for one in raw] if isinstance(raw, list) else None
     shaped = P._shaped(list(raw)[:max_slides] if isinstance(raw, list) else [], [])
     used: list[str] = []
+    said = "\n".join(p.text for p in pack.passages)
     slides: list[dict[str, Any]] = []
     raw_list = list(raw)[:max_slides] if isinstance(raw, list) else []
     for index, (number, slide) in enumerate(shaped):
@@ -360,6 +361,8 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":
             slide = {**slide, "visual": "cards"}
         original = P._unescaped(raw_list[number - 1]) if 0 < number <= len(raw_list) and isinstance(raw_list[number - 1], Mapping) else {}
+        if slide["visual"] == "compare" and len(slide["items"]) > P.SLIDE_TYPES["compare"]["items"][1]:
+            slide = {**slide, "visual": "cards"}  # compare는 둘만 그려 셋째 항목부터 사라진다
         planned = slide["visual"]
         original = _with_matrix_axes(original)
         slide = _diagram_extras(slide, original, pick_icons=slide["visual"] not in P._NON_CONTENT)
@@ -379,7 +382,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         check_anchors(text, refs, pack, w, path)
         used += refs
         checked.pop("continued", None)
-        checked["notes"] = text_field(spoken_notes(checked["notes"]), 1500)
+        checked["notes"] = text_field(spoken_notes(checked["notes"], said), 1500)
         slides.append({**checked, "refs": refs})
     if len(slides) < min_slides:
         raise StudioError("STUDIO_VALIDATION_FAILED", 502)

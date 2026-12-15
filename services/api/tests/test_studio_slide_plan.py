@@ -526,3 +526,9 @@ def test_기준_이름이_항목에_섞여도_네_개뿐인_cells를_쓴다(extr
 
 def test_cells에_부정하는_말이_있으면_칸을_정하지_않는다():
     assert _cells_slide(["효과 큼, 준비 부담 높은 편 아님", *RIGHT_CELLS[1:]])[0] == "grid"
+
+
+def test_항목이_셋_이상인_compare는_cards로_바꿔_셋째부터_사라지지_않게_한다():
+    slide = _one(s("compare", "비교", items=_named("가", "나", "다")))
+    assert slide["visual"] == "cards" and [i["title"] for i in slide["items"]] == ["가", "나", "다"]
+    assert _one(s("compare", "비교", items=_named("가", "나")))["visual"] == "compare"

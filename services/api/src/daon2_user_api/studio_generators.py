@@ -510,7 +510,8 @@ class SlidesGenerator(_Base):
         data = better_plan(lambda reminder: self._ask(ctx, SP.plan_prompt(task) + reminder, SP.STUDIO_SLIDE_SCHEMA, pack,
                                                       tokens=min(9000, 450 * len(items) + 600)), len(items), StudioError,
                            source="\n".join(p.text for p in pack.passages),
-                           titles=[str(item["title"]) for item in items])
+                           titles=[str(item["title"]) for item in items],
+                           few=[str(item["title"]) for item in items if len(item["points"]) == 1])
         raw = [s for s in V.as_list(data.get("slides"), 2 * OUTLINE_LIMITS["slides"]) if isinstance(s, Mapping)]
         titles = [str(item["title"]) for item in items]
         by_title = {V.text_field(s.get("headline"), 100): s for s in raw}
