@@ -17,7 +17,7 @@ _TIMES = ("cover", "section", "before_after", "compare", "timeline")  # 표지�
 _ASK_MAX = 20
 _WHEN = re.compile(r"(?<![가-힣])(?:현재|지금|상반기|하반기|현행|기존|이전|이후|목표|향후|앞으로|종전|도입\s?[전후]|변경\s?[전후]|개선\s?[전후])(?![가-힣]{2})")  # 설명에 없어도 빠지면 뜻이 준다
 _WORD = re.compile(r"[가-힣A-Za-z0-9]+")
-_CLAUSE = re.compile(r"(?<=[가-힣])(?:고|며|면서|지만|는데|은데|거나)(?=[\s,])|[.!?;](?:\s|$)")
+_CLAUSE = re.compile(r"(?<=[가-힣])(?:(?<![사재광창])고|며|면서|지만|는데|은데|거나)(?=[\s,])|[.!?;](?:\s|$)")
 _NOT = re.compile(r"않|없|못|아니|금지|불가|제외|제한|거부|거절|차단|중단|취소|면제|(?<![가-힣])안(?=\s)")
 _SYSTEM = (
     "당신은 발표 자료에서 항목 이름이 잘못 적혔는지 보는 도구입니다. 항목마다 이름(title)과 설명(text)을 받습니다. "
@@ -52,16 +52,17 @@ def _same(word: str, said: str) -> bool:
 
 
 def _faithful(name: str, text: str) -> bool:
-    """설명의 한 절만으로 지은 이름인가. 절을 건너 이으면 뜻이 뒤집힌다(「비용이 줄고 품질이 늘어난다」 → 「비용 늘어남」)."""
-    return any(_from_clause(name, clause) for clause in _CLAUSE.split(text))
-
-
-def _from_clause(name: str, text: str) -> bool:
+    """새 이름이 설명의 한 절에 나온 낱말을 그 순서대로 썼고, 부정하는 말의 수가 설명 전체와 같은가.
+    절을 건너 이으면(「비용이 줄고 품질이 늘어난다」 → 「비용 늘어남」) 또는 뒤의 부정을 빼면(「저장하고 있지 않다」 → 「저장」) 뜻이 뒤집힌다."""
     if not 0 < len(name) <= LABEL_MAX or len(_NOT.findall(name)) != len(_NOT.findall(text)) or not amounts(name) <= amounts(text):
         return False
-    said = iter(_WORD.findall(text))  # 앞에서 찾은 자리 뒤에서만 찾는다(「비용이 늘면 인력을 줄인다」 → 「인력 늘면 비용 줄임」은 안 된다)
     words = [word for word in _WORD.findall(name) if word != "안"]
-    return bool(words) and all(any(_same(word, one) for one in said) for word in words)
+    return bool(words) and any(_in_order(words, clause) for clause in _CLAUSE.split(text))
+
+
+def _in_order(words: list[str], clause: str) -> bool:
+    said = iter(_WORD.findall(clause))  # 앞에서 찾은 자리 뒤에서만 찾는다(「비용이 늘면 인력을 줄인다」 → 「인력 늘면 비용 줄임」은 안 된다)
+    return all(any(_same(word, one) for one in said) for word in words)
 
 
 def with_true_labels(slides: Sequence[Mapping[str, Any]], ask: P.Shorten, source: str) -> list[dict[str, Any]]:
