@@ -12,10 +12,12 @@ from pptx import Presentation
 import daon2_user_api.authoring.pipeline as pipeline_module
 from daon2_user_api.authoring import session as S
 from daon2_user_api.authoring.outline import outline_signature
+from daon2_user_api.authoring.outline_pages import session_allocate
 from daon2_user_api.authoring.pipeline import SHEET_FALLBACK_WARNING, AuthoringPipeline
 from daon2_user_api.authoring.pptx_sheet_deck import pack_groups, render_sheets
 from daon2_user_api.authoring.sheet_catalog import read_book
-from daon2_user_api.authoring.sheet_pages import cover_of, has_sheets, matrix_pages, requirement_groups
+from daon2_user_api.authoring.sheet_pages import cover_of, has_sheets, labelled_project, matrix_pages, matrix_rows, requirement_groups
+from daon2_user_api.authoring.sheet_writer import company_known
 from daon2_user_api.authoring.slide_plan import slide_shape
 from daon2_user_api.studio_source_reader import SourceSection, SourceText
 from daon2_user_api.studio_v2_export import export_v2
@@ -47,7 +49,7 @@ class SheetLlm:
     """기획은 고를 장표를 돌려 가며, 쓰기는 spec의 칸 번호마다 짧은 글을 쓴다."""
 
     def __init__(self, change=None):
-        self.prompts, self.change = [], change
+        self.prompts, self.change, self.slides = [], change, 0
 
     def generate(self, context, prompt, cancel_check=None):
         self.prompts.append(prompt)
@@ -64,10 +66,12 @@ class SheetLlm:
             data = self.change(prompt, data)
         return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="CUSTOM", connection_short_code="MS")
 
-    @staticmethod
-    def slide(part):
-        cells = [{"id": name, "text": "처리 절차 확립"[:int(limit)]} for name, limit in re.findall(r"(c\d+): [^,|]+, (\d+)자", part)]
-        tables = [{"id": name, "columns": ["가"] * int(count), "rows": [["점검"] * int(count)] * 3, "bars": [[0, 1]] * 3}
+    def slide(self, part):
+        self.slides += 1  # 장마다 이름이 다르다
+        text = "가나다라마바사아자차카타파하"[self.slides % 14] + "안 처리 절차 확립"
+        cells = [{"id": name, "text": text[:int(limit)]} for name, limit in re.findall(r"(c\d+): [^,|]+, (\d+)자", part)]
+        asked = (re.findall(r"^  - (\w+-\d+):", part, re.M) + ["점검"] * 3)[:3]
+        tables = [{"id": name, "columns": ["가"] * int(count), "rows": [[head, *["점검"] * (int(count) - 1)] for head in asked], "bars": [[0, 1]] * 3}
                   for name, count in re.findall(r"표 (t\d+): 열 (\d+)개", part)]
         return {"slide_no": int(part.split("\n", 1)[0]), "cells": cells, "tables": tables, "notes": "발표 말", "refs": ["S2"]}
 
@@ -188,6 +192,47 @@ def test_cover_values_come_from_rfp_and_author():
     cover = cover_of("사업", "초안", "2026. 1. 1", ["가", "발주기관 : 새빛공단, 담당"], "회사명: 한결시스템\n실적")
     assert (cover["agency"], cover["proposer"], cover["title"]) == ("새빛공단", "한결시스템", "제안서")
     assert cover_of("", "초안", "", [], "(주)한결 소개")["proposer"] == "(주)한결" and cover_of("", "초안", "", [], "")["proposer"] == ""
+
+
+def test_cover_reads_values_written_on_the_next_line():
+    rfp = ["사업명\n상담지식통합구축용역\n주관기관\n새빛공단\n2026. 1.", "발주기관은 다음을 따른다"]
+    assert cover_of("", "초안", "", rfp, "")["agency"] == "새빛공단"
+    assert cover_of("", "초안", "", ["주관기관\n사업기간: 7개월"], "")["agency"] == ""
+    assert labelled_project(rfp) == "상담지식통합구축용역"
+    assert labelled_project(rfp, ["상담 지식 통합 구축 용역 제안서를 써 주세요"]) == "상담 지식 통합 구축 용역"  # 요청 글의 띄어쓰기를 따른다
+    assert labelled_project(["사업명은 다음과 같다", "가나다"]) == ""
+
+
+def test_cover_shows_the_project_of_the_rfp():
+    content, _, _ = generate(session_of())
+    cover = content["document"]["sheet_deck"]["cover"]
+    assert cover["project"] == "상담 지식 통합" and cover["agency"] == "새빛공단" and cover["title"] == "제안서"
+
+
+def test_matrix_rows_are_spread_evenly():
+    many = [{"id": f"SFR-{i:03d}", "text": f"요구 {i}"} for i in range(1, 142)]
+    sizes = [len(row["slide"]["table"]["rows"]) for row in matrix_rows({"requirements": many}, 14)]
+    assert sum(sizes) == 141 and set(sizes) == {10, 11}
+
+
+def test_pages_follow_the_number_of_requirements():
+    """요구가 몰린 잎이 남는 잎의 장을 받는다. 정한 장수와 전체 장수는 그대로다."""
+    outline = [{"key": "o1", "level": 1, "title": "기술 부문", "pages": None, "source": "file"},
+               {"key": "o2", "level": 2, "title": "기능 요구사항", "pages": None, "source": "file"},
+               {"key": "o3", "level": 2, "title": "사업 이해", "pages": None, "source": "file"},
+               {"key": "o4", "level": 2, "title": "특징과 장점", "pages": 4, "source": "file"}]
+    needs = [{"id": f"SFR-{i:03d}", "text": f"요구 {i}", "mandatory": True, "category": ""} for i in range(1, 31)]
+
+    def link(prompt, data):
+        if prompt.schema_name != "authoring_outline_requirements":
+            return data
+        return {"rows": [{"requirement_id": row["id"], "leaf_key": "o2"} for row in needs]}
+    session = session_of(outline)
+    session["requirements"] = needs
+    session["outline_meta"] = {**session["outline_meta"], "requirements_for": None}
+    content, _, _ = generate(session, SheetLlm(link))
+    assert content["outline_alloc"] == {"o2": 4, "o3": 2, "o4": 4} and content["target_pages"] == session["target_pages"]
+    assert {unit["outline_key"]: len(unit["slides"]) for unit in content["units"]} == content["outline_alloc"]
 
 
 def test_matrix_size_follows_the_requirement_count():
@@ -342,3 +387,37 @@ def test_real_proposal_tells_the_author_what_was_removed():
     content, _, _ = generate(session_of(), original=real_proposal())
     check = next(check for check in content["document"]["checks"] if check["id"] == "template_cleanup")
     assert check["summary"]["removed_pictures"] and any("한빛병원" in text for text in check["items"])
+def test_cover_does_not_take_the_next_heading_as_a_value():
+    for text in ("1. 사업명\n2. 사업기간", "가. 사업명\n나. 사업기간", "사업명\n사업개요", "□ 사업명\n□ 추진 배경"):
+        assert labelled_project([text]) == "", text
+    for text in ("발주기관\n2. 사업기간", "주관기관\n수행기관", "주관기관\n○ 담당부서"):
+        assert cover_of("", "초안", "", [text], "")["agency"] == "", text
+    assert labelled_project(["사업명\n사업비 관리 시스템 구축"]) == "사업비 관리 시스템 구축"
+
+
+def test_saving_the_same_outline_keeps_every_written_unit():
+    """요구에 맞춰 나눈 장수는 멈춘 뒤 목차를 그대로 저장할 때 다시 나눈 장수와 같다(저장하며 키 순서가 바뀌어도)."""
+    outline = [{"key": key, "level": 1, "title": title, "pages": None, "source": "file"}
+               for key, title in (("o3", "개요"), ("o1", "기능"), ("o2", "보안"), ("o4", "사업 이해"), ("o5", "데이터"))]
+    needs = [{"id": f"SFR-{i:03d}", "text": f"요구 {i}", "mandatory": True, "category": ""} for i in range(1, 63)]
+    places = ["o1"] * 30 + ["o2"] * 2 + ["o5"] * 30
+
+    def link(prompt, data):
+        if prompt.schema_name != "authoring_outline_requirements":
+            return data
+        return {"rows": [{"requirement_id": row["id"], "leaf_key": place} for row, place in zip(needs, places)]}
+    session = session_of(outline)
+    session["requirements"] = needs
+    session["outline_meta"] = {**session["outline_meta"], "requirements_for": None}
+    session["outline_alloc"] = dict(sorted(session["outline_alloc"].items(), reverse=True))
+    content, _, _ = generate(session, SheetLlm(link))
+    alloc, _ = session_allocate(content["outline"], content["outline_meta"], "pptx", content["target_pages"])
+    assert content["outline_alloc"] == alloc
+
+
+def test_company_is_known_only_when_the_author_names_it():
+    for session in ({"request_text": "소요 기간(주)을 적어 주세요"}, {"request_text": "발주처 한국가스(주) 제안서"},
+                    {"inputs": {"proposer_profile": "없음"}}, {"inputs": {"proposer_profile": " - "}}, {}):
+        assert not company_known(session), session
+    for session in ({"request_text": "회사명: 한결소프트"}, {"request_text": "우리 회사는 ㈜한결입니다"}, {"inputs": {"proposer_profile": "한결, 2010년 설립"}}):
+        assert company_known(session), session

@@ -12,7 +12,7 @@ from pptx.util import Pt
 from daon2_user_api.authoring.pptx_sheet_deck import render_sheets
 from daon2_user_api.authoring.pptx_sheets import common_label
 from daon2_user_api.authoring.pptx_template_source import load_sheets
-from daon2_user_api.authoring.sheet_catalog import full_rows, read_book, view_of
+from daon2_user_api.authoring.sheet_catalog import full_rows, read_book, value_places, view_of
 from pptx_sheet_fixture import template, text
 
 
@@ -249,3 +249,49 @@ def test_heading_goes_when_all_its_boxes_are_empty():
         "cells": cells, "tables": {sheet.tables[0].id: {"rows": [["가", "나", "다"]]}}}}], title="", agency="", proposer="")
     words = [shape.text_frame.text for shape in Presentation(io.BytesIO(made.content)).slides[0].shapes if shape.has_text_frame]
     assert [f"글 {cell.id}" in words for cell in heads] == [True, False]
+
+
+def hinted(sample):
+    book = read_book(template())
+    index = book.choices[1]
+    cell = next(cell for cell in book.cells(index) if cell.role not in ("heading", "key_message"))
+    cell.text = cell.hint = sample
+    return next(part for part in book.spec(index).replace(" | ", "\n").split("\n") if f"{cell.id}:" in part)
+
+
+def test_sample_numbers_are_hidden_from_the_model():
+    shown = hinted("정량 목표를 입력하세요 (예: 응답 속도 3초 이하, 가용성 99.9% 보장)")
+    assert "3초" not in shown and "99.9" not in shown and "○○초 이하" in shown and "○○% 보장" in shown
+
+
+def test_long_samples_are_cut_between_words():
+    assert "「객관적 정량…」" in hinted("객관적 정량 진도관리(EVM) 체계 수립")
+
+
+def test_name_value_table_shows_every_value_place():
+    book = read_book(template("cover", "section", "profile"))
+    assert '["회사명", "(값)", "대표자", "(값)"]' in book.spec(book.choices[0])
+
+
+def test_history_sheet_is_left_out_when_the_company_is_unknown():
+    book = read_book(template("cover", "section", "profile", "layers", "response", "schedule"))
+    history = next(sheet.index for sheet in book.sheets if sheet.kind == "body")
+    titles = ["Ⅰ-2 용역업체의 조직 및 인원"]
+    assert history in book.for_topic(titles).choices and history not in book.for_topic(titles, company_known=False).choices
+
+
+def test_only_tables_about_a_company_are_name_value_tables():
+    book = read_book(template("cover", "section", "profile"))
+    table = book.sheets[book.choices[0]].tables[0]
+    assert value_places(table) == [1, 3]
+    table.columns[:] = ["구분", "내용", "담당", "예: 산출물"]
+    assert value_places(table) == []
+
+
+def test_roadmap_sheet_stays_when_the_company_is_unknown():
+    book = read_book(template("cover", "section", "profile", "layers", "response", "schedule"))
+    index = next(sheet.index for sheet in book.sheets if sheet.kind == "body")
+    for cell in book.sheets[index].cells:
+        if cell.role in ("headline", "section_title"):
+            cell.text = "단계별 로드맵"
+    assert index in book.for_topic(["추진 전략"], company_known=False).choices

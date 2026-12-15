@@ -43,6 +43,7 @@ class Evidence:
     past: list[tuple[str, str]] = field(default_factory=list)
     knowledge: list[tuple[str, str]] = field(default_factory=list)
     allowed: list[str] = field(default_factory=list)
+    company_known: bool = True  # 작성자가 제안사 정보를 주었는가
     old: list[str] = field(default_factory=list)  # 옛 고객 정보를 가리는 글(이름을 지우지 않은 기존 제안서·템플릿 원문)
 
     def texts(self) -> dict[str, str]:
@@ -106,6 +107,22 @@ def carried_facts(text: str, old: Sequence[str], allowed: Sequence[str]) -> list
     found = [match.group(0).strip() for pattern in (_FACTS, _ORGS) for match in pattern.finditer(text)]
     found += [name for source in old for name in (match.group(1).strip() for match in _NAMED.finditer(source)) if _tight(name) in here]
     return list(dict.fromkeys(fact for fact in found if _has(past, fact) and not _has(fresh, fact)))
+
+
+# 앞 낱말에 붙은 (주)는 그 낱말의 것(「다온소프트(주)」·「기간(주)」)이라 뒤 낱말을 이름으로 보지 않는다
+_COMPANY_NAME = re.compile(r"(?<![가-힣A-Za-z0-9])(?:㈜|\(주\)|주식회사)[^\S\n]*([가-힣A-Za-z][가-힣A-Za-z0-9]+)")
+_PARTICLES = re.compile(r"(?:입니다|이다|이며|이고|에서|에게|으로|까지|부터|은|는|이|가|을|를|의|와|과|에|로|도|만)*")
+_NOT_COMPANY = re.compile(r"(?:설립|형태|등기|전환|법인|정관|대표)")
+
+
+def unknown_companies(text: str, sources: Sequence[str]) -> list[str]:
+    """「㈜한결」처럼 회사로 적은 이름 중 sources 어디에도 없는 것."""
+    pool = _tight("\n".join(sources))
+
+    def known(name: str) -> bool:
+        return any(name[:end] in pool and _PARTICLES.fullmatch(name[end:]) for end in range(len(name), 1, -1))
+    return list(dict.fromkeys(match.group(0) for match in _COMPANY_NAME.finditer(text)
+                              if not _NOT_COMPANY.match(match[1]) and not known(match[1])))
 
 
 def unknown_numbers(text: str, sources: Sequence[str]) -> list[str]:

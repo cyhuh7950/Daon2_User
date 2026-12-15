@@ -16,6 +16,7 @@ AGENDA_PER_SLIDE = 8
 TOC_LINES_PER_PAGE = 40
 DEFAULT_LEAF_PAGES = {"pptx": 3, "docx": 2}
 SLIDE_BATCH = 3
+REQUIREMENTS_PER_SLIDE = 6  # 장표 한 장의 표에 읽기 좋게 담는 요구 수. 화면 authoring-outline.js와 같은 값
 # 확인 단계 예상 시간: 호출 종류별 가중치(초). 실서버 재시험 두 번(같은 목차 잎 7개·장표 23장 + 고정 5장: 1차 약 10분 — 취소·
 # 이어 쓰기 포함, 기획 일부 2~3분 / 2차 약 5분)의 가운데(약 8분)가 나오게 기획 40초·3장 묶음(자료 계획 + 작성) 20초.
 # 워드 단위는 12단위 약 5분(25초)·6단위 약 5분 30초(55초, 늘려 쓰기 많음)의 가운데 40초.
@@ -164,6 +165,22 @@ def allocate(outline: Sequence[Mapping[str, Any]], *, fmt: str, target: int | No
     return alloc, fixed_total + sum(alloc.values())
 
 
+def follow_requirements(outline: Sequence[Mapping[str, Any]], alloc: Mapping[str, int], scores: Mapping[str, float],
+                        counts: Mapping[str, int]) -> dict[str, int]:
+    """요구가 몰린 잎에 남는 잎의 장을 하나씩 옮긴다. 전체 장수와 작성자가 정한 장수는 그대로고, 주는 잎은 처음 장수의 절반은 남긴다."""
+    pinned = _specified(outline, scores)
+    need = {key: max(1, ceil(int(counts.get(key) or 0) / REQUIREMENTS_PER_SLIDE)) for key in alloc if key not in pinned}
+    least = {key: max(need[key], ceil(alloc[key] / 2)) for key in need}
+    pages = dict(alloc)
+    while True:
+        short = max(need, key=lambda key: need[key] - pages[key], default=None)
+        spare = max(need, key=lambda key: pages[key] - least[key], default=None)
+        if short is None or spare is None or need[short] <= pages[short] or pages[spare] <= least[spare]:
+            return pages
+        pages[short] += 1
+        pages[spare] -= 1
+
+
 def outline_scores(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, Any]) -> dict[str, float]:
     """목차 항목 key → 배점. 항목의 rfp_ref가 가리키는 RFP 목차 항목 점수."""
     rfp_scores = {row.get("key"): row.get("score") for row in meta.get("rfp_outline") or [] if isinstance(row, Mapping)}
@@ -179,8 +196,11 @@ def session_allocate(outline: Sequence[Mapping[str, Any]], meta: Mapping[str, An
                      target: int | None) -> tuple[dict[str, int], int]:
     """세션의 outline_meta(배점·제외 규정·RFP 분량)로 allocate를 부른다. 확인 단계와 멈춘 상태 목차 바꾸기가 함께 쓴다."""
     page_limit = meta.get("page_limit")
-    return allocate(outline, fmt=fmt, target=target, scores=outline_scores(outline, meta), excludes=meta.get("excludes") or NO_EXCLUDES,
-                    page_limit=page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else None)
+    scores = outline_scores(outline, meta)
+    alloc, actual = allocate(outline, fmt=fmt, target=target, scores=scores, excludes=meta.get("excludes") or NO_EXCLUDES,
+                             page_limit=page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else None)
+    counts = meta.get("requirement_counts")
+    return (follow_requirements(outline, alloc, scores, counts) if fmt == "pptx" and isinstance(counts, Mapping) else alloc), actual
 
 
 def source_scale(meta: Mapping[str, Any], fmt: str, target: int | None, alloc: Mapping[str, int],

@@ -47,16 +47,21 @@ class SheetBook:
         """글을 넣어 보려고 연 파일을 놓는다(큰 템플릿은 수십 MB). 다시 쓰면 다시 연다."""
         self._prs = None
 
-    def for_topic(self, texts: Iterable[str]) -> SheetBook:
-        """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를, 일정표 장표는 일정을 설명하는 항목에서만 고른다."""
+    def for_topic(self, texts: Iterable[str], *, company_known: bool = True) -> SheetBook:
+        """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를, 일정표 장표는 일정을 설명하는 항목에서만 고른다.
+        제안사 정보를 받지 못했으면(company_known=False) 연도별 연혁 장표는 고르지 않는다(모델이 연혁을 지어낸다)."""
         titles = " / ".join(map(str, texts))
         company, schedule = bool(_COMPANY_TOPIC.search(titles)), bool(_SCHEDULE_TOPIC.search(titles))
-        left = [index for index in self.choices if (company or not self.company(index))
+        left = [index for index in self.choices if (company or not self.company(index)) and (company_known or not (self.company(index) and self.history(index)))
                 and (schedule or not any(table.period for table in self.sheets[index].tables))]
         return replace(self, choices=left) if left and len(left) < len(self.choices) else self
 
     def company(self, index: int) -> bool:
         return any(_COMPANY.search(cell.text) for cell in self.sheets[index].cells if cell.role in ("headline", "section_title"))
+
+    def history(self, index: int) -> bool:
+        """연도 이름표가 셋 이상인 장표."""
+        return sum(bool(re.fullmatch(r"(?:19|20)\d{2}\s*년?", cell.text.strip())) for cell in self.cells(index)) >= 3
 
     def menu(self) -> str:
         return "\n".join(f"- 장표 {index}: {_summary(self.sheets[index])}" for index in self.choices)
@@ -128,12 +133,23 @@ def _inside(blocks: Iterable[Block]) -> set[str]:
     return {name for block in blocks for item in block.items for name in [*item.tables, *_inside(item.blocks)]}
 
 
+_SAMPLE_NUMBER = re.compile(r"\d[\d,.]*(?=\s*(?:%|퍼센트|초|시간|건|배|명|원|억|TB|GB|점|개월|분(?![가-힣])))")
+
+
+def shown_sample(part: str) -> str:
+    """모델에 보이는 예시 한 줄. 긴 문장은 낱말 사이에서 자르고, 예시 목표치는 근거 없이 옮겨 쓰지 않게 가린다."""
+    if not GUIDE.search(part) and len(part) > HINT_LEAD + 2:
+        cut = part[:HINT_LEAD]
+        space = cut.rfind(" ") if part[HINT_LEAD] != " " else -1
+        part = (cut[:space] if space >= 4 else cut).rstrip() + "…"
+    return _SAMPLE_NUMBER.sub("○○", part)
+
+
 def _hint(cell: Cell) -> str:
     """칸에 무엇을 쓰는지 알려 주는 예시. 안내 문구가 아닌 긴 예시 문장은 앞부분만 보인다(그대로 베끼는 모델이 있다)."""
     if not cell.hint or (cell.role == "key_message" and not GUIDE.search(cell.hint)):
         return ""
-    parts = [part if GUIDE.search(part) or len(part) <= HINT_LEAD + 2 else part[:HINT_LEAD].rstrip() + "…" for part in cell.hint.split(" / ")]
-    return f" 「{' / '.join(parts)}」"
+    return f" 「{' / '.join(map(shown_sample, cell.hint.split(' / ')))}」"
 
 
 def _block_summary(block: Block) -> str:
@@ -189,13 +205,24 @@ def period_labels(table: SheetTable, months: int | None) -> list[str]:
     return [f"{a + 1}개월" if a == b else f"{a + 1}~{b + 1}개월" for a, b in spans]
 
 
+_NAME_LABEL = re.compile(r"회사|상호|업체|기관|대표|성명|사업명|주소|설립")
+
+
+def value_places(table: SheetTable) -> list[int]:
+    """이름과 값이 번갈아 놓인 표에서 값이 들어갈 머리 글 자리(일정 열을 뺀 순서). 그런 표가 아니면 빈 목록."""
+    text = [index for index in range(len(table.limits)) if index not in table.period]
+    guides = [at for at, index in enumerate(text) if GUIDE.search(table.columns[index])]
+    named = any(_NAME_LABEL.search(table.columns[index]) for index in text[::2])  # 「구분 | 내용 | 담당 | 예: 산출물」은 보통 표
+    return list(range(1, len(text), 2)) if guides and named and len(text) % 2 == 0 and all(at % 2 for at in guides) else []
+
+
 def _spec(sheet: Sheet, months: int | None = None) -> str:
     out = ["- " + _line(cell) for cell in sheet.cells if cell.role not in SERVER_ROLES]
     for block in sheet.blocks:
         out += _block_spec(block, 0)
     for table in sheet.tables:
         text = [index for index in range(len(table.limits)) if index not in table.period]
-        form = [index for index in text if GUIDE.search(table.columns[index])]
+        form = [text[at] for at in value_places(table)] or [index for index in text if GUIDE.search(table.columns[index])]
         names = ", ".join(json.dumps("(값)" if index in form else " ".join(table.columns[index].split()) or f"열 {index + 1}", ensure_ascii=False)
                           for index in text)
         limits = "·".join(str(table.limits[index]) for index in text)

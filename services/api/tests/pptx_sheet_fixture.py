@@ -162,15 +162,30 @@ def matrix(prs: Any, slide: Any) -> None:
               + [[f"00{n}", "명칭을 입력하세요", "목차를 입력하세요", "OO"] for n in range(1, 6)], 39)
 
 
+def profile(prs: Any, slide: Any) -> None:
+    """이름과 값이 번갈아 놓인 회사 정보 표와 연도별 연혁. 기본 묶음에는 넣지 않는다."""
+    frame(slide, "I", "일반현황", "I-1", "1. 제안사 일반현황", "", "• 강점을 입력하세요", "가. 제안사 일반현황을 입력하세요")
+    table(slide, 25, 210, [90, 180, 90, 180], [["회사명", "회사명을 입력하세요", "대표자", "대표자명"],
+                                               ["사업 분야", "분야를 입력하세요", "설립연도", "0000"], ["주소", "주소", "전화", "전화"]], 40)
+    for row in range(4):
+        y = 360 + row * 100
+        box(slide, 25, y, 545, 90)
+        text(slide, 35, y + 30, 90, 25, str(2026 - row), 13, True)
+        text(slide, 140, y + 8, 420, 74, f"{2026 - row}. OO 주요 실적을 입력하세요")
+
+
 PAGES = {"cover": cover, "section": section, "cards": cards, "layers": layers, "response": response, "schedule": schedule,
          "matrix": matrix}
+
+
+EXTRA = {"profile": profile}
 
 
 def template(*names: str) -> bytes:
     prs = Presentation()
     prs.slide_width, prs.slide_height = Pt(W), Pt(H)
     for name in names or PAGES:
-        PAGES[name](prs, prs.slides.add_slide(prs.slide_layouts[6]))
+        (PAGES | EXTRA)[name](prs, prs.slides.add_slide(prs.slide_layouts[6]))
     buffer = io.BytesIO()
     prs.save(buffer)
     return buffer.getvalue()
