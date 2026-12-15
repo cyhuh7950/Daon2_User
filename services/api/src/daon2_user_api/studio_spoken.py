@@ -28,7 +28,9 @@ _CLAIMS = re.compile(r"주장|증언|진술|원고|피고|따르면|[라다]고 
 _RULES = re.compile(
     r"(?<![A-Za-z])(?:headline|narration|before_after)(?![A-Za-z])|(?<![A-Za-z])(?<![A-Za-z] )layer(?:은|는)"
     r"|(?<![A-Za-z])(?<![A-Za-z] )(?:kpi|matrix|funnel|pyramid|hierarchy)(?:로|은|는|의| ?장(?=과|은|에|이|의))"
-    r"|두 시점에 잰 숫자는|시점마다 항목|바탕을 1로 (?:한 층|하여)|첫 항목이 (?:맨 위 )?꼭대기|한 장에는? 한 가지 변화만|둘이면 장을 나누|앞의? 장과 달리 이번 장")
+    r"|두 시점에 잰 숫자는|시점마다 항목|바탕을 1로 (?:한 층|하여)|첫 항목이 (?:맨 위 )?꼭대기|한 장에는? 한 가지 변화만|둘이면 장을 나누|앞의? 장과 달리 (?:이번 장|여기서는)")
+# 「~가 이 장의 핵심입니다」처럼 장을 가리켜 앞말을 되풀이하는 문장(동영상은 소리로 읽고 자막에도 낸다). 숫자가 들었으면 내용이 있을 수 있어 둔다.
+_POINT = re.compile(r"이 (?:장|장면|슬라이드)의 (?:가장 )?(?:핵심|요점|요지)(?:입니다|이에요|은|는)")
 _MANY = {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"}
 
 THIN_REMINDER = (" 앞서 쓴 답은 items에 항목을 하나만 쓴 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
@@ -42,10 +44,11 @@ def _sentences(text: object) -> list[str]:
 
 
 def _leaked(sentences: Sequence[str], source: str) -> set[int]:
-    """지시문의 말이 샌 문장 번호. 그 말이 조사까지 그대로 소스에도 있으면(대소문자 무시) 내용으로 본다."""
+    """지시문의 말이 샌 문장과 장을 가리켜 되풀이하는 문장 번호. 그 말이 조사까지 그대로 소스에도 있으면(대소문자 무시) 내용으로 본다."""
     said = source.lower()
-    return {i for i, one in enumerate(sentences) if any(not re.search(r"(?<![a-z])" + re.escape(found.lower()), said)
-                                                      for found in _RULES.findall(one))}
+    found = lambda one: _RULES.findall(one) + ([] if _QUANTITY.search(one) else _POINT.findall(one))
+    return {i for i, one in enumerate(sentences) if any(not re.search(r"(?<![a-z])" + re.escape(hit.lower()), said)
+                                                      for hit in found(one))}
 
 
 def without_rules(text: object, source: str = "") -> str:
