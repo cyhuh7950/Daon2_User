@@ -22,6 +22,7 @@ from .studio_egress import StudioEgressGate, mask_text
 from .studio_generators import _Base, confirmed_list
 from .studio_illustrations import illustrations_for
 from .studio_infographic import _font, _width, wrap
+from .studio_spoken import better_plan
 from .studio_v2_generation import GenerationContext, GenerationResult
 from .studio_workspace import StudioContext, StudioError
 from .tts_engines import AudioResult, Spoken, TtsClient, TtsConfig, TtsEngine, TtsError, synthesize_dialogue
@@ -549,7 +550,9 @@ class VideoOverviewGenerator(_Base):
         else:
             lo, hi, span = LENGTHS.get(str(ctx.settings.get("length", "normal")), LENGTHS["normal"])
             ctx.progress(8, "장면 작성")
-            data = self._ask(ctx, plan_prompt(lo, hi, span), VIDEO_PLAN_SCHEMA, pack, tokens=self.max_tokens)
+            data = better_plan(lambda reminder: self._ask(ctx, plan_prompt(lo, hi, span) + reminder, VIDEO_PLAN_SCHEMA, pack,
+                                                          tokens=self.max_tokens), hi, StudioError,
+                               source="\n".join(p.text for p in pack.passages))
             body, warnings, used = validate_video_plan(data, pack, max_scenes=hi + 4)
             if ctx.settings.get("confirm_outline") == "yes" or (plan is not None and plan.mode == "pick"):
                 # 장면 목록에서 멈춘다(보고서와 같은 outline_review 봉투). TTS·화면 그리기·MP4 합성은 확정한 뒤에만 한다.

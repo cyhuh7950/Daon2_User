@@ -622,6 +622,15 @@ class _VideoHarness:
 class VideoGeneratorV2Tests(_VideoHarness, unittest.TestCase):
     """동영상 생성기 v2(디자인 2단계 작업 5): 디자인 장면·움직임 설정·슬라이드에서 만들기."""
 
+    def test_short_or_coached_plan_is_asked_once_more(self):
+        """모델이 한두 장면만 쓰거나 발표자에게 이르는 내레이션을 쓰면(2026-12-15 실제 모델 답) 한 번만 다시 묻는다."""
+        coached = {**PLAN, "slides": [*PLAN["slides"][:3], {**PLAN["slides"][3], "narration": "숫자를 그대로 말씀하시면 됩니다."}]}
+        for first in ({**PLAN, "slides": PLAN["slides"][:2]}, coached):
+            llm = ScriptedLLM(first, PLAN)
+            body = self.run_generator(self.make(llm=llm)).content["body"]
+            self.assertEqual([s["narration"] for s in body["scenes"]], [s["narration"] for s in PLAN["slides"]])
+            self.assertEqual(len(llm.prompts), 2)
+
     def test_video_generator_v2_body_and_assets(self):
         result = self.run_generator(self.make())
         self.assertEqual(result.content["schema"], "studio.video.v2")

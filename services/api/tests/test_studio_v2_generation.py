@@ -238,7 +238,8 @@ class GeneratorTests(unittest.TestCase):
         empty = {"visual": "cards", "headline": "빈 챕터", "items": [], "table": None, "chart": None, "notes": "", "refs": ["S1"]}
         paid = {"visual": "text", "headline": "3일 안에 지급합니다", "items": [{"title": "", "text": "3일 이내 지급", "value": None}],
                 "table": None, "chart": None, "notes": "", "refs": ["S1"]}
-        result = SlidesGenerator(FakeReader(), ScriptedLLM({"title": "발표", "slides": [cover, empty, paid]})).generate(
+        plan = {"title": "발표", "slides": [cover, empty, paid]}
+        result = SlidesGenerator(FakeReader(), ScriptedLLM(plan, plan)).generate(  # 빈 cards 장이 있어 한 번 다시 묻는다
             gen_ctx("slides", {"length": "short"})[0])
         self.assertEqual(result.content["schema"], "studio.slides.v2")
         self.assertEqual([slide["headline"] for slide in result.content["body"]["slides"]][0], "표지")
