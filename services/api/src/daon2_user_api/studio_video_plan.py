@@ -12,6 +12,7 @@ from .authoring import slide_plan as P
 from .studio_context_builder import ContextPack
 from .studio_slide_plan import STUDIO_SLIDE_SCHEMA, plan_prompt as _slide_plan_prompt, validate_v2
 from .studio_slide_render import FIT
+from .studio_slide_words import Words
 from .studio_spoken import paired_without_rules
 from .studio_validation import Warnings, check_anchors, ensure_size, text_field
 from .studio_workspace import StudioError
@@ -111,15 +112,16 @@ def _paired_rows(raw: list[Any], kept: list[dict[str, Any]]) -> list[Mapping[str
 
 
 def validate_video_plan(data: Mapping[str, Any], pack: ContextPack, *,
-                        max_scenes: int) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
-    """(body, warnings, used_refs). body = {title, scenes:[슬라이드 계획 키 + narration·speech + 호환 키]}. 장면 2개 미만이면 실패."""
+                        max_scenes: int, words: Words = list) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+    """(body, warnings, used_refs). body = {title, scenes:[슬라이드 계획 키 + narration·speech + 호환 키]}. 장면 2개 미만이면 실패.
+    words는 긴 제목·번호뿐인 이름표를 고치는 함수(`with_short_words`)다. 내레이션 짝을 지은 뒤, 도식이 넘치는지 재기 전에 부른다."""
     raw = _raw_rows(data, max_scenes)
     body, warnings, used = validate_v2({"title": data.get("title"), "slides": raw}, pack, min_slides=2, max_slides=max_scenes)
     w = Warnings()
     w.items.extend(warnings)
     rows = _paired_rows(raw, body["slides"])
     said = "\n".join(p.text for p in pack.passages)
-    body["slides"] = P.keep_whole(body["slides"], **FIT)  # 넘치는 도식은 cards로(장면 수·원문 유지, 유료 호출 없음)
+    body["slides"] = P.keep_whole(words(body["slides"]), **FIT)  # 넘치는 도식은 cards로(장면 수·원문 유지, 유료 호출 없음)
     scenes: list[dict[str, Any]] = []
     for index, (slide, row) in enumerate(zip(body["slides"], rows)):
         shown, read = paired_without_rules(row.get("narration"), row.get("speech"), said)

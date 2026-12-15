@@ -33,7 +33,7 @@ _RULES = re.compile(
 _POINT = re.compile(r"이 (?:장|장면|슬라이드)의 (?:가장 )?(?:핵심|요점|요지)(?:입니다|이에요|은|는)")
 _MANY = {"cards", "icon_rows", "steps", "timeline", "compare", "grid", "cycle", "funnel", "pyramid", "hierarchy", "hub", "matrix", "before_after"}
 
-THIN_REMINDER = (" 앞서 쓴 답은 items에 항목을 하나만 쓴 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
+THIN_REMINDER = (" 앞서 쓴 답은 items에 항목을 하나만 쓰거나 비워 둔 장이 있었습니다. 이번에는 모든 장을 빠짐없이 쓰되, "
                  "소스에 여럿이 나오면(기관, 단계, 층, 할 일 등) 그 장의 items에 하나도 빼지 않고 모두 적습니다.")
 REMINDER = (" 앞서 쓴 답은 notes·narration이 발표자에게 이르는 말투였습니다. 이번에는 모든 장을 빠짐없이 쓰되 "
             "'순환이라고 말합니다'가 아니라 '순환입니다'처럼 청중에게 하는 말로만 씁니다. 소스에 나온 사람이나 자료의 말은 누가 한 말인지 그대로 밝힙니다.")
@@ -98,7 +98,9 @@ def _told(data: Mapping[str, Any], source: str = "") -> tuple[int, bool]:
 
 
 def _count(row: Mapping[str, Any]) -> int:
-    return len(row["items"]) if isinstance(row.get("items"), list) else 0
+    """글이 있는 항목 수(빈 껍데기는 치지 않는다)."""
+    items = row["items"] if isinstance(row.get("items"), list) else []
+    return sum(any(item.get(key) for key in ("title", "text", "value")) if isinstance(item, Mapping) else bool(item) for item in items)
 
 
 def _charted(row: Mapping[str, Any]) -> bool:
@@ -106,23 +108,27 @@ def _charted(row: Mapping[str, Any]) -> bool:
     return any(isinstance(row.get(key), Mapping) and bool(row[key].get(body)) for key, body in (("table", "rows"), ("chart", "series")))
 
 
+def _lacking(row: Mapping[str, Any]) -> bool:
+    """항목이 여럿이어야 하는 그림에 하나 이하이거나, 숫자 장(kpi)이 비었다."""
+    return not _charted(row) and (row.get("visual") in _MANY and _count(row) < 2 or row.get("visual") == "kpi" and not _count(row))
+
+
 def _thin(data: Mapping[str, Any], few: Collection[str] = (), filled: bool = False) -> int:
     """항목이 여럿이어야 하는데 하나 이하로 적은 장 수(표지·표·차트·숫자·글 장은 빼고). few는 하나여도 되는 장의 제목이고,
     filled면 빈 장은 뒤에서 채우므로 세지 않는다."""
-    return sum(row.get("visual") in _MANY and not _charted(row) and _count(row) < 2 and not (filled and not _count(row))
-               and str(row.get("headline")) not in few for row in _rows(data)[1:])
+    return sum(_lacking(row) and not (filled and not _count(row)) and str(row.get("headline")) not in few for row in _rows(data)[1:])
 
 
 def _rich(data: Mapping[str, Any]) -> Counter[str]:
-    """표지를 뺀 장에서 항목이 둘 이상이거나 표·차트가 있는 장을 그림 유형마다 센 수."""
-    return Counter(str(row.get("visual")) for row in _rows(data)[1:] if _charted(row) or _count(row) > 1)
+    """표지를 뺀 장에서 항목이 둘 이상이거나(숫자 장은 하나 이상) 표·차트가 있는 장을 그림 유형마다 센 수."""
+    return Counter(str(row.get("visual")) for row in _rows(data)[1:] if _charted(row) or _count(row) > (row.get("visual") != "kpi"))
 
 
 def _refilled(first: Mapping[str, Any], again: Mapping[str, Any], share: float) -> bool:
     """모자란 장이 실제로 채워졌다: 여럿인 장이 늘었거나 새로 채운 그림 유형이 첫 답에서 모자랐던 것이고, 전체 항목도 첫 답만큼 있다.
     (모자란 장을 빼거나 다른 유형으로 이름만 바꾼 답은 아니다.)"""
     old, new = _rich(first), _rich(again)
-    poor = {str(row.get("visual")) for row in _rows(first)[1:] if not _charted(row) and _count(row) < 2} & _MANY
+    poor = {str(row.get("visual")) for row in _rows(first)[1:] if _lacking(row)}
     return (new.total() > old.total() or any(new[one] > old[one] for one in poor)) \
         and sum(map(_count, _rows(again))) >= sum(map(_count, _rows(first))) * share
 

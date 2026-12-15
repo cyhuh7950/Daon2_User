@@ -67,10 +67,11 @@ DIAGRAM_BUDGET = ("cycle 3~6개, funnel 3~5개(value는 소스에 있는 숫자�
 def plan_prompt(task: str) -> str:
     """스튜디오 슬라이드 요청 지시문. task는 장 수·확정 구성 문구."""
     return (f"{task}. 첫 장은 표지(cover)이고 headline에 발표 제목을 꼭 씁니다. 그다음은 소스의 주제 하나당 한 장입니다. "
-            "1) headline은 그 슬라이드 내용이 말하는 주장·결론 문장(40자 이내)이고, headline만 이어 읽어도 흐름이 서야 합니다. "
+            "1) headline은 그 슬라이드 내용이 말하는 주장·결론 문장(30자 이내, 화면 한 줄)이고, headline만 이어 읽어도 흐름이 서야 합니다. "
             "슬라이드가 하는 일을 설명하는 문장('특징을 정리합니다' 같은 것)은 쓰지 않습니다. "
             f"2) 내용 슬라이드마다 정보를 담은 시각 구성({', '.join(v for v in STUDIO_VISUALS if v not in P._NON_CONTENT and v != 'text')}) "
             "하나를 고릅니다. 글머리표 나열 슬라이드는 만들지 않습니다. text는 핵심 메시지 하나일 때만 씁니다. "
+            "표지와 text를 빼고는 items(표·차트 장은 table·chart)를 비운 장을 만들지 않습니다. 정리하는 마지막 장도 남길 내용을 items에 적습니다. "
             "절차·단계는 steps, 일정·연혁은 timeline, 근거 있는 숫자는 kpi, 두 가지 비교는 compare, 네 갈래는 grid입니다. "
             "다시 처음으로 돌아오는 흐름은 cycle, 수가 줄어드는 단계는 funnel, 층이 있는 기반은 pyramid(pyramid는 첫 항목이 맨 위 꼭대기, 마지막 항목이 맨 아래 바탕이고, 항목마다 layer에 맨 아래 바탕을 1로 한 층 번호를 적습니다), "
             "위아래 조직·분류는 hierarchy(첫 항목이 위), 가운데 하나와 둘레는 hub(center 필수), "
@@ -84,7 +85,7 @@ def plan_prompt(task: str) -> str:
             "cycle·hub는 가운데 글 center(8자 이내, cycle은 순환 전체를 부르는 이름, hub 둘레 items에는 가운데 글과 같은 항목을 넣지 않습니다), matrix는 가로·세로 이름표 axes(각 12자 이내)를 함께 씁니다. "
             f"항목마다 아래 아이콘 목록에서 icon 이름 하나를 고르고 맞는 것이 없으면 null입니다: {icons.prompt_catalog()} "
             "그림만 보고 이해되게 만듭니다. 도식·아이콘·숫자 그림이 주인공이고, 장 위 글은 짧은 낱말로 씁니다. "
-            "헤드라인은 24자 안팎, 이름표(title)는 12자 이내를 권하고, 설명은 notes로 가니 항목 text는 한 문장입니다. "
+            "이름표(title)는 내용을 나타내는 12자 이내 낱말이고('1', '1단계'처럼 번호만 쓰지 않습니다), 설명은 notes로 가니 항목 text는 한 문장입니다. "
             f"도식 항목 수: {DIAGRAM_BUDGET} "
             "3) 같은 visual을 3장 넘게 연달아 쓰지 않습니다. "
             "4) 글자는 소스 구간에서 확인한 내용만 줄여 씁니다. 새 사실·숫자·이름을 넣지 않습니다. kpi 값과 chart 숫자는 그 슬라이드 refs "
@@ -314,6 +315,19 @@ def _keep_values(slide: dict[str, Any], planned: str) -> dict[str, Any]:
     return {**slide, "items": [P.value_in_title(item) for item in slide["items"]]}
 
 
+def _never_blank(slide: dict[str, Any]) -> dict[str, Any]:
+    """항목이 빈 장이 제목만 있는 빈 화면이 되지 않게 한다: 표·차트 자료가 있으면 그것을 그리는 장으로, 없으면 제목을 크게 보이는
+    핵심 메시지 장(text)으로 바꾼다. 장 구분(section)은 제목만으로 그리는 장이라 그대로 둔다."""
+    items = [item for item in slide["items"] if item["title"] or item["text"] or item["value"]]
+    if slide["visual"] == "section" or items:
+        return slide
+    drawn = [visual for visual, body in (("table", "rows"), ("chart", "series")) if (slide.get(visual) or {}).get(body)]
+    if slide["visual"] in drawn:
+        return slide
+    bare = {**{k: v for k, v in slide.items() if k not in ("center", "axes")}, "items": []}
+    return {**bare, "visual": drawn[0]} if drawn else {**bare, "visual": "text", "table": None, "chart": None}
+
+
 def _source_numbers(refs: list[str], pack: ContextPack) -> set[str]:
     known = pack.by_ref()
     return P._numbers("\n".join(known[r].text for r in refs if r in known))
@@ -363,6 +377,8 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         original = P._unescaped(raw_list[number - 1]) if 0 < number <= len(raw_list) and isinstance(raw_list[number - 1], Mapping) else {}
         if slide["visual"] == "compare" and len(slide["items"]) > P.SLIDE_TYPES["compare"]["items"][1]:
             slide = {**slide, "visual": "cards"}  # compare는 둘만 그려 셋째 항목부터 사라진다
+        if index:
+            slide = _never_blank(slide)  # 표·차트 장으로 바뀌면 아래 숫자 검사도 받는다
         planned = slide["visual"]
         original = _with_matrix_axes(original)
         slide = _diagram_extras(slide, original, pick_icons=slide["visual"] not in P._NON_CONTENT)
@@ -378,6 +394,8 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
         if checked is None:
             continue
         checked = _keep_values(checked, planned)
+        if index:
+            checked = _never_blank(checked)  # 검사에서 표·차트가 빠진 장
         text = "\n".join([checked["headline"], *(f"{i['title']} {i['text']}" for i in checked["items"])])
         check_anchors(text, refs, pack, w, path)
         used += refs

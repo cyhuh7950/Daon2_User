@@ -416,6 +416,15 @@ def studio_title_pt(headlines: Iterable[str], width: int) -> int:
     return next((pt for pt in STUDIO_TITLES if all(_headline_lines(text, pt, box) == 1 for text in single)), STUDIO_TITLES[-1])
 
 
+def one_line_chars(text: str, width: int) -> int | None:
+    """가장 작은 덱 제목 크기로도 한 줄에 들지 않는 제목이면 한 줄에 드는 글자 수(여유 10%), 들면 None."""
+    box = width - 2 * MARGIN
+    if _headline_lines(text, STUDIO_TITLES[-1], box) == 1:
+        return None
+    limit = (box - 2 * _INSET_LR) / _EMU_PT / STUDIO_TITLES[-1]
+    return int(len(text) * limit / max(_headline_em(text), limit) * 0.9)
+
+
 def _balanced_width(text: str, pt: float, width: int) -> int:
     """줄 수를 늘리지 않는 가장 좁은 상자 폭(여유 4%). 마지막 줄에 낱말 하나만 남지 않게 한다. 한 줄이면 그대로."""
     lines = _headline_lines(text, pt, width)

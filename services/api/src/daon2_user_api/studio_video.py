@@ -22,6 +22,7 @@ from .studio_egress import StudioEgressGate, mask_text
 from .studio_generators import _Base, confirmed_list
 from .studio_illustrations import illustrations_for
 from .studio_infographic import _font, _width, wrap
+from .studio_slide_words import with_short_words
 from .studio_spoken import better_plan
 from .studio_v2_generation import GenerationContext, GenerationResult
 from .studio_workspace import StudioContext, StudioError
@@ -553,7 +554,8 @@ class VideoOverviewGenerator(_Base):
             data = better_plan(lambda reminder: self._ask(ctx, plan_prompt(lo, hi, span) + reminder, VIDEO_PLAN_SCHEMA, pack,
                                                           tokens=self.max_tokens), hi, StudioError,
                                source="\n".join(p.text for p in pack.passages))
-            body, warnings, used = validate_video_plan(data, pack, max_scenes=hi + 4)
+            body, warnings, used = validate_video_plan(data, pack, max_scenes=hi + 4,
+                                                       words=lambda scenes: with_short_words(scenes, self._shortener(ctx)))
             if ctx.settings.get("confirm_outline") == "yes" or (plan is not None and plan.mode == "pick"):
                 # 장면 목록에서 멈춘다(보고서와 같은 outline_review 봉투). TTS·화면 그리기·MP4 합성은 확정한 뒤에만 한다.
                 # 화면에 보이는 장면 목록에서는 모델이 붙인 근거 표시([S1] 등)를 지운다(후속 A-3). 「장마다 고르기」도 여기서 고른다.

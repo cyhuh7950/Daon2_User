@@ -65,6 +65,13 @@ def test_확정한_구성은_순서와_제목을_지킨다(strip):
     assert body["title"] == "고친 발표" and result.content["schema"] == "studio.slides.v2"
 
 
+def test_확정한_장의_항목이_빈_껍데기면_확정한_요지로_채운다(strip):
+    confirmed = {"title": "발표", "slides": [{"title": "표지", "points": []}, {"title": "지급", "points": ["3일 이내 지급", "한도 안내"]}]}
+    reply = {"slides": [PLAN_3["slides"][0], {**PLAN_3["slides"][1], "headline": "지급", "items": [{"title": "", "text": "", "value": None}]}]}
+    result = SlidesGenerator(FakeReader(), ScriptedLLM(reply, reply)).generate(gen_ctx("slides", _confirmed(confirmed["slides"]))[0])
+    assert [i["text"] for i in result.content["body"]["slides"][1]["items"]] == ["3일 이내 지급", "한도 안내"]
+
+
 def test_구성_검토는_예전처럼_outline_review를_낸다():
     reply = {"title": "보험 안내", "slides": [{"title": "보험 안내", "points": []}, {"title": "지급 기한", "points": ["3일"]}]}
     result = SlidesGenerator(FakeReader(), ScriptedLLM(reply)).generate(gen_ctx("slides", {"confirm_outline": "yes"})[0])
@@ -143,7 +150,7 @@ def test_예산을_넘는_장도_실제_경로가_KeyError_없이_끝난다(stri
 ICONS5 = ("clock", "users", "shield", "phone", "wallet")
 
 
-def _ring_slide(visual, title="단계", count=5):
+def _ring_slide(visual, title="절차", count=5):
     """항목 설명이 33자 안팎인 도식(설명은 노트로 가고 장에는 이름표만 남는다)."""
     text = "청구서류 접수일부터 3일 이내에 보험금을 지급하고 바로 알린다"
     assert 30 <= len(text) <= 36
@@ -156,6 +163,13 @@ def _generated(slide, *more, settings=None):
     llm = ScriptedLLM({"title": "t", "slides": [PLAN_3["slides"][0], slide]}, *more)
     result = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", settings or {"length": "short"})[0])
     return result.content["body"]["slides"], llm
+
+
+def test_두_줄_제목은_한_번_물어_한_줄로_줄인다(strip):
+    """2026-12-15 실제 슬라이드: 47~59자 제목 다섯 장이 두 줄로 나왔다."""
+    source = {**_ring_slide("hub"), "headline": "상담 이력 통합부터 규정 검색, 답변 초안 추천, 확인, 품질 관리까지 여섯 기능으로 구성한다"}
+    slides, llm = _generated(source, {"items": [{"id": "1:headline", "text": "여섯 기능으로 상담을 한곳에 모은다"}]})
+    assert slides[1]["headline"] == "여섯 기능으로 상담을 한곳에 모은다" and len(llm.prompts) == 2
 
 
 @pytest.mark.parametrize("visual", ["cycle", "hub"])
@@ -204,8 +218,9 @@ def test_숫자_장도_숫자_그림으로_재서_한_장으로_둔다(strip):
 def test_긴_제목을_줄여_그리면_들어가는_도식은_카드로_바꾸지_않는다(strip):
     """렌더는 긴 제목을 줄여 그린다(shrink_title). 제목 줄이기 요청이 실패해도 그 모양으로 재서 도식을 지킨다."""
     source = {**_ring_slide("hub", count=6), "headline": ("순환 구조로 이어지는 사업 " * 9)[:80]}
-    slides, llm = _generated(source, {"items": []})
-    assert len(llm.prompts) == 2 and all(r["id"].endswith("headline") for r in json.loads(llm.prompts[1].user))
+    slides, llm = _generated(source, {"items": []}, {"items": []})
+    # 한 줄로 줄이기와 넘침 맞추기가 한 번씩 묻는다
+    assert len(llm.prompts) == 3 and all(r["id"].endswith("headline") for p in llm.prompts[1:] for r in json.loads(p.user))
     assert slides[1]["visual"] == "hub" and render.deck_pptx({"title": "", "slides": slides[1:]})[1] == []
 
 
