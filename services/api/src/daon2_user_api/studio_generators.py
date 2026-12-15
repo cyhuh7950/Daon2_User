@@ -19,6 +19,7 @@ from .studio_knowledge import UNIT_EVIDENCE_LIMIT
 from .studio_source_reader import StudioSourceReader
 from .studio_grounding import grounding
 from .studio_names import source_names
+from .studio_slide_labels import with_true_labels
 from .studio_slide_words import with_short_words
 from .studio_spoken import better_plan
 from .studio_workspace import StudioContext, StudioError
@@ -98,6 +99,11 @@ class IllustrationPlan:
     style: str
     custom: str
     model: tuple[str, str] | None = None
+
+
+def _said(ctx: GenerationContext, pack: ContextPack) -> str:
+    """모델이 받은 글 모두(소스와 사용자 지시)."""
+    return "\n".join([*(passage.text for passage in pack.passages), _user_block(ctx)])
 
 
 class _Base:
@@ -462,7 +468,7 @@ class SlidesGenerator(_Base):
         ctx.progress(85, "슬라이드 디자인")
 
         shorten = self._shortener(ctx)
-        body = {**body, "slides": with_short_words(body["slides"], shorten, headlines=headlines is None)}
+        body = {**body, "slides": with_short_words(with_true_labels(body["slides"], shorten, _said(ctx, pack)), shorten, headlines=headlines is None)}
         # validate_v2가 continued를 빼지만 fit_plan(연속 깨기)은 읽으므로 기본값을 채워 넘기고, 끝나면 거짓 값은 다시 뺀다
         slides, _ = fit_plan([{**s, "continued": bool(s.get("continued"))} for s in body["slides"]], None, shorten=shorten,
                              cancel_check=ctx.cancel_check, split=split, **slide_render.FIT)

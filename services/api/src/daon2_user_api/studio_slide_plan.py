@@ -14,6 +14,7 @@ from .authoring import slide_plan as P
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .studio_context_builder import ContextPack
 from .studio_spoken import spoken_notes
+from .studio_v2_types import strip_ref_labels
 from .studio_validation import Warnings, check_anchors, clean_refs, ensure_size, fail_if_all_unreferenced, text_field
 from .studio_workspace import StudioError
 
@@ -357,6 +358,24 @@ def _check_numbers(slide: dict[str, Any], refs: list[str], pack: ContextPack, w:
     return slide
 
 
+_REFS_ONLY = re.compile(r"[\[(（]?\s*S\d+(?:[\s·ㆍ,，/~&]+S\d+)*\s*[\])）]?")
+
+
+def _without_ref_cells(table: Mapping[str, Any] | None, pack: ContextPack, said: str) -> dict[str, Any] | None:
+    """표에 적은 근거 번호(「S3·S4」)를 지우고, 번호만 있던 열은 뺀다. 소스에 그대로 있는 기호이거나 없는 번호면 내용이므로 둔다."""
+    if not table:
+        return None
+    known = {p.ref for p in pack.passages if not re.search(rf"(?<![A-Za-z0-9]){p.ref}(?![0-9])", said)}
+
+    def marks(cell: str) -> bool:
+        return bool(_REFS_ONLY.fullmatch(cell)) and set(re.findall(r"S\d+", cell)) <= known
+    rows = table["rows"]
+    kept = [k for k in range(len(table["columns"])) if not any(marks(row[k]) for row in rows) or any(row[k] and not marks(row[k]) for row in rows)]
+    if not kept:
+        return None
+    return {"columns": [table["columns"][k] for k in kept], "rows": [["" if marks(row[k]) else strip_ref_labels(row[k]) for k in kept] for row in rows]}
+
+
 def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int = 2,
                 max_slides: int = 20, headline_max: int = P.HEADLINE_MAX * 2) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     """(body, warnings, used_refs). body = {title, slides:[{visual, headline, items, table, chart, notes, refs}]}."""
@@ -370,6 +389,7 @@ def validate_v2(data: Mapping[str, Any], pack: ContextPack, *, min_slides: int =
     raw_list = list(raw)[:max_slides] if isinstance(raw, list) else []
     for index, (number, slide) in enumerate(shaped):
         path = f"slides[{index}]"
+        slide = {**slide, "table": _without_ref_cells(slide["table"], pack, said)}
         if index == 0:
             slide = {**slide, "visual": "cover", "table": None, "chart": None}
         elif slide["visual"] not in STUDIO_VISUALS or slide["visual"] == "cover":

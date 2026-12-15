@@ -282,3 +282,11 @@ def test_소스에_없는_이야기를_지어낸_장이_있으면_다시_묻고_
     slides = SlidesGenerator(reader, llm).generate(gen_ctx("slides", settings)[0]).content["body"]["slides"]
     assert len(llm.prompts) == 2 and len(slides) == 4  # 다시 물어도 그대로면 장을 지우지 않는다
     assert ("느티나무" in json.dumps(slides, ensure_ascii=False)) == (not mended)
+
+
+def test_설명과_반대인_항목_이름을_고쳐_쓴다(strip):
+    wrong = {"title": "접수 거절", "text": "청구서류 접수일부터 3일 이내 지급", "value": None}
+    llm = ScriptedLLM({**PLAN_3, "slides": [PLAN_3["slides"][0], {**PLAN_3["slides"][1], "items": [wrong, *items("지급 한도 1,000,000원")]}, PLAN_3["slides"][2]]})
+    llm.labels = {"items": [{"id": "1:0", "verdict": "opposite", "new_title": "3일 이내 지급"}]}
+    body = SlidesGenerator(FakeReader(), llm).generate(gen_ctx("slides", {"length": "short"})[0]).content["body"]
+    assert [i["title"] for i in body["slides"][1]["items"]][0] == "3일 이내 지급"
