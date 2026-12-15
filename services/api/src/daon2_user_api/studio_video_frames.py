@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from .authoring.pptx_layouts import REVEAL_VISUALS
+from .authoring.pptx_render import deck_title
 from .studio_infographic import _font, wrap
 from .studio_slide_render import deck_pptx, slide_pngs
 from .studio_v2_types import strip_ref_labels
@@ -255,11 +256,12 @@ def _render_steps(scenes: Sequence[dict], steps: Sequence[int],
         if (illustrations or {}).get(index):
             spec["illustration"] = illustrations[index]  # type: ignore[index]
         specs.extend([{**spec, "reveal": n} for n in range(1, count + 1)] if count > 1 else [spec])
+    title_pt = deck_title(scenes)  # 덩이가 달라도 제목 크기는 영상 전체에서 같다
     pngs: list[bytes] = []
     for offset in range(0, len(specs), RENDER_CHUNK):
         chunk = specs[offset:offset + RENDER_CHUNK]
         try:
-            pptx, _overflow = deck_pptx({"slides": chunk, "title": ""})
+            pptx, _overflow = deck_pptx({"slides": chunk, "title": ""}, title_pt=title_pt)
             rendered = slide_pngs(pptx)
         except Exception:  # noqa: BLE001 — 그림을 못 만들면 부르는 쪽이 더 단순한 그림으로 대신한다
             logger.warning("장면 그림 실패(장 %d~%d / %d, 단계 %s)", offset + 1, offset + len(chunk), len(specs),

@@ -54,3 +54,32 @@ test("Notebook 삭제 dialog는 카드 레이아웃 바깥의 Home 레벨에서 
   assert.match(component, /deletingNotebook/u);
   assert.match(component, /<DeleteDialog notebook=\{deletingNotebook\}/u);
 });
+
+test("Notebook 카드와 삭제 메뉴는 브라우저 기본 단추 모양을 쓰지 않는다", async () => {
+  const [component, css, globals] = await Promise.all([
+    read("packages/ui/src/notebook-home.jsx"),
+    read("packages/ui/src/notebook-home.css"),
+    read("apps/web/app/globals.css"),
+  ]);
+  const rule = (selector) => css.match(new RegExp(`(?:^|[}\\n])${selector.replaceAll(".", "\\.")}\\{([^}]*)\\}`, "u"))?.[1] ?? "";
+  for (const selector of [".notebook-card-main", ".notebook-card-menu-button", ".notebook-card-menu button"]) {
+    assert.match(rule(selector), /border:0/u, selector);
+    assert.match(rule(selector), /background:transparent/u, selector);
+    assert.match(rule(selector), /font:inherit/u, selector);
+    assert.match(rule(selector), /color:/u, selector);
+  }
+  assert.match(rule(".notebook-card-main"), /text-align:left/u);
+  assert.match(rule(".notebook-card-menu"), /position:absolute/u, "메뉴가 카드 줄을 밀어내지 않는다");
+  assert.match(rule(".notebook-card"), /border-radius/u);
+  assert.doesNotMatch(rule(".notebook-card"), /overflow:hidden/u, "메뉴가 카드에 잘리지 않는다");
+  assert.doesNotMatch(globals, /\.notebook-card-(?:main|art|body|menu-button)/u, "카드 모양은 notebook-home.css 한 곳에서만 정한다");
+  const card = component.slice(component.indexOf("function NotebookCard"), component.indexOf("export function NotebookHome"));
+  assert.match(card, /"Escape"/u);
+  assert.match(card, /pointerdown/u);
+});
+
+test("긴 제목의 Notebook 카드가 좁은 화면에서 칸을 넓히지 않는다", async () => {
+  const css = await readFile(new URL("../../packages/ui/src/notebook-home.css", import.meta.url), "utf8");
+  assert.match(css, /\.notebook-card\{[^}]*min-width:0/u);
+  assert.match(css, /@media\(max-width:1100px\)\{\.notebook-collection\.grid\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/u);
+});

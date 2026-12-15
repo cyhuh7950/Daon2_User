@@ -894,9 +894,9 @@ class VideoIllustrationTests(_VideoHarness, unittest.TestCase):
         self.decks = []
         original = studio_video_frames.deck_pptx
 
-        def deck(body, illustrations=None):
+        def deck(body, illustrations=None, **sizes):
             self.decks.append([dict(slide) for slide in body["slides"]])
-            return original(body, illustrations)
+            return original(body, illustrations, **sizes)
         return mock.patch.object(studio_video_frames, "deck_pptx", deck)
 
     def test_video_from_slides_reuses_bundle_no_draw(self):

@@ -8,12 +8,15 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .authoring.pptx_diagrams import DIAGRAM_VISUALS
 from .authoring.pptx_render import render_deck
@@ -73,12 +76,58 @@ def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[
     return out
 
 
-def deck_pptx(body: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None) -> tuple[bytes, list[int]]:
-    """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터). illustrations는 {장 번호(0부터): PNG} 그림 묶음."""
+def deck_pptx(body: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None, *,
+              title_pt: float | None = None) -> tuple[bytes, list[int]]:
+    """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터). illustrations는 {장 번호(0부터): PNG} 그림 묶음.
+    title_pt는 덱 하나를 나눠 그릴 때(동영상) 전체가 함께 쓸 제목 크기(`deck_title`)."""
     slides = with_illustrations(labels_only(body.get("slides", [])), illustrations)
     result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True,
-                         figures=True)  # 스튜디오는 kpi 숫자 그림(막대·도넛)을 쓴다
+                         figures=True, title_pt=title_pt)  # 스튜디오 모양: kpi 숫자 그림(막대·도넛)과 글자 크기 단계
     return result.content, list(result.overflow)
+
+
+_FONTS_CONF = """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+<include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+%s
+</fontconfig>
+""" % "\n".join(f'<match target="pattern"><test name="family"><string>{name}</string></test><edit name="family" mode="assign" '
+                'binding="strong"><string>NanumGothic</string></edit></match>' for name in ("맑은 고딕", "Malgun Gothic"))
+
+
+def close_script_gaps(odp: bytes) -> bytes:
+    """LibreOffice가 한글과 숫자 사이를 벌려 「1,200 명」처럼 보이는 틈을 없앤 중간 파일. 이 설정(문단의 text-autospace)은
+    PPTX로는 끌 수 없어 ODP에서 끈다. 직선 연결선은 LibreOffice가 ODP에 꺾인 경로를 잘못 적으므로 그 경로를 지운다."""
+    def straight(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        return re.sub(r' svg:(?:d|viewBox)="[^"]*"', "", tag) if 'draw:type="line"' in tag else tag
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(odp)) as source, zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename in ("styles.xml", "content.xml"):
+                text = re.sub(r' style:text-autospace="[^"]*"', "", data.decode("utf-8"))
+                text = text.replace("<style:paragraph-properties", '<style:paragraph-properties style:text-autospace="none"')
+                data = re.sub(r"<draw:connector [^>]*>", straight, text).encode("utf-8")
+            target.writestr(info, data)
+    return buffer.getvalue()
+
+
+def _to_pdf(convert: Callable[[str, str], None], root: Path) -> None:
+    """deck.pptx → deck.odp(틈 없앰) → deck.pdf. 어디서든 안 되면 PPTX를 바로 바꾼다(글자 틈만 다르다)."""
+    try:
+        convert("odp", "deck.pptx")
+        odp = root / "deck.odp"
+        odp.write_bytes(close_script_gaps(odp.read_bytes()))
+        convert("pdf", odp.name)
+        if (root / "deck.pdf").exists():
+            return
+        logger.warning("slide_pngs: 중간 파일에서 PDF가 나오지 않아 PPTX를 바로 그림")
+    except (OSError, subprocess.SubprocessError, zipfile.BadZipFile, zlib.error, UnicodeDecodeError):
+        logger.warning("slide_pngs: 글자 틈을 없애지 못해 PPTX를 바로 그림", exc_info=True)
+    convert("pdf", "deck.pptx")
 
 
 def preview_strip(pptx: bytes, *, timeout_s: int = 60, width: int = 1280) -> bytes | None:
@@ -102,8 +151,11 @@ def slide_pngs(pptx: bytes, *, timeout_s: int = 120, width: int = 1280) -> list[
         with tempfile.TemporaryDirectory(prefix="daon-slides-") as tmp:
             root = Path(tmp)
             (root / "deck.pptx").write_bytes(pptx)
-            _run([soffice, f"-env:UserInstallation={(root / 'lo').as_uri()}", "--headless", "--norestore",
-                  "--convert-to", "pdf", "--outdir", str(root), str(root / "deck.pptx")], timeout_s)
+            (root / "fonts.conf").write_text(_FONTS_CONF, encoding="utf-8")  # 맑은 고딕이 없으면 숫자만 다른 글꼴로 나온다
+            env = {**os.environ, "FONTCONFIG_FILE": str(root / "fonts.conf")}
+            _to_pdf(lambda kind, source: _run(
+                [soffice, f"-env:UserInstallation={(root / 'lo').as_uri()}", "--headless", "--norestore",
+                 "--convert-to", kind, "--outdir", str(root), str(root / source)], timeout_s, env), root)
             _run([pdftoppm, "-png", "-scale-to-x", str(width), "-scale-to-y", "-1", str(root / "deck.pdf"), str(root / "page")], timeout_s)
             pages = sorted(root.glob("page*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[-1]))
             if not pages:
@@ -117,11 +169,12 @@ def slide_pngs(pptx: bytes, *, timeout_s: int = 120, width: int = 1280) -> list[
         return None
 
 
-def _run(command: list[str], timeout_s: int) -> None:
+def _run(command: list[str], timeout_s: int, env: Mapping[str, str] | None = None) -> None:
     """자식 프로세스를 새 세션으로 띄우고, 시간을 넘기면 세션 전체를 끈다.
     soffice는 oosplash → soffice.bin으로 이어지므로 앞 프로세스만 끄면 soffice.bin이 남는다."""
     posix = hasattr(os, "setsid")
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=posix,
+                               env=env)
     try:
         process.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:

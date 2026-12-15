@@ -847,6 +847,8 @@ def _measure(slides: list[dict[str, Any]], template: bytes | None, *, view: View
                 continue
             spec = slides[index]
             slot = _slot_name(_shape_text(check_item.el), spec) if check_item.kind == "sp" else None
+            if slot == "headline" and shrink_title and template is None:
+                continue  # 이 렌더는 제목 상자를 글에 맞춰 잡는다(`_title_height`). 점검은 더 넓게 어림해 한 줄도 두 줄로 본다
             capacity = None
             if slot is not None:
                 source = _field(spec, slot)

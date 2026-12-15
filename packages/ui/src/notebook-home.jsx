@@ -94,12 +94,30 @@ function DeleteDialog({ notebook, onClose, onDelete }) {
 
 function NotebookCard({ notebook, viewMode, onOpenNotebook, onRequestDelete }) {
   const [menu, setMenu] = useState(false);
-  return <div className={`notebook-card notebook-card-${viewMode}`}>
+  const actionsRef = useRef(null);
+  const menuButtonRef = useRef(null);
+  useEffect(() => {
+    if (!menu) return undefined;
+    const closeOutside = ({ target }) => { if (!actionsRef.current?.contains(target)) setMenu(false); };
+    const closeOnEscape = ({ key }) => { if (key === "Escape") { setMenu(false); menuButtonRef.current?.focus(); } };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [menu]);
+  return <div className={`notebook-card notebook-card-${viewMode}${menu ? " menu-open" : ""}`}>
     <button className="notebook-card-main" type="button" onClick={() => onOpenNotebook?.({ notebookId: notebook.notebook_id, mode: "existing" })} aria-label={`${safeText(notebook.title)} Notebook 열기`}>
     <span className="notebook-card-art" aria-hidden="true"><span><StudioIcon name="sparkle" size={28} /></span></span>
-    <span className="notebook-card-body"><strong>{safeText(notebook.title)}</strong><span>Source {notebook.source_count} · 산출물 {notebook.output_count}</span><span>{new Date(notebook.updated_at).toLocaleString("ko-KR")} · {STATUS_LABEL[notebook.status] ?? "확인 필요"}</span></span>
+    <span className="notebook-card-body"><strong>{safeText(notebook.title)}</strong><span>Source {notebook.source_count} · 산출물 {notebook.output_count}</span><span>{new Date(notebook.updated_at).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" })} · {STATUS_LABEL[notebook.status] ?? "확인 필요"}</span></span>
     <span className="notebook-card-arrow" aria-hidden="true">›</span>
-    </button><button type="button" className="notebook-card-menu-button" aria-label={`${safeText(notebook.title)} 메뉴`} aria-expanded={menu} onClick={() => setMenu((v) => !v)}><StudioIcon name="more_vertical" size={18} /></button>{menu && <div className="notebook-card-menu" role="menu"><button role="menuitem" type="button" onClick={() => { setMenu(false); onRequestDelete?.(notebook); }}>노트북 삭제</button></div>}</div>;
+    </button>
+    <div ref={actionsRef} className="notebook-card-actions" onBlur={({ relatedTarget }) => { if (relatedTarget && !actionsRef.current?.contains(relatedTarget)) setMenu(false); }}>
+      <button ref={menuButtonRef} type="button" className="notebook-card-menu-button" aria-label={`${safeText(notebook.title)} 메뉴`} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}><StudioIcon name="more_vertical" size={18} /></button>
+      {menu && <div className="notebook-card-menu" role="menu"><button role="menuitem" type="button" onClick={() => { setMenu(false); onRequestDelete?.(notebook); }}>노트북 삭제</button></div>}
+    </div>
+  </div>;
 }
 
 export function NotebookHome({ state = "ready", notebooks = [], errorCode = null, showUserManagement = false, showOrganizationPolicy = false, displayIdentity = null, tenantScope = null, scopeError = null, switchingScope = false, onSwitchTenant, onReload, onCreate, onDelete, onOpenNotebook, onOpenSetting, onLogout }) {
