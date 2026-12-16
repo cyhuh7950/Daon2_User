@@ -1628,6 +1628,16 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
             self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
             self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
 
+    def test_labels_left_after_a_quoted_or_repeated_mark_are_removed(self) -> None:
+        from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels
+        a = "ext-" + "a1" * 16
+        for answer, want in ((f"알려야 합니다.\n\n인용 근거: \"{a}\"", "알려야 합니다."), (f"알려야 합니다.\n\n(관련 근거: 증거 {a})", "알려야 합니다."),
+                             (f"알려야 합니다 (근거: \"{a}\").", "알려야 합니다."), (f"알려야 합니다.\n근거: 「{a}」", "알려야 합니다.")):
+            self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
+        kept = f"통지합니다 {a}.\n(관련 근거: 제34조)\n(참고: 근거 자료 목록)"
+        self.assertEqual(strip_citation_labels(kept, (a,)), "통지합니다 .\n(관련 근거: 제34조)\n(참고: 근거 자료 목록)")
+
     def test_quote_brackets_left_with_only_a_label_or_attachment_word_are_removed(self) -> None:
         # 53절 화면 확인: 문서 답 본문의 「(인용: ext-…, 첨부)」에서 번호만 지워져 「(인용: , 첨부)」「(인용: 첨부)」가 남았다.
         from daon2_user_api.question_answering import reconcile_citations, strip_citation_labels

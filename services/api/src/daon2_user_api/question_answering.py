@@ -65,16 +65,17 @@ _TRAILING_SOURCE = rf"(?<=[.。!?])[ \t]+{_SOURCE_LEAD}{_SOURCE_WORD}[ \t]*[:：
 _TRAILING_EMPTY_SOURCE = re.compile(rf"{_TRAILING_SOURCE}[ \t,，]*$", re.I)
 # 번호 없이 내부 낱말만 남은 표지(「출처: chunk」). 번호를 지웠는지와 상관없이 지운다(0efb575a 화면 확인 A04).
 _LEAKED_CHUNK_SOURCE = re.compile(rf"(?m){_TRAILING_SOURCE}[ \t]*(?i:chunk(?:[_ ]?ids?|s)?)[ \t,，]*$", re.I)
+_EMPTY_MARKS = r"[\s,，\"'“”‘’「」`]*"  # 번호를 감쌌던 따옴표도 함께 남는다
 # 번호를 지운 뒤 「(근거: )」「[근거: , ]」처럼 괄호 안에 표지만 남은 것. 괄호 밖 본문은 건드리지 않는다.
 # 53절: 문서 답의 「(인용: ext-…, 첨부)」는 번호만 지우면 「(인용: , 첨부)」가 남아 「인용」 표지에만 남은 「첨부」도 받는다.
 # 「(참조: 첨부)」는 첨부 서류를 보라는 본문일 수 있어 그대로 둔다(검토 지적).
 _EMPTY_SOURCE = re.compile(
-    r"[ \t]*[(\[（【][ \t]*(?:(?:출처|근거|증거|참고|참조|문헌|자료|citations?|sources?)[ \t]*[:：][\s,，]*"
+    rf"[ \t]*[(\[（【][ \t]*(?:{_SOURCE_LEAD}{_SOURCE_WORD}[ \t]*[:：]{_EMPTY_MARKS}(?:(?:근거|증거){_EMPTY_MARKS})?"
     r"|인용[ \t]*[:：][\s,，]*(?:첨부[\s,，]*)*)[)\]）】]", re.I)
 # ID를 지운 뒤 '인용된 근거: , , ,'처럼 표지만 남은 줄은 통째로 지운다(내용이 있는 줄은 그대로). 두 정리 함수가 함께 쓴다.
 # 표지 앞에는 꾸밈(#·>·*·-·번호)과 정해진 앞말만 받는다. 전에는 아무 글 20자까지 받아 「지급됩니다 . 참고:」 같은 본문 줄을 지웠다(34절).
 _EMPTY_SOURCE_LINE = re.compile(
-    rf"(?m)^[ \t#>*_\-•·※★☆▶▷►→📎🔗📌]*(?:\d{{1,2}}[.)][ \t]*)?{_SOURCE_LEAD}{_SOURCE_WORD}[ \t*_]*[:：][ \t*_,，]*$", re.I
+    rf"(?m)^[ \t#>*_\-•·※★☆▶▷►→📎🔗📌]*(?:\d{{1,2}}[.)][ \t]*)?{_SOURCE_LEAD}{_SOURCE_WORD}[ \t*_]*[:：][ \t*_,，\"'“”‘’「」`]*$", re.I
 )
 # 근거 줄 지우기는 줄머리나 문장 끝 뒤에서만, 앞말은 「인용된 」처럼 정해진 낱말만 함께 지운다(본문 「제3조」를 지우지 않게, 34절).
 _SOURCE_HEAD = rf"(?:^|(?<=[.。!?]))[ \t]*[(\[（【]?{_SOURCE_LEAD}"
@@ -175,6 +176,31 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
         cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned, tuple(fixed)
+
+
+# 본문에 옮겨 적은 응답 항목(「(cited_chunk_ids: [""])」「cited_chunk_ids: ext-…」). 값이 있거나, 괄호로 감쌌거나, 줄 끝에 이름만 남은 것만이다.
+# 「cited_chunk_ids 필드」처럼 그 이름을 설명하는 글은 그대로 둔다. 앞 공백은 여기서 먹지 않는다(공백이 길면 되돌아가기가 폭발한다).
+_FIELD_VALUE = r"(?:\"[^\"\n]*\"|ext-[0-9a-f]+)"
+_FIELD_LIST = rf"\[(?:[ \t,]|{_FIELD_VALUE})*\]"
+_FIELD_BODY = rf"(?:cited_)?chunk_ids?(?:[ \t]*[:=]?[ \t]*{_FIELD_LIST}|[ \t]*[:=][ \t]*{_FIELD_VALUE}(?:[ \t]*,[ \t]*{_FIELD_VALUE})*|[ \t]*[:=](?=[ \t]*(?:$|[)\]）])))"
+_LEAKED_FIELD = re.compile(rf"(?m)[(\[（][ \t]*{_FIELD_BODY}[ \t]*[)\]）]|(?<![0-9A-Za-z_]){_FIELD_BODY}", re.I)
+
+
+def drop_leaked_fields(answer: str) -> str:
+    """옮겨 적은 응답 항목을 지우고, 그 줄에 남은 빈 표지와 쉼표도 정리한다. 다른 줄은 건드리지 않는다.
+    번호를 지운 뒤 MCP 답에만 쓴다. 승인 지식 답은 strip_dangling_citation_key와 answer_guard가 더 엄격하게 거른다."""
+    if "chunk_id" not in answer.lower():
+        return answer
+    lines: list[str] = []
+    for line in answer.split("\n"):
+        cleaned = _LEAKED_FIELD.sub("", line)
+        if cleaned != line:
+            cleaned = re.sub(r"(?<![ \t,])[ \t,]+(?=[)\]）])", "", _EMPTY_SOURCE.sub("", cleaned)).rstrip()
+            cleaned = "" if _EMPTY_SOURCE_LINE.fullmatch(cleaned) else cleaned
+            if not cleaned:
+                continue
+        lines.append(cleaned)
+    return "\n".join(lines).strip()
 
 
 @dataclass(frozen=True, slots=True)
