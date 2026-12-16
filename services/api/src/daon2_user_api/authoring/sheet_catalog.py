@@ -72,6 +72,10 @@ class SheetBook:
     def kind(self, index: int) -> str:
         return "table" if self.sheets[index].tables else "cards"
 
+    def answers(self, index: int) -> bool:
+        """요구마다 번호를 적어 답할 표가 있는 장표(제안사 정보 표는 빼고)."""
+        return bool(self.sheets[index].tables) and not self.company(index)
+
     def cells(self, index: int) -> list[Cell]:
         return writable(self.sheets[index])
 

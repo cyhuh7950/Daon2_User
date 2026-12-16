@@ -69,6 +69,9 @@ _ORGS = re.compile(r"[가-힣A-Za-z]{2,}(?:공사|공단|재단|진흥원|연구
 _NAMED = re.compile(r"(?:사업명|과업명|용역명|발주\s*기관|주관\s*기관|수요\s*기관|고객사?)\s*[:：]\s*([^\n,/|]{3,60})")
 _METRIC = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)|\d(?:[\d,.]*\d)?\s*(?:%|퍼센트|초|시간|건|배|명|원|억|TB|GB|점|개월|분(?![가-힣])|분(?=\s*(?:이내|안|내|이하)))|제\s*\d+\s*조(?:의\s*\d+)?")
 
+# 요구 번호(「SFR-001~003」·「SFR-001, 002」). 뒤에 낱말이 와도(「SFR-001 점검」) 단위가 붙은 숫자가 아니다
+_AMOUNT = r"(?!\d|\s?(?:%|퍼센트|[초건배명원억점분GT]|시간|개월)(?![가-힣]))"
+_ID_RUN = re.compile(rf"(?<![A-Za-z0-9])[A-Z]{{2,5}}-\d{{1,4}}{_AMOUNT}(?:-\d{{1,3}}{_AMOUNT})?(?:\s*[~∼〜～,·/]\s*(?:[A-Z]{{2,5}}-)?\d{{2,4}}{_AMOUNT})*")
 
 _DURATION = re.compile(r"(?:사업|과업|용역|계약|수행|구축|개발|추진)\s*기간[^\n]{0,40}?(\d{1,3})\s*(개월|일(?!\s*부터))")
 _IDENTIFIER = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,5}[-_]\d{2,4}(?![A-Za-z0-9])")
@@ -131,7 +134,10 @@ def unknown_companies(text: str, sources: Sequence[str]) -> list[str]:
 _OLD_COMPANY = re.compile(r"(?<![가-힣A-Za-z0-9])(?:㈜|\(주\)|주식회사)[^\S\n]*([가-힣A-Za-z][가-힣A-Za-z0-9]+)|([가-힣A-Za-z][가-힣A-Za-z0-9]+)[^\S\n]*(?:㈜|\(주\))"
                           r"|(?:일반\s*현황|연혁|연력|회사\s*소개)[^()\n]{0,15}\(([가-힣A-Za-z][가-힣A-Za-z0-9]{2,})\)")
 _COMMON_WORD = re.compile(r"(?:제안|주관|수행|참여|협력|공동|당|자|원도급|하도급)(?:사|업체|기관|수급사|수급인|수급체)|회사|업체|기업|컨소시엄|발주(?:처|기관|자)"
-                          r"|.*(?:기간|공수|일수|일정|소요|투입|주기|인원|단위)")
+                          r"|.*(?:기간|공수|일수|일정|소요|투입|주기|인원|단위)"
+                          r"|.*(?:조직도|현황|연혁|실적|개요|소개|사항|내용|요약|예시|기준|분야|인력|조직|담당|본부|부서|[가-힣]팀)")
+# 이름이 어디서 끝나는지 분명한 표기: 「㈜한빛」 뒤가 문장 끝·조사이거나 「한빛(주)」. 「㈜데이터 스트림즈」의 「데이터」는 이름의 일부일 수 있다
+_CUT_NAME = re.compile(r"[^\S\n]+(?!대표|주관|참여|협력|컨소시엄|공동|소속|담당)[가-힣A-Za-z]")
 _LAST_PARTICLE = re.compile(r"(?:에서|은|는|이|가|을|를|의|와|과|로|도)$")
 
 
@@ -150,6 +156,14 @@ def old_companies(text: str, old: Sequence[str], allowed: Sequence[str]) -> list
                 out[short if len(short) > 2 else full] = None
                 break
     return list(out)
+
+
+def sure_companies(names: Sequence[str], old: Sequence[str]) -> list[str]:
+    """old_companies가 찾은 이름 중 (주) 없이 적혀도 회사로 볼 수 있는 것(보통 낱말을 회사로 잘못 바꾸지 않는다)."""
+    sure = {name for source in old for match in _OLD_COMPANY.finditer(source) for at, name in enumerate(match.groups())
+            if name and (at or _LAST_PARTICLE.search(name) or not _CUT_NAME.match(source, match.end()))}
+    sure |= {_LAST_PARTICLE.sub("", name) for name in sure}
+    return [name for name in names if name in sure]
 
 
 _GOAL_NAME = r"[가-힣A-Za-z]{0,8}(?:정확도|만족도|신뢰도|정밀도|가용성|(?<![효비환세요])(?:율|률))"
@@ -205,4 +219,5 @@ def goal_conflicts(text: str, request: Sequence[str], others: Sequence[str]) -> 
 def unknown_numbers(text: str, sources: Sequence[str]) -> list[str]:
     """단위가 붙은 숫자 중 sources 어디에도 없는 것."""
     pool = _tight("\n".join(sources))
+    text = _ID_RUN.sub("번호", text)
     return list(dict.fromkeys(match.group(0) for match in _METRIC.finditer(text) if not _has(pool, match.group(0))))

@@ -13,11 +13,13 @@ from ..studio_workspace import StudioError
 from .outline import ancestors
 from .sheet_catalog import SheetBook
 from .sheet_evidence import BUSINESS, COMMON, Evidence, content_kind, is_past_proposal
-from .sheet_story import Written, check_sheets, sheet_plan_prompt, sheet_write_prompt, smaller_sheet, validate_sheet_plan
+from .sheet_story import (Written, check_sheets, mark_pending, nameless, official, sheet_plan_prompt, sheet_tighten_prompt, sheet_write_prompt, smaller_sheet,
+                          tightened, validate_sheet_plan)
 from .storyline import storyline_chunks
 from .style_profile import _REFERENCE_PARTY
 
 REWRITES = 2
+TIGHTEN = (0.7, 0.5)  # 넘친 칸만 다시 물을 때 쓰게 할 글자 수(칸에 들어가는 글자 수의 비율)
 _LOG = logging.getLogger(__name__)
 
 
@@ -203,7 +205,8 @@ class SheetWriter:
                     issues.append(f"{row['slide_no']}번 장표가 없습니다")
                     continue
                 number = int(row["slide_no"])
-                smaller = smaller_sheet(shrink, found, {sheets[near] for near in (number - 1, number + 1) if near in sheets}) \
+                smaller = smaller_sheet(shrink, found, {sheets[near] for near in (number - 1, number + 1) if near in sheets},
+                                        answers=bool(official(row.get("requirements")))) \
                     if found.sparse and not found.copied else None
                 sheets[number] = found.sheet if smaller is None else smaller
                 row = {**row, "sheet": found.sheet}
@@ -221,8 +224,41 @@ class SheetWriter:
                 if number not in done or _worse(found) < _worse(done[number]):
                     done[number] = found
             terms += _terms(second.data)
+        for row in batch:
+            number = int(row["slide_no"])
+            if number in done:
+                done[number] = self._tighten(done[number], row, evidence, kind, used)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return done, terms, provider
+
+    def _tighten(self, found: Written, row: Mapping[str, Any], evidence: Evidence, kind: str, used: Mapping[int, Any]) -> Written:
+        """넘친 칸과 옛 회사 이름이 든 칸만 다시 물어 고친다. 그래도 남은 이름은 서버가 바꾸고 확인할 값으로 표시한다."""
+        row = {**row, "sheet": found.sheet}
+
+        def checked(item: Mapping[str, Any]) -> Written:
+            return check_sheets({"slides": [{**item, "slide_no": int(row["slide_no"])}]}, [row], self.book, evidence, kind=kind, used=used)[int(row["slide_no"])]
+        for share in TIGHTEN:
+            if not found.tight:
+                break
+            try:
+                item = tightened(self._ask(sheet_tighten_prompt(row, found, self.book, share)).data, found)
+            except StudioError:
+                _LOG.warning("AUTHORING_SHEET_TIGHTEN_FAILED")  # 앞 답을 쓴다
+                break
+            if item is None:
+                continue
+            new = checked(item)
+            better = new.long + len(new.companies) < found.long + len(found.companies) and len(new.issues) <= len(found.issues)
+            if better and new.unanswered <= found.unanswered and new.sparse <= found.sparse and not set(new.flags) - set(found.flags):
+                for value in found.pending:
+                    mark_pending(new, value)
+                found = new
+        if found.companies:
+            new = checked(nameless(found))
+            for value in [*found.pending, "회사 이름"]:
+                mark_pending(new, value)
+            found = new
+        return found
 
 
 def _worse(found: Written) -> tuple[bool, bool, bool, int, int, int]:
