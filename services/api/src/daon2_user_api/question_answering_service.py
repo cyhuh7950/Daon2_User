@@ -33,7 +33,7 @@ from .question_answering import (
     GeneralConversationRequest, GroundedQuestionRequest, GroundedTextResult, TextGenerationTransport,
     OllamaTextGenerationAdapter, OpenAICompatibleTextGenerationAdapter,
     TextModelSelection,
-    _append_provider_path,
+    _append_provider_path, drop_leaked_fields,
 )
 from .question_answering_postgres import (
     PostgresQuestionAnsweringRepository, QuestionContext, QuestionRepositoryError,
@@ -1820,6 +1820,8 @@ class QuestionAnsweringService:
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
             generated = replace(generated, answer=strip_dangling_citation_key(generated.answer))
+        elif getattr(external, "mcp_used", False):
+            generated = replace(generated, answer=drop_leaked_fields(generated.answer) or generated.answer)
         no_basis = verdict is not None and verdict.searched and (generated.insufficient or generated.repaired)
         guard = answer_guard(generated.answer, searched=verdict.searched) if verdict is not None and not no_basis else None
         if guard:

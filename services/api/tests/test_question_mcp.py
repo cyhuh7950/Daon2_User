@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
 from types import SimpleNamespace
 
 from daon2_user_api.mcp_client import McpToolResult
 from daon2_user_api.mcp_connections import McpConnectionError
+from daon2_user_api.question_answering import drop_leaked_fields
 from daon2_user_api.question_answering_postgres import external_origin
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import APPROVED_MARK, MCP_MARK, MCP_ORIGIN, PRIORITY_RULE, merge_evidence
@@ -106,6 +108,26 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(any("연차 휴가는 15일" in part for part in parts))
         self.assertEqual(pick_passages("짧은 글", "질문"), ("짧은 글",))
         self.assertEqual(pick_passages("  ", "질문"), ())
+
+
+class LeakedFieldTests(unittest.TestCase):
+    def test_copied_response_fields_are_removed(self):
+        for answer, want in (('알려야 합니다. (cited_chunk_ids: [""])\n\n1. 항목', "알려야 합니다.\n\n1. 항목"), ("알려야 합니다. cited_chunk_ids: []", "알려야 합니다."),
+                             ('알려야 합니다. [cited_chunk_ids: "", ""]', "알려야 합니다."), ("알려야 합니다. cited_chunk_ids: ext-a1, ext-b2", "알려야 합니다."),
+                             ("알려야 합니다.\ncited_chunk_ids:", "알려야 합니다."), ('(근거: 제3조, cited_chunk_ids: ["x"]).', "(근거: 제3조)."),
+                             ('알려야 합니다. (근거: cited_chunk_ids: [""]) 다음 문장', "알려야 합니다. 다음 문장"), ('알려야 합니다.\n근거: cited_chunk_ids: [""]', "알려야 합니다."),
+                             ('인용한 범위입니다. chunk_ids ["", ""]', "인용한 범위입니다.")):
+            self.assertEqual(drop_leaked_fields(answer), want, answer)
+
+    def test_text_about_the_field_is_kept(self):
+        for answer in ("API 응답에는 cited_chunk_ids 필드가 있습니다.", "cited_chunk_ids [필수] 항목", "my_cited_chunk_ids_total 변수", "cited_chunk_ids: 근거 번호 목록"):
+            self.assertEqual(drop_leaked_fields(answer), answer)
+
+    def test_long_runs_do_not_stall(self):
+        started = time.perf_counter()
+        for text in ("| 항목" + " " * 3000 + "| 값 |", "(" * 3000 + " " * 3000 + "cited_chunk_ids", 'cited_chunk_ids: ["' + '", "' * 3000, " " * 3000 + 'chunk_ids [""]'):
+            drop_leaked_fields(text)
+        self.assertLess(time.perf_counter() - started, 2)
 
 
 class GatherTests(unittest.TestCase):
@@ -352,7 +374,7 @@ class _Transport:
     """도구 계획은 plans에서 차례로, 마지막 답은 근거 첫 조각을 인용해 돌려준다."""
 
     def __init__(self, plans, cited):
-        self.plans, self.cited, self.payloads = list(plans), cited, []
+        self.plans, self.cited, self.payloads, self.answer_text = list(plans), cited, [], "3일 전에 신청합니다."
 
     def post_json(self, **kwargs):
         text = json.dumps(kwargs["payload"], ensure_ascii=False)
@@ -361,7 +383,7 @@ class _Transport:
             answer = {"answer": self.plans.pop(0) if self.plans else '{"calls":[]}'}
         else:
             cited = self.cited(text) if callable(self.cited) else self.cited
-            answer = {"answer": "3일 전에 신청합니다.", "cited_chunk_ids": cited, "insufficient": False}
+            answer = {"answer": self.answer_text, "cited_chunk_ids": cited, "insufficient": False}
         if "ext-" not in text and "cited_chunk_ids" in answer:
             answer = {"answer": "안녕하세요."}
         return {"choices": [{"message": {"content": json.dumps(answer, ensure_ascii=False)}}]}
@@ -421,6 +443,12 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("외부 b1", answer)
         self.assertIn("휴가 신청은 3일 전에", answer)
         self.assertLess(answer.index("외부 b1"), answer.index("휴가 신청은 3일 전에"))
+
+    def test_copied_response_fields_do_not_reach_the_saved_answer(self):
+        service = self.service()
+        self.transport.answer_text = '휴가는 3일 전에 신청합니다. (cited_chunk_ids: [""])'
+        self.ask(service)
+        self.assertEqual(self.repository.persisted["result"].answer, "휴가는 3일 전에 신청합니다.")
 
     def test_failed_mcp_is_told_in_the_answer(self):
         self.ask(self.service(Connections(results={"search_docs": McpConnectionError("MCP_UNREACHABLE", 502)})))

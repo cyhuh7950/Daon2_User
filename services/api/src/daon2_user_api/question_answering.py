@@ -113,33 +113,9 @@ def _drop_emptied_lines(before: list[str], after: list[str]) -> str:
     return "\n".join(lines)
 
 
-# 본문에 옮겨 적은 응답 항목(「(cited_chunk_ids: [""])」「cited_chunk_ids: ext-…」). 값이 있거나, 괄호로 감쌌거나, 줄 끝에 이름만 남은 것만이다.
-# 「cited_chunk_ids 필드」처럼 그 이름을 설명하는 글은 그대로 둔다. 앞 공백은 여기서 먹지 않는다(공백이 길면 되돌아가기가 폭발한다).
-_FIELD_VALUE = r"(?:\"[^\"\n]*\"|ext-[0-9a-f]+)"
-_FIELD_LIST = rf"\[(?:[ \t,]|{_FIELD_VALUE})*\]"
-_FIELD_BODY = rf"(?:cited_)?chunk_ids?(?:[ \t]*[:=]?[ \t]*{_FIELD_LIST}|[ \t]*[:=][ \t]*{_FIELD_VALUE}(?:[ \t]*,[ \t]*{_FIELD_VALUE})*|[ \t]*[:=](?=[ \t]*(?:$|[)\]）])))"
-_LEAKED_FIELD = re.compile(rf"(?m)[(\[（][ \t]*{_FIELD_BODY}[ \t]*[)\]）]|(?<![0-9A-Za-z_]){_FIELD_BODY}", re.I)
-
-
-def _drop_leaked_fields(answer: str) -> str:
-    """옮겨 적은 응답 항목을 지우고, 그 줄에 남은 빈 표지와 쉼표도 정리한다. 다른 줄은 건드리지 않는다."""
-    if "chunk_id" not in answer.lower():
-        return answer
-    lines: list[str] = []
-    for line in answer.split("\n"):
-        cleaned = _LEAKED_FIELD.sub("", line)
-        if cleaned != line:
-            cleaned = re.sub(r"(?<![ \t,])[ \t,]+(?=[)\]）])", "", _EMPTY_SOURCE.sub("", cleaned)).rstrip()
-            cleaned = "" if _EMPTY_SOURCE_LINE.fullmatch(cleaned) else cleaned
-            if not cleaned:
-                continue
-        lines.append(cleaned)
-    return "\n".join(lines).strip()
-
-
 def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     """LLM이 본문에 그대로 쓴 승인 지식 인용 번호를 지운다. 표시 정리일 뿐 숫자·날짜 검사는 그대로이고, 소스 답변 검증도 바꾸지 않는다."""
-    answer = _LEAKED_CHUNK_SOURCE.sub("", _drop_leaked_fields(answer))
+    answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
     labels = sorted((item for item in chunk_ids if item.startswith("ext-")), key=len, reverse=True)
     if not labels:
         return answer
@@ -183,7 +159,7 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
             match = candidates.pop() if len(candidates) == 1 else None
         if match is not None and match not in fixed:
             fixed.append(match)
-    answer = _LEAKED_CHUNK_SOURCE.sub("", _drop_leaked_fields(answer))
+    answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
     cleaned = _INTERNAL_ID_WITH_WORD.sub("", answer)
     for item in sorted(allowed, key=len, reverse=True):
         cleaned = re.sub(rf"(?<![\w-]){_ID_WORD}{re.escape(item)}(?![\w-])", "", cleaned)
@@ -200,6 +176,31 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
         cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned, tuple(fixed)
+
+
+# 본문에 옮겨 적은 응답 항목(「(cited_chunk_ids: [""])」「cited_chunk_ids: ext-…」). 값이 있거나, 괄호로 감쌌거나, 줄 끝에 이름만 남은 것만이다.
+# 「cited_chunk_ids 필드」처럼 그 이름을 설명하는 글은 그대로 둔다. 앞 공백은 여기서 먹지 않는다(공백이 길면 되돌아가기가 폭발한다).
+_FIELD_VALUE = r"(?:\"[^\"\n]*\"|ext-[0-9a-f]+)"
+_FIELD_LIST = rf"\[(?:[ \t,]|{_FIELD_VALUE})*\]"
+_FIELD_BODY = rf"(?:cited_)?chunk_ids?(?:[ \t]*[:=]?[ \t]*{_FIELD_LIST}|[ \t]*[:=][ \t]*{_FIELD_VALUE}(?:[ \t]*,[ \t]*{_FIELD_VALUE})*|[ \t]*[:=](?=[ \t]*(?:$|[)\]）])))"
+_LEAKED_FIELD = re.compile(rf"(?m)[(\[（][ \t]*{_FIELD_BODY}[ \t]*[)\]）]|(?<![0-9A-Za-z_]){_FIELD_BODY}", re.I)
+
+
+def drop_leaked_fields(answer: str) -> str:
+    """옮겨 적은 응답 항목을 지우고, 그 줄에 남은 빈 표지와 쉼표도 정리한다. 다른 줄은 건드리지 않는다.
+    번호를 지운 뒤 MCP 답에만 쓴다. 승인 지식 답은 strip_dangling_citation_key와 answer_guard가 더 엄격하게 거른다."""
+    if "chunk_id" not in answer.lower():
+        return answer
+    lines: list[str] = []
+    for line in answer.split("\n"):
+        cleaned = _LEAKED_FIELD.sub("", line)
+        if cleaned != line:
+            cleaned = re.sub(r"(?<![ \t,])[ \t,]+(?=[)\]）])", "", _EMPTY_SOURCE.sub("", cleaned)).rstrip()
+            cleaned = "" if _EMPTY_SOURCE_LINE.fullmatch(cleaned) else cleaned
+            if not cleaned:
+                continue
+        lines.append(cleaned)
+    return "\n".join(lines).strip()
 
 
 @dataclass(frozen=True, slots=True)
