@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .document_index_postgres import IndexedEvidenceChunk
 from .mcp_connections import McpConnectionContext, McpConnectionError, clean
+from .question_followup import question_for_search
 from .question_external_evidence import MCP_ORIGIN, MCP_WORK_PREFIX, ExternalEvidence, _load_plan
 
 MAX_CALLS = 5  # 찾기, 전체 읽기, 필요한 부분 읽기에 한두 번의 여유를 둔다
@@ -271,20 +272,21 @@ class QuestionMcp:
         answers = failures = 0
         asked_again, note, wanted = 0, "", False
         ends = self._clock() + MAX_SECONDS
+        about = question_for_search(question, history)  # 「그건 언제까지야?」에는 찾을 낱말이 없다
         while tools and answers < MAX_CALLS and failures < MAX_FAILURES and self._clock() < ends:
-            raw = ask(PLAN_SYSTEM, build_prompt(question, history, tools, results) + note)
+            raw = ask(PLAN_SYSTEM, build_prompt(about, history, tools, results) + note)
             calls = parse_calls(raw, tools, MAX_CALLS)
             named = bool(_plan(raw))
             wanted = wanted or named
             if calls is None and not done:
-                calls = fallback_calls(tools, question)
+                calls = fallback_calls(tools, about)
             elif asked_again < MAX_ASKS_AGAIN and self._worth_asking_again(calls, named, done, history) and not (raw is None and asked_again):
                 asked_again, note, history = asked_again + 1, "\n\n" + ASK_AGAIN_NOTE, tuple((asked, "") for asked, _answered in history)
                 continue
             note = ""
             calls = tuple(call for call in calls or () if call not in done)
             if not calls and not any(found) and wanted:  # 부르려 했지만 부를 수 없는 모양이거나 실패한 호출뿐이다
-                calls = tuple(call for call in fallback_calls(tools, question) if call not in done)
+                calls = tuple(call for call in fallback_calls(tools, about) if call not in done)
             calls = calls[:MAX_CALLS - answers]
             if not calls:
                 break
@@ -299,7 +301,7 @@ class QuestionMcp:
                 label = f"{tool['connection_name']} / {tool['name']} {json.dumps(arguments, ensure_ascii=False, default=str)[:SEARCH_CHARS]}"
                 try:
                     text = self._connections.call(scope, tool["connection_id"], tool["name"], arguments).text
-                    passages = pick_passages(text, question + " " + " ".join(str(v) for v in arguments.values() if not re.fullmatch(r"\d{5,}", str(v))))  # 문서 번호와 날짜는 찾을 말이 아니다
+                    passages = pick_passages(text, about + " " + " ".join(str(v) for v in arguments.values() if not re.fullmatch(r"\d{5,}", str(v))))  # 문서 번호와 날짜는 찾을 말이 아니다
                     found.append([_evidence(tool, arguments, passage) for passage in passages])
                     parts = outline(text) if sum(map(len, passages)) < len(text.strip()) * 0.9 else ""
                     results.append((label, "\n\n".join(passages) + (f"\n\n[이 결과에 있는 부분의 목록]\n{parts}" if parts else "") or "결과 없음"))
@@ -314,7 +316,7 @@ class QuestionMcp:
                     results.append((label, "결과가 너무 커서 받지 못함. 필요한 부분만 지정해 부르세요." if code == "MCP_RESULT_TOO_LARGE" else "실패"))
                 self._record(context, {"connection_id": tool["connection_id"], "tool": tool["name"], "reason_code": code,
                                        "elapsed_ms": max(0, int((self._clock() - started) * 1000))})
-        ordered = _best_first(found, question)
+        ordered = _best_first(found, about)
         unique = {item.chunk.chunk_id: item for item in ordered}
         answered = {item.project_name for item in ordered}
         return tuple(take_turns(tuple(unique.values()), lambda item: item.project_id, PASSAGE_LIMIT)), tuple(name for name in failed if name not in answered)

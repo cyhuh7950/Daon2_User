@@ -26,6 +26,7 @@ from .question_external_evidence import (
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
+from .question_followup import question_for_answer, question_for_search, refers_back
 from .document_index_postgres import IndexedEvidenceChunk
 from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors, source_anchors
 from .question_answering import (
@@ -682,10 +683,7 @@ class QuestionAnsweringService:
             self._mcp_cache = {k: v for k, v in self._mcp_cache.items() if v[0] > now}
             cached = self._mcp_cache.get(key)
         if cached is None:
-            try:
-                history = tuple(self._external_history(context)) if self._external_history is not None else ()
-            except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
-                history = ()
+            history = self._recent_turns(context)
 
             def ask(system: str, text: str) -> str | None:
                 try:
@@ -753,12 +751,14 @@ class QuestionAnsweringService:
             self._external_cache[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found, set() if answer_run_id is None else {answer_run_id})
         return found
 
-    def _turns_fingerprint(self, context: QuestionContext) -> str:
+    def _recent_turns(self, context: QuestionContext) -> tuple[tuple[str, str], ...]:
         try:
-            turns = tuple(self._external_history(context)) if self._external_history is not None else ()
+            return tuple(self._external_history(context)) if self._external_history is not None and context.notebook_id is not None else ()
         except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
-            turns = ()
-        return hashlib.sha256(repr(turns).encode("utf-8")).hexdigest()
+            return ()
+
+    def _turns_fingerprint(self, context: QuestionContext) -> str:
+        return hashlib.sha256(repr(self._recent_turns(context)).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _external_key(context: QuestionContext, question: str) -> tuple[str, ...]:
@@ -1341,13 +1341,14 @@ class QuestionAnsweringService:
             sources = self._ready_context_sources(context, self._tool_sources(sources, tools))
             if not sources:
                 general = True
+        turns = self._recent_turns(context) if refers_back(question) else ()
         evidence = ()
         search_trace: dict[str, object] = {}
         if not general:
             # Freeze authorization against the same evidence that `ask` will
             # use.  Otherwise the later grounded payload changes its digest
             # and the egress authorizer rejects an otherwise valid approval.
-            evidence = self._search_context(context, sources, question, search_trace)
+            evidence = self._search_context(context, sources, question_for_search(question, turns), search_trace)
             if not evidence:
                 general = True
         # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
@@ -1369,7 +1370,7 @@ class QuestionAnsweringService:
                         selection, question, context.trace_id, self._transport,
                     )
                     if use_general else self._adapter_registry.prepare(
-                        selection, evidence, question, context.trace_id, self._transport,
+                        selection, evidence, question_for_answer(question, turns), context.trace_id, self._transport,
                     )
                 )
                 if external:
@@ -1700,8 +1701,9 @@ class QuestionAnsweringService:
                     "citations": len(generated.cited_chunk_ids), "valid": not generated.cited_chunk_ids,
                     "insufficient": bool(generated.insufficient), "retried": False}),
             )
+        turns = self._recent_turns(context) if refers_back(question) else ()
         search_trace: dict[str, object] = {}
-        local_evidence = () if general else self._search_context(context, sources, question, search_trace)
+        local_evidence = () if general else self._search_context(context, sources, question_for_search(question, turns), search_trace)
         evidence = merge_evidence(local_evidence, external)
         if general:  # 소스 없이 선택한 승인 지식만으로 답한다. 실행 기록은 소스 없는 질문으로 남긴다.
             context_mode, sources, source_id, source_version_id = "general_ungrounded", (), None, None
@@ -1719,7 +1721,7 @@ class QuestionAnsweringService:
             )
         try:
             prepared = self._adapter_registry.prepare(
-                selection, evidence, question, context.trace_id, transport,
+                selection, evidence, question_for_answer(question, turns), context.trace_id, transport,
             )
         except (ValueError, DocumentUnderstandingError) as error:
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
