@@ -273,20 +273,21 @@ class QuestionMcp:
         asked_again, note, wanted = 0, "", False
         ends = self._clock() + MAX_SECONDS
         about = question_for_search(question, history)  # 「그건 언제까지야?」에는 찾을 낱말이 없다
+        words = about if len(about) <= SEARCH_CHARS or about == question else f"{about[:SEARCH_CHARS - len(question) - 1]}\n{question}"  # 길면 앞 질문을 줄인다
         while tools and answers < MAX_CALLS and failures < MAX_FAILURES and self._clock() < ends:
             raw = ask(PLAN_SYSTEM, build_prompt(about, history, tools, results) + note)
             calls = parse_calls(raw, tools, MAX_CALLS)
             named = bool(_plan(raw))
             wanted = wanted or named
             if calls is None and not done:
-                calls = fallback_calls(tools, about)
+                calls = fallback_calls(tools, words)
             elif asked_again < MAX_ASKS_AGAIN and self._worth_asking_again(calls, named, done, history) and not (raw is None and asked_again):
                 asked_again, note, history = asked_again + 1, "\n\n" + ASK_AGAIN_NOTE, tuple((asked, "") for asked, _answered in history)
                 continue
             note = ""
             calls = tuple(call for call in calls or () if call not in done)
             if not calls and not any(found) and wanted:  # 부르려 했지만 부를 수 없는 모양이거나 실패한 호출뿐이다
-                calls = tuple(call for call in fallback_calls(tools, about) if call not in done)
+                calls = tuple(call for call in fallback_calls(tools, words) if call not in done)
             calls = calls[:MAX_CALLS - answers]
             if not calls:
                 break

@@ -1,6 +1,7 @@
 """노트북에서 선택한 MCP를 질문 근거로 쓴다(WO-N14)."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 import unittest
@@ -153,6 +154,12 @@ class GatherTests(unittest.TestCase):
     def test_a_pointing_question_searches_with_the_earlier_question_when_no_plan_comes(self):
         connections = Connections()
         self.gather(connections, ["찾아보겠습니다."] * 9, question="그건 언제까지야?", history=(("휴가 신청은 어떻게 하나요?", "양식을 냅니다."),))
+        self.assertIn("휴가 신청", connections.calls[0][2]["query"])
+
+    def test_the_fallback_search_keeps_the_question_itself(self):
+        connections = Connections()
+        self.gather(connections, ["찾아보겠습니다."] * 9, question="그럼 육아휴직 급여는 얼마야?", history=(("휴가 신청 " * 60, "양식을 냅니다."),))
+        self.assertIn("육아휴직", connections.calls[0][2]["query"])
         self.assertIn("휴가 신청", connections.calls[0][2]["query"])
 
     def test_a_broken_plan_after_a_search_is_asked_once_more(self):
@@ -408,6 +415,18 @@ def first_external(text):
     return re.findall(r"ext-[0-9a-f]{32}", text)[:1]
 
 
+class _RecordingEgress(_PlanEgress):
+    """답을 만들려고 보낸 글을 그대로 남긴다."""
+
+    def __init__(self, allowed=True):
+        super().__init__(allowed)
+        self.sent = []
+
+    def authorize(self, context, **kwargs):
+        self.sent.append(kwargs["provider_payload"])
+        return super().authorize(context, **kwargs)
+
+
 class ServiceTests(unittest.TestCase):
     QUESTION = "휴가는 며칠 전에 신청하나요?"
 
@@ -415,7 +434,7 @@ class ServiceTests(unittest.TestCase):
         self.repository, self.transport = _Repository(), _Transport(plans or [plan(("T1", {"query": "휴가"}))], cited)
         self.connections = connections or Connections()
         self.index = FakeIndex(chunks)
-        service = QuestionAnsweringService(FakeProviderSettings(), self.repository, self.index, FakeCredential(), self.transport, _PlanEgress(allowed))
+        service = QuestionAnsweringService(FakeProviderSettings(), self.repository, self.index, FakeCredential(), self.transport, _RecordingEgress(allowed))
         if approved is not None:
             service.set_external_evidence(lambda context, question: approved)
         service.set_mcp(QuestionMcp(self.connections), history=history)
@@ -455,8 +474,9 @@ class ServiceTests(unittest.TestCase):
     def test_a_pointing_question_reaches_the_answer_with_the_earlier_one(self):
         turns = (("휴가는 어떻게 신청하나요?", "신청서를 냅니다."),)
         service = self.service(history=lambda context: turns)
-        prepared = service.prepare_authorization(CTX, source_id=None, source_version_id=None, question="그건 언제까지야?", context_mode="general_ungrounded")
+        prepared = service.prepare_authorization(CTX, source_id=None, source_version_id=None, question="그건 언제까지야?", context_mode="general_ungrounded", run_id="run-a")
         self.ask(service, "그건 언제까지야?")
+        self.assertEqual(service._egress.sent, [prepared.provider_payload])
         for payload in (prepared.provider_payload.decode(), self.transport.payloads[-1]):  # 승인받은 글과 보낸 글이 같아야 한다
             self.assertIn("휴가는 어떻게 신청하나요?", payload)
             self.assertIn("신청서를 냅니다.", payload)
@@ -472,8 +492,32 @@ class ServiceTests(unittest.TestCase):
         asked, search = [], self.index.search
         self.index.search = lambda context, **kwargs: (asked.append(kwargs["query"]), search(context, **kwargs))[1]
         self.ask(service, "그건 언제까지야?", source_id="source-a", source_version_id="version-a")
-        self.assertEqual(asked, ["휴가는 어떻게 신청하나요?\n그건 언제까지야?"])
+        self.assertEqual(asked, ["그건 언제까지야?", "휴가는 어떻게 신청하나요?\n그건 언제까지야?"])
         self.assertIn("휴가는 어떻게 신청하나요?", self.transport.payloads[-1])
+
+    def test_the_approved_request_is_sent_even_if_the_conversation_moves_on(self):
+        """승인 확인과 실제 질문 사이에 다른 답이 끝나거나 대화를 못 읽어도 승인받은 글 그대로 보낸다."""
+        first = (("휴가는 어떻게 신청하나요?", "신청서를 냅니다."),)
+        def broken():
+            raise RuntimeError("x")
+        for later in (lambda: (*first, ("연차는 며칠인가요?", "15일입니다.")), broken):
+            reads = iter([lambda: first])
+            service = self.service(history=lambda context: next(reads, later)(), chunks=(local(1),), ids=frozenset(), cited=[local(1).chunk_id])
+            self.transport.answer_text = "신청서를 먼저 냅니다."
+            prepared = service.prepare_authorization(CTX, source_id="source-a", source_version_id="version-a", question="그건 언제까지야?", run_id="run-a")
+            self.ask(service, "그건 언제까지야?", source_id="source-a", source_version_id="version-a")
+            self.assertEqual(service._egress.sent, [prepared.provider_payload])
+
+    def test_evidence_of_the_question_itself_is_never_pushed_out(self):
+        """앞 질문이 길면 찾은 것이 앞 질문 것으로만 찬다. 이번 질문만으로 찾은 것을 먼저 번갈아 남긴다."""
+        rows = [dataclasses.replace(local(1), chunk_id=f"chunk-{n}", score=0.9, text=f"앞 주제 {n}") for n in range(10)]
+        own = dataclasses.replace(local(1), chunk_id="chunk-own", score=0.2, text="퇴직금은 14일 안에 지급한다.")
+        service = self.service(history=lambda context: (("휴가는 어떻게 신청하나요?", "신청서를 냅니다."),), chunks=(), ids=frozenset(), cited=["chunk-own"])
+        self.index.search = lambda context, **kwargs: rows if "\n" in kwargs["query"] else (own,)
+        self.transport.answer_text = "퇴직금은 14일 안에 지급합니다."
+        self.ask(service, "그럼 퇴직금은 언제 지급해?", source_id="source-a", source_version_id="version-a")
+        saved = [item.chunk_id for item in self.repository.persisted["evidence"]]
+        self.assertEqual((saved[0], len(saved)), ("chunk-own", 10))
 
     def test_a_history_that_cannot_be_read_does_not_stop_the_question(self):
         def broken(context):
