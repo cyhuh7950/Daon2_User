@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { focusInitialModalControl, setBackgroundInert, trapModalTab } from "./workspace-interaction.js";
 import "./notebook-home.css";
+import { InfoTip } from "./info-tip.jsx";
 import { StudioIcon } from "./studio-icon.js";
 
 const STATUS_LABEL = Object.freeze({ empty: "비어 있음", active: "작업 중", attention: "확인 필요" });
@@ -89,7 +90,7 @@ function CreateDialog({ onClose, onCreate }) {
 function DeleteDialog({ notebook, onClose, onDelete }) {
   const [title, setTitle] = useState(""); const [error, setError] = useState(null); const [pending, setPending] = useState(false);
   const submit = async (event) => { event.preventDefault(); if (title !== notebook.title || pending) return; setPending(true); setError(null); try { await onDelete(notebook, title); onClose(); } catch (e) { setError(SAFE_DELETE_ERRORS.has(e?.message) ? e.message : "NOTEBOOK_DELETE_FAILED"); setPending(false); } };
-  return <div className="notebook-dialog-backdrop"><form className="notebook-dialog" role="dialog" aria-modal="true" onSubmit={submit}><div className="notebook-dialog-heading"><h2>노트북 삭제</h2><button type="button" aria-label="닫기" onClick={onClose}>×</button></div><p>삭제할 노트북: <strong>{notebook.title}</strong></p><label>삭제를 확인하려면 제목을 입력하세요<input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></label>{error && <p className="notebook-dialog-error" role="alert">{error}</p>}<div className="notebook-dialog-actions"><button type="button" onClick={onClose}>취소</button><button className="primary" disabled={title !== notebook.title || pending} type="submit">{pending ? "삭제 중…" : "영구 삭제"}</button></div></form></div>;
+  return <div className="notebook-dialog-backdrop"><form className="notebook-dialog" role="dialog" aria-modal="true" onSubmit={submit}><div className="notebook-dialog-heading"><h2>노트북 삭제<InfoTip label="노트북 삭제">올린 자료와 동기화한 자료도 서버에서 함께 지워집니다. 다른 노트북에서도 쓰는 자료와 PC의 원본 파일은 남습니다.</InfoTip></h2><button type="button" aria-label="닫기" onClick={onClose}>×</button></div><p>삭제할 노트북: <strong>{notebook.title}</strong></p><label>삭제를 확인하려면 제목을 입력하세요<input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></label>{error && <p className="notebook-dialog-error" role="alert">{error}</p>}<div className="notebook-dialog-actions"><button type="button" onClick={onClose}>취소</button><button className="primary" disabled={title !== notebook.title || pending} type="submit">{pending ? "삭제 중…" : "영구 삭제"}</button></div></form></div>;
 }
 
 function NotebookCard({ notebook, viewMode, onOpenNotebook, onRequestDelete }) {

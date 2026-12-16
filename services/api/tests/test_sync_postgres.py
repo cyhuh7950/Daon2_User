@@ -5,13 +5,14 @@ import os
 import secrets
 import unittest
 from datetime import UTC, datetime
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 from daon2_user_api.cloud_storage import CloudAccessContext, PostgresCloudStore
-from daon2_user_api.data_canon import CanonicalContext, PostgresDataCanonStore, canonical_json_bytes
+from daon2_user_api.data_canon import CanonError, CanonicalContext, PostgresDataCanonStore, canonical_json_bytes
 from daon2_user_api.document_index_postgres import PostgresDocumentIndex
 from daon2_user_api.document_processing import DocumentProcessingContext
 from daon2_user_api.notebook import NotebookContext, NotebookService
+from daon2_user_api.notebook_deletion import NotebookDeletionWorker, PostgresNotebookDeletionStore
 from daon2_user_api.notebook_postgres import PostgresNotebookRepository
 from daon2_user_api.question_answering_postgres import PostgresQuestionAnsweringRepository, QuestionContext
 from daon2_user_api.studio_report import StudioReportContext
@@ -49,6 +50,9 @@ class _Storage:
 
     def get(self, key: str) -> bytes:
         return self.objects[key][0]
+
+    def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
 
 
 class _NoSourceCoordinator:
@@ -101,6 +105,23 @@ class ObjectQueueSyncTransferPortUnitTests(unittest.TestCase):
         )
         self.assertEqual([c[0] for c in parent.mock_calls], ["finalize", "index"])
         indexer.assert_called_once_with(ctx, "notebook-a", item, coordinator.finalize.return_value)
+
+    def test_synced_source_is_registered_to_be_deleted_with_its_notebook(self) -> None:
+        # 신산님 결정(2026-12-16): 동기화 소스도 노트북과 함께 지운다. 등록 표시가 실제 동작과 같아야 한다.
+        content = b"synthetic"
+        digest = hashlib.sha256(content).hexdigest()
+        cloud, canon, storage = MagicMock(), Mock(), Mock()
+        cloud._transaction.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = None
+        storage.get.return_value = content
+        canon.register_uploaded_source.side_effect = CanonError("CANON_SNAPSHOT_INVALID")  # 등록 뒤 단계는 보지 않는다
+        indexer = SyncSourceIndexer(cloud, canon, storage)
+        indexer._notebooks = Mock()
+        item = SyncItemInput("item", None, "item", digest, len(content), "text/plain", None, None,
+                             item_kind=SyncItemKind.LOCAL_FILE)
+        with self.assertRaises(SyncError):
+            indexer(SyncContext("tenant", "workspace", "actor", "trace", "policy"), "notebook-a", item,
+                    Mock(object_id="object", object_key="object-path"))
+        self.assertEqual(canon.register_uploaded_source.call_args.kwargs["deletion_policy"], "delete_with_notebook")
 
     def test_output_item_is_dispatched_to_output_importer(self) -> None:
         content = b"{}"
@@ -322,6 +343,51 @@ class PostgresSyncIntegrationTests(unittest.TestCase):
             QuestionContext(*args, notebook_id=notebook.notebook_id), f"src-{object_id}", f"sv-{object_id}",
         )
         self.assertEqual(preview.content, content)
+
+    def _sync_file(self, canon, title: str, content: bytes):
+        """새 노트북을 만들어 합성 파일 하나를 동기화한다."""
+        ctx = self.context
+        args = (ctx.tenant_id, ctx.workspace_id, ctx.actor_id, ctx.trace_id, ctx.policy_version)
+        clock = lambda: datetime.now(UTC)
+        notebook, _ = NotebookService(PostgresNotebookRepository(self.cloud), clock=clock).create(
+            NotebookContext(*args), title=title, description="", idempotency_key=f"create-{title}",
+        )
+        item = SyncItemInput("local-policy", None, "local-policy", hashlib.sha256(content).hexdigest(),
+                             len(content), "text/plain", None, None, item_kind=SyncItemKind.LOCAL_FILE)
+        service = PostgresSyncService(self.cloud, ObjectQueueSyncTransferPort(
+            self.coordinator, source_indexer=SyncSourceIndexer(self.cloud, canon, self.storage)), clock=clock)
+        created = service.create_operation(ctx, target_area="cloud_sync", items=(item,), if_match="*",
+                                           notebook_id=notebook.notebook_id, idempotency_key=f"preview-{title}")
+        step = service.approve(ctx, operation_id=created.operation_id, approved_item_ids=(item.item_id,),
+                               step_up_authorization_id=f"step-{title}", expected_version=created.version,
+                               idempotency_key=f"approve-{title}", approval_verified=True)
+        service.transfer_batch(ctx, operation_id=created.operation_id, expected_version=step.version,
+                               idempotency_key=f"transfer-{title}", cursor=None,
+                               payloads=(TransferPayload(item.item_id, content, None, None),))
+        return notebook, service.get_operation(ctx, created.operation_id)
+
+    def _versions(self):
+        ctx = self.context
+        with self.cloud._transaction(CloudAccessContext(
+            ctx.tenant_id, ctx.workspace_id, ctx.actor_id, "source.read")) as connection:
+            return connection.execute("SELECT record_id,canonical_json->>'deletion_policy' FROM source_versions").fetchall()
+
+    def test_synced_source_and_file_are_deleted_with_the_only_notebook(self) -> None:
+        canon = PostgresDataCanonStore(os.environ["DAON_TEST_POSTGRES_DSN"])
+        self.addCleanup(canon.close)
+        notebook, _ = self._sync_file(canon, "sync-delete-only", b"synthetic delete policy")
+        self.assertEqual([row[1] for row in self._versions()], ["delete_with_notebook"])
+        ctx = self.context
+        context = NotebookContext(ctx.tenant_id, ctx.workspace_id, ctx.actor_id, ctx.trace_id, ctx.policy_version)
+        request, _ = PostgresNotebookRepository(self.cloud).request_deletion(
+            context, notebook.notebook_id, title_confirmation="sync-delete-only",
+            expected_etag=notebook.etag, idempotency_key="delete-sync-delete-only",
+            request_fingerprint="a" * 64, now=datetime.now(UTC),
+        )
+        result = NotebookDeletionWorker(PostgresNotebookDeletionStore(self.cloud, self.storage)).process(
+            context, request.request_id)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual((self._versions(), self.storage.objects), ([], {}))
 
 
 if __name__ == "__main__":
