@@ -1427,7 +1427,8 @@ test("장표로 쓰지 않는 템플릿·워드에는 공통·업무 칸과 대�
 });
 
 test("기본 디자인으로 대신했으면 알리고 장표 점검 표시를 한국어로 보인다", async () => {
-  const checks = [{ id: "slide_check", summary: { issues: 1 }, items: [{ slide: 3, code: "sheet_matrix_left", detail: "SFR-009", location: "0 · 1/1" }] },
+  const checks = [{ id: "slide_check", summary: { issues: 1 }, items: [{ slide: 3, code: "sheet_matrix_left", detail: "SFR-009", location: "0 · 1/1" },
+    { slide: 3, code: "sheet_unanswered", detail: "SFR-010", location: "0 · 1/1" }] },
     { id: "flagged_review", items: [{ location: "Ⅰ-1 · 1/2", title: "배경", codes: ["NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT", "SHEET_WORDING"] }] }];
   const done = { ...base, state: "completed", document: { ...DOCUMENT, checks }, analysis_warnings: ["SHEET_DECK_FALLBACK"] };
   const view = await mount(fakeStudio([done]), { outputId: OID });
@@ -1436,6 +1437,7 @@ test("기본 디자인으로 대신했으면 알리고 장표 점검 표시를 �
     assert.ok(text(view).includes("기본 디자인 사용"), text(view));
     await view.click(buttonByText(view.container, "점검"));
     assert.ok(text(view).includes("대응표에 넣지 못한 요구 (SFR-009)"), text(view));
+    assert.ok(text(view).includes("본문에 번호가 없는 요구 (SFR-010)"), text(view));
     assert.ok(text(view).includes("기존 제안서 근거 없음, 옛 고객 정보 의심, 임시 이름이나 지시문이 남음"), text(view));
   } finally { await view.close(); }
 });

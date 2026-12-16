@@ -41,6 +41,7 @@ class FillResult:
     dropped: list[str] = field(default_factory=list)  # 칸에 들어가지 않아 뺀 줄·문장
     shrunk: list[str] = field(default_factory=list)  # 글자를 1pt 줄인 칸
     overflow: list[str] = field(default_factory=list)  # 한 문장이 칸보다 긴 칸
+    shown: dict[str, int] = field(default_factory=dict)  # spill일 때 행을 다 담지 못한 표와 담은 행 수
     blank_ratio: float = 0.0  # 본문 영역 아래쪽에 남은 빈 높이 비율
 
 
@@ -84,8 +85,9 @@ class _Canvas:
             shape.left, shape.top, shape.width, shape.height = (round(value) for value in place)
 
 
-def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any]) -> FillResult:
-    """values: `cells` {칸 번호: 글(줄바꿈 = 새 문단)}, `tables` {표 번호: {columns, rows, bars}}. 모르는 번호는 무시한다."""
+def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any], *, spill: bool = False) -> FillResult:
+    """values: `cells` {칸 번호: 글(줄바꿈 = 새 문단)}, `tables` {표 번호: {columns, rows, bars}}. 모르는 번호는 무시한다.
+    spill이면 표에 넘치는 행을 버리지 않고 담은 행 수를 `shown`에 적는다(다음 장으로 잇기)."""
     result = FillResult()
     canvas = _Canvas(slide)
     bodies = bodies_of(slide)
@@ -122,7 +124,7 @@ def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any]) -> FillResul
         _write(canvas, cell, body, texts.get(cell.id, ""), result)
     for table in sheet.tables:
         if table.shape not in canvas.gone:
-            _fill_table(canvas, table, tables[table.id], result, guide=sheet.guide)
+            _fill_table(canvas, table, tables[table.id], result, guide=sheet.guide, spill=spill)
     canvas.apply()
     return result
 
@@ -378,17 +380,20 @@ def _set_size(body: Any, pt: float) -> None:
 
 def _resize_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any]) -> None:
     count = min(len(_rows(value)), table.max_rows)
-    if count < table.rows and not table.merged:
+    if count < table.rows and not table.merged and not value.get("full"):  # full: 글이 길어 행이 적어도 원래 높이를 다 쓴다
         rows = list(canvas.shapes[table.shape].table.rows)
         canvas.new[table.shape][3] = sum(int(row.height) for row in rows[:count + 1])
 
 
 def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], result: FillResult, *,
-                guide: bool = True) -> None:
+                guide: bool = True, spill: bool = False) -> None:
     grid = canvas.shapes[table.shape].table
     rows = _rows(value)
     columns = [str(name or "").strip() for name in value.get("columns") or []]
-    result.dropped.extend(" | ".join(cell for cell in row if cell) for row in rows[table.max_rows:])
+    if spill and len(rows) > table.max_rows and not table.merged:
+        result.shown[table.id] = table.max_rows
+    else:
+        result.dropped.extend(" | ".join(cell for cell in row if cell) for row in rows[table.max_rows:])
     rows = rows[:table.max_rows]
     tbl = grid._tbl
     periods = [str(name) for name in value.get("periods") or []]
@@ -428,7 +433,7 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
             result.dropped.append(" | ".join(row[width:]))
     if table.period:
         _paint_bars(list(tbl.tr_lst)[1:], table.period, bars)
-    _fit_rows(canvas, table, grid, result)
+    _fit_rows(canvas, table, grid, result, spill and not table.merged)
 
 
 def can_refit(table: SheetTable) -> bool:
@@ -505,8 +510,9 @@ def _cell_text(tc: Any) -> str:
     return " ".join("".join(node.text or "" for node in p.iter(f"{{{_A}}}t")) for p in tc.txBody.findall(f"{{{_A}}}p")).strip()
 
 
-def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult) -> None:
-    """행 높이를 글에 맞춘다. 표가 자리보다 높아지면 글자를 1pt 줄이고, 그래도 높으면 긴 칸의 뒤쪽 줄, 그다음 마지막 행을 뺀다."""
+def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult, spill: bool = False) -> None:
+    """행 높이를 글에 맞춘다. 표가 자리보다 높아지면 글자를 1pt 줄이고, 그래도 높으면 긴 칸의 뒤쪽 줄, 그다음 마지막 행을 뺀다.
+    spill이면 줄을 빼기 전에 마지막 행부터 다음 장으로 넘긴다."""
     room = canvas.new[table.shape][3]
     widths = [int(column.width) for column in grid.columns]
     rows = list(grid._tbl.tr_lst)
@@ -530,6 +536,10 @@ def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult)
         result.shrunk.append(table.id)
         wanted = heights()
     lost: list[str] = []
+    while spill and sum(wanted) > room * _SLACK and len(rows) > 2:
+        grid._tbl.remove(rows.pop())
+        wanted = heights()
+        result.shown[table.id] = len(rows) - 1
     while sum(wanted) > room * _SLACK:
         number = max(range(len(rows)), key=lambda index: wanted[index])
         longest = max(zip(rows[number].tc_lst, widths), key=lambda pair: need(*pair))[0]

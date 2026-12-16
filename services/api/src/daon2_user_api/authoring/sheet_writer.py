@@ -158,7 +158,9 @@ class SheetWriter:
         found.knowledge = [(str(row["ref"]), str(row.get("text") or "")) for row in material if row not in past_rows]
         found.allowed = [section.text for source in self.rfp for section in source.sections]
         found.allowed += [str(current.get("request_text") or ""), *(text for _, text in found.knowledge), *self._inputs(current).values()]
-        found.allowed += [str(row.get("text") or "") for row in current.get("requirements") or []]
+        found.allowed += [f"{row.get('id') or ''} {row.get('text') or ''}" for row in current.get("requirements") or []]
+        found.own = [str(current.get("request_text") or ""), *self._inputs(current).values()]
+        found.request = [*(section.text for source in self.rfp for section in source.sections), *found.own]
         found.old = [section.text for source in self.references for section in source.sections]
         found.old += [str(row.get("text") or "") for row in past_rows]
         if not self.book.guide:  # 실제 제안서를 템플릿으로 쓰면 장표에 남은 글도 옛 사업의 글이다
@@ -189,17 +191,21 @@ class SheetWriter:
         generation = self._ask(sheet_write_prompt(batch, self.book, **options))
         terms = list(_terms(generation.data))
         done = check_sheets(generation.data, batch, self.book, evidence, kind=kind, used=used)
+        sheets = {int(row["slide_no"]): row["sheet"] for row in [*(unit.get("slides") or []), *batch] if isinstance(row.get("sheet"), int) and row.get("slide_no")}
         for turn in range(REWRITES):
             again, issues = [], []
             for row in batch:
                 found = done.get(int(row["slide_no"]))
-                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long or found.wrong))):
+                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long or found.wrong or found.unanswered))):
                     continue
                 if found is None:
                     again.append(row)
                     issues.append(f"{row['slide_no']}번 장표가 없습니다")
                     continue
-                smaller = smaller_sheet(shrink, found) if found.sparse and not found.copied else None
+                number = int(row["slide_no"])
+                smaller = smaller_sheet(shrink, found, {sheets[near] for near in (number - 1, number + 1) if near in sheets}) \
+                    if found.sparse and not found.copied else None
+                sheets[number] = found.sheet if smaller is None else smaller
                 row = {**row, "sheet": found.sheet}
                 again.append(row if smaller is None else {**row, "sheet": smaller})
                 issues += found.issues if smaller is None else \
@@ -219,8 +225,8 @@ class SheetWriter:
         return done, terms, provider
 
 
-def _worse(found: Written) -> tuple[bool, bool, bool, int, int]:
-    return found.sparse, found.copied, found.wrong, len(found.issues), found.long
+def _worse(found: Written) -> tuple[bool, bool, bool, int, int, int]:
+    return found.sparse, found.copied, found.wrong, found.unanswered, len(found.issues), found.long
 
 
 def _terms(data: Any) -> list[Any]:
