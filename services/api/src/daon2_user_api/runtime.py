@@ -4264,7 +4264,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             if scoped_open_law(principal,ctx.workspace_id).status=='disconnected':
                 set_scoped_open_law(principal,ctx.workspace_id,'unavailable','CONNECTOR_NOT_VERIFIED')
         except ConnectorError:
-            view=create_open_law_connector(api_key='stored').view()
+            view=create_open_law_connector(has_key=True).view()
             if connector_repository is not None:connector_repository.register(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,view)
             else:open_law_registrations[(ctx.tenant_id,ctx.workspace_id)]=view
 
@@ -4606,7 +4606,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             trace_id=request.state.trace_id, policy_version=dependencies.settings.policy_version,
         )
         if body.kind == "mcp" and body.name == "국가법령정보센터":
-            connector = create_open_law_connector(api_key="stored")
+            connector = create_open_law_connector(has_key=True)
         else:
             raise ConnectorError("CONNECTOR_KIND_UNSUPPORTED")
         # Law registration has no Notebook/public consent input. Do not probe

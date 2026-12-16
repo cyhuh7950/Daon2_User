@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import pytest
 from mcp_general_server import GeneralMcpServer
 
-from daon2_user_api.mcp_connections import McpConnectionContext, McpConnectionError, McpConnectionService, is_read_tool
+from daon2_user_api.mcp_connections import McpConnectionContext, McpConnectionError, McpConnectionService, _clean_tools, is_read_tool
 from daon2_user_api.open_law_client import OpenLawError
 from daon2_user_api.provider_credentials import ProviderCredentialCipher
 
@@ -73,6 +73,36 @@ def test_key_inside_the_address_is_used_but_never_shown():
         store = FakeStore()
         view = service(store).connect(ADMIN, {"name": "x", "endpoint_url": server.url + "?key=secret-1", "auth_kind": "none"})
         assert view["endpoint_url"] == server.url and "secret-1" not in str(view)
+        assert service(store).call(ADMIN, view["connection_id"], "search_docs", {"query": "휴가"}).text == "찾은 글: 휴가"
+
+
+def test_a_shared_address_shows_others_only_the_host():
+    with GeneralMcpServer() as server:
+        s = service()
+        address = server.url.replace("/mcp", "/s/path-secret-1/mcp")
+        mine = s.connect(ADMIN, {"name": "x", "endpoint_url": address, "auth_kind": "none", "shared": True})
+        assert mine["endpoint_url"] == address
+        seen = s.list(OTHER)[0]
+        assert "path-secret-1" not in str(seen) and seen["endpoint_url"] == server.url.removesuffix("/mcp")
+
+
+def test_broken_characters_in_tool_descriptions_are_cleaned():
+    tools = [{"name": "search_docs", "description": "문서 \ud83d\x00찾기", "inputSchema": {"type": "object", "properties": {"q": {"description": "말 \ud83d\x00"}}}}]
+    cleaned = _clean_tools(tools, {})
+    text = json.dumps(cleaned, ensure_ascii=False)
+    text.encode("utf-8")
+    assert "\x00" not in text and "\\u0000" not in text
+
+
+def test_a_new_key_repairs_a_key_that_cannot_be_read():
+    with GeneralMcpServer(token="one-token-1") as server:
+        store = FakeStore()
+        view = service(store).connect(ADMIN, {"name": "a", "endpoint_url": server.url, "auth_kind": "bearer", "credential": "one-token-1"})
+        store.rows[view["connection_id"]]["credential_ciphertext"] = b"broken-broken-broken-broken"
+        with pytest.raises(McpConnectionError) as caught:
+            service(store).call(ADMIN, view["connection_id"], "search_docs", {"query": "휴가"})
+        assert caught.value.code == "MCP_STORED_KEY_UNREADABLE"
+        assert service(store).replace_key(ADMIN, view["connection_id"], "one-token-1")["status"] == "connected"
         assert service(store).call(ADMIN, view["connection_id"], "search_docs", {"query": "휴가"}).text == "찾은 글: 휴가"
 
 

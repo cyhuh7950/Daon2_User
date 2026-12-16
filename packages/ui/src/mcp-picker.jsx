@@ -45,7 +45,7 @@ export function McpPicker({ studio, onOpenSettings, onChanged, renderLaw }) {
     {state.tools.length ? <ul className="mcp-picker__list">
       {state.tools.map((tool) => <li key={tool.id}><label>
         <input type="checkbox" aria-label={tool.label} checked={tool.available && tool.enabled} disabled={!tool.available || state.saving} onChange={() => { void toggle(tool); }} />
-        <span>{tool.label}</span><small>{tool.available ? "연결됨" : "연결 안 됨"}</small></label></li>)}
+        <span>{tool.label}</span><small>{tool.available ? "연결됨" : tool.reason === "CONNECTOR_DISABLED" ? "켠 도구 없음" : "연결 안 됨"}</small></label></li>)}
     </ul> : null}
     {state.error ? <p role="alert">{state.error}</p> : null}
     {law && renderLaw ? renderLaw() : null}

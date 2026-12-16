@@ -138,7 +138,7 @@ class ConnectorRegistry:
         return tuple(connector.sources)
 
 
-def create_open_law_connector(*, api_key: str | None = None, verify: Callable[[], dict] | None = None) -> Connector:
+def create_open_law_connector(*, api_key: str | None = None, has_key: bool = False, verify: Callable[[], dict] | None = None) -> Connector:
     """Registration is not verification. Only a scoped real MCP probe verifies."""
 
     def probe() -> bool:
@@ -157,7 +157,7 @@ def create_open_law_connector(*, api_key: str | None = None, verify: Callable[[]
         endpoint_label="open.law.go.kr",
         reconnect=probe,
         status="unavailable",
-        error_code="CONNECTOR_NOT_VERIFIED" if api_key else "CONNECTOR_CREDENTIAL_REQUIRED",
+        error_code="CONNECTOR_NOT_VERIFIED" if api_key or has_key else "CONNECTOR_CREDENTIAL_REQUIRED",
     )
 
 

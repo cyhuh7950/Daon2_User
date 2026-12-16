@@ -10,7 +10,7 @@ from daon2_user_api.mcp_connections import McpConnectionError
 from daon2_user_api.question_answering_postgres import external_origin
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import APPROVED_MARK, MCP_MARK, MCP_ORIGIN, PRIORITY_RULE, merge_evidence
-from daon2_user_api.question_mcp import MAX_CALLS, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
+from daon2_user_api.question_mcp import MAX_CALLS, MAX_TOOLS_SHOWN, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
 from daon2_user_api.question_tools import QuestionToolState
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings
 from test_question_external_evidence import CTX, _PlanEgress, _Repository, external, local
@@ -86,7 +86,7 @@ class GatherTests(unittest.TestCase):
         self.assertEqual([c[1] for c in connections.calls], ["search_docs", "get_doc"])
         self.assertIn("D-7", self.prompts[1])
         self.assertEqual(failed, ())
-        item = found[-1]
+        item = found[0]  # 나중에 읽은 본문이 목록보다 앞이다
         self.assertEqual((item.origin, item.project_name, item.document_name, item.text), (MCP_ORIGIN, "사내 위키", "사내 위키 · get_doc", "휴가는 3일 전에 신청한다."))
         self.assertTrue(item.chunk.chunk_id.startswith("ext-"))
         self.assertEqual(external_origin(item.work_package_id), MCP_ORIGIN)
@@ -109,6 +109,28 @@ class GatherTests(unittest.TestCase):
         connections = Connections()
         self.gather(connections, ["모름"])
         self.assertEqual(connections.calls, [(A, "search_docs", {"query": "휴가는 며칠 전에 신청하나요?"})])
+
+    def test_broken_characters_do_not_stop_the_question(self):
+        found, failed = self.gather(Connections(results={"search_docs": "휴가 \ud83d 는 3일 전\x00에 신청"}), [plan(("T1", {"query": "휴가"}))])
+        self.assertEqual((len(found), failed), (1, ()))
+        found[0].text.encode("utf-8")
+        self.assertNotIn("\x00", found[0].text)
+
+    def test_every_chosen_mcp_is_offered_even_when_one_has_many_tools(self):
+        many = [{**SEARCH, "name": f"tool_{n}"} for n in range(60)]
+        self.gather(Connections([*many, OTHER]), ['{"calls":[]}'], ids=(A, B))
+        self.assertIn("법령 / search_docs", self.prompts[0])
+        self.assertEqual(self.prompts[0].count("\n- T"), MAX_TOOLS_SHOWN)
+
+    def test_every_mcp_that_answered_keeps_evidence(self):
+        third = {**SEARCH, "connection_id": "mcp-" + "c" * 32, "connection_name": "셋째", "name": "third"}
+        second = {**OTHER, "name": "second"}
+        long = {name: "\n\n".join(f"{name} {n} 휴가 " + "가나다라 " * 300 for n in range(3)) for name in ("search_docs", "second", "third")}
+        found, _failed = self.gather(Connections([SEARCH, second, third], long), [plan(*[(f"T{n}", {"query": "휴가"}) for n in (1, 2, 3)])], ids=(A, B, third["connection_id"]))
+        self.assertEqual(len({i.project_name for i in found}), 3)
+        merged = merge_evidence((), (external(), *found))
+        for name in ("search_docs", "second", "third"):
+            self.assertTrue(any(f"{name} " in chunk.text for chunk in merged), name)
 
 
 class _Transport:

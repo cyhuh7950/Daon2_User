@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 from .document_index_postgres import IndexedEvidenceChunk
-from .mcp_connections import McpConnectionContext, McpConnectionError
+from .mcp_connections import McpConnectionContext, McpConnectionError, clean
 from .question_external_evidence import MCP_ORIGIN, MCP_WORK_PREFIX, ExternalEvidence, _load_plan
 
 MAX_CALLS = 3
@@ -69,7 +69,7 @@ def build_prompt(question: str, history: Sequence[tuple[str, str]], tools: Seque
 
 def parse_calls(raw: str | None, tools: Sequence[Mapping[str, Any]], limit: int) -> tuple[Call, ...] | None:
     """LLM의 계획을 실행할 호출로 바꾼다. 읽을 수 없으면 None, 부를 것이 없다는 답이면 빈 값이다."""
-    plan = _load_plan(raw) if isinstance(raw, str) else None
+    plan = clean(_load_plan(raw)) if isinstance(raw, str) else None
     calls = plan.get("calls") if isinstance(plan, Mapping) else None
     if not isinstance(calls, list):
         return None
@@ -109,7 +109,7 @@ def _grams(text: str) -> set[str]:
 
 def pick_passages(text: str, about: str) -> tuple[str, ...]:
     """긴 결과에서 질문과 겹치는 말이 많은 부분만 원래 순서로 남긴다."""
-    text = text.replace("\x00", "").strip()
+    text = clean(text).strip()
     passages: list[str] = []
     for paragraph in (p.strip() for p in re.split(r"\n\s*\n", text)):
         while paragraph:
@@ -127,6 +127,15 @@ def pick_passages(text: str, about: str) -> tuple[str, ...]:
     wanted = _grams(about)
     best = sorted(range(len(passages)), key=lambda n: (-len(wanted & _grams(passages[n])), n))[:PASSAGES_PER_CALL]
     return tuple(passages[n] for n in sorted(best))
+
+
+def take_turns(items: Sequence[Any], owner: Callable[[Any], Any], limit: int) -> list[Any]:
+    """연결마다 하나씩 돌아가며 고른다. 한 MCP가 자리를 모두 차지하지 않게 한다."""
+    groups: dict[Any, list[Any]] = {}
+    for item in items:
+        groups.setdefault(owner(item), []).append(item)
+    turns = [(n, order, item) for order, group in enumerate(groups.values()) for n, item in enumerate(group)]
+    return [item for _n, _order, item in sorted(turns, key=lambda turn: turn[:2])[:limit]]
 
 
 def _evidence(tool: Mapping[str, Any], arguments: Mapping[str, Any], text: str) -> ExternalEvidence:
@@ -147,7 +156,7 @@ class QuestionMcp:
                ask: Callable[[str, str], str | None]) -> tuple[tuple[ExternalEvidence, ...], tuple[str, ...]]:
         """선택한 MCP에서 찾은 근거와, 답을 주지 못한 MCP 이름. ask(system, text)는 전송 승인과 비용 기록을 거친 LLM 호출이다."""
         scope = McpConnectionContext(context.tenant_id, context.actor_id, context.trace_id, False, context.workspace_id, context.notebook_id, context.policy_version)
-        tools = self._connections.usable_tools(scope, connection_ids)[:MAX_TOOLS_SHOWN]
+        tools = take_turns(self._connections.usable_tools(scope, connection_ids), lambda tool: tool["connection_id"], MAX_TOOLS_SHOWN)
         found: list[ExternalEvidence] = []
         failed: dict[str, None] = {}
         results: list[tuple[str, str]] = []
@@ -168,7 +177,7 @@ class QuestionMcp:
                 try:
                     text = self._connections.call(scope, tool["connection_id"], tool["name"], arguments).text
                     passages = pick_passages(text, question + " " + " ".join(str(v) for v in arguments.values()))
-                    found += [_evidence(tool, arguments, passage) for passage in passages]
+                    found = [_evidence(tool, arguments, passage) for passage in passages] + found  # 목록보다 뒤에 읽은 본문이 먼저다
                     results.append((f"{tool['connection_name']} / {tool['name']}", "\n\n".join(passages) or "결과 없음"))
                 except McpConnectionError as error:
                     code = error.code
@@ -177,7 +186,7 @@ class QuestionMcp:
                 self._record(context, {"connection_id": tool["connection_id"], "tool": tool["name"], "reason_code": code,
                                        "elapsed_ms": max(0, int((self._clock() - started) * 1000))})
         unique = {item.chunk.chunk_id: item for item in found}
-        return tuple(unique.values())[-PASSAGE_LIMIT:], tuple(failed)
+        return tuple(take_turns(tuple(unique.values()), lambda item: item.project_id, PASSAGE_LIMIT)), tuple(failed)
 
     def _record(self, context: Any, record: Mapping[str, object]) -> None:
         """무엇을 불렀고 되었는지만 남긴다. 찾는 말과 결과 글은 남기지 않는다."""

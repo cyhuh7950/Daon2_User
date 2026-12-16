@@ -95,6 +95,24 @@ test("국가법령정보센터는 인증키만 묻고, 관리자는 모두 함�
   } finally { await view.close(); }
 });
 
+test("조회 도구를 알 수 없어 모두 꺼진 채 연결되면 바로 도구를 고르게 한다. 인증이 없는 연결에는 인증키 버튼이 없다", async () => {
+  const made = connection({ name: "날씨", auth_kind: "none", tools: [{ name: "weather", description: "", read: false, enabled: false }] });
+  const saved = [];
+  let connections = [];
+  const view = await mount(modules.McpConnectionsPane, { api: { list: async () => ({ connections, can_share: false }), connect: async () => { connections = [made]; return made; },
+    setTools: async (id, names) => { saved.push([id, names]); return made; } } });
+  try {
+    await view.click(buttonByText(view.container, "새 MCP 연결"));
+    await view.fill("이름", "날씨");
+    await view.fill("주소", "https://weather.example/mcp");
+    await view.click(buttonByText(view.container, "연결"));
+    await view.toggle("weather");
+    await view.click(buttonByText(view.container, "저장"));
+    assert.deepEqual(saved, [[ID, ["weather"]]]);
+    assert.equal(view.byLabel("날씨 인증키 바꾸기"), undefined);
+  } finally { await view.close(); }
+});
+
 test("도구를 고르고, 인증키를 바꾸고, 확인하고, 끊는다. 관리자가 연 연결은 고칠 수 없다", async () => {
   const calls = [];
   const others = connection({ connection_id: `mcp-${"b".repeat(32)}`, name: "공용 검색", mine: false, shared: true });
@@ -126,13 +144,15 @@ test("「MCP 선택」은 연결된 MCP만 보이고 체크하면 바로 저장�
   const saved = [];
   let changed = 0;
   let opened = 0;
-  let tools = [knowledge, tool(), tool({ id: `mcp:mcp-${"c".repeat(32)}`, label: "끊긴 검색", available: false, reason: "CONNECTOR_NOT_READY" })];
+  let tools = [knowledge, tool(), tool({ id: `mcp:mcp-${"c".repeat(32)}`, label: "끊긴 검색", available: false, reason: "CONNECTOR_NOT_READY" }),
+    tool({ id: `mcp:mcp-${"d".repeat(32)}`, label: "날씨", available: false, reason: "CONNECTOR_DISABLED" })];
   const studio = { getQuestionTools: async () => ({ tools }), saveQuestionTools: async (value) => { saved.push(value); tools = [knowledge, tool({ enabled: true }), tools[2]]; return { tools }; } };
   const view = await mount(modules.McpPicker, { studio, onChanged: () => { changed += 1; }, onOpenSettings: () => { opened += 1; }, renderLaw: () => "법령 양식" });
   try {
     assert.ok(!view.text().includes("Daon 승인 지식"));
     assert.ok(!view.text().includes("법령 양식"), "법령 MCP가 없으면 법령 양식도 없다");
     assert.equal(view.byLabel("끊긴 검색").disabled, true);
+    assert.ok(view.text().includes("켠 도구 없음"));
     await view.toggle("사내 위키");
     assert.deepEqual(saved, [{ [`mcp:${ID}`]: true }]);
     assert.equal(changed, 1);

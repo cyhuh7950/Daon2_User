@@ -78,3 +78,14 @@ def test_address_guard_runs_at_connect_time():
 
 def test_secret_query_is_not_shown():
     assert "secret" not in repr(HttpJsonRpcTransport("https://mcp.example.com/mcp?key=secret", general=True))
+
+
+def test_a_server_that_drips_bytes_is_cut_off_at_the_time_limit():
+    for sse in (True, False):
+        with GeneralMcpServer(sse=sse, drip=0.1) as server:
+            slow = McpClient(HttpJsonRpcTransport(server.url, timeout_seconds=1, general=True), general=True)
+            slow.connect()
+            started = time.monotonic()
+            with pytest.raises(McpError) as caught:
+                slow.call_tool("search_docs", {"query": "휴가"})
+            assert caught.value.code == "MCP_UNAVAILABLE" and time.monotonic() - started < 3

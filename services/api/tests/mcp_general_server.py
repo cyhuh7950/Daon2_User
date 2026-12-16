@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOOLS = [
@@ -12,7 +13,7 @@ TOOLS = [
 
 
 class GeneralMcpServer:
-    def __init__(self, *, sse=True, protocol="2025-03-26", token=None, header=None, query=None, tools=None, result=None, hold_open=False, status=None):
+    def __init__(self, *, sse=True, protocol="2025-03-26", token=None, header=None, query=None, tools=None, result=None, hold_open=False, status=None, drip=0.0):
         self.requests: list[dict] = []
         outer = self
 
@@ -74,6 +75,15 @@ class GeneralMcpServer:
                 if method == "initialize":
                     self.send_header("Mcp-Session-Id", "s-1")
                 self.end_headers()
+                if drip and method == "tools/call":
+                    try:
+                        for n in range(len(raw)):
+                            self.wfile.write(raw[n:n + 1])
+                            self.wfile.flush()
+                            time.sleep(drip)
+                    except OSError:
+                        self.close_connection = True
+                    return
                 self.wfile.write(raw)
                 self.wfile.flush()
                 if hold_open and sse:

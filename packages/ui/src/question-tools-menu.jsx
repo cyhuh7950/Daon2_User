@@ -109,7 +109,7 @@ export function QuestionToolsMenu({ studio, disabled = false, revision = 0 }) {
       <strong className="question-tools__title">{msg("notebook.question_tools.list")}</strong>
       {state.tools.length ? <ul className="question-tools__list">
         {state.tools.map((tool) => {
-          const reason = tool.available ? null : reasonText(tool.reason);
+          const reason = tool.available ? null : tool.kind === "mcp" && tool.reason === "CONNECTOR_DISABLED" ? msg("notebook.question_tools.reason.mcp_no_tools") : reasonText(tool.reason);
           const note = reason ?? coverageText(tool);
           const reasonId = `${baseId}-reason-${tool.id}`;
           return <li key={tool.id} className="question-tools__item" data-available={tool.available ? "true" : "false"}>

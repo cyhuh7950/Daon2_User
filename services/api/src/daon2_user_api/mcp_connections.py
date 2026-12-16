@@ -32,6 +32,7 @@ MAX_CONNECTIONS = 30
 MAX_TOOLS = 200
 MAX_SCHEMA_CHARS = 6000
 MAX_RESULT_BYTES = 2 * 1024 * 1024
+PROBE_SECONDS = 12.0  # 접속 확인은 세 번 이상 오간다. 화면이 기다리는 60초 안에 끝나야 한다.
 _PROVIDER_CODE = "CUSTOM"
 _HEADER_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,63}$")
 _BLOCKED_HEADERS = frozenset({"host", "content-length", "content-type", "connection", "transfer-encoding", "accept", "mcp-session-id",
@@ -73,6 +74,15 @@ class McpConnectionContext:
     policy_version: str = "mcp"
 
 
+def clean(value: Any) -> Any:
+    """바깥 서버가 보낸 글에서 저장하거나 보낼 수 없는 글자(짝 없는 이모지 조각, NUL)를 없앤다."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8").replace("\x00", "")
+    if isinstance(value, Mapping):
+        return {clean(str(k)): clean(v) for k, v in value.items()}
+    return [clean(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
 def is_read_tool(tool: Mapping[str, Any]) -> bool:
     """조회만 하는 도구인가. 서버가 알려 주면 그 말을 따르고, 아니면 이름에 조회하는 말만 있을 때 그렇다고 본다."""
     hints = tool.get("annotations") if isinstance(tool.get("annotations"), Mapping) else {}
@@ -86,7 +96,7 @@ def is_read_tool(tool: Mapping[str, Any]) -> bool:
 
 def _clean_tools(listed: Sequence[Mapping[str, Any]], previous: Mapping[str, bool]) -> list[dict[str, Any]]:
     tools: list[dict[str, Any]] = []
-    for raw in listed:
+    for raw in map(clean, listed):
         name = raw.get("name")
         if not isinstance(name, str) or _TOOL_NAME.fullmatch(name) is None or len(tools) >= MAX_TOOLS:
             continue
@@ -267,20 +277,23 @@ class McpConnectionService:
 
     @staticmethod
     def _view(ctx: McpConnectionContext, row: Mapping[str, Any]) -> dict[str, Any]:
-        checked = row.get("last_checked_at")
-        return {"connection_id": row["connection_id"], "name": row["name"], "endpoint_url": row["endpoint_url"], "auth_kind": row["auth_kind"],
-                "preset": row["preset"], "shared": bool(row["shared"]), "mine": McpConnectionService._mine(ctx, row), "status": row["status"],
+        checked, mine = row.get("last_checked_at"), McpConnectionService._mine(ctx, row)
+        # 주소 경로 자체가 열쇠인 서버가 있다. 남이 연 연결은 서버 이름까지만 보여 준다.
+        address = str(row["endpoint_url"])
+        shown = address if mine else "://".join(urlsplit(address)[:2])
+        return {"connection_id": row["connection_id"], "name": row["name"], "endpoint_url": shown, "auth_kind": row["auth_kind"],
+                "preset": row["preset"], "shared": bool(row["shared"]), "mine": mine, "status": row["status"],
                 "error_code": row["error_code"], "has_credential": row["credential_ciphertext"] is not None,
                 "last_checked_at": checked.isoformat() if isinstance(checked, datetime) else None,
                 "tools": [{k: t[k] for k in ("name", "description", "read", "enabled")} for t in row["tools"]]}
 
     # ------------------------------------------------------------ 접속
-    def _client(self, row: Mapping[str, Any], secret: Mapping[str, str]) -> McpClient:
+    def _client(self, row: Mapping[str, Any], secret: Mapping[str, str], timeout: float | None = None) -> McpClient:
         url = str(row["endpoint_url"]) + (f"?{secret['query']}" if secret.get("query") else "")
         kind = row["auth_kind"]
         transport = HttpJsonRpcTransport(
             url, token=secret.get("key") if kind == "bearer" else None, extra_headers={secret["header"]: secret["key"]} if kind == "header" else None,
-            timeout_seconds=self._timeout, max_response_bytes=MAX_RESULT_BYTES, general=True,
+            timeout_seconds=timeout or self._timeout, max_response_bytes=MAX_RESULT_BYTES, general=True,
             address_guard=self._guard(urlsplit(url).scheme, bool(row["private_allowed"])))
         return McpClient(transport, general=True)
 
@@ -310,7 +323,7 @@ class McpConnectionService:
                 raise self._law_failure(error) from None
             return _clean_tools(TOOLS, previous)
         try:
-            client = self._client(row, secret)
+            client = self._client(row, secret, min(self._timeout, PROBE_SECONDS))
             client.connect()
             tools = _clean_tools(client.list_tools(), previous)
         except McpError as error:
@@ -364,7 +377,13 @@ class McpConnectionService:
         row = self._own(ctx, connection_id)
         if row["auth_kind"] == "none":
             raise McpConnectionError("MCP_AUTH_INVALID", 422)
-        secret = {**self._secret(row), "key": self._key(credential)}
+        try:
+            kept = self._secret(row)
+        except McpConnectionError:
+            if row["auth_kind"] == "header":
+                raise  # 헤더 이름도 함께 저장돼 있어 새로 연결해야 한다
+            kept = {}
+        secret = {**kept, "key": self._key(credential)}
         tools = self._probe(ctx, row, secret)
         return self._save(ctx, connection_id, {**self._sealed(connection_id, int(row["credential_version"]) + 1, secret), "tools": tools,
                                                "status": "connected", "error_code": None, "last_checked_at": self._clock()})

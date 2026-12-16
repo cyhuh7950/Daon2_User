@@ -95,6 +95,12 @@ def _label(connector: Mapping[str, Any]) -> str:
     return name if is_safe_text(name, limit=120) else KIND_LABELS[str(connector["kind"])]
 
 
+def _mcp_label(name: object) -> str:
+    """주소처럼 생긴 이름은 답변 과정에 남길 수 없으므로 점을 띄어 쓴다(context7.com → context7 com)."""
+    text = re.sub(r"[./:@]+", " ", str(name)).strip()
+    return str(name) if is_safe_text(name, limit=120) else text if is_safe_text(text, limit=120) else "MCP"
+
+
 class QuestionToolsService:
     def __init__(self, store: Any, connectors: Any = None, shared_connector_tenant: str | None = None, mcp_connections: Any = None) -> None:
         self._store = store
@@ -122,12 +128,18 @@ class QuestionToolsService:
             raise QuestionToolsError("QUESTION_TOOLS_UNAVAILABLE", 503) from None
 
     @staticmethod
+    def _mcp_has_tools(row: Mapping[str, Any]) -> bool:
+        return any(tool.get("enabled") for tool in row.get("tools") or ())
+
+    @staticmethod
     def _mcp_tools(rows: Sequence[Mapping[str, Any]], stored: Mapping[str, Any]) -> list[dict[str, Any]]:
         tools = []
         for row in rows:
-            tool_id, ready = MCP_PREFIX + str(row["connection_id"]), row.get("status") == "connected"
-            tools.append({"id": tool_id, "kind": "mcp", **({"preset": row["preset"]} if row.get("preset") else {}), "label": row["name"] if is_safe_text(row["name"], limit=120) else "MCP",
-                          "available": ready, "enabled": ready and stored.get(tool_id) is True, **({} if ready else {"reason": "CONNECTOR_NOT_READY"})})
+            tool_id = MCP_PREFIX + str(row["connection_id"])
+            reason = "CONNECTOR_DISABLED" if not QuestionToolsService._mcp_has_tools(row) else None if row.get("status") == "connected" else "CONNECTOR_NOT_READY"
+            ready = reason is None
+            tools.append({"id": tool_id, "kind": "mcp", **({"preset": row["preset"]} if row.get("preset") else {}), "label": _mcp_label(row["name"]),
+                          "available": ready, "enabled": ready and stored.get(tool_id) is True, **({} if ready else {"reason": reason})})
         return tools
 
     @staticmethod
@@ -230,7 +242,9 @@ class QuestionToolsService:
             disabled_connectors=frozenset(str(row["connector_id"]) for row in connectors if row.get("kind") not in DAON_KINDS
                                           and stored.get(CONNECTOR_PREFIX + str(row["connector_id"]), True) is not True),
             labels=tuple(item["label"] for item in tools if item["enabled"]),
-            mcp_connections=frozenset(item["id"].removeprefix(MCP_PREFIX) for item in reached if item["enabled"]),
+            # 마지막 확인이 실패한 MCP도 고른 것이면 질문 때 다시 부른다. 안 되면 답변이 그 이름을 알려 준다.
+            mcp_connections=frozenset(str(row["connection_id"]) for row in mcp
+                                      if stored.get(MCP_PREFIX + str(row["connection_id"])) is True and self._mcp_has_tools(row)),
         )
 
 

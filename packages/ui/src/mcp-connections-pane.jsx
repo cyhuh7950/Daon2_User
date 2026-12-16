@@ -124,13 +124,16 @@ export function McpConnectionsPane({ api }) {
   const open = (type, connection = null) => setDialog({ type, connection, pending: false, error: null });
   const close = () => setDialog(null);
   const run = async (action, done) => {
+    const opened = dialog?.type;
     setDialog((current) => ({ ...current, pending: true, error: null }));
     setNotice(null);
     try {
       const result = await action();
       if (!alive.current) return;
-      setDialog(null);
       setNotice(done(result));
+      // 조회 도구인지 알 수 없어 모두 꺼진 채 연결되면 바로 고르게 한다.
+      setDialog(opened === "connect" && result?.tools?.length && !result.tools.some((tool) => tool.enabled)
+        ? { type: "tools", connection: result, pending: false, error: null } : null);
       await reload();
     } catch (error) {
       if (alive.current) setDialog((current) => (current ? { ...current, pending: false, error: mcpErrorText(error?.code) } : current));
@@ -169,7 +172,7 @@ export function McpConnectionsPane({ api }) {
         <td><button type="button" aria-label={`${item.name} 도구`} onClick={() => open("tools", item)}>{item.tools.filter((tool) => tool.enabled).length}/{item.tools.length}</button></td>
         <td>{item.mine ? <>
           <button type="button" aria-label={`${item.name} 확인`} disabled={busy === item.connection_id} onClick={() => void check(item)}>{busy === item.connection_id ? "확인 중…" : "확인"}</button>
-          {item.has_credential ? <button type="button" aria-label={`${item.name} 인증키 바꾸기`} onClick={() => open("key", item)}>인증키</button> : null}
+          {item.auth_kind !== "none" ? <button type="button" aria-label={`${item.name} 인증키 바꾸기`} onClick={() => open("key", item)}>인증키</button> : null}
           <button type="button" aria-label={`${item.name} 끊기`} onClick={() => open("disconnect", item)}>끊기</button>
         </> : "관리자 연결"}</td>
       </tr>)}</tbody>

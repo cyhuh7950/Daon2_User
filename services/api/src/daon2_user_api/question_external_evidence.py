@@ -181,7 +181,7 @@ def merge_evidence(local: tuple[IndexedEvidenceChunk, ...], external: tuple[Exte
         return local
     for_approved, for_mcp, for_local = evidence_shares(external)
     approved = [item for item in external if item.origin != MCP_ORIGIN][:for_approved]
-    reached = [item for item in external if item.origin == MCP_ORIGIN][-for_mcp:]
+    reached = [item for item in external if item.origin == MCP_ORIGIN][:for_mcp]
     marks = {RAG_ORIGIN: APPROVED_MARK if local or reached else "", MCP_ORIGIN: MCP_MARK}
     # 문서 이름과 쪽수를 근거 본문에 넣어 LLM이 출처를 말할 수 있게 한다. 인용 검증은 본문을 기준으로 그대로 동작한다.
     chunks = tuple(replace(item.chunk, text=f"{marks[item.origin]}[{_evidence_title(item)}] {item.chunk.text}") for item in (*approved, *reached))

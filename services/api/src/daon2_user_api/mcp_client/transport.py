@@ -9,7 +9,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from .errors import McpError
@@ -136,7 +136,7 @@ class HttpJsonRpcTransport:
             with self._opener.open(request, timeout=timeout_seconds or self._timeout) as response:
                 stream = "text/event-stream" in str(response.headers.get("Content-Type", "")).lower()
                 raw = (self._read_event(response, body.get("id"), timeout_seconds or self._timeout) if stream and expect_result
-                       else b"" if stream else response.read(self._max + 1))
+                       else b"" if stream else self._read_all(response, timeout_seconds or self._timeout) if self._general else response.read(self._max + 1))
                 response_headers = {k.lower(): v for k, v in response.headers.items()}
                 status = response.status
         except urllib.error.HTTPError as error:
@@ -174,16 +174,34 @@ class HttpJsonRpcTransport:
             raise McpError("MCP_RESPONSE_INVALID")
         return result, response_headers
 
-    def _read_event(self, response: Any, request_id: object, timeout: float) -> bytes:
-        """이벤트 스트림에서 이 요청의 답만 꺼낸다. 답을 받으면 서버가 스트림을 닫지 않아도 끝낸다."""
-        deadline, size, lines = time.monotonic() + timeout, 0, []
-        while True:
-            line = response.readline(self._max + 1)
-            size += len(line)
-            if size > self._max:
-                raise McpError("MCP_RESPONSE_TOO_LARGE")
+    @staticmethod
+    def _chunks(response: Any, timeout: float) -> Iterator[bytes]:
+        """도착한 만큼씩 읽는다. 조금씩 흘려보내는 서버도 정한 시간에 끊는다."""
+        deadline = time.monotonic() + timeout
+        while data := response.read1(65536):
+            yield data
             if time.monotonic() > deadline:
                 raise McpError("MCP_UNAVAILABLE", retryable=True)
+
+    def _read_all(self, response: Any, timeout: float) -> bytes:
+        raw = b""
+        for data in self._chunks(response, timeout):
+            raw += data
+            if len(raw) > self._max:
+                break
+        return raw
+
+    def _read_event(self, response: Any, request_id: object, timeout: float) -> bytes:
+        """이벤트 스트림에서 이 요청의 답만 꺼낸다. 답을 받으면 서버가 스트림을 닫지 않아도 끝낸다."""
+        size, lines, rest, source = 0, [], b"", self._chunks(response, timeout)
+        while True:
+            while b"\n" not in rest and (more := next(source, b"")):
+                rest += more
+                size += len(more)
+                if size > self._max:
+                    raise McpError("MCP_RESPONSE_TOO_LARGE")
+            line, newline, rest = rest.partition(b"\n")
+            line += newline
             text = line.strip(b"\r\n")
             if text.startswith(b"data:"):
                 lines.append(text[5:].lstrip(b" "))
