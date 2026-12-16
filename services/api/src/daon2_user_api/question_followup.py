@@ -80,7 +80,7 @@ def question_for_answer(question: str, history: Sequence[Turn]) -> str:
     if not earlier:
         return question
     answer = next((_plain(answered, ANSWER_CHARS) for _asked, answered in reversed(earlier) if answered.strip()), "")
-    return "\n".join(["[앞 대화 - 이번 질문이 가리키는 것을 알기 위한 참고이며 근거가 아님. 여기 나온 숫자와 날짜는 evidence에도 있을 때만 쓸 것]",
+    return "\n".join(["[앞 대화 - 이번 질문이 가리키는 것을 알기 위한 참고이며 근거가 아님]",
                       *(f"질문: {_plain(asked, QUESTION_CHARS)}" for asked, _answered in earlier), *([f"답: {answer}"] if answer else []),
                       "", "[이번 질문 - 이 질문에만 답할 것]", _short(question, MAX_POINTING_CHARS)])
 
