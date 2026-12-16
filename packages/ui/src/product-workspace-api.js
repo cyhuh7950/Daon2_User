@@ -83,8 +83,8 @@ async function lawPost(workspaceId,route,input,{fetchImpl=fetch,signal,idempoten
   return {data:await lawResponse(response,signal),status:response.status};
 }
 export async function searchOpenLaw(workspaceId,input,options={}) {
-  if(!exact(input,['notebook_id','query','page','public_query_confirmed']) || !lawBoundId(input.notebook_id)
-    || !lawString(input.query,100) || !Number.isSafeInteger(input.page) || input.page<1 || input.page>100 || input.public_query_confirmed!==true)throw Error('OPEN_LAW_INPUT_INVALID');
+  if(!exact(input,['notebook_id','query','page']) || !lawBoundId(input.notebook_id)
+    || !lawString(input.query,100) || !Number.isSafeInteger(input.page) || input.page<1 || input.page>100)throw Error('OPEN_LAW_INPUT_INVALID');
   const {data,status}=await lawPost(workspaceId,'law-search',input,options);
   if(status!==200 || !exact(data,['items','page','total_count']) || !Array.isArray(data.items) || data.items.length>20
     || !data.items.every(item=>validLaw(item,false)) || data.page!==input.page || !Number.isSafeInteger(data.total_count) || data.total_count<0)throw Error('OPEN_LAW_RESPONSE_INVALID');

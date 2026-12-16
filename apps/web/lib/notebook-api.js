@@ -80,7 +80,7 @@ function validCitation(value) {
   return exact(value, citationKeys(value)) && validCitationDocumentName(value)
     && ["citation_id", "source_id", "source_version_id", "evidence_span_id", "context_item_id"].every((key) => safeId(value[key]))
     && Number.isSafeInteger(value.page) && value.page >= 1
-    && ["raw_source", "daon_knowledge", "mcp_daon_rag"].includes(value.origin)
+    && ["raw_source", "daon_knowledge", "mcp_daon_rag", "mcp_external"].includes(value.origin)
     && exact(value.locator, ["kind", "value"])
     && ["page", "section", "image_region", "sheet_cell", "docx_block", "pptx_block", "audio_segment", "pptx_slide", "docx_part"].includes(value.locator.kind)
     && typeof value.locator.value === "string" && value.locator.value.length >= 1 && value.locator.value.length <= 255

@@ -7165,7 +7165,7 @@
           }
         }
       },
-      "OpenLawSearchRequest": {"type":"object","additionalProperties":false,"required":["notebook_id","query","page","public_query_confirmed"],"properties":{"notebook_id":{"$ref":"#/components/schemas/OpaqueId"},"query":{"type":"string","minLength":1,"maxLength":100},"page":{"type":"integer","minimum":1,"maximum":100},"public_query_confirmed":{"type":"boolean","const":true}}},
+      "OpenLawSearchRequest": {"type":"object","additionalProperties":false,"required":["notebook_id","query","page"],"properties":{"notebook_id":{"$ref":"#/components/schemas/OpaqueId"},"query":{"type":"string","minLength":1,"maxLength":100},"page":{"type":"integer","minimum":1,"maximum":100}}},
       "OpenLawPreviewRequest": {"type":"object","additionalProperties":false,"required":["notebook_id","mst","effective_date","article_code"],"properties":{"notebook_id":{"$ref":"#/components/schemas/OpaqueId"},"mst":{"type":"string","pattern":"^[0-9]{1,20}$"},"effective_date":{"type":"string","pattern":"^[0-9]{8}$"},"article_code":{"type":["string","null"],"pattern":"^[0-9]{6}$"}}},
       "OpenLawImportRequest": {"type":"object","additionalProperties":false,"required":["notebook_id","mst","effective_date","article_code","expected_raw_sha256","expected_text_sha256"],"properties":{"notebook_id":{"$ref":"#/components/schemas/OpaqueId"},"mst":{"type":"string","pattern":"^[0-9]{1,20}$"},"effective_date":{"type":"string","pattern":"^[0-9]{8}$"},"article_code":{"type":["string","null"],"pattern":"^[0-9]{6}$"},"expected_raw_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"expected_text_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
       "OpenLawSearchItem": {"type":"object","additionalProperties":false,"required":["mst","law_id","title","effective_date","promulgation_date","ministry"],"properties":{"mst":{"type":"string","pattern":"^[0-9]{1,20}$"},"law_id":{"type":"string","pattern":"^[0-9]{1,20}$"},"title":{"type":"string","minLength":1,"maxLength":300},"effective_date":{"type":"string","pattern":"^[0-9]{8}$"},"promulgation_date":{"type":["string","null"],"pattern":"^[0-9]{8}$"},"ministry":{"type":["string","null"],"maxLength":200}}},
@@ -7442,7 +7442,7 @@
           "source_version_id": { "$ref": "#/components/schemas/OpaqueId" },
           "evidence_span_id": { "$ref": "#/components/schemas/OpaqueId" },
           "page": { "type": "integer", "minimum": 1 },
-          "origin": { "type": "string", "enum": ["raw_source", "daon_knowledge", "mcp_daon_rag"] },
+          "origin": { "type": "string", "enum": ["raw_source", "daon_knowledge", "mcp_daon_rag", "mcp_external"] },
           "document_name": { "type": "string", "minLength": 1, "maxLength": 1024 },
           "context_item_id": { "$ref": "#/components/schemas/OpaqueId" },
           "locator": { "$ref": "#/components/schemas/CitationLocator" }
@@ -8098,7 +8098,7 @@
                     "properties": {
                       "title": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }] },
                       "page": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
-                      "origin": { "type": "string", "enum": ["raw_source", "daon_knowledge", "mcp_daon_rag", "mcp_law", "notebook_source"] },
+                      "origin": { "type": "string", "enum": ["raw_source", "daon_knowledge", "mcp_daon_rag", "mcp_law", "mcp_external", "notebook_source"] },
                       "source_id": { "oneOf": [{ "$ref": "#/components/schemas/OpaqueId" }, { "type": "null" }] },
                       "source_version_id": { "oneOf": [{ "$ref": "#/components/schemas/OpaqueId" }, { "type": "null" }] }
                     }
@@ -10124,11 +10124,12 @@
         }
       },
       "QuestionTool": {
-        "description": "질문 도구 하나(WO-N1 N1-2). connector_kind는 kind=connector일 때만, reason은 available=false일 때만 있다. Daon2-RAG(daon2_rag)·Daon2(daon2) 연결은 승인 지식 하나로 묶여 따로 오지 않고(2026-12-02), 승인 지식 항목의 coverage가 두 연결의 준비 상태를 요약한다(kind=approved_knowledge일 때만): documents_ontology_rules=문서 근거·온톨로지·규칙, documents_only=문서 근거만, not_connected=연결 준비 안 됨.",
+        "description": "질문 도구 하나(WO-N1 N1-2). connector_kind는 kind=connector일 때만, reason은 available=false일 때만 있다. Daon2-RAG(daon2_rag)·Daon2(daon2) 연결은 승인 지식 하나로 묶여 따로 오지 않고(2026-12-02), 승인 지식 항목의 coverage가 두 연결의 준비 상태를 요약한다(kind=approved_knowledge일 때만): documents_ontology_rules=문서 근거·온톨로지·규칙, documents_only=문서 근거만, not_connected=연결 준비 안 됨. 설정에서 연결한 MCP(kind=mcp, WO-N14)는 노트북에서 고른 것만 enabled=true이고, preset은 국가법령정보센터 연결에만 있다.",
         "type": "object", "additionalProperties": false, "required": ["id", "kind", "label", "available", "enabled"],
         "properties": {
-          "id": { "type": "string", "pattern": "^(?:approved_knowledge|connector:[A-Za-z0-9][A-Za-z0-9._:-]{0,245})$" },
-          "kind": { "type": "string", "enum": ["approved_knowledge", "connector"] },
+          "id": { "type": "string", "pattern": "^(?:approved_knowledge|connector:[A-Za-z0-9][A-Za-z0-9._:-]{0,245}|mcp:mcp-[0-9a-f]{32})$" },
+          "kind": { "type": "string", "enum": ["approved_knowledge", "connector", "mcp"] },
+          "preset": { "type": "string", "enum": ["open_law"] },
           "connector_kind": { "type": "string", "enum": ["daon2_rag", "daon2", "law"] },
           "label": { "type": "string", "minLength": 1, "maxLength": 120 },
           "available": { "type": "boolean" },
@@ -10139,7 +10140,7 @@
       },
       "QuestionTools": {
         "type": "object", "additionalProperties": false, "required": ["tools"],
-        "properties": { "tools": { "type": "array", "maxItems": 65, "items": { "$ref": "#/components/schemas/QuestionTool" } } }
+        "properties": { "tools": { "type": "array", "maxItems": 200, "items": { "$ref": "#/components/schemas/QuestionTool" } } }
       },
       "QuestionToolsEnvelope": {
         "type": "object", "additionalProperties": false, "required": ["data", "meta"],

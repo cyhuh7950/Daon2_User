@@ -251,6 +251,20 @@ function knowledgeConnectorRoute(method, segments) {
   return null;
 }
 
+// 설정 「MCP 연결」(WO-N14): 누구나 자기 MCP를 연결한다. 요청 본문에는 인증키가 있을 수 있어 응답·로그에 남기지 않는다.
+// 연결·확인·인증키 바꾸기는 서버가 그 MCP에 실제로 접속하므로 기본보다 오래 기다린다.
+function mcpConnectionRoute(method, segments) {
+  const make = (path, methods) => methods.includes(method)
+    ? { path, query: new Set(), strictQuery: true, csrfProvenanceRequired: method !== "GET", maxRequestBytes: 32 * 1024, ...(method === "GET" ? {} : { timeoutMs: 60_000 }) } : { methodRejected: true };
+  if (segments.length === 1) return make("/api/v1/mcp-connections", ["GET", "POST"]);
+  if (!/^mcp-[0-9a-f]{32}$/u.test(segments[1] ?? "")) return null;
+  const path = `/api/v1/mcp-connections/${segments[1]}`;
+  if (segments.length === 2) return make(path, ["DELETE"]);
+  if (segments.length !== 3) return null;
+  if (segments[2] === "check") return make(`${path}/check`, ["POST"]);
+  return ["credential", "tools"].includes(segments[2]) ? make(`${path}/${segments[2]}`, ["PUT"]) : null;
+}
+
 // TTS 엔진 관리(WO-F7T): 관리 작업은 서버가 시스템 관리자만 허용한다. 요청 본문에는 API 키가 있을 수 있어 응답·로그에 남기지 않는다.
 function ttsEngineRoute(method, segments) {
   const write = method !== "GET";
@@ -326,6 +340,10 @@ function routeFor(method, segments) {
   if (segments[0] === "admin" && segments[1] === "authoring-templates") {
     const template = authoringTemplateRoute(method, segments);
     if (template) return template;
+  }
+  if (segments[0] === "mcp-connections") {
+    const mcp = mcpConnectionRoute(method, segments);
+    if (mcp) return mcp;
   }
   if (segments[0] === "knowledge-connectors" || (segments[0] === "admin" && segments[1] === "knowledge-connectors")) {
     const connector = knowledgeConnectorRoute(method, segments);

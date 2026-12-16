@@ -5,6 +5,7 @@
 // 값의 정본은 서버다: 열 때마다 studio.getQuestionTools()로 읽고, 저장 응답으로 화면을 맞춘다. 저장에 실패하면 이전 값으로 되돌린다.
 // Daon2-RAG·Daon2 연결은 승인 지식 하나로 묶였다(2026-12-02): 스위치는 "Daon 승인 지식" 하나이고, 그 아래에 서버가 준 coverage로 찾는 범위를 짧게 보인다.
 // 예전 서버가 daon2_rag·daon2 연결을 보내도 스위치로 그리지 않는다. 법령 연결은 다른 서비스라 따로 스위치로 둔다.
+// 설정에서 연결한 MCP(kind=mcp, WO-N14)는 노트북에서 고른 것만 켜진다. revision이 바뀌면(「MCP 선택」에서 저장) 조용히 다시 읽는다.
 // studio: 노트북 범위가 묶인 어댑터. getQuestionTools({signal}) → {tools}, saveQuestionTools(enabled) → {tools}. 둘 중 하나라도 없으면 그리지 않는다.
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { msg } from "./studio-messages.ko.js";
@@ -20,7 +21,7 @@ const coverageText = (tool) => (tool.kind !== "approved_knowledge" ? null : tool
 const DAON_CONNECTOR_KINDS = new Set(["daon2_rag", "daon2"]);
 const visibleTools = (tools) => (Array.isArray(tools) ? tools.filter((tool) => !(tool?.kind === "connector" && DAON_CONNECTOR_KINDS.has(tool.connector_kind))) : []);
 
-export function QuestionToolsMenu({ studio, disabled = false }) {
+export function QuestionToolsMenu({ studio, disabled = false, revision = 0 }) {
   const supported = typeof studio?.getQuestionTools === "function" && typeof studio?.saveQuestionTools === "function";
   const [state, setState] = useState({ status: "loading", tools: [], saving: false, error: null });
   const [open, setOpen] = useState(false);
@@ -45,7 +46,7 @@ export function QuestionToolsMenu({ studio, disabled = false }) {
   // 목록을 열 때마다 서버의 최신 상태를 조용히 다시 읽는다(승인 지식 범위·연결 상태가 화면 밖에서 바뀔 수 있다, N1-B07).
   // 보이는 값은 그대로 두고 응답이 오면 바꾼다. 저장 중이면 저장 응답이 정본이므로 다시 읽지 않는다.
   useEffect(() => {
-    if (!open || !supported) return undefined;
+    if ((!open && !revision) || !supported) return undefined;
     const controller = new AbortController();
     studio.getQuestionTools({ signal: controller.signal })
       .then((data) => {
@@ -54,7 +55,7 @@ export function QuestionToolsMenu({ studio, disabled = false }) {
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [open, studio, supported]);
+  }, [open, studio, supported, revision]);
 
   // 노트북이 바뀌면 목록을 닫는다.
   useEffect(() => { setOpen(false); }, [studio]);

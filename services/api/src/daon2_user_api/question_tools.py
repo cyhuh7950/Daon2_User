@@ -126,7 +126,7 @@ class QuestionToolsService:
         tools = []
         for row in rows:
             tool_id, ready = MCP_PREFIX + str(row["connection_id"]), row.get("status") == "connected"
-            tools.append({"id": tool_id, "kind": "mcp", "label": row["name"] if is_safe_text(row["name"], limit=120) else "MCP",
+            tools.append({"id": tool_id, "kind": "mcp", **({"preset": row["preset"]} if row.get("preset") else {}), "label": row["name"] if is_safe_text(row["name"], limit=120) else "MCP",
                           "available": ready, "enabled": ready and stored.get(tool_id) is True, **({} if ready else {"reason": "CONNECTOR_NOT_READY"})})
         return tools
 
