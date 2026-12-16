@@ -5366,7 +5366,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             return ()
         turns = notebook_copy_service.list_chat_turns(
             NotebookContext(context.tenant_id, context.workspace_id, context.actor_id, context.trace_id, context.policy_version),
-            context.notebook_id, limit=3)
+            context.notebook_id, limit=10)
         return tuple((str(turn["question"]), str((turn.get("answer") or {}).get("answer", ""))) for turn in turns)
 
     def _knowledge_plan_audit(context, selection):  # type: ignore[no-untyped-def]

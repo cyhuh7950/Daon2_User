@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import unicodedata
+from itertools import zip_longest
 from dataclasses import dataclass, replace
 from typing import ContextManager, Mapping, Protocol, cast
 
@@ -26,6 +27,7 @@ from .question_external_evidence import (
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
+from .question_followup import question_for_answer, question_for_search, refers_back
 from .document_index_postgres import IndexedEvidenceChunk
 from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors, source_anchors
 from .question_answering import (
@@ -614,12 +616,14 @@ class QuestionAnsweringService:
         self._pre_calls = threading.local()  # 이 질문에서 답변 전 LLM을 실제로 불렀는지(답변 과정 표시용)
         self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], set[str]]] = {}
         self._mcp_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], tuple[str, ...], bool]] = {}
+        self._followup_turns: dict[tuple[str, ...], tuple[float, tuple[tuple[str, str], ...]]] = {}
         self._external_lock = threading.Lock()
 
     _mcp = None
     _external_search = None
     _external_planner = None
     _external_history = None
+    _all_history = None
     _external_plan_audit = None
     _external_plan_dropped_audit = None
     _answerability_audit = None
@@ -634,18 +638,24 @@ class QuestionAnsweringService:
         """
         self._external_search = search
         self._external_planner = planner
-        self._external_history = history
+        self._keep_history(history)
         self._external_plan_audit = plan_audit
         self._external_plan_dropped_audit = plan_dropped_audit
         self._answerability_audit = answerability_audit
         self._answer_guard_audit = answer_guard_audit  # 안전장치가 걸렸을 때만 부른다(종류·실행 번호·바꾼 답 종류)
         self._external_plan_calls = {}
 
+    def _keep_history(self, history) -> None:  # type: ignore[no-untyped-def]
+        """history(context) -> 시간순 (질문, 답). 계획과 판정은 바로 앞 세 개만 보고, 이어 묻기는 처음 질문까지 거슬러 간다."""
+        self._all_history = history
+        self._external_history = None if history is None else lambda context: tuple(history(context))[-3:]
+
     def set_mcp(self, mcp, *, history=None, plan_audit=None) -> None:  # type: ignore[no-untyped-def]
         """노트북에서 선택한 MCP(WO-N14). 승인 지식 연결과 따로 동작하며 승인 지식을 꺼도 쓴다."""
         self._mcp = mcp
         self._external_plan_calls = self._external_plan_calls if self._external_plan_calls is not None else {}
-        self._external_history = self._external_history or history
+        if self._external_history is None:
+            self._keep_history(history)
         self._external_plan_audit = self._external_plan_audit or plan_audit
 
     def set_question_tools_reader(self, reader) -> None:
@@ -682,10 +692,7 @@ class QuestionAnsweringService:
             self._mcp_cache = {k: v for k, v in self._mcp_cache.items() if v[0] > now}
             cached = self._mcp_cache.get(key)
         if cached is None:
-            try:
-                history = tuple(self._external_history(context)) if self._external_history is not None else ()
-            except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
-                history = ()
+            history = self._recent_turns(context)
 
             def ask(system: str, text: str) -> str | None:
                 try:
@@ -753,12 +760,30 @@ class QuestionAnsweringService:
             self._external_cache[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found, set() if answer_run_id is None else {answer_run_id})
         return found
 
-    def _turns_fingerprint(self, context: QuestionContext) -> str:
+    def _recent_turns(self, context: QuestionContext) -> tuple[tuple[str, str], ...]:
         try:
-            turns = tuple(self._external_history(context)) if self._external_history is not None else ()
+            return tuple(self._all_history(context)) if self._all_history is not None and context.notebook_id is not None else ()
         except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
-            turns = ()
-        return hashlib.sha256(repr(turns).encode("utf-8")).hexdigest()
+            return ()
+
+    def _turns_pointed_to(self, context: QuestionContext, question: str, run_id: str | None) -> tuple[tuple[str, str], ...]:
+        """이어 묻는 질문이 가리키는 앞 대화. 같은 실행은 승인 확인 때 읽은 것을 그대로 써서 승인받은 글과 보내는 글이 달라지지 않게 한다."""
+        if not refers_back(question):
+            return ()
+        if run_id is None:
+            return self._recent_turns(context)
+        key, now = (*self._external_key(context, question), run_id), time.monotonic()
+        with self._external_lock:
+            self._followup_turns = {k: v for k, v in self._followup_turns.items() if v[0] > now}
+            kept = self._followup_turns.get(key)
+        if kept is None:
+            kept = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, self._recent_turns(context))
+            with self._external_lock:
+                kept = self._followup_turns.setdefault(key, kept)
+        return kept[1]
+
+    def _turns_fingerprint(self, context: QuestionContext) -> str:
+        return hashlib.sha256(repr(self._recent_turns(context)[-3:]).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _external_key(context: QuestionContext, question: str) -> tuple[str, ...]:
@@ -1259,36 +1284,40 @@ class QuestionAnsweringService:
 
     def _search_context(
         self, context: QuestionContext, sources: tuple[QuestionInputSource, ...], question: str,
-        trace: dict[str, object] | None = None,
+        trace: dict[str, object] | None = None, joined: str | None = None,
     ) -> tuple[IndexedEvidenceChunk, ...]:
         processing_context = DocumentProcessingContext(
             context.tenant_id, context.workspace_id, context.actor_id,
             context.trace_id, context.policy_version,
         )
-        chunks: dict[str, IndexedEvidenceChunk] = {}
+        queries = tuple(dict.fromkeys((question, joined or question)))  # 이어 묻는 질문이면 앞 질문을 붙인 글로도 찾는다
+        found: list[dict[str, IndexedEvidenceChunk]] = [{} for _ in queries]
         titles: dict[tuple[str, str], str] = {}
         for item in sources:
             ready = self._repository.load_ready_source(context, item.source_id, item.source_version_id)
             if isinstance(getattr(ready, "filename", None), str):
                 titles[(item.source_id, item.source_version_id)] = ready.filename
             try:
-                evidence = self._document_index.search(
-                    processing_context, source_id=item.source_id,
-                    source_version_id=item.source_version_id, query=question, limit=10,
-                )
+                for query, chunks in zip(queries, found):
+                    for chunk in self._document_index.search(
+                        processing_context, source_id=item.source_id,
+                        source_version_id=item.source_version_id, query=query, limit=10,
+                    ):
+                        chunks.setdefault(chunk.chunk_id, chunk)
             except DocumentUnderstandingError as error:
                 if error.code == 'SOURCE_NOT_FOUND' and error.status == 404:
                     raise QuestionAnsweringError('QUESTION_SOURCE_UNAVAILABLE', status=404) from None
                 raise
-            for chunk in evidence:
-                chunks.setdefault(chunk.chunk_id, chunk)
         if trace is not None:
-            trace["searched"] = len(chunks)
+            trace["searched"] = len({chunk_id for chunks in found for chunk_id in chunks})
             trace["titles"] = titles
-        return tuple(sorted(
-            chunks.values(),
-            key=lambda item: (-float(item.score), int(item.page), str(item.chunk_id)),
-        )[:10])
+        ranked = [sorted(chunks.values(), key=lambda item: (-float(item.score), int(item.page), str(item.chunk_id))) for chunks in found]
+        # 앞 질문이 길면 그 근거만 남으므로, 이번 질문만으로 찾은 것부터 번갈아 남긴다.
+        turns = [chunk for row in zip_longest(*ranked) for chunk in row if chunk is not None]
+        kept: dict[str, IndexedEvidenceChunk] = {}
+        for chunk in turns:
+            kept.setdefault(chunk.chunk_id, chunk)
+        return tuple(kept.values())[:10]
 
     def _ready_context_sources(
         self, context: QuestionContext, sources: tuple[QuestionInputSource, ...],
@@ -1341,13 +1370,14 @@ class QuestionAnsweringService:
             sources = self._ready_context_sources(context, self._tool_sources(sources, tools))
             if not sources:
                 general = True
+        turns = self._turns_pointed_to(context, question, run_id)
         evidence = ()
         search_trace: dict[str, object] = {}
         if not general:
             # Freeze authorization against the same evidence that `ask` will
             # use.  Otherwise the later grounded payload changes its digest
             # and the egress authorizer rejects an otherwise valid approval.
-            evidence = self._search_context(context, sources, question, search_trace)
+            evidence = self._search_context(context, sources, question, search_trace, question_for_search(question, turns))
             if not evidence:
                 general = True
         # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
@@ -1369,7 +1399,7 @@ class QuestionAnsweringService:
                         selection, question, context.trace_id, self._transport,
                     )
                     if use_general else self._adapter_registry.prepare(
-                        selection, evidence, question, context.trace_id, self._transport,
+                        selection, evidence, question_for_answer(question, turns), context.trace_id, self._transport,
                     )
                 )
                 if external:
@@ -1700,8 +1730,9 @@ class QuestionAnsweringService:
                     "citations": len(generated.cited_chunk_ids), "valid": not generated.cited_chunk_ids,
                     "insufficient": bool(generated.insufficient), "retried": False}),
             )
+        turns = self._turns_pointed_to(context, question, run_id)
         search_trace: dict[str, object] = {}
-        local_evidence = () if general else self._search_context(context, sources, question, search_trace)
+        local_evidence = () if general else self._search_context(context, sources, question, search_trace, question_for_search(question, turns))
         evidence = merge_evidence(local_evidence, external)
         if general:  # 소스 없이 선택한 승인 지식만으로 답한다. 실행 기록은 소스 없는 질문으로 남긴다.
             context_mode, sources, source_id, source_version_id = "general_ungrounded", (), None, None
@@ -1719,7 +1750,7 @@ class QuestionAnsweringService:
             )
         try:
             prepared = self._adapter_registry.prepare(
-                selection, evidence, question, context.trace_id, transport,
+                selection, evidence, question_for_answer(question, turns), context.trace_id, transport,
             )
         except (ValueError, DocumentUnderstandingError) as error:
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
