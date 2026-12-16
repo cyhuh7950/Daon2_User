@@ -236,6 +236,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.slide_code.sheet_dropped": "장표 칸에 넣지 못한 글",
   "authoring.slide_code.sheet_blank": "빈 칸이 많은 장표",
   "authoring.slide_code.sheet_matrix_left": "대응표에 넣지 못한 요구",
+  "authoring.slide_code.sheet_unanswered": "본문에 번호가 없는 요구",
   "authoring.slide_code.other": "기타 점검",
   "authoring.slide_code.slide_overflow": "글자 넘침 남음(장수 유지)",
   "authoring.slide_code.slide_cut": "글이 문장 중간에서 잘림",

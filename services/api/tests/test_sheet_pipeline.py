@@ -70,7 +70,10 @@ class SheetLlm:
         self.slides += 1  # 장마다 이름이 다르다
         text = "가나다라마바사아자차카타파하"[self.slides % 14] + "안 처리 절차 확립"
         cells = [{"id": name, "text": text[:int(limit)]} for name, limit in re.findall(r"(c\d+): [^,|]+, (\d+)자", part)]
-        asked = (re.findall(r"^  - (\w+-\d+):", part, re.M) + ["점검"] * 3)[:3]
+        needs = re.findall(r"^  - (\w+-\d+):", part, re.M)
+        asked = (needs + ["점검"] * 3)[:3]
+        if cells and needs and "- 표 t" not in part:  # 표가 없는 장표는 칸에 요구 번호를 적는다
+            cells[-1]["text"] = ", ".join(needs)
         tables = [{"id": name, "columns": ["가"] * int(count), "rows": [[head, *["점검"] * (int(count) - 1)] for head in asked], "bars": [[0, 1]] * 3}
                   for name, count in re.findall(r"표 (t\d+): 열 (\d+)개", part)]
         return {"slide_no": int(part.split("\n", 1)[0]), "cells": cells, "tables": tables, "notes": "발표 말", "refs": ["S2"]}
@@ -151,7 +154,7 @@ def test_problems_keep_their_place_in_the_check():
         return data
     content, _, _ = generate(session_of(), SheetLlm(long))
     check = next(item for item in content["document"]["checks"] if item["id"] == "slide_check")
-    assert check["items"] and all(item["code"] in ("sheet_dropped", "slide_overflow", "sheet_blank") and item["location"] for item in check["items"])
+    assert check["items"] and all(item["code"] in ("sheet_dropped", "slide_overflow", "sheet_blank", "sheet_unanswered") and item["location"] for item in check["items"])
 
 
 def test_export_falls_back_with_a_note_when_the_template_changed():
@@ -376,7 +379,7 @@ def test_matrix_without_a_matrix_sheet_lists_the_requirements():
     slides = [{"kind": "matrix", "section_title": "요구사항 대응표", "groups": [{"title": "기능", "rows": [{"no": "SFR-001", "name": "검색: 해야 한다"}]}]},
               {"kind": "matrix", "section_title": "요구사항 대응표", "groups": []},
               {"kind": "body", "sheet": 3, "chapter": 1, "chapter_title": "장", "section_title": "절", "headline": "가", "requirements": ["SFR-001"],
-               "values": {"cells": {cell.id: "글" for cell in book.cells(3)}, "tables": {}}}]
+               "values": {"cells": {cell.id: "SFR-001" for cell in book.cells(3)}, "tables": {}}}]
     made = render_sheets(book.content, slides, title="", agency="", proposer="")
     assert any("SFR-001 검색\tI-1" in text for text in deck_text(made.content))
     assert all(issue["kind"] == "blank" for issue in made.issues)

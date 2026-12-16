@@ -147,7 +147,7 @@ SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 �
 SLIDE_MISMATCH_WARNING = "SLIDE_COUNT_MISMATCH"  # 목차 PPT 세션: 조립한 장 수가 배정 잎 장수 + 고정 쪽(제외 포함)과 다르다
 SHEET_FALLBACK_WARNING = "SHEET_DECK_FALLBACK"  # 제안서 템플릿 장표로 만들지 못해 기본 디자인을 썼다
 SHEET_CODES = {"dropped": ("sheet_dropped", ""), "overflow": ("slide_overflow", "칸보다 긴 글이 남았습니다"), "blank": ("sheet_blank", ""),
-               "matrix_left": ("sheet_matrix_left", "")}  # 덱 조립 표시 → 점검 코드와 설명(빈 값이면 조립이 준 글)
+               "matrix_left": ("sheet_matrix_left", ""), "unanswered": ("sheet_unanswered", "")}  # 덱 조립 표시 → 점검 코드와 설명(빈 값이면 조립이 준 글)
 SLIDE_OVERFLOW_CODE = "slide_overflow"  # 목차 PPT 세션: 장수를 지키느라 나누지 않고 렌더 뒤 끝까지 남은 넘침(③ overflow 대신)
 SLIDE_CUT_CODE = CUT_FLAG  # 줄이다가 문장 중간에서 잘린 장표(문제)
 SLIDE_SHORTENED_CODE = "slide_shortened"  # 목차 PPT 세션: 작성 때 글자 예산을 넘어 줄인 장표(참고, 문제 수에 넣지 않음)
@@ -1809,6 +1809,7 @@ class AuthoringPipeline:
                   for issue in deck.issues]
         check = slide_check(slides, issues)
         check["items"] = [{**item, "location": locations[item["slide"] - 1]} for item in check["items"]]
+        check["summary"]["slides"] = len(locations)
         alloc = session.get("outline_alloc") if isinstance(session.get("outline_alloc"), Mapping) else {}
         expected = sum(int(pages) for pages in alloc.values()) + sum(fixed_pages(outline, "pptx", NO_EXCLUDES).values())
         warnings = [] if len(locations) == expected else [SLIDE_MISMATCH_WARNING]

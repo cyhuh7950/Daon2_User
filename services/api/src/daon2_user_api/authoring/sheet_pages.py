@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 
 from .outline import NO_EXCLUDES, outline_labels
 from .outline_pages import fixed_pages
-from .pptx_sheet_deck import SheetDeck, _matrix_cell, pack_groups, render_sheets
+from .pptx_sheet_deck import CONTINUED, SheetDeck, _matrix_cell, pack_groups, render_sheets
 from .sheet_catalog import SheetBook, clean_original
 from .slide_plan import _clip, slide_shape
 from .storyline import leaf_location
@@ -163,7 +163,7 @@ def draw(content: Mapping[str, Any], template: bytes, cover: Mapping[str, Any], 
     pages, locations = deck_pages(content, cover)
     deck = render_sheets(template, pages, title=str(cover.get("title") or "제안서"), agency=str(cover.get("agency") or ""),
                          proposer=str(cover.get("proposer") or ""), closing_note=closing_note)
-    return deck, locations
+    return deck, [locations[at] + (CONTINUED if number and deck.origins[number - 1] == at else "") for number, at in enumerate(deck.origins)]
 
 
 def draw_saved(content: Mapping[str, Any], original: bytes | None, *, closing_note: str = "") -> bytes | None:

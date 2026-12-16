@@ -438,7 +438,8 @@ def company(columns, rows, sheets=("cover", "section", "profile"), given=None, *
 
 
 def test_company_table_takes_values_written_one_line_below():
-    _, table = company(["회사명", "(값)", "대표자", "대표자명"], [["회사명", "한결", "대표자", "김하나"], ["사업 분야", "데이터", "설립연도", "-"]])
+    _, table = company(["회사명", "(값)", "대표자", "대표자명"], [["회사명", "한결", "대표자", "김하나"], ["사업 분야", "데이터", "설립연도", "-"]],
+                       given=evidence(own=["한결 대표 김하나"]))
     assert table["columns"] == ["회사명", "한결", "대표자", "김하나"] and table["rows"] == [["사업 분야", "데이터", "설립연도", "-"]]
 
 
@@ -454,7 +455,7 @@ def test_invented_company_facts_are_removed_when_the_author_gave_none():
     result, table = company(["회사명", "한결시스템", "대표자", "(값)"], rows, given=given)
     assert table["columns"] == ["회사명", "-", "대표자", "-"] and table["rows"] == [["사업 분야", "데이터", "주요 연혁", "-"], ["주소", "-", "전화", "-"]]
     assert "주요 연혁" in result.slide["notes"]
-    assert company(["회사명", "한결시스템", "대표자", "(값)"], rows)[1]["columns"][1] == "한결시스템"
+    assert company(["회사명", "한결시스템", "대표자", "(값)"], rows, given=evidence(own=["한결시스템"]))[1]["columns"][1] == "한결시스템"
 
 
 def test_a_cut_sample_copied_without_its_dots_is_dropped():
@@ -540,7 +541,7 @@ def test_more_requirements_than_table_rows_can_still_pass():
         data["slides"][0]["tables"][0]["rows"] = rows
         found = check_sheets(data, [row_of(RESPONSE, requirements=names)], BOOK, evidence(allowed=[*names, "응답 3초"]), kind=BUSINESS)[1].issues
         return [text for text in found if "답한 행" in text]
-    assert not issues([[name, "검색", "구축"] for name in names[:table.max_rows]])
+    assert issues([[name, "검색", "구축"] for name in names[:table.max_rows]])  # 남은 번호는 대응표에 「미기재」로 나온다. 묶어서라도 적게 한다
     assert not issues([[f"SFR-001~{names[-1][4:]}", "검색", "구축"]])
     assert not issues([["SFR-001, 002", "검색", "구축"], [f"SFR-003~{names[-1]}", "저장", "구축"]])
     assert issues([["SFR-001", "검색", "구축"]])

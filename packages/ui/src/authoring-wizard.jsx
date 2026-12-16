@@ -11,7 +11,7 @@ import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
-const SLIDE_CODES = ["slide_overflow", "slide_shortened", "slide_cut", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order", "sheet_dropped", "sheet_blank", "sheet_matrix_left"];
+const SLIDE_CODES = ["slide_overflow", "slide_shortened", "slide_cut", "overflow", "off_slide", "occluded", "low_contrast", "uneven_gap", "misaligned", "placeholder_token", "old_text", "order", "sheet_dropped", "sheet_blank", "sheet_matrix_left", "sheet_unanswered"];
 const DOCX_CODES = ["old_text", "placeholder_token", "pattern_leftover", "empty_block", "table_too_wide", "cover_overflow", "direct_format"];
 const STATE_LABEL = { collecting: msg("authoring.state.collecting"), analyzing: msg("authoring.state.analyzing"), review: msg("authoring.state.review"), generating: msg("authoring.state.generating"), completed: msg("authoring.state.completed"), failed: msg("authoring.state.failed"), cancelled: msg("authoring.state.cancelled") };
 const STEPS = ["collecting", "analyzing", "review", "generating", "completed"];
