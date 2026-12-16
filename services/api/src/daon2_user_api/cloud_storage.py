@@ -746,6 +746,7 @@ class PostgresCloudStore:
     def _document_readiness_storage_is_protected(connection,*,expected_revision="0072") -> bool:
         """0072 초안의 닫힌 catalog 계약. 조회만 수행하며 실제 적용/PG 시험을 대신하지 않는다."""
         if expected_revision not in since("0072"):return False
+        from .notification_postgres import LAW_FUNCTIONS_0099
         def values(row):return tuple(row.values()) if isinstance(row,dict) else tuple(row)
         def yes(row):return row is not None and values(row)==(True,)
         normalize=_telemetry_expression
@@ -824,7 +825,10 @@ class PostgresCloudStore:
                 inputs=signature.split('(',1)[1][:-1]
                 input_count=0 if not inputs else len(inputs.split(','))
                 modes=['i']*input_count+['t']*(len(expected[7])-input_count) if expected[7] else []
-                if row is None or values(row)!=(*expected,True,True,True,modes):return False
+                # 0099는 이 도우미에서 외부 전송 정책 조건만 뺐다(notification_postgres.LAW_FUNCTIONS_0099).
+                found=None if row is None else values(row)
+                if found is not None and found[0]==LAW_FUNCTIONS_0099.get(signature):found=(expected[0],*found[1:])
+                if found!=(*expected,True,True,True,modes):return False
             rows=connection.execute("""/* readiness:indexes */ SELECT ci.relname,i.indisunique,
                 ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(n,o)
                     JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.n ORDER BY k.o),i.indoption::smallint[],

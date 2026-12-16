@@ -59,8 +59,6 @@ class _Case:
         self.kind, self.admin, self.store = kind, admin, store
         self.ctx = (web if kind == "web" else law).seed(ADMIN)
         if kind == "law":
-            monkeypatch.setenv("DAON_OPEN_LAW_ENABLED", "true")
-            monkeypatch.setenv("DAON_OPEN_LAW_QA_WORKSPACE_ID", self.ctx.workspace_id)
             self.repo = law.repository(DSN)
         else:
             self.repo = web.api().PostgresWebsiteSourceRepository(DSN, policy_fingerprint=lambda _: "qa-policy")

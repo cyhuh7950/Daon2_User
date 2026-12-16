@@ -1,8 +1,7 @@
 """신뢰된 canonical marker 판정 뒤 현재 연결/Notebook 접근을 재확인한다."""
-import os
 from dataclasses import dataclass
 from types import SimpleNamespace
-from .authorization import Action,AuthorizationService,Role
+from .authorization import Action,AuthorizationService
 from .postgres_adapters import PostgresCompatConnection,_compat_row
 from .open_law_mcp_server import PROTOCOL,SCHEMA_DIGEST
 
@@ -62,33 +61,11 @@ def _current_auth_grant(context,connection,action):
     return grant
 
 
-def open_law_enabled(context):
-    return (os.environ.get('DAON_OPEN_LAW_ENABLED','false').lower()=='true'
-        and bool(os.environ.get('DAON_OPEN_LAW_QA_WORKSPACE_ID',''))
-        and os.environ.get('DAON_OPEN_LAW_QA_WORKSPACE_ID')==context.workspace_id)
+def require_law_grant(context,connection,*,action=Action.VIEW):
+    """현재 사용자 권한만 같은 transaction에서 다시 본다.
 
-
-def current_open_law_policy(context,connection,*,action=Action.VIEW):
-    """기존 Egress resolver를 같은 transaction에서 재사용한다. 정책 쓰기 없음."""
-    from .egress_policy import EgressPolicyContext,EgressPolicyService
-    from .egress_policy_postgres import PostgresEgressPolicyRepository
-    class CurrentRepository:
-        def current(self,ctx,scope):
-            row=PostgresEgressPolicyRepository._select_current(connection,ctx,scope,None if scope=='organization' else ctx.workspace_id)
-            return PostgresEgressPolicyRepository._view(row)
-    try:
-        ctx=EgressPolicyContext(context.tenant_id,context.tenant_id,context.workspace_id,context.actor_id,context.trace_id,context.policy_version)
-        effective=EgressPolicyService(CurrentRepository()).get_effective(ctx)
-        grant=_current_auth_grant(context,connection,action)
-        approvers={'organization_admin':{Role.PERSONAL_OWNER,Role.ORGANIZATION_ADMIN},
-            'workspace_manager':{Role.PERSONAL_OWNER,Role.ORGANIZATION_ADMIN,Role.WORKSPACE_ADMIN}}
-        if (effective.mode!='allow_approved_external' or effective.classification!='public'
-                or 'external_api' not in effective.allowed_provider_kinds or 'www.law.go.kr' not in effective.allowed_destinations
-                or effective.max_bytes<=0 or grant.role not in approvers.get(effective.required_approver,set())):
-            raise ValueError
-        # Mask/redact flags remain unchanged. This is a local stored-copy read;
-        # no Source/question/private fields are sent by this access predicate.
-        return effective
+    법령은 MCP로 가져온 공개 자료다. 내 정보를 밖으로 보내는 외부 전송 정책은 적용하지 않는다(WO-N14)."""
+    try:return _current_auth_grant(context,connection,action)
     except Exception:raise OpenLawAccessError('OPEN_LAW_ACCESS_DENIED') from None
 
 
@@ -100,10 +77,9 @@ def require_open_law_source_access(context,source_version_id,connection,*,action
     if not isinstance(payload,dict):raise OpenLawAccessError('OPEN_LAW_ACCESS_DENIED')
     if payload.get('origin_kind')!='mcp_open_law':return
     notebook=getattr(context,'notebook_id',None)
-    if (not open_law_enabled(context) or not notebook
-            or payload.get('connector_id')!='mcp-open-law-go-kr' or not payload.get('snapshot_id')):
+    if (not notebook or payload.get('connector_id')!='mcp-open-law-go-kr' or not payload.get('snapshot_id')):
         raise OpenLawAccessError('OPEN_LAW_ACCESS_DENIED')
-    current_open_law_policy(context,connection,action=action)
+    require_law_grant(context,connection,action=action)
     source_rule=_AuthReadConnection(connection).execute(
         'SELECT allowed FROM auth_source_access WHERE tenant_id=? AND workspace_id=? AND user_id=? AND source_version_id=?',
         (context.tenant_id,context.workspace_id,context.actor_id,source_version_id)).fetchone()

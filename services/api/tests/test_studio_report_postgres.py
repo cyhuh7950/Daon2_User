@@ -212,28 +212,24 @@ class StudioReportPostgresTests(unittest.TestCase):
                           if sql.startswith('SELECT canonical_json FROM source_versions')], ['sv-2'])
 
     def test_list_outputs_keeps_scope_and_denies_whole_version_on_law_access_failure(self):
-        for enabled in ('false', 'true'):
-            with self.subTest(enabled=enabled), patch.dict('os.environ', {
-                'DAON_OPEN_LAW_ENABLED': enabled,
-                'DAON_OPEN_LAW_QA_WORKSPACE_ID': self.context.workspace_id,
-            }), patch('daon2_user_api.open_law_source_access.current_open_law_policy',
-                      side_effect=OpenLawAccessError('OPEN_LAW_ACCESS_DENIED')):
-                version = self.output_version(2)
-                version[3].append(self.output_version(3)[3][0])
-                parent = {'output_type': 'evidence_report', 'title': '허용 제목', 'purpose': '허용 목적'}
-                connection = OutputListConnection([
-                    ('output-visible', parent, [self.output_version(1)]),
-                    ('output-blocked', parent, [self.output_version(1), version]),
-                ], law_versions=('sv-2',))
-                outputs = PostgresStudioReportRepository(FakeCloud(connection)).list_outputs(self.context)
-                self.assertEqual([item.studio_output_id for item in outputs], ['output-visible'])
-                sql, params = connection.statements[0]
-                self.assertIn('nb.notebook_id=%s', sql)
-                self.assertIn("nb.binding_kind='studio_output'", sql)
-                self.assertIn('so.tenant_id=%s', sql)
-                self.assertIn('so.workspace_id=%s', sql)
-                self.assertEqual(params, ('notebook-1', 'tenant-1', 'workspace-1'))
-                self.assertTrue(all(statement.lstrip().startswith('SELECT') for statement, _ in connection.statements))
+        with patch('daon2_user_api.open_law_source_access.require_law_grant',
+                   side_effect=OpenLawAccessError('OPEN_LAW_ACCESS_DENIED')):
+            version = self.output_version(2)
+            version[3].append(self.output_version(3)[3][0])
+            parent = {'output_type': 'evidence_report', 'title': '허용 제목', 'purpose': '허용 목적'}
+            connection = OutputListConnection([
+                ('output-visible', parent, [self.output_version(1)]),
+                ('output-blocked', parent, [self.output_version(1), version]),
+            ], law_versions=('sv-2',))
+            outputs = PostgresStudioReportRepository(FakeCloud(connection)).list_outputs(self.context)
+            self.assertEqual([item.studio_output_id for item in outputs], ['output-visible'])
+            sql, params = connection.statements[0]
+            self.assertIn('nb.notebook_id=%s', sql)
+            self.assertIn("nb.binding_kind='studio_output'", sql)
+            self.assertIn('so.tenant_id=%s', sql)
+            self.assertIn('so.workspace_id=%s', sql)
+            self.assertEqual(params, ('notebook-1', 'tenant-1', 'workspace-1'))
+            self.assertTrue(all(statement.lstrip().startswith('SELECT') for statement, _ in connection.statements))
 
     def test_list_outputs_requires_notebook_and_does_not_skip_malformed_parent(self):
         from dataclasses import replace

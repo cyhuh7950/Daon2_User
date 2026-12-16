@@ -82,16 +82,6 @@ class PostgresConnectorRepository:
                 (Jsonb(receipt),tenant_id,workspace_id,registration)).fetchone()
             if row is None:raise ConnectorError('CONNECTOR_NOT_VERIFIED')
 
-    def mark_law_unavailable(self,tenant_id,workspace_id,actor_id,code,registration):
-        # Confirmed credential/transport failure only. Input, policy, size and
-        # malformed-content failures never invalidate a working connection.
-        if code not in {'OPEN_LAW_CREDENTIAL_REQUIRED','OPEN_LAW_UPSTREAM_FAILED'}:
-            raise ConnectorError('CONNECTOR_NOT_VERIFIED')
-        with self._store._transaction(self._context(tenant_id,workspace_id,actor_id)) as connection:
-            return connection.execute("UPDATE workspace_connectors SET status='unavailable',error_code=%s,verification_json='{}'::jsonb,last_checked_at=now(),updated_at=now() "
-                "WHERE tenant_id=%s AND workspace_id=%s AND connector_id='mcp-open-law-go-kr' AND status='connected' AND updated_at=%s RETURNING connector_id",
-                (code,tenant_id,workspace_id,registration)).fetchone() is not None
-
     def get(self, tenant_id: str, workspace_id: str, actor_id: str, connector_id: str) -> ConnectorView:
         """Reconnect must resolve a real scoped registration, never Registry state."""
         with self._store._transaction(self._context(tenant_id, workspace_id, actor_id)) as connection:
