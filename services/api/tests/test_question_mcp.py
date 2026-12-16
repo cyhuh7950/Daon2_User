@@ -10,7 +10,7 @@ from daon2_user_api.mcp_connections import McpConnectionError
 from daon2_user_api.question_answering_postgres import external_origin
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import APPROVED_MARK, MCP_MARK, MCP_ORIGIN, PRIORITY_RULE, merge_evidence
-from daon2_user_api.question_mcp import MAX_CALLS, MAX_FAILURES, MAX_TOOLS_SHOWN, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
+from daon2_user_api.question_mcp import ASK_AGAIN_NOTE, MAX_ASKS_AGAIN, MAX_CALLS, MAX_FAILURES, MAX_TOOLS_SHOWN, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
 from daon2_user_api.question_tools import QuestionToolState
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings
 from test_question_external_evidence import CTX, _PlanEgress, _Repository, external, local
@@ -50,6 +50,30 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(parse_calls(raw, [SEARCH, READ], 3), ((SEARCH, {"query": "휴가 {연차}"}),), raw)
         self.assertIsNone(parse_calls('{"calls":[{"tool":"T1","arguments":{"query":"휴', [SEARCH, READ], 3))
 
+    def test_a_plan_with_a_wrong_number_of_brackets_is_still_used(self):
+        """닫는 괄호를 하나 더 붙이거나 가운데 것을 빠뜨려도 부르려던 도구는 분명하다."""
+        for raw in ('{"calls":[{"tool":"T2","arguments":{"id":"7"}}}]', '{"calls":[{"tool":"T2","arguments":{"id":"7"}}}]}', '{"calls":[{"tool":"T2","arguments":{"id":"7"}}]}}',
+                    '{"calls":[{"tool":"T2","arguments":{"id":"7"}]}', '{"calls":[{"tool":"T2","arguments":{"id":"7"}}}'):
+            self.assertEqual(parse_calls(raw, [SEARCH, READ], 3), ((READ, {"id": "7"}),), raw)
+        two = '{"calls":[{"tool":"T1","arguments":{"query":"휴가 ]}"}}},{"tool":"T2","arguments":{"id":"7"}}]}'
+        self.assertEqual(parse_calls(two, [SEARCH, READ], 3), ((SEARCH, {"query": "휴가 ]}"}), (READ, {"id": "7"})))
+
+    def test_args_is_read_as_arguments(self):
+        self.assertEqual(parse_calls('{"calls":[{"tool":"T2","args":{"id":"7"}}]}', [SEARCH, READ], 3), ((READ, {"id": "7"}),))
+
+    def test_inputs_written_beside_the_tool_are_read(self):
+        self.assertEqual(parse_calls('{"calls":[{"tool":"T2","id":"7","why":"본문"}]}', [SEARCH, READ], 3), ((READ, {"id": "7"}),))
+        self.assertEqual(parse_calls('{"calls":[{"tool":"T2","why":"본문"}]}', [SEARCH, READ], 3), ())
+
+    def test_marks_around_a_plan_are_ignored(self):
+        whole = plan(("T2", {"id": "7"}))
+        for raw in (whole + "'", f'"""{whole}"""', "계획입니다: " + whole + " 끝."):
+            self.assertEqual(parse_calls(raw, [SEARCH, READ], 3), ((READ, {"id": "7"}),), raw)
+        self.assertIsNone(parse_calls("중괄호 {가} 만 있는 말", [SEARCH, READ], 3))
+
+    def test_a_plan_with_escaped_quotes_is_still_used(self):
+        self.assertEqual(parse_calls(plan(("T2", {"id": "7"})).replace('"', '\\"'), [SEARCH, READ], 3), ((READ, {"id": "7"}),))
+
     def test_a_tool_may_be_called_by_its_own_name(self):
         self.assertEqual(parse_calls(plan(("get_doc", {"id": "7"})), [SEARCH, READ], 3), ((READ, {"id": "7"}),))
         self.assertEqual(parse_calls(plan(("search_docs", {"query": "x"})), [SEARCH, OTHER], 3), ())
@@ -80,7 +104,7 @@ class PlanTests(unittest.TestCase):
 
 
 class GatherTests(unittest.TestCase):
-    def gather(self, connections, answers, question="휴가는 며칠 전에 신청하나요?", ids=(A,)):
+    def gather(self, connections, answers, question="휴가는 며칠 전에 신청하나요?", ids=(A,), history=()):
         self.prompts, replies = [], iter(answers)
         self.audits = []
 
@@ -88,7 +112,110 @@ class GatherTests(unittest.TestCase):
             self.prompts.append(text)
             return next(replies, '{"calls":[]}')
 
-        return QuestionMcp(connections, audit=lambda ctx, record: self.audits.append(record)).gather(CTX, question, ids, (), ask)
+        return QuestionMcp(connections, audit=lambda ctx, record: self.audits.append(record)).gather(CTX, question, ids, history, ask)
+
+    def test_a_broken_plan_after_a_search_is_asked_once_more(self):
+        """목록만 찾고 본문을 읽으려던 계획이 깨져 오면 한 번 더 묻는다."""
+        connections = Connections(results={"search_docs": '[{"id":"D-7"}]', "get_doc": "휴가는 3일 전에 신청한다."})
+        found, _failed = self.gather(connections, [plan(("T1", {"query": "휴가"})), '{"calls":[{"tool":"T2","argum', plan(("T2", {"id": "D-7"}))])
+        self.assertEqual([c[1] for c in connections.calls], ["search_docs", "get_doc"])
+        self.assertEqual(found[0].text, "휴가는 3일 전에 신청한다.")
+
+    def test_broken_plans_are_not_asked_for_forever(self):
+        connections = Connections()
+        self.gather(connections, [plan(("T1", {"query": "휴가"}))] + ['{"calls":[{"tool":"T2","argum'] * 9)
+        self.assertEqual((len(connections.calls), len(self.prompts)), (1, 2 + MAX_ASKS_AGAIN))
+
+    def test_a_long_result_shows_the_names_of_the_parts_left_out(self):
+        """낱말이 겹치지 않아 빠진 부분도 이름을 보고 다시 읽을 수 있다."""
+        body = "이 규정은 휴가를 신청하는 사람에게 휴가를 준다. " * 40
+        text = "\n\n".join([f"제{n}조(일반 {n}) {body}" for n in range(1, 30)] + ["제30조(퇴직금의 지급) 14일 안에 지급한다."] + [f"제{n}조(일반 {n}) {body}" for n in range(31, 40)])
+        connections = Connections(results={"get_doc": text})
+        self.gather(connections, [plan(("T2", {"id": "D-7"}))])
+        self.assertIn("제30조(퇴직금의 지급)", self.prompts[1])
+        self.assertIn("제39조(일반 39)", self.prompts[1])
+        self.gather(Connections(), [plan(("T1", {"query": "휴가"}))])
+        self.assertNotIn("전체 목록", self.prompts[1])
+
+    def test_calls_that_cannot_be_made_twice_fall_back_to_searching(self):
+        """무엇을 부르려 했지만 두 번 다 부를 수 없는 모양이면 질문 글로 찾는다."""
+        connections = Connections()
+        found, _failed = self.gather(connections, [plan(("T2", {})), plan(("T9", {"id": "1"}))])
+        self.assertEqual((len(found), connections.calls), (1, [(A, "search_docs", {"query": "휴가는 며칠 전에 신청하나요?"})]))
+
+    def test_an_answer_taken_from_the_earlier_talk_does_not_end_the_search(self):
+        connections = Connections(results={"search_docs": '[{"id":"D-7"}]', "get_doc": "휴가는 3일 전에 신청한다."})
+        found, _failed = self.gather(connections, [plan(("T1", {"query": "휴가"})), "앞에서 말씀드린 대로입니다.", plan(("T2", {"id": "D-7"}))], history=(("휴가 규정", "3일 전"),))
+        self.assertEqual(found[0].text, "휴가는 3일 전에 신청한다.")
+
+    def test_the_prompt_stays_bounded_and_keeps_the_newest_result(self):
+        text = build_prompt("휴가는?", (), [SEARCH], [(f"결과 {n}", f"{n}번 " + "가" * 11000) for n in range(6)])
+        self.assertLess(len(text), 32000)
+        self.assertIn("5번 ", text)
+        self.assertNotIn("0번 ", text)
+
+    def test_the_same_call_again_is_asked_once_more(self):
+        """목록만 찾고 같은 검색을 되풀이하면 본문을 읽지 못한 채 끝난다."""
+        connections = Connections(results={"search_docs": '[{"id":"D-7"}]', "get_doc": "휴가는 3일 전에 신청한다."})
+        again = plan(("T1", {"query": "휴가"}))
+        found, _failed = self.gather(connections, [again, again, plan(("T2", {"id": "D-7"}))])
+        self.assertEqual(found[0].text, "휴가는 3일 전에 신청한다.")
+        self.assertIn('{"query": "휴가"}', self.prompts[1])  # 무엇을 이미 불렀는지 보여 준다
+
+    def test_a_result_too_large_tells_to_ask_for_a_part(self):
+        self.gather(Connections(results={"get_doc": McpConnectionError("MCP_RESULT_TOO_LARGE", 502)}), [plan(("T2", {"id": "D-7"}))])
+        self.assertIn("너무 커서", self.prompts[1])
+
+    def test_an_answer_instead_of_a_plan_is_told_to_plan(self):
+        """본문을 읽지 않고 말로 답하면, 계획만 쓰라고 알리고 다시 묻는다."""
+        connections = Connections(results={"search_docs": '[{"id":"D-7"}]', "get_doc": "휴가는 3일 전에 신청한다."})
+        found, _failed = self.gather(connections, [plan(("T1", {"query": "휴가"})), "본문이 제공되지 않았습니다.", plan(("T2", {"id": "D-7"}))])
+        self.assertEqual(found[0].text, "휴가는 3일 전에 신청한다.")
+        self.assertEqual([ASK_AGAIN_NOTE in text for text in self.prompts], [False, False, True, False])
+
+    def test_one_guessed_read_does_not_use_up_every_try(self):
+        """검색 결과를 보기 전에 지어낸 번호로 여러 번 읽으려 해도, 하나가 실패하면 나머지는 부르지 않고 다시 계획한다."""
+        class Reads(Connections):
+            def call(self, ctx, connection_id, tool, arguments):
+                result = super().call(ctx, connection_id, tool, arguments)
+                if arguments.get("id", "1") not in {"1"}:
+                    raise McpConnectionError("MCP_TOOL_FAILED", 502)
+                return result
+        connections = Reads()
+        found, _failed = self.gather(connections, [plan(("T1", {"query": "휴가"}), ("T2", {"id": "가"}), ("T2", {"id": "나"}), ("T2", {"id": "다"})), plan(("T2", {"id": "1"}))])
+        self.assertEqual([a.get("id") for _c, _t, a in connections.calls], [None, "가", "1"])
+
+    def test_a_call_that_failed_for_a_moment_may_be_made_again(self):
+        class Reads(Connections):
+            def call(self, ctx, connection_id, tool, arguments):
+                result = super().call(ctx, connection_id, tool, arguments)
+                if len(self.calls) == 1:
+                    raise McpConnectionError("MCP_UNREACHABLE", 502)
+                return result
+        connections = Reads()
+        found, failed = self.gather(connections, [plan(("T2", {"id": "7"}))] * 2)
+        self.assertEqual((len(found), [c[1] for c in connections.calls], failed), (1, ["get_doc", "get_doc"], ()))
+
+    def test_only_failed_reads_end_with_a_search(self):
+        connections = Connections(results={"get_doc": McpConnectionError("MCP_TOOL_FAILED", 502)})
+        found, _failed = self.gather(connections, [plan(("T2", {"id": "가"}))] * 9)
+        self.assertEqual((len(found), [c[1] for c in connections.calls]), (1, ["get_doc", "search_docs"]))
+
+    def test_an_answer_given_before_does_not_replace_the_search(self):
+        """앞 대화에 답이 있어 부를 것이 없다고 하면, 앞 답을 빼고 한 번 더 묻는다."""
+        connections = Connections()
+        found, _failed = self.gather(connections, ['{"calls":[]}', plan(("T1", {"query": "휴가"}))], history=(("휴가 규정 알려줘", "3일 전에 신청합니다."),))
+        self.assertEqual(len(found), 1)
+        self.assertIn("3일 전에 신청합니다.", self.prompts[0])
+        self.assertNotIn("3일 전에 신청합니다.", self.prompts[1])
+        self.assertIn("휴가 규정 알려줘", self.prompts[1])  # 「그건 언제까지야?」가 무엇을 가리키는지는 알아야 한다
+
+    def test_no_fitting_tool_is_accepted_after_the_second_ask(self):
+        connections = Connections()
+        self.assertEqual(self.gather(connections, ['{"calls":[]}'] * 9, history=(("앞 질문", "앞 답"),)), ((), ()))
+        self.assertEqual((connections.calls, len(self.prompts)), ([], 2))  # 앞 답을 빼고도 부를 것이 없다고 하면 그대로 받는다
+        self.gather(connections, ['{"calls":[]}'] * 9)
+        self.assertEqual(len(self.prompts), 1)  # 앞 대화가 없으면 다시 물을 까닭이 없다
 
     def test_result_of_one_call_can_lead_to_the_next(self):
         connections = Connections(results={"search_docs": '[{"id":"D-7","title":"휴가 규정"}]', "get_doc": "휴가는 3일 전에 신청한다."})
@@ -102,7 +229,7 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(external_origin(item.work_package_id), MCP_ORIGIN)
         self.assertEqual(len({i.chunk.chunk_id for i in found}), len(found))
 
-    def test_never_more_than_three_calls(self):
+    def test_never_more_than_the_limit_of_calls(self):
         connections = Connections()
         self.gather(connections, [plan(*[("T1", {"query": f"말{n}"}) for n in range(9)])] * 5)
         self.assertEqual(len(connections.calls), MAX_CALLS)
@@ -139,8 +266,8 @@ class GatherTests(unittest.TestCase):
                     raise McpConnectionError("MCP_TOOL_FAILED", 502)
                 return result
         connections = Reads()
-        self.gather(connections, [plan(("T1", {"query": "휴가"}), ("T2", {"id": ""})), plan(("T2", {"id": "1"})), plan(("T2", {"id": "2"})), plan(("T2", {"id": "3"}))])
-        self.assertEqual([a.get("id") for _c, _t, a in connections.calls], [None, "", "1", "2"])
+        self.gather(connections, [plan(("T1", {"query": "휴가"}), ("T2", {"id": ""})), *[plan(("T2", {"id": str(n)})) for n in range(1, 9)]])
+        self.assertEqual([a.get("id") for _c, _t, a in connections.calls], [None, "", *[str(n) for n in range(1, MAX_CALLS)]])
 
     def test_an_mcp_that_always_fails_is_not_called_forever(self):
         connections = Connections(results={"search_docs": McpConnectionError("MCP_UNREACHABLE", 502)})

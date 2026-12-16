@@ -65,16 +65,19 @@ _TRAILING_SOURCE = rf"(?<=[.。!?])[ \t]+{_SOURCE_LEAD}{_SOURCE_WORD}[ \t]*[:：
 _TRAILING_EMPTY_SOURCE = re.compile(rf"{_TRAILING_SOURCE}[ \t,，]*$", re.I)
 # 번호 없이 내부 낱말만 남은 표지(「출처: chunk」). 번호를 지웠는지와 상관없이 지운다(0efb575a 화면 확인 A04).
 _LEAKED_CHUNK_SOURCE = re.compile(rf"(?m){_TRAILING_SOURCE}[ \t]*(?i:chunk(?:[_ ]?ids?|s)?)[ \t,，]*$", re.I)
+# 본문에 옮겨 적은 응답 항목(「(cited_chunk_ids: [""])」「[cited_chunk_ids: "", ""]」). 이름과 그 값만 지우고 뒤의 글은 둔다.
+_LEAKED_FIELD = re.compile(r"[ \t]*[(\[（]?[ \t]*cited_chunk_ids?[ \t]*[:=]?[ \t]*(?:\[[^\]\n]*\]|(?:\"[^\"\n]*\"|ext-[0-9a-f]+)(?:[ \t]*,[ \t]*(?:\"[^\"\n]*\"|ext-[0-9a-f]+))*)?[ \t]*[)\]）]?", re.I)
+_EMPTY_MARKS = r"[\s,，\"'“”‘’「」`]*"  # 번호를 감쌌던 따옴표도 함께 남는다
 # 번호를 지운 뒤 「(근거: )」「[근거: , ]」처럼 괄호 안에 표지만 남은 것. 괄호 밖 본문은 건드리지 않는다.
 # 53절: 문서 답의 「(인용: ext-…, 첨부)」는 번호만 지우면 「(인용: , 첨부)」가 남아 「인용」 표지에만 남은 「첨부」도 받는다.
 # 「(참조: 첨부)」는 첨부 서류를 보라는 본문일 수 있어 그대로 둔다(검토 지적).
 _EMPTY_SOURCE = re.compile(
-    r"[ \t]*[(\[（【][ \t]*(?:(?:출처|근거|증거|참고|참조|문헌|자료|citations?|sources?)[ \t]*[:：][\s,，]*"
+    rf"[ \t]*[(\[（【][ \t]*(?:{_SOURCE_LEAD}{_SOURCE_WORD}[ \t]*[:：]{_EMPTY_MARKS}(?:(?:근거|증거){_EMPTY_MARKS})?"
     r"|인용[ \t]*[:：][\s,，]*(?:첨부[\s,，]*)*)[)\]）】]", re.I)
 # ID를 지운 뒤 '인용된 근거: , , ,'처럼 표지만 남은 줄은 통째로 지운다(내용이 있는 줄은 그대로). 두 정리 함수가 함께 쓴다.
 # 표지 앞에는 꾸밈(#·>·*·-·번호)과 정해진 앞말만 받는다. 전에는 아무 글 20자까지 받아 「지급됩니다 . 참고:」 같은 본문 줄을 지웠다(34절).
 _EMPTY_SOURCE_LINE = re.compile(
-    rf"(?m)^[ \t#>*_\-•·※★☆▶▷►→📎🔗📌]*(?:\d{{1,2}}[.)][ \t]*)?{_SOURCE_LEAD}{_SOURCE_WORD}[ \t*_]*[:：][ \t*_,，]*$", re.I
+    rf"(?m)^[ \t#>*_\-•·※★☆▶▷►→📎🔗📌]*(?:\d{{1,2}}[.)][ \t]*)?{_SOURCE_LEAD}{_SOURCE_WORD}[ \t*_]*[:：][ \t*_,，\"'“”‘’「」`]*$", re.I
 )
 # 근거 줄 지우기는 줄머리나 문장 끝 뒤에서만, 앞말은 「인용된 」처럼 정해진 낱말만 함께 지운다(본문 「제3조」를 지우지 않게, 34절).
 _SOURCE_HEAD = rf"(?:^|(?<=[.。!?]))[ \t]*[(\[（【]?{_SOURCE_LEAD}"
@@ -114,7 +117,7 @@ def _drop_emptied_lines(before: list[str], after: list[str]) -> str:
 
 def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     """LLM이 본문에 그대로 쓴 승인 지식 인용 번호를 지운다. 표시 정리일 뿐 숫자·날짜 검사는 그대로이고, 소스 답변 검증도 바꾸지 않는다."""
-    answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
+    answer = _LEAKED_CHUNK_SOURCE.sub("", _LEAKED_FIELD.sub("", answer))
     labels = sorted((item for item in chunk_ids if item.startswith("ext-")), key=len, reverse=True)
     if not labels:
         return answer
@@ -158,7 +161,7 @@ def reconcile_citations(answer: str, cited: tuple[str, ...], allowed: set[str]) 
             match = candidates.pop() if len(candidates) == 1 else None
         if match is not None and match not in fixed:
             fixed.append(match)
-    answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
+    answer = _LEAKED_CHUNK_SOURCE.sub("", _LEAKED_FIELD.sub("", answer))
     cleaned = _INTERNAL_ID_WITH_WORD.sub("", answer)
     for item in sorted(allowed, key=len, reverse=True):
         cleaned = re.sub(rf"(?<![\w-]){_ID_WORD}{re.escape(item)}(?![\w-])", "", cleaned)
