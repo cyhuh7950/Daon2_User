@@ -27,7 +27,7 @@ from .question_external_evidence import (
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
 from .document_index_postgres import IndexedEvidenceChunk
-from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors
+from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors, source_anchors
 from .question_answering import (
     AnthropicMessagesTextGenerationAdapter, EoulGatewayTextGenerationAdapter,
     GeneralConversationRequest, GroundedQuestionRequest, GroundedTextResult, TextGenerationTransport,
@@ -447,7 +447,7 @@ class _QaMediaBridgeDiagnosticAdapter(OpenAICompatibleTextGenerationAdapter):
         cited_text = "\n".join(
             item.text for item in self._diagnostic_evidence if item.chunk_id in set(cited)
         )
-        if not _evidence_anchors(answer).issubset(_evidence_anchors(cited_text)):
+        if not _evidence_anchors(answer).issubset(source_anchors(cited_text)):
             return "unsupported_anchor"
         return "none"
 

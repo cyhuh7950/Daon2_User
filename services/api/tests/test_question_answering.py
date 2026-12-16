@@ -1450,6 +1450,45 @@ class InsufficientAnswerAnchorTests(unittest.TestCase):
         self.assertEqual(result.answer, "선택한 원문 근거에 질문에 답할 정보가 없습니다.")
 
 
+class CompactDateTests(unittest.TestCase):
+    """공공 API(국가법령정보센터 등)는 날짜를 20250131로 준다. 답이 2025.1.31.로 풀어 써도 같은 날짜다."""
+
+    def _generate(self, answer, source):  # type: ignore[no-untyped-def]
+        class Transport(RecordingTransport):
+            def post_json(self, **kwargs):  # type: ignore[no-untyped-def]
+                response = super().post_json(**kwargs)
+                response["choices"][0]["message"]["content"] = json.dumps({"answer": answer, "cited_chunk_ids": ["chunk-1"], "insufficient": False})
+                return response
+        evidence = (IndexedEvidenceChunk("chunk-1", "source-1", "version-1", 1, source, "span-1", 1.0),)
+        return OpenAICompatibleTextGenerationAdapter(transport=Transport(), api_key="server-secret").generate(
+            GroundedQuestionRequest("언제 시행하나요?", evidence, "trace"), resolve_text_model_selection(external_text_snapshot("UPSTAGE", "https://api.upstage.ai/v1")))
+
+    def test_the_same_date_written_out_is_supported(self) -> None:
+        for answer in ("2025.1.31. 시행합니다.", "2025년 1월 31일 시행합니다.", "2025-01-31 시행합니다.", "20250131 시행합니다."):
+            for source in ("예시법 (시행 20250131)", '{"effective_date": "20250131"}'):
+                self.assertEqual(self._generate(answer, source).cited_chunk_ids, ("chunk-1",), answer)
+
+    def test_the_ollama_path_reads_dates_the_same_way(self) -> None:
+        for source, fits in (("예시법 (시행 20250131)", True), ("예시법 (시행 20250201)", False)):
+            class Transport(RecordingTransport):
+                def post_json_no_auth(self, **_kwargs):  # type: ignore[no-untyped-def]
+                    return {"message": {"content": json.dumps({"answer": "2025.1.31. 시행합니다.", "cited_chunk_ids": ["chunk-1"], "insufficient": False})}, "done": True}
+            evidence = (IndexedEvidenceChunk("chunk-1", "source-1", "version-1", 1, source, "span-1", 1.0),)
+            ask = lambda: OllamaTextGenerationAdapter(transport=Transport()).generate(GroundedQuestionRequest("언제 시행하나요?", evidence, "trace"),
+                TextModelSelection("OLLAMA", "http://models.example.com", "profile", "deployment", "fixture", 1, "server_internal"))  # noqa: E731
+            if fits:
+                self.assertEqual(ask().cited_chunk_ids, ("chunk-1",))
+            else:
+                with self.assertRaisesRegex(ValueError, "^TEXT_GENERATION_GROUNDING_INVALID$"):
+                    ask()
+
+    def test_another_date_or_a_longer_number_is_not_supported(self) -> None:
+        for answer, source in (("2025.1.31. 시행합니다.", "금액 20250131.55"), ("2025.2.1. 시행합니다.", "예시법 (시행 20250131)"), ("2025.1.31. 시행합니다.", "접수번호 202501311"),
+                               ("2025.1.31. 시행합니다.", "관리번호 A-20250131"), ("2025.2.31. 시행합니다.", "예시법 (시행 20250231)")):
+            with self.assertRaisesRegex(ValueError, "^TEXT_GENERATION_GROUNDING_INVALID$"), self.assertLogs("daon2_user_api.question_answering"):
+                self._generate(answer, source)
+
+
 class CitationReconcileTests(unittest.TestCase):
     """N1-B14 실서버: 근거가 10개쯤이면 모델이 긴 근거 ID를 잘못 옮겨 적거나(citation_unknown) 본문에 섞어
     (anchors_unsupported) 질문 전체가 실패했다. 실제 ID로 하나로 정해지면 바로잡고, 아니면 그 인용만 버린다.
