@@ -488,11 +488,7 @@ def test_l2a_existing_0069_special_source_direct_enqueue_rejects_current_access(
     scope=_existing_0069_studio_case()
     ctx=scope.context
     accepted=[]
-    with pytest.MonkeyPatch.context() as environment:
-        # 현재 시험 프로세스에서만 기존 gate를 유효하게 둔다. 정식 설정/DB 신뢰 bit는 바꾸지 않는다.
-        if case.startswith('law_'):
-            environment.setenv('DAON_OPEN_LAW_ENABLED','true')
-            environment.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    with pytest.MonkeyPatch.context():
         special=_studio_case_special_source(scope,'law' if case.startswith('law_') else 'website')
         peer=ctx.actor_id
         if case.endswith('_owner'):
@@ -584,7 +580,9 @@ def test_l2a_existing_0069_special_source_direct_enqueue_rejects_current_access(
                 with pytest.raises(RuntimeError,match='S42 특별 Source 반례 종료'):
                     repo.record_action(ctx,'review',{'output_version_id':scope.version},'s42-l2a-special-review-key')
             assert _studio_case_counts(scope)==before
-            assert accepted==[], f'{case} 현재 자료 접근을 허용함: {accepted}'
+            # MCP로 가져온 공개 법령은 외부 전송 정책과 무관하다(WO-N14). SQL 쪽 조건은 0099가 뺀다.
+            if case=='law_policy':assert 'python' in accepted
+            else:assert accepted==[], f'{case} 현재 자료 접근을 허용함: {accepted}'
         finally:
             store.close()
 
@@ -961,15 +959,13 @@ def test_l2a_existing_0069_consumer_policy_sql_failure_keeps_pending():
     scope=_existing_0069_studio_case()
     ctx=scope.context
     with pytest.MonkeyPatch.context() as environment:
-        environment.setenv('DAON_OPEN_LAW_ENABLED','true')
-        environment.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
         _studio_case_special_source(scope,'law')
         _pending_l2a_delivery(scope)
         before=_studio_case_counts(scope)
-        def fail_policy_select(connection,*_args,**_kwargs):
+        def fail_policy_select(_context,connection,*_args,**_kwargs):
             # 대역 예외가 아니라 실제 PG SQLSTATE 22012/INERROR를 만든다. 표/role/자료를 변조하지 않는다.
             connection.execute('SELECT 1/0')
-        with patch('daon2_user_api.egress_policy_postgres.PostgresEgressPolicyRepository._select_current',side_effect=fail_policy_select):
+        with patch('daon2_user_api.open_law_source_access._current_auth_grant',side_effect=fail_policy_select):
             with pytest.raises(NotificationError) as failed:
                 events.materialize_pending_studio(scope.app,context=ctx,limit=100)
             assert (failed.value.code,failed.value.http_status)==('DATABASE_UNAVAILABLE',503)
@@ -5549,8 +5545,6 @@ def test_l2a_existing_0069_last_recipient_policy_sql_failure_cannot_report_succe
     ctx=scope.context
     faults=[]
     with pytest.MonkeyPatch.context() as environment:
-        environment.setenv('DAON_OPEN_LAW_ENABLED','true')
-        environment.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
         _studio_case_special_source(scope,'law')
         with psycopg.connect(scope.admin) as connection:
             assert connection.execute("SELECT m.user_id FROM identity_memberships m JOIN identity_users u ON u.user_id=m.user_id "
@@ -5567,14 +5561,14 @@ def test_l2a_existing_0069_last_recipient_policy_sql_failure_cannot_report_succe
             assert connection.execute("SELECT count(*) FROM idempotency_records WHERE tenant_id=%s AND workspace_id=%s "
                 "AND actor_id=%s AND operation='studio.delivery' AND idempotency_key='s42-l2a-last-recipient-fault-key'",
                 (ctx.tenant_id,ctx.workspace_id,ctx.actor_id)).fetchone()==(1,)
-            def sql_failure(policy_connection,*_args,**_kwargs):
+            def sql_failure(_context,policy_connection,*_args,**_kwargs):
                 assert policy_connection is connection
                 try:
                     policy_connection.execute('SELECT 1/0')
                 except psycopg.Error as error:
                     faults.append((error.sqlstate,policy_connection.info.transaction_status.name))
                     raise
-            with patch('daon2_user_api.egress_policy_postgres.PostgresEgressPolicyRepository._select_current',side_effect=sql_failure):
+            with patch('daon2_user_api.open_law_source_access._current_auth_grant',side_effect=sql_failure):
                 return enqueue_studio_event(connection,context,**event_args)
         try:
             repo=PostgresStudioWorkspaceRepository(store)

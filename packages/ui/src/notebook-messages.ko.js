@@ -72,6 +72,7 @@ export const NOTEBOOK_MESSAGES = {
   "notebook.process.origin.daon_knowledge": "승인 지식",
   "notebook.process.origin.mcp_daon_rag": "지식 연결",
   "notebook.process.origin.mcp_law": "법령",
+  "notebook.process.origin.mcp_external": "MCP",
   "notebook.process.step.egress": "외부 전송",
   "notebook.process.egress.decision": "판정: {decision}",
   "notebook.process.egress.allowed": "허용",
@@ -139,6 +140,7 @@ export const NOTEBOOK_MESSAGES = {
   "notebook.question_tools.reason.no_scope_selected": "승인 지식 범위가 선택되지 않았습니다.",
   "notebook.question_tools.reason.connector_not_ready": "연결이 아직 준비되지 않았습니다.",
   "notebook.question_tools.reason.connector_disabled": "관리자가 끈 연결입니다.",
+  "notebook.question_tools.reason.mcp_no_tools": "「MCP 연결」에서 켠 도구가 없습니다.",
   // 승인 지식이 찾는 범위(서버 coverage). Daon2-RAG·Daon2 연결은 승인 지식 스위치 하나로 켜고 끈다.
   "notebook.question_tools.coverage.documents_ontology_rules": "문서 근거·온톨로지·규칙을 함께 찾습니다.",
   "notebook.question_tools.coverage.documents_only": "문서 근거만 찾습니다.",
@@ -148,6 +150,7 @@ export const NOTEBOOK_MESSAGES = {
   "notebook.question_tools.origin.daon_knowledge": "승인 지식",
   "notebook.question_tools.origin.mcp_daon_rag": "문서 근거",
   "notebook.question_tools.origin.mcp_law": "법령",
+  "notebook.question_tools.origin.mcp_external": "MCP",
   "notebook.question_tools.origin.raw_source": "소스",
   "notebook.question_tools.origin.page": "{page}쪽",
   // 노트북 개요·추천 질문(NB2-U2, WO-N1 N1-4, 결정 D-06). 키 규칙: notebook.overview.<항목>. 요약·질문·소스 이름은 서버 값을 그대로 쓴다.

@@ -2,10 +2,12 @@
 import { msg } from "./studio-messages.ko.js";
 
 export const CITATION_KEYS = Object.freeze(["citation_id", "source_id", "source_version_id", "evidence_span_id", "page", "origin", "context_item_id", "locator"]);
-const APPROVED_KNOWLEDGE_ORIGIN = "mcp_daon_rag";
+const NAMED_ORIGINS = new Set(["mcp_daon_rag", "mcp_external"]);
+// 노트북 소스가 아닌 바깥 근거(승인 지식·연결한 MCP). 원문은 새 창에서 저장본으로 본다.
+export const isOutsideCitation = (citation) => NAMED_ORIGINS.has(citation?.origin);
 
 export function citationKeys(value) {
-  const named = value && typeof value === "object" && value.origin === APPROVED_KNOWLEDGE_ORIGIN && "document_name" in value;
+  const named = value && typeof value === "object" && NAMED_ORIGINS.has(value.origin) && "document_name" in value;
   return named ? [...CITATION_KEYS, "document_name"] : CITATION_KEYS;
 }
 
@@ -17,12 +19,13 @@ export function validCitationDocumentName(value) {
 const NAMED_KNOWLEDGE = /^(온톨로지|규칙|규칙 판정|GraphRAG|승인 자산) · /u;
 
 export function approvedKnowledgeCitationLabel(citation) {
+  if (citation.origin === "mcp_external") return citation.document_name ?? "MCP";
   if (NAMED_KNOWLEDGE.test(citation.document_name ?? "")) return citation.document_name;
   return `문서 · ${citation.document_name ?? "승인 지식"} ${citation.page}쪽`;
 }
 
-// NB2-U1 Citation 출처 라벨: daon_knowledge→승인 지식, mcp_daon_rag→문서 근거, mcp_law→법령, raw_source→소스 이름(모르면 "소스").
-const ORIGIN_LABELS = new Set(["daon_knowledge", "mcp_daon_rag", "mcp_law"]);
+// NB2-U1 Citation 출처 라벨: daon_knowledge→승인 지식, mcp_daon_rag→문서 근거, mcp_law→법령, mcp_external→MCP, raw_source→소스 이름(모르면 "소스").
+const ORIGIN_LABELS = new Set(["daon_knowledge", "mcp_daon_rag", "mcp_law", "mcp_external"]);
 
 export function citationOriginLabel(citation, sourceName) {
   if (ORIGIN_LABELS.has(citation?.origin)) return msg(`notebook.question_tools.origin.${citation.origin}`);
@@ -32,13 +35,18 @@ export function citationOriginLabel(citation, sourceName) {
 
 // 문서 근거 Citation의 출처 라벨 뒤에 붙는 부분: 지식 종류가 붙은 이름은 그대로, 문서는 "이름 N쪽".
 export function approvedKnowledgeCitationDetail(citation) {
+  if (citation.origin === "mcp_external") return citation.document_name ?? msg("notebook.question_tools.origin.raw_source"); // MCP 결과에는 쪽이 없다
   if (NAMED_KNOWLEDGE.test(citation.document_name ?? "")) return citation.document_name;
   const page = msg("notebook.question_tools.origin.page", { page: citation.page });
   return citation.document_name ? `${citation.document_name} ${page}` : page;
 }
 
 export function usesApprovedKnowledge(answer) {
-  return Boolean(answer?.citations?.some((citation) => citation.origin === APPROVED_KNOWLEDGE_ORIGIN));
+  return Boolean(answer?.citations?.some((citation) => citation.origin === "mcp_daon_rag"));
+}
+
+export function usesMcp(answer) {
+  return Boolean(answer?.citations?.some((citation) => citation.origin === "mcp_external"));
 }
 
 // 한글 조합 중의 Enter는 글자 확정이므로 전송하지 않는다.

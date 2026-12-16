@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from .answer_process import safe_answer_process
 from .cloud_storage import CloudAccessContext, CloudDatabaseError, PostgresCloudStore
 from .notebook import NotebookContext, NotebookError
+from .question_external_evidence import external_origin
 
 MAX_SOURCES = 100
 MAX_OUTPUTS = 200
@@ -131,7 +132,7 @@ class NotebookCopyService:
         for result_id, citation_id, document_id, version_id, block_id, page, package_id, document_name in external_rows:
             citations.setdefault(str(result_id), []).append({
                 "citation_id": str(citation_id), "source_id": str(document_id), "source_version_id": str(version_id), "evidence_span_id": str(block_id),
-                "page": int(page), "origin": "mcp_daon_rag", "context_item_id": str(package_id), "locator": {"kind": "section", "value": str(block_id)},
+                "page": int(page), "origin": external_origin(package_id), "context_item_id": str(package_id), "locator": {"kind": "section", "value": str(block_id)},
                 **({"document_name": str(document_name)[:1024]} if document_name else {}),
             })
         turns: list[dict[str, Any]] = []

@@ -229,6 +229,16 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--daon-color-
 .connector-dialog input[type="text"], .connector-dialog input[type="url"], .connector-dialog input[type="password"], .connector-dialog select { min-height: 32px; padding: 0 8px; border: 1px solid var(--daon-color-border); border-radius: 8px; background: transparent; color: inherit; }
 .connector-dialog fieldset { display: grid; gap: 6px; margin: 0; padding: 8px 10px; border: 1px solid var(--daon-color-border); border-radius: 8px; }
 .connector-dialog .connector-tool { display: flex; align-items: center; gap: 6px; }
+.connector-dialog .mcp-tool-list { max-height: min(420px, 50vh); overflow-y: auto; }
+.mcp-tool-row { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.mcp-picker { display: grid; gap: 10px; }
+.mcp-picker__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-picker__list { display: grid; gap: 2px; max-height: 240px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.mcp-picker__list label { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px; border-radius: 8px; cursor: pointer; }
+.mcp-picker__list label:hover { background: var(--daon-color-muted-surface); }
+.mcp-picker__list span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mcp-picker__list small { color: var(--daon-color-text-secondary); font-size: 12px; white-space: nowrap; }
+.mcp-picker p { margin: 0; }
 .connector-scope { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
 .connector-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 

@@ -6,7 +6,7 @@ import { numberDuplicateLabels } from "./answer-presentation.js";
 import { msg } from "./studio-messages.ko.js";
 import "./answer-process.css";
 
-const ORIGINS = new Set(["raw_source", "notebook_source", "daon_knowledge", "mcp_daon_rag", "mcp_law"]);
+const ORIGINS = new Set(["raw_source", "notebook_source", "daon_knowledge", "mcp_daon_rag", "mcp_law", "mcp_external"]);
 const DECISIONS = new Set(["allowed", "blocked", "not_needed"]);
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value) => (typeof value === "string" && value.length > 0 ? value : null);

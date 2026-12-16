@@ -10,6 +10,7 @@ const ALLOWED_PATHS: &[&str] = &[
     "/admin",
     "/organization-admin",
     "/settings/tts-engines",
+    "/settings/mcp-connections",
     "/settings/account",
     "/operations",
     "/notifications",

@@ -15,7 +15,7 @@ MAX_SELECTED_EVIDENCE = 20
 MAX_KNOWLEDGE_PACKAGES = 20
 MAX_TOOLS = 20
 MAX_TEXT = 200
-EVIDENCE_ORIGINS = frozenset({"raw_source", "daon_knowledge", "mcp_daon_rag", "mcp_law", "notebook_source"})
+EVIDENCE_ORIGINS = frozenset({"raw_source", "daon_knowledge", "mcp_daon_rag", "mcp_law", "mcp_external", "notebook_source"})
 EGRESS_DECISIONS = frozenset({"allowed", "blocked", "not_needed"})
 
 _TOP_KEYS = frozenset({"version", "scope", "evidence", "egress", "model", "verification"})

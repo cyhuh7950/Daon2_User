@@ -197,7 +197,7 @@ test("웹 설정 열기는 경로만 Native 명령으로 넘기고 주소는 Rus
   assert.match(source, /invoke\?\.\("open_web_settings", \{ path \}\)/);
   assert.doesNotMatch(source, /window\.open\(|<a href=/);
   assert.match(lib, /web_settings::open_web_settings,/);
-  for (const path of ["/settings/license", "/settings/model-connections", "/organization/join", "/settings/organization", "/admin", "/organization-admin", "/settings/tts-engines", "/settings/account", "/operations", "/notifications"]) {
+  for (const path of ["/settings/license", "/settings/model-connections", "/organization/join", "/settings/organization", "/admin", "/organization-admin", "/settings/tts-engines", "/settings/mcp-connections", "/settings/account", "/operations", "/notifications"]) {
     assert.ok(native.includes(`"${path}",`), path);
     assert.ok(source.includes(`"${path}"`), path);
   }

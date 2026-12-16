@@ -14,14 +14,16 @@ from dataclasses import dataclass, replace
 from typing import ContextManager, Mapping, Protocol, cast
 
 from .answer_process import blocked_answer_process, build_answer_process, policy_ref
+from .cloud_storage import CloudDatabaseError
 from .data_canon import canonical_json_bytes
+from .mcp_connections import McpConnectionError
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
     ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
 )
 from .question_external_evidence import (
-    ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
-    default_requests, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
+    ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned,
+    default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
 from .document_index_postgres import IndexedEvidenceChunk
@@ -609,7 +611,12 @@ class QuestionAnsweringService:
         self._qa_structured_ollama_workspace_id = qa_structured_ollama_workspace_id
         self._run_cost_sessions = run_cost_sessions
         self._customization_provider = None
+        self._pre_calls = threading.local()  # 이 질문에서 답변 전 LLM을 실제로 불렀는지(답변 과정 표시용)
+        self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], set[str]]] = {}
+        self._mcp_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], tuple[str, ...], bool]] = {}
+        self._external_lock = threading.Lock()
 
+    _mcp = None
     _external_search = None
     _external_planner = None
     _external_history = None
@@ -633,9 +640,13 @@ class QuestionAnsweringService:
         self._answerability_audit = answerability_audit
         self._answer_guard_audit = answer_guard_audit  # 안전장치가 걸렸을 때만 부른다(종류·실행 번호·바꾼 답 종류)
         self._external_plan_calls = {}
-        self._pre_calls = threading.local()  # 이 질문에서 답변 전 LLM을 실제로 불렀는지(답변 과정 표시용)
-        self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], set[str]]] = {}
-        self._external_lock = threading.Lock()
+
+    def set_mcp(self, mcp, *, history=None, plan_audit=None) -> None:  # type: ignore[no-untyped-def]
+        """노트북에서 선택한 MCP(WO-N14). 승인 지식 연결과 따로 동작하며 승인 지식을 꺼도 쓴다."""
+        self._mcp = mcp
+        self._external_plan_calls = self._external_plan_calls if self._external_plan_calls is not None else {}
+        self._external_history = self._external_history or history
+        self._external_plan_audit = self._external_plan_audit or plan_audit
 
     def set_question_tools_reader(self, reader) -> None:
         """노트북·사용자별 질문 도구(NB2-F1, reader(tenant, workspace, notebook, actor) -> 적용 상태). 없으면 지금처럼 모두 쓴다."""
@@ -659,6 +670,53 @@ class QuestionAnsweringService:
         return tuple(item for item in sources if item.origin != "daon_knowledge")
 
     def _external_evidence(self, context: QuestionContext, question: str, tools=None, *, answer_run_id: str | None = None) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
+        approved = self._approved_evidence(context, question, tools, answer_run_id=answer_run_id)
+        chosen = tuple(sorted(getattr(tools, "mcp_connections", ()) or ()))
+        if (self._mcp is None or not chosen or context.notebook_id is None or is_chat_question(question)
+                or self._blocking_verdict(approved) is not None):
+            return approved
+        # 승인 확인과 실제 질문이 같은 근거를 쓰도록 승인 지식과 같은 시간 동안 재사용한다.
+        key = (*self._external_key(context, question), *chosen, self._turns_fingerprint(context))
+        now = time.monotonic()
+        with self._external_lock:
+            self._mcp_cache = {k: v for k, v in self._mcp_cache.items() if v[0] > now}
+            cached = self._mcp_cache.get(key)
+        if cached is None:
+            try:
+                history = tuple(self._external_history(context)) if self._external_history is not None else ()
+            except Exception:  # noqa: BLE001  최근 대화는 보조 자료라 없어도 질문은 진행한다.
+                history = ()
+
+            def ask(system: str, text: str) -> str | None:
+                try:
+                    return self._ask_pre_call(context, question, system, text)
+                except PreCallNotAllowed:
+                    return None  # 전송 정책이 계획 호출을 허용하지 않으면 질문 글로 찾는다.
+
+            self._pre_calls.seen = False
+            try:
+                found, failed_names = self._mcp.gather(context, question, chosen, history, ask)
+            except (CloudDatabaseError, McpConnectionError):
+                raise QuestionAnsweringError("QUESTION_TOOLS_UNAVAILABLE", status=503, retryable=True) from None
+            cached = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, found, failed_names, bool(self._pre_calls.seen))
+            with self._external_lock:
+                self._mcp_cache[key] = cached
+        merged = GatedEvidence.of((*approved, *cached[1]), getattr(approved, "verdict", None), bool(getattr(approved, "pre_called", False)) or cached[3],
+                                  getattr(approved, "packages", ()))
+        merged.mcp_used, merged.mcp_failed = True, cached[2]
+        return merged
+
+    @staticmethod
+    def _mcp_failure_note(external) -> str | None:  # type: ignore[no-untyped-def]
+        names = getattr(external, "mcp_failed", ())
+        return f"{', '.join(names)}에서 자료를 받지 못했습니다. 설정의 「MCP 연결」에서 상태를 확인해 주세요." if names else None
+
+    def _nothing_found_answer(self, external, default: str) -> str:  # type: ignore[no-untyped-def]
+        if not getattr(external, "mcp_used", False):
+            return default
+        return self._mcp_failure_note(external) or self.NO_MCP_ANSWER
+
+    def _approved_evidence(self, context: QuestionContext, question: str, tools=None, *, answer_run_id: str | None = None) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         if self._external_search is None or context.notebook_id is None or is_chat_question(question):
             return ()
         if tools is not None and not tools.approved_knowledge:
@@ -749,7 +807,10 @@ class QuestionAnsweringService:
     @staticmethod
     def _knowledge_answer_payload(payload, mixed: bool, external=()):  # type: ignore[no-untyped-def]
         payload = append_system_rule(payload, ANSWER_FORMAT_RULE)
-        payload = append_system_rule(payload, PRIORITY_RULE) if mixed else payload
+        reached = any(item.origin == MCP_ORIGIN for item in external)
+        approved = any(item.origin != MCP_ORIGIN for item in external)
+        payload = append_system_rule(payload, PRIORITY_RULE) if approved and (mixed or reached) else payload
+        payload = append_system_rule(payload, MCP_RULE) if reached else payload
         verdict = getattr(external, "verdict", None)
         if verdict is not None and verdict.searched:
             # N06: 승인 근거 없음 뒤 문서로 답할 때만 예/아니오 조건을 더한다. 승인(prepare_authorization)과
@@ -1129,7 +1190,7 @@ class QuestionAnsweringService:
         titles = cast(Mapping[tuple[str, str], str], trace.get("titles") or {})
         packages = [{"name": titles.get((item.source_id, item.source_version_id))}
                     for item in sources if item.origin == "daon_knowledge"]
-        packages += [{"name": item.work_package_name} for item in external]
+        packages += [{"name": item.work_package_name} for item in external if item.origin != MCP_ORIGIN]
         return {"source_count": sum(1 for item in sources if item.origin == "raw_source"),
                 "knowledge_packages": packages, "tools": None if tools is None else list(tools.labels)}
 
@@ -1146,8 +1207,8 @@ class QuestionAnsweringService:
         for chunk in evidence:
             found = external_by_id.get(chunk.chunk_id)
             if found is not None:
-                selected.append({"title": found.document_name or found.work_package_name, "page": found.page,
-                                 "origin": "mcp_daon_rag", "source_id": None, "source_version_id": None})
+                selected.append({"title": found.document_name or found.work_package_name, "page": None if found.origin == MCP_ORIGIN else found.page,
+                                 "origin": found.origin, "source_id": None, "source_version_id": None})
                 continue
             key = (chunk.source_id, chunk.source_version_id)
             selected.append({"title": titles.get(key), "page": chunk.page if chunk.locator_kind == "page" else None,
@@ -1474,6 +1535,7 @@ class QuestionAnsweringService:
         "이 노트북에는 질문에 답할 수 있는 지식이 제공되지 않았습니다. 소스(문서, 웹 페이지, 파일 등)를 추가하고 "
         "처리가 끝난 뒤 다시 질문해 주세요."
     )
+    NO_MCP_ANSWER = "선택한 MCP에서 이 질문과 관련된 내용을 찾지 못했습니다. 찾을 대상의 이름을 넣어 더 구체적으로 질문해 주세요."
     NO_EVIDENCE_ANSWER = (
         "선택한 소스에서 이 질문과 관련된 내용을 찾지 못했습니다. 질문에 답하는 데 필요한 자료를 소스로 추가하거나, "
         "질문을 소스에 있는 용어로 더 구체적으로 바꿔 주세요."
@@ -1563,9 +1625,9 @@ class QuestionAnsweringService:
             # 소스가 제공한 지식만으로 답한다. 지식 질문인데 지식이 없으면 모델을 호출하지 않고 안내만 저장한다.
             return self._complete_without_model(
                 context, selection=selection, run_id=run_id, question=question,
-                answer=self.NO_KNOWLEDGE_ANSWER, request_fingerprint=request_fingerprint,
+                answer=self._nothing_found_answer(external, self.NO_KNOWLEDGE_ANSWER), request_fingerprint=request_fingerprint,
                 approved_authorization=approved_authorization, access_options=access_options,
-                recheck=recheck, process_draft=general_draft, pre_called=pre_called,
+                recheck=recheck, process_draft=general_draft, pre_called=pre_called, charge_pre_calls=bool(getattr(external, "mcp_used", False)),
             )
         if general and not external:  # 지식 질문이 아닌 일반 대화만 모델이 답한다(소스 없이)
             try:
@@ -1651,9 +1713,9 @@ class QuestionAnsweringService:
         if not evidence:
             return self._complete_without_model(
                 context, selection=selection, run_id=run_id, question=question,
-                answer=self.NO_EVIDENCE_ANSWER, request_fingerprint=request_fingerprint,
+                answer=self._nothing_found_answer(external, self.NO_EVIDENCE_ANSWER), request_fingerprint=request_fingerprint,
                 approved_authorization=approved_authorization, access_options=access_options,
-                recheck=recheck, process_draft=process_draft, pre_called=pre_called,
+                recheck=recheck, process_draft=process_draft, pre_called=pre_called, charge_pre_calls=bool(getattr(external, "mcp_used", False)),
             )
         try:
             prepared = self._adapter_registry.prepare(
@@ -1782,6 +1844,9 @@ class QuestionAnsweringService:
             generated = replace(generated, answer=GUARD_FAILED_NOTICE + (f"\n\n{notice}" if notice else ""), cited_chunk_ids=(), insufficient=True)
         elif verdict is not None and verdict.disclosure():
             generated = replace(generated, answer=f"{generated.answer}\n\n{verdict.disclosure()}")
+        note = self._mcp_failure_note(external)
+        if note:
+            generated = replace(generated, answer=f"{generated.answer}\n\n{note}")
         evidence_ids = {item.chunk_id for item in evidence}
         process = self._answer_process(process_draft, self._process_egress(selection, egress_authorization), {
             "citations": len(generated.cited_chunk_ids),
@@ -1794,7 +1859,7 @@ class QuestionAnsweringService:
             external_by_id = {item.chunk.chunk_id: item for item in external}
             external_storage = {"external_citations": tuple(external_by_id[chunk_id] for chunk_id in generated.cited_chunk_ids if chunk_id in external_by_id)}
             generated = replace(generated, cited_chunk_ids=tuple(chunk_id for chunk_id in generated.cited_chunk_ids if chunk_id in local_ids))
-            evidence = tuple(local_evidence[:LOCAL_LIMIT_WITH_EXTERNAL])
+            evidence = tuple(local_evidence[:evidence_shares(external)[2]])
         return self._repository.persist_completed(
             context, run_id=run_id, source_id=source_id,
             source_version_id=source_version_id, question=question,

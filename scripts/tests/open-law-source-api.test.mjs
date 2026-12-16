@@ -82,7 +82,7 @@ test('mcp_registration_not_query_success',async()=>{
   const registered=await api.registerWorkspaceConnector('workspace-law',{kind:'mcp',name:'국가법령정보센터'},
     {fetchImpl:async()=>{calls++;return Response.json({data:connector,meta:{...meta,workspace_id:'workspace-law'}});}});
   assert.equal(registered.status,'unavailable');assert.equal(calls,1);
-  await assert.rejects(api.searchOpenLaw('workspace-law',{notebook_id:'notebook-law',query:'민법',page:1,public_query_confirmed:false},{fetchImpl:async()=>{throw Error('network forbidden');}}),/OPEN_LAW_INPUT_INVALID/);
+  await assert.rejects(api.searchOpenLaw('workspace-law',{notebook_id:'notebook-law',query:'',page:1},{fetchImpl:async()=>{throw Error('network forbidden');}}),/OPEN_LAW_INPUT_INVALID/);
 });
 
 test('law_search_preview_explicit_import',async()=>{
@@ -95,7 +95,7 @@ test('law_search_preview_explicit_import',async()=>{
     if(url.endsWith('law-imports'))return Response.json({data:{kind:'open_law_import',id:snapshotId,version:'1',attributes:{snapshot_id:snapshotId,source_id:source,source_version_id:version,source_state:'ready',replayed:false}},meta},{status:201});
     return response({snapshot,text});
   };
-  await api.searchOpenLaw('workspace-law',{notebook_id:'notebook-law',query:'민법',page:1,public_query_confirmed:true},{fetchImpl});
+  await api.searchOpenLaw('workspace-law',{notebook_id:'notebook-law',query:'민법',page:1},{fetchImpl});
   await api.previewOpenLaw('workspace-law',{notebook_id:'notebook-law',mst:law.mst,effective_date:law.effective_date,article_code:null},{fetchImpl});
   const result=await api.importOpenLaw('workspace-law',{notebook_id:'notebook-law',mst:law.mst,effective_date:law.effective_date,article_code:null,expected_raw_sha256:preview.raw_sha256,expected_text_sha256:preview.text_sha256},{fetchImpl,idempotencyKey:'law-explicit-request-0001'});
   assert.equal(result.source_version_id,version);
@@ -117,7 +117,7 @@ test('law_changed_preview_requires_review',async()=>{
 
 test('law_safe_errors_no_external_url_or_key',async()=>{
   assert.equal(typeof api.searchOpenLaw,'function');
-  const input={notebook_id:'notebook-law',query:'민법',page:1,public_query_confirmed:true};
+  const input={notebook_id:'notebook-law',query:'민법',page:1};
   await assert.rejects(api.searchOpenLaw('workspace-law',input,{fetchImpl:async()=>Response.json({error:{code:'https://private.example/?OC=do-not-echo'}},{status:502})}),/^Error: OPEN_LAW_REQUEST_FAILED$/);
   await assert.rejects(api.searchOpenLaw('workspace-law',input,{fetchImpl:async()=>Response.json({error:{code:'OPEN_LAW_EGRESS_BLOCKED'}},{status:403})}),/OPEN_LAW_EGRESS_BLOCKED/);
 });

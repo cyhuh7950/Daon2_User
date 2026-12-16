@@ -751,15 +751,13 @@ def test_law_observations_use_real_access_helper_and_current_trace_policy(monkey
         def _transaction(self, scope): yield Connection()
     context = OperationsStatusContext("tenant-1", "workspace-operations", "actor-1",
         "trace-current-request", "policy-current-runtime")
-    monkeypatch.setenv("DAON_OPEN_LAW_ENABLED", "true")
-    monkeypatch.setenv("DAON_OPEN_LAW_QA_WORKSPACE_ID", "workspace-operations")
     # policy/법령/SourceACL helper를 mock하지 않는다. SQL port만 합성 현재 원장을 반환한다.
     metrics = {row.metric_id: row for row in PostgresOperationsStatusRepository(Store()).read_observations(context)}
     assert metrics["source_storage_bytes"].value == 23
     assert metrics["index_records_current"].value == 1
     assert sum(sql.startswith("SELECT w.snapshot_id FROM open_law_source_snapshots") for sql, _ in law.queries) == 2
     policy_queries = [params for sql, params in law.queries if sql.startswith("SELECT binding.tenant_id")]
-    assert len(policy_queries) == 4  # 최초/최종 각각 조직+Workspace 실제 정책 읽기
+    assert policy_queries == []  # MCP로 가져온 공개 법령은 외부 전송 정책과 무관하다(WO-N14)
 
 
 class Repository:

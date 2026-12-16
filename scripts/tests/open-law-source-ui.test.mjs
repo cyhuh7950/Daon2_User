@@ -58,12 +58,20 @@ const snapshot={snapshot_id:'law-snapshot-'+'a'.repeat(32),connector_id:'mcp-ope
   origin_uri:'https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=107433&efYd=20100830',fetched_at:preview.fetched_at,raw_sha256:preview.raw_sha256,text_sha256:preview.text_sha256,extraction_version:preview.extraction_version,license_status:'unknown'};
 const connector={connector_id:'mcp-open-law-go-kr',kind:'mcp',name:'국가법령정보센터',status:'unavailable',source_count:0};
 const item={source_id:source,source_version_id:version,filename:'law.txt',source_state:'ready',processing_state:'accepted',job_state:'pending'};
-async function searchAndSelect(w){await w.act(async()=>{change(input(w,'공개 법령명'),'민법');change(input(w,'공개 법령명 전송 확인'),true);});await click(w,'법령 검색');await click(w,'합성 시험법 · 시행 20100830');}
+// 설정에서 연결한 법령 MCP가 보이는 노트북. 법령 검색은 「MCP 선택」 안에서 연다(WO-N14).
+const lawTool={id:'mcp:mcp-'+'a'.repeat(32),kind:'mcp',preset:'open_law',label:'국가법령정보센터',available:true,enabled:true};
+const lawStudio=()=>new Proxy({getQuestionTools:async()=>({tools:[lawTool]}),saveQuestionTools:async()=>({tools:[lawTool]})},
+  {get:(target,key)=>target[key]??(async()=>{throw Error('STUDIO_OFF');})}); // 나머지 스튜디오 기능은 이 시험에서 쓰지 않는다
+async function openMcpPicker(w){
+  await w.act(async()=>findElements(w.container,n=>n.tagName==='BUTTON'&&n.getAttribute('class')==='source-add-button')[0].dispatchEvent(new MinimalEvent('click')));
+  await click(w,'MCP 선택');await w.act(async()=>{await new Promise(resolve=>setTimeout(resolve,10));});
+}
+async function searchAndSelect(w){await w.act(async()=>{change(input(w,'법령명'),'민법');});await click(w,'법령 검색');await click(w,'합성 시험법 · 시행 20100830');}
 
 test('law_search_preview_explicit_import_react',async()=>{
   const calls=[];let imported=0;
   const adapter={searchOpenLaw:async value=>{calls.push(['search',value]);return{items:[law],page:1,total_count:1};},previewOpenLaw:async value=>{calls.push(['preview',value]);return preview;},importOpenLaw:async(value,options)=>{calls.push(['import',value,options]);return{source_version_id:version,source_state:'ready'};}};
-  const w=await mount(module.OpenLawSourceForm,{adapter,connector,onImported:()=>imported++});
+  const w=await mount(module.OpenLawSourceForm,{adapter,onImported:()=>imported++});
   try{await searchAndSelect(w);assert.equal(imported,0);await click(w,'본문 미리보기');assert.equal(imported,0);assert.ok(w.container.textContent.includes(text));await click(w,'Notebook에 가져오기');assert.equal(imported,1);assert.deepEqual(calls.map(call=>call[0]),['search','preview','import']);assert.equal(calls[2][1].expected_text_sha256,preview.text_sha256);}finally{await w.cleanup();}
 });
 
@@ -74,7 +82,7 @@ test('법령 검색·미리보기는 공포일과 소관부처 응답값 또는 
   ])await t.test(name,async()=>{
     const selected={...law,...fields};
     const adapter={searchOpenLaw:async()=>({items:[selected],page:1,total_count:1}),previewOpenLaw:async()=>({...preview,law:selected})};
-    const w=await mount(module.OpenLawSourceForm,{adapter,connector});
+    const w=await mount(module.OpenLawSourceForm,{adapter});
     try{
       await searchAndSelect(w);
       const row=findElements(w.container,n=>n.tagName==='LI')[0];
@@ -89,10 +97,10 @@ test('법령 검색·미리보기는 공포일과 소관부처 응답값 또는 
 test('law_no_duplicate_or_stale_notebook_submit',async()=>{
   const wait=deferred();let calls=0,options;
   const adapter={searchOpenLaw:async(_,o)=>{calls++;options=o;return wait.promise;}};
-  const w=await mount(module.OpenLawSourceForm,{adapter,connector});
-  try{await w.act(async()=>{change(input(w,'공개 법령명'),'민법');change(input(w,'공개 법령명 전송 확인'),true);});
+  const w=await mount(module.OpenLawSourceForm,{adapter});
+  try{await w.act(async()=>{change(input(w,'법령명'),'민법');});
     await w.act(async()=>{const b=buttonByText(w.container,'법령 검색');b.dispatchEvent(new MinimalEvent('click'));b.dispatchEvent(new MinimalEvent('click'));});assert.equal(calls,1);
-    await w.render({adapter:{},connector});assert.equal(options.signal.aborted,true);await w.act(async()=>wait.resolve({items:[law],page:1,total_count:1}));assert.ok(!w.container.textContent.includes('합성 시험법'));
+    await w.render({adapter:{}});assert.equal(options.signal.aborted,true);await w.act(async()=>wait.resolve({items:[law],page:1,total_count:1}));assert.ok(!w.container.textContent.includes('합성 시험법'));
   }finally{await w.cleanup();}
 });
 
@@ -113,7 +121,7 @@ test('law_unavailable_disables_consumption',async()=>{
 
 test('law_unregister_scope_confirmation',async()=>{
   const confirmations=[];let removed=0;const prior=globalThis.confirm;globalThis.confirm=value=>{confirmations.push(value);return false;};
-  const adapter={listSources:async()=>[item],listConnectors:async()=>[connector],getOpenLawSnapshot:async()=>({snapshot,text}),listConnectorSources:async()=>[{source_id:source},{source_id:'law-source-other'}],unregisterConnector:async()=>removed++};
+  const adapter={listSources:async()=>[item],listConnectors:async()=>[{...connector,status:'connected'}],getOpenLawSnapshot:async()=>({snapshot,text}),listConnectorSources:async()=>[{source_id:source},{source_id:'law-source-other'}],unregisterConnector:async()=>removed++};
   const w=await mount(module.ProductWorkspaceShell,{workspaceId:'workspace-law',adapter});
   try{const button=findElements(w.container,n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')==='국가법령정보센터 연결 삭제')[0];assert.ok(button);await w.act(async()=>button.dispatchEvent(new MinimalEvent('click')));assert.equal(removed,0);assert.equal(confirmations.length,1);assert.match(confirmations[0],/2/);assert.match(confirmations[0],/본인/);}finally{await w.cleanup();globalThis.confirm=prior;}
 });
@@ -129,7 +137,7 @@ test('실제 Web adapter와 Notebook wrapper는 네 경로에 현재 Notebook만
   try{
     const context={notebook_id:'notebook-current',sources:[{source_id:source,source_version_id:version}],knowledge_context_ids:[],conversation_thread_ids:[],studio_output_ids:[],output_version_ids:[],generation_settings_ids:[],source_deletion_requests:[],conversation:null};
     const adapter=createNotebookContextWorkspaceAdapter(webModule.createWebProductWorkspaceAdapter('workspace-law','notebook-current'),context);
-    await adapter.searchOpenLaw({query:'민법',page:1,public_query_confirmed:true},{notebookId:'attacker'});
+    await adapter.searchOpenLaw({query:'민법',page:1},{notebookId:'attacker'});
     await adapter.previewOpenLaw({mst:law.mst,effective_date:law.effective_date,article_code:null},{notebookId:'attacker'});
     await adapter.importOpenLaw({mst:law.mst,effective_date:law.effective_date,article_code:null,expected_raw_sha256:preview.raw_sha256,expected_text_sha256:preview.text_sha256},{idempotencyKey:'law-explicit-current-0001',notebookId:'attacker'});
     await adapter.getOpenLawSnapshot(version,{notebookId:'attacker'});
@@ -139,41 +147,28 @@ test('실제 Web adapter와 Notebook wrapper는 네 경로에 현재 Notebook만
   }finally{globalThis.fetch=prior;}
 });
 
-test('끊긴 법령 ↻는 외부조회 없는 reconnect 후에만 명시 검색 화면을 열고 성공 카드를 갱신한다',async()=>{
+test('「MCP 선택」에서 법령을 검색하면 다른 설정 없이 법령 소스 연결이 살아난다',async()=>{
   const events=[];let status='disconnected',lists=0;
-  const adapter={listSources:async()=>[],listConnectors:async()=>{lists++;return[{...connector,status,endpoint_label:'www.law.go.kr'}];},
-    reconnectConnector:async id=>{events.push('reconnect');assert.equal(id,'mcp-open-law-go-kr');status='unavailable';return{...connector,status};},
-    searchOpenLaw:async()=>{events.push('search');status='connected';return{items:[law],page:1,total_count:1};}};
+  const adapter={studioV2:lawStudio(),listSources:async()=>[],listConnectors:async()=>{lists++;return[{...connector,status,endpoint_label:'www.law.go.kr'}];},
+    searchOpenLaw:async value=>{events.push(value);status='connected';return{items:[law],page:1,total_count:1};}};
   const w=await mount(module.ProductWorkspaceShell,{workspaceId:'workspace-law',adapter});
   try{
-    const reconnect=findElements(w.container,n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')==='국가법령정보센터 재연결')[0];
-    await w.act(async()=>reconnect.dispatchEvent(new MinimalEvent('click')));
-    assert.deepEqual(events,['reconnect']);assert.ok(input(w,'공개 법령명'));
-    await w.act(async()=>{change(input(w,'공개 법령명'),'민법');change(input(w,'공개 법령명 전송 확인'),true);});
-    await click(w,'법령 검색');assert.deepEqual(events,['reconnect','search']);assert.ok(lists>=2);
+    assert.ok(!w.container.textContent.includes('사용 불가'),'연결되지 않은 법령 줄은 보이지 않는다');
+    await openMcpPicker(w);assert.deepEqual(events,[]);
+    await w.act(async()=>change(input(w,'법령명'),'민법'));
+    await click(w,'법령 검색');assert.deepEqual(events,[{query:'민법',page:1}]);assert.ok(lists>=2);
     await w.act(async()=>findElements(w.container,n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')==='Source 추가 닫기')[0].dispatchEvent(new MinimalEvent('click')));
     const card=findElements(w.container,n=>n.tagName==='BUTTON' && n.getAttribute('title')==='연결형 Source 선택')[0];assert.ok(card);assert.equal(card.disabled,false);
-  }finally{await w.cleanup();}
-});
-
-test('법령 reconnect 실패는 검색 화면이나 자동 외부 재전송을 만들지 않는다',async()=>{
-  let searches=0;
-  const adapter={listSources:async()=>[],listConnectors:async()=>[{...connector,status:'disconnected'}],reconnectConnector:async()=>{throw Error('CONNECTOR_NOT_FOUND');},searchOpenLaw:async()=>searches++};
-  const w=await mount(module.ProductWorkspaceShell,{workspaceId:'workspace-law',adapter});
-  try{
-    await w.act(async()=>findElements(w.container,n=>n.tagName==='BUTTON'&&n.getAttribute('aria-label')==='국가법령정보센터 재연결')[0].dispatchEvent(new MinimalEvent('click')));
-    assert.equal(input(w,'공개 법령명'),undefined);assert.equal(searches,0);assert.match(w.container.textContent,/연결형 Source를 불러오지 못했습니다/);
   }finally{await w.cleanup();}
 });
 
 test('법령 재연결 검색은 기존 binding의 Source와 snapshot을 재조회해 선택·질문·Studio를 복구한다',async t=>{
   for(const initial of ['snapshot-denied','source-hidden'])await t.test(initial,async()=>{
     let status='disconnected';const questions=[];
-    const adapter={
+    const adapter={studioV2:lawStudio(),
       listSources:async()=>initial==='source-hidden' && status!=='connected'?[]:[item],
       listConnectors:async()=>[{...connector,status}],
       getOpenLawSnapshot:async()=>{if(status!=='connected')throw Error('OPEN_LAW_ACCESS_DENIED');return{snapshot,text};},
-      reconnectConnector:async()=>{status='unavailable';return{...connector,status};},
       searchOpenLaw:async()=>{status='connected';return{items:[law],page:1,total_count:1};},
       askQuestion:async value=>{questions.push(value);return{run_id:'run-law',run_result_id:'result-law',answer:'복구된 질문 응답',insufficient:true,citations:[]};},
     };
@@ -182,8 +177,8 @@ test('법령 재연결 검색은 기존 binding의 Source와 snapshot을 재조�
     try{
       if(initial==='snapshot-denied')assert.equal(sourceRow().disabled,true);
       else assert.equal(sourceRow(),undefined);
-      await w.act(async()=>findElements(w.container,n=>n.tagName==='BUTTON' && n.getAttribute('aria-label')==='국가법령정보센터 재연결')[0].dispatchEvent(new MinimalEvent('click')));
-      await w.act(async()=>{change(input(w,'공개 법령명'),'민법');change(input(w,'공개 법령명 전송 확인'),true);});
+      await openMcpPicker(w);
+      await w.act(async()=>{change(input(w,'법령명'),'민법');});
       await click(w,'법령 검색');
       assert.ok(sourceRow(),'새 import나 전체 새로고침 없이 기존 Source가 보여야 한다');
       assert.equal(sourceRow().disabled,false,'현재 snapshot 접근 성공 후 ready를 다시 투영해야 한다');
@@ -191,10 +186,6 @@ test('법령 재연결 검색은 기존 binding의 Source와 snapshot을 재조�
       await w.act(async()=>findElements(w.container,n=>n.tagName==='BUTTON' && n.getAttribute('aria-label')==='Source 추가 닫기')[0].dispatchEvent(new MinimalEvent('click')));
       if(sourceRow().getAttribute('aria-pressed')!=='true')await w.act(async()=>sourceRow().dispatchEvent(new MinimalEvent('click')));
       assert.equal(sourceRow().getAttribute('aria-pressed'),'true');
-      await click(w,'근거 기반 보고서');
-      const studio=findElements(w.container,n=>n.tagName==='FIELDSET' && n.getAttribute('class')==='studio-source-selection')[0];
-      const checkbox=findElements(studio,n=>n.tagName==='INPUT')[0];
-      assert.equal(checkbox.disabled,false);assert.equal(checkbox.checked,true);
       const textarea=findElements(w.container,n=>n.tagName==='TEXTAREA')[0];
       await w.act(async()=>{const props=textarea[Object.keys(textarea).find(key=>key.startsWith('__reactProps$'))];props.onChange({currentTarget:{value:'이 법령의 내용은?'}});});
       const form=findElements(w.container,n=>n.tagName==='FORM' && n.getAttribute('class')==='conversation-composer')[0];
@@ -208,13 +199,12 @@ test('법령 재연결 검색은 기존 binding의 Source와 snapshot을 재조�
 test('이전 Notebook의 늦은 법령 검색·카드 응답은 새 Notebook Source를 재조회하거나 복구하지 않는다',async()=>{
   for(const stage of ['search','connector-refresh']){
     const wait=deferred();let searchOptions,refreshStarted=false,nextLists=0;
-    const adapter={listSources:async()=>[],listConnectors:async()=>refreshStarted && stage==='connector-refresh'?wait.promise:[{...connector,status:'disconnected'}],
-      reconnectConnector:async()=>({...connector,status:'unavailable'}),
+    const adapter={studioV2:lawStudio(),listSources:async()=>[],listConnectors:async()=>refreshStarted && stage==='connector-refresh'?wait.promise:[{...connector,status:'disconnected'}],
       searchOpenLaw:async(_,options)=>{searchOptions=options;refreshStarted=true;return stage==='search'?wait.promise:{items:[law],page:1,total_count:1};}};
     const w=await mount(module.ProductWorkspaceShell,{workspaceId:'workspace-law',adapter});
     try{
-      await w.act(async()=>findElements(w.container,n=>n.tagName==='BUTTON' && n.getAttribute('aria-label')==='국가법령정보센터 재연결')[0].dispatchEvent(new MinimalEvent('click')));
-      await w.act(async()=>{change(input(w,'공개 법령명'),'민법');change(input(w,'공개 법령명 전송 확인'),true);});
+      await openMcpPicker(w);
+      await w.act(async()=>{change(input(w,'법령명'),'민법');});
       await click(w,'법령 검색');
       const nextAdapter={listSources:async()=>{nextLists++;return[];},listConnectors:async()=>[]};
       await w.render({workspaceId:'workspace-law',adapter:nextAdapter});

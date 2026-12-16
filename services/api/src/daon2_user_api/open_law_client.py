@@ -249,6 +249,9 @@ class OpenLawClient:
                 if isinstance(root,dict):
                     for row in _list(root.get('law')):row.pop('법령상세링크',None)
             self._reject_credential_echo(parsed)
+            # 틀린 OC나 등록되지 않은 서버 주소에도 HTTP 200과 안내문으로 답한다.
+            if isinstance(parsed,dict) and isinstance(parsed.get('result'),str) and '검증에 실패' in parsed['result']:
+                raise OpenLawError('OPEN_LAW_CREDENTIAL_REQUIRED')
             return raw,parsed
         except OpenLawError:raise
         except WebsiteFetchError as error:

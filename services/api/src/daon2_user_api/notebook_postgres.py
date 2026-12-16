@@ -24,6 +24,7 @@ from .notebook import (
     NotebookSourceDeletionView,
     _selected_context,
 )
+from .question_external_evidence import external_origin
 
 
 LOGGER = logging.getLogger(__name__)
@@ -487,7 +488,7 @@ class PostgresNotebookRepository:
                     for row in conversation_rows if row[4] is not None
                     for payload in (cast(Mapping[str, object], row[5]),)
                 ) + tuple(
-                    NotebookConversationCitation(str(row[0]), str(row[1]), str(row[2]), str(row[3]), int(row[4]), "mcp_daon_rag", str(row[5]),
+                    NotebookConversationCitation(str(row[0]), str(row[1]), str(row[2]), str(row[3]), int(row[4]), external_origin(row[5]), str(row[5]),
                                                  {"kind": "section", "value": str(row[3])}, str(row[6])[:1024] if row[6] else None)
                     for row in external_rows
                 )

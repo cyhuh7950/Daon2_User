@@ -743,7 +743,8 @@ class StudioWorkspacePostgresContractTests(unittest.TestCase):
             'change_reason':'새 선택 B 추가','content':'','settings':{'purpose':'새 목적','audience':'검토자',
                 'source_version_ids':['source-version-1','law-version-B'],'ruleset_version_id':'ruleset-v3',
                 'length':'short','structure':'summary','output_format':'pdf','review_condition':'review_required'}}
-        with mock_patch.dict(os.environ,{'DAON_OPEN_LAW_ENABLED':'false'}):
+        from daon2_user_api.open_law_source_access import OpenLawAccessError
+        with mock_patch('daon2_user_api.open_law_source_access.require_law_grant',side_effect=OpenLawAccessError('OPEN_LAW_ACCESS_DENIED')):
             with self.assertRaisesRegex(StudioError,'^RESOURCE_UNAVAILABLE$'):
                 PostgresStudioWorkspaceRepository(cloud).create_version(
                     StudioContext('tenant-1','workspace-1','actor-1','trace-1','policy-1','notebook-1'),
