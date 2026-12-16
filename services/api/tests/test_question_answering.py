@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import io
+import time
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
@@ -1638,6 +1639,18 @@ class CitationReconcileLabelLineTests(unittest.TestCase):
         for field in (f'(cited_chunk_ids: ["{a}"])', '(cited_chunk_ids: [""])', 'cited_chunk_ids: []', '[cited_chunk_ids: "", ""]', f'cited_chunk_ids: {a}, {a}', "cited_chunk_ids:"):
             self.assertEqual(strip_citation_labels(f"알려야 합니다. {field}\n\n1. 항목", (a,)), "알려야 합니다.\n\n1. 항목", field)
             self.assertEqual(reconcile_citations(f"알려야 합니다. {field}\n\n1. 항목", (a,), {a})[0], "알려야 합니다.\n\n1. 항목", field)
+        for answer, want in (('(근거: 제3조, cited_chunk_ids: ["x"]).', "(근거: 제3조)."), ('알려야 합니다. (근거: cited_chunk_ids: [""]) 다음 문장', "알려야 합니다. 다음 문장"),
+                             ('알려야 합니다.\n근거: cited_chunk_ids: [""]', "알려야 합니다."), ('인용한 범위입니다. chunk_ids ["", ""]', "인용한 범위입니다.")):
+            self.assertEqual(strip_citation_labels(answer, (a,)), want, answer)
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], want, answer)
+        for answer in ("API 응답에는 cited_chunk_ids 필드가 있습니다.", "cited_chunk_ids [필수] 항목", "my_cited_chunk_ids_total 변수", "cited_chunk_ids: 근거 번호 목록"):
+            self.assertEqual(strip_citation_labels(answer, (a,)), answer)
+            self.assertEqual(reconcile_citations(answer, (a,), {a})[0], answer)
+        started = time.perf_counter()
+        for spaced in ("| 항목" + " " * 3000 + "| 값 |", "(" * 3000 + " " * 3000 + "cited_chunk_ids", 'cited_chunk_ids: ["' + '", "' * 3000):
+            strip_citation_labels(spaced, (a,))
+            reconcile_citations(spaced, (a,), {a})
+        self.assertLess(time.perf_counter() - started, 2)
         kept = f"통지합니다 {a}.\n(관련 근거: 제34조)\n(참고: 근거 자료 목록)"
         self.assertEqual(strip_citation_labels(kept, (a,)), "통지합니다 .\n(관련 근거: 제34조)\n(참고: 근거 자료 목록)")
 

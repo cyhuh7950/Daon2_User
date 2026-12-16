@@ -10,7 +10,7 @@ from daon2_user_api.mcp_connections import McpConnectionError
 from daon2_user_api.question_answering_postgres import external_origin
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import APPROVED_MARK, MCP_MARK, MCP_ORIGIN, PRIORITY_RULE, merge_evidence
-from daon2_user_api.question_mcp import ASK_AGAIN_NOTE, MAX_ASKS_AGAIN, MAX_CALLS, MAX_FAILURES, MAX_TOOLS_SHOWN, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
+from daon2_user_api.question_mcp import ASK_AGAIN_NOTE, MAX_ASKS_AGAIN, MAX_CALLS, MAX_FAILURES, MAX_TOOLS_SHOWN, OUTLINE_CHARS, QuestionMcp, build_prompt, fallback_calls, outline, parse_calls, pick_passages
 from daon2_user_api.question_tools import QuestionToolState
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings
 from test_question_external_evidence import CTX, _PlanEgress, _Repository, external, local
@@ -64,6 +64,11 @@ class PlanTests(unittest.TestCase):
     def test_inputs_written_beside_the_tool_are_read(self):
         self.assertEqual(parse_calls('{"calls":[{"tool":"T2","id":"7","why":"본문"}]}', [SEARCH, READ], 3), ((READ, {"id": "7"}),))
         self.assertEqual(parse_calls('{"calls":[{"tool":"T2","why":"본문"}]}', [SEARCH, READ], 3), ())
+
+    def test_the_tool_name_is_not_an_input(self):
+        named = {**READ, "input_schema": {"type": "object", "properties": {"id": {"type": "string"}, "tool": {"type": "string"}}, "required": ["id"]}}
+        self.assertEqual(parse_calls('{"calls":[{"tool":"T1","id":"7"}]}', [named], 3), ((named, {"id": "7"}),))
+        self.assertEqual(parse_calls('{"calls":[{"tool":"T1","parameters":{"id":"7"}}]}', [named], 3), ((named, {"id": "7"}),))
 
     def test_marks_around_a_plan_are_ignored(self):
         whole = plan(("T2", {"id": "7"}))
@@ -147,6 +152,47 @@ class GatherTests(unittest.TestCase):
         connections = Connections(results={"search_docs": '[{"id":"D-7"}]', "get_doc": "휴가는 3일 전에 신청한다."})
         found, _failed = self.gather(connections, [plan(("T1", {"query": "휴가"})), "앞에서 말씀드린 대로입니다.", plan(("T2", {"id": "D-7"}))], history=(("휴가 규정", "3일 전"),))
         self.assertEqual(found[0].text, "휴가는 3일 전에 신청한다.")
+
+    def test_the_list_of_parts_survives_very_long_texts(self):
+        """부분이 아주 많으면 이름을 자르지 않고 건너뛰며 보여 준다."""
+        for count in (100, 450, 1200):
+            names = outline("\n\n".join(f"제{n}조의2(퇴직금의 지급 절차) 본문 {n}" for n in range(count)))
+            self.assertIn("제0조의2(퇴직금의 지급 절차)", names)
+            self.assertGreaterEqual(names.count("(퇴직금의 지급 절차)"), min(count, 300))
+            self.assertLessEqual(len(names), OUTLINE_CHARS)
+        self.assertEqual(outline('{"items":[' + "가" * 9000), "")  # 나눌 곳이 없으면 목록이라고 하지 않는다
+        self.assertEqual(outline("\n".join(f"줄 {n}" for n in range(9))).count("줄"), 9)
+
+    def test_short_results_stay_when_long_ones_fill_the_prompt(self):
+        text = build_prompt("휴가는?", (), [SEARCH], [("찾기", '[{"id":"D-7"}]'), *[(f"읽기 {n}", "가" * 17000) for n in range(4)]])
+        self.assertIn('[{"id":"D-7"}]', text)
+        self.assertIn("읽기 0", text)  # 내용은 빠져도 이미 부른 것은 보인다
+        self.assertLess(len(text), 32000)
+
+    def test_an_unusable_plan_after_a_search_is_asked_again(self):
+        connections = Connections(results={"search_docs": '[{"id":"D-7"}]', "get_doc": "휴가는 3일 전에 신청한다."})
+        for bad in (plan(("T9", {"id": "D-7"})), plan(("T2", {"번호": "D-7"})), "{'calls': [{'tool': 'T9', 'arguments': {}}]}"):
+            found, _failed = self.gather(connections, [plan(("T1", {"query": "휴가"})), bad, plan(("T2", {"id": "D-7"}))])
+            self.assertEqual(found[0].text, "휴가는 3일 전에 신청한다.", bad)
+
+    def test_single_quoted_plans_also_fall_back_to_searching(self):
+        connections = Connections()
+        self.gather(connections, ["{'calls': [{'tool': 'T9', 'arguments': {}}]}"] * 9)
+        self.assertEqual([c[1] for c in connections.calls], ["search_docs"])
+
+    def test_no_reply_is_asked_only_once_more(self):
+        self.gather(Connections(), [None] * 9)
+        self.assertEqual(len(self.prompts), 3)
+
+    def test_later_long_reads_do_not_push_out_the_part_that_answers(self):
+        """읽은 것마다 가장 맞는 부분 하나씩은 남는다."""
+        long = lambda mark: "\n\n".join(f"{mark} {n} 휴가 안내 " + "가나다라 " * 300 for n in range(9))
+        class Reads(Connections):
+            def call(self, ctx, connection_id, tool, arguments):
+                super().call(ctx, connection_id, tool, arguments)
+                return McpToolResult({}, False, "2025-11-25", "휴가는 3일 전에 신청한다." if arguments["id"] == "0" else long(arguments["id"]))
+        found, _failed = self.gather(Reads(), [plan(("T2", {"id": str(n)})) for n in range(MAX_CALLS)])
+        self.assertIn("휴가는 3일 전에 신청한다.", [item.text for item in found])
 
     def test_the_prompt_stays_bounded_and_keeps_the_newest_result(self):
         text = build_prompt("휴가는?", (), [SEARCH], [(f"결과 {n}", f"{n}번 " + "가" * 11000) for n in range(6)])
