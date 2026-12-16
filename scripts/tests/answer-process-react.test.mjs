@@ -283,6 +283,18 @@ test("질문 직후 답변 아래에 답변 과정이 붙는다", async () => {
   } finally { await view.close(); }
 });
 
+test("소스를 골랐어도 답에 소스를 쓰지 않았으면 「근거 미사용」으로 표시한다", async () => {
+  const answer = { ...storedAnswer(null), answer: "제안서는 「문서 작성」에서 만듭니다.", insufficient: false, citations: [],
+    mode: "explicit_source_lookup", grounding: "ungrounded", source_scope_summary: "선택한 Source 범위", mismatch: null, next_actions: [] };
+  const view = await mountShell(baseAdapter({ askQuestion: async () => answer }));
+  try {
+    await ask(view, "제안서 초안을 작성해줘");
+    assert.match(view.container.textContent, /「문서 작성」에서 만듭니다/u);
+    assert.match(view.container.textContent, /작업 상담 · 근거 미사용/u);
+    assert.doesNotMatch(view.container.textContent, /Source 사용/u);
+  } finally { await view.close(); }
+});
+
 test("외부 전송 차단 오류는 오류 카드 안에 외부 전송 단계를 강조한 답변 과정을 보인다", async () => {
   const view = await mountShell(baseAdapter({ askQuestion: async () => {
     const error = new Error("EGRESS_POLICY_DENIED"); error.process = blocked(); throw error;
