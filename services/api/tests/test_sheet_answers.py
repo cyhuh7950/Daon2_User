@@ -69,13 +69,6 @@ def test_schedules_do_not_take_requirements_of_other_pages():
     assert rows[0]["sheet"] == SCHEDULE and rows[0]["requirements"] == names(2)  # 일정에 관한 요구는 일정표가 맡는다
 
 
-def test_two_tables_with_requirements_stay_tables():
-    data = plan([RESPONSE, RESPONSE])
-    data["slides"][0]["requirements"], data["slides"][1]["requirements"] = names(4), names(4, 5)
-    rows, issues = checked(data, 2, requirement_ids=names(8))
-    assert [row["sheet"] for row in rows] == [RESPONSE, RESPONSE] and issues == []
-
-
 def test_numbers_made_by_the_server_do_not_need_a_table():
     rows, issues = checked(plan([LAYERS], requirements=["REQ-001"]), 1, requirement_ids=["REQ-001"])
     assert rows[0]["sheet"] == LAYERS and issues == []

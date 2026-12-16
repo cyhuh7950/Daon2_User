@@ -195,7 +195,7 @@ def test_past_proposal_by_title():
 def test_spec_keeps_its_lines():
     options = {"unit": UNIT, "label": "구성", "overview": "", "glossary": [], "evidence": evidence(), "kind": BUSINESS}
     user = sheet_write_prompt([row_of(RESPONSE)], BOOK, **options).user
-    assert all(f"\n{line}" in user for line in BOOK.spec(RESPONSE).split("\n") if "<" not in line and "&" not in line)
+    assert all(f"\n{line}" in user for line in BOOK.spec(RESPONSE, plain=True).split("\n") if "<" not in line and "&" not in line)
 
 
 def test_copied_sample_sentences_are_dropped_but_short_names_stay():

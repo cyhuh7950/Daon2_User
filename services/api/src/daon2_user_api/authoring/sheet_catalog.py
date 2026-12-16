@@ -23,12 +23,24 @@ from .template_maker import clean_sheets
 
 BLANK_MAX = 0.25
 LEAST_CHOICES = 3
+NARROW = 10  # 표의 좁은 열에 남길 글자 수(요구 번호와 이름)
 HINT_LEAD = 14
 SERVER_ROLES = frozenset({"headline", "chapter_no", "chapter_title", "section_title", "requirement", "page_no", "agency", "proposer", "fixed", "old"})
 _COMPANY = re.compile(r"일반\s*현황|연혁|(?:회사|제안사)\s*(?:소개|개요|현황)|재무\s*현황|(?:수행|유사|주요)\s*실적")
 _COMPANY_TOPIC = re.compile(_COMPANY.pattern + r"|제안사|회사|업체|기업|사업자")
+# 사람과 역할을 설명하는 항목. 「조직문화 진단」 같은 업무 이름은 아니다
+_PEOPLE_TOPIC = re.compile(r"(?:수행|추진|사업|투입|전담|운영)\s*조직|조직\s*(?:도|구성도?|체계도?|및|과)(?![가-힣])|(?:업무|역할)\s*분[장담]|추진\s*체계\s*(?:및|와)\s*역할"
+                           r"|(?:투입|참여|수행)\s*인력|인력\s*(?:구성|투입|현황|계획)|조직\s*$")
+_NOT_PEOPLE = re.compile(r"시스템|기능|개발|구축|플랫폼|솔루션|서비스|교육|훈련|변화\s*관리")  # 조직·인력을 다루는 시스템이나 교육
+_MEASURE_LABEL = re.compile(r"KPI|지표|문제점|목표")
 _SCHEDULE_TOPIC = re.compile(r"일정|기간|로드맵|마일스톤|WBS|단계별|착수|(?:추진|수행|이행|전환|투입)\s*(?:계획|단계|절차)")
 _ROLE = {"key_message": "핵심 메시지(문장)", "heading": "구역 제목"}
+
+
+def about_people(title: str) -> bool:
+    """사람과 역할을 설명하는 항목 이름인가."""
+    people = list(_PEOPLE_TOPIC.finditer(title))
+    return bool(people) and not _NOT_PEOPLE.search(title, people[-1].end())  # 「구축 조직」은 사람, 「조직 관리 시스템」은 시스템
 
 
 @dataclass
@@ -42,6 +54,8 @@ class SheetBook:
     removed: list[str] = field(default_factory=list)  # 바탕에서 지운 글
     removed_pictures: int = 0
     _prs: Any = field(default=None, repr=False)
+    varied: bool = False  # 주제로 거르기 전에는 장표가 여럿이었다(둘만 남아도 번갈아 쓴다)
+    _limits: dict[tuple[int, str, int], list[int]] = field(default_factory=dict, repr=False)
 
     def close(self) -> None:
         """글을 넣어 보려고 연 파일을 놓는다(큰 템플릿은 수십 MB). 다시 쓰면 다시 연다."""
@@ -50,11 +64,19 @@ class SheetBook:
     def for_topic(self, texts: Iterable[str], *, company_known: bool = True) -> SheetBook:
         """항목에 맞는 장표만 남긴 목록: 제안사 소개 장표(연혁·일반 현황·실적)는 제안사를, 일정표 장표는 일정을 설명하는 항목에서만 고른다.
         제안사 정보를 받지 못했으면(company_known=False) 연도별 연혁 장표는 고르지 않는다(모델이 연혁을 지어낸다)."""
+        texts = list(texts)
         titles = " / ".join(map(str, texts))
         company, schedule = bool(_COMPANY_TOPIC.search(titles)), bool(_SCHEDULE_TOPIC.search(titles))
+        people = any(about_people(str(text)) for text in texts)
         left = [index for index in self.choices if (company or not self.company(index)) and (company_known or not (self.company(index) and self.history(index)))
                 and (schedule or not any(table.period for table in self.sheets[index].tables))]
-        return replace(self, choices=left) if left and len(left) < len(self.choices) else self
+        left = [index for index in left if not (people and self.measures(index))] or left
+        return replace(self, choices=left, varied=len(left) > 1 and (self.varied or len(self.choices) >= LEAST_CHOICES)) \
+            if left and len(left) < len(self.choices) else self
+
+    def measures(self, index: int) -> bool:
+        """「KPI 1」·「문제점」처럼 지표를 쓰라는 이름표가 찍힌 장표. 조직 항목에 쓰면 사람 대신 시스템 목표를 쓰게 된다."""
+        return any(cell.role == "fixed" and _MEASURE_LABEL.search(cell.text) for cell in self.sheets[index].all_cells())
 
     def company(self, index: int) -> bool:
         return any(_COMPANY.search(cell.text) for cell in self.sheets[index].cells if cell.role in ("headline", "section_title"))
@@ -63,11 +85,49 @@ class SheetBook:
         """연도 이름표가 셋 이상인 장표."""
         return sum(bool(re.fullmatch(r"(?:19|20)\d{2}\s*년?", cell.text.strip())) for cell in self.cells(index)) >= 3
 
-    def menu(self) -> str:
-        return "\n".join(f"- 장표 {index}: {_summary(self.sheets[index])}" for index in self.choices)
+    def themed(self, index: int, topic: str) -> bool:
+        """장표의 예시가 topic(항목 이름)과 같은 주제인가. 아니면 예시를 보이지 않는다(모델이 예시의 내용을 따라 쓴다)."""
+        own = " ".join(cell.text for cell in self.sheets[index].cells if cell.role in ("headline", "heading"))
+        return self.company(index) or bool(_topic_words(own) & _topic_words(topic))  # 제안사 소개 장표는 제안사 항목에서만 고른다
 
-    def spec(self, index: int, months: int | None = None) -> str:
-        return _spec(self.sheets[index], months)
+    def menu(self, topic: str | None = None) -> str:
+        """고를 장표의 설명. topic을 주면 주제가 다른 장표는 예시 없이 모양만 보인다."""
+        return "\n".join(f"- 장표 {index}: {_summary(self.sheets[index], plain=topic is not None and not self.themed(index, topic))}"
+                         for index in self.choices)
+
+    def spec(self, index: int, months: int | None = None, *, plain: bool = False) -> str:
+        return _spec(self.sheets[index], months, plain)
+
+    def room(self, index: int) -> int:
+        """표가 없는 장표가 번호를 적어 답할 수 있는 요구 수: 설명을 쓸 만큼 큰 칸이 있는 묶음의 수."""
+        sheet = self.sheets[index]
+        if sheet.tables or self.company(index):
+            return 0
+        return sum(any(cell.role == "text" and cell.limit >= ANSWER_LEAST for cell in item.cells) for block in sheet.blocks for item in block.items)
+
+    def row_limits(self, index: int, table: SheetTable, count: int) -> list[int]:
+        """행이 count개일 때 표가 한 쪽에 들어가도록 칸마다 쓸 글자 수. 실제로 넣어 보고 정한다."""
+        count = max(1, min(count, table.max_rows))
+        key = (index, table.id, count)
+        if key not in self._limits:
+            cells = {cell.id: "가" * max(1, int(cell.limit * SHOWN)) for cell in self.cells(index)}
+
+            def sizes(share: float) -> list[int]:
+                return [max(min(limit, NARROW), int(limit * share)) if limit else 0 for limit in table.limits]  # 좁은 열은 요구 번호가 들어갈 만큼 둔다
+
+            def put(rows: list[list[str]]) -> FillResult:
+                return self.probe(index, {"cells": cells, "tables": {table.id: {"columns": [], "rows": rows, "full": True}}})
+            fixed = len(table.limits) if table.merged or table.period else 0
+            base = 0 if fixed else len(put([["가"] * len(table.limits)] * count).dropped)  # 이 표와 상관없이 빠지는 글
+            share = ROW_SHARES[-1]
+            for share in () if table.merged or table.period else ROW_SHARES:
+                found = put([[(_FILL * (size // len(_FILL) + 1))[:max(1, size)].strip() for size in sizes(share)]] * count)
+                if table.id not in found.shown and table.id not in found.overflow and len(found.dropped) <= base:
+                    break
+            else:
+                share = 1.0 if table.merged or table.period else ROW_SHARES[-1]
+            self._limits[key] = [min(shown_limit(limit), max(min(limit, NARROW), int(limit * share * ROW_MARGIN))) if limit else 0 for limit in table.limits]
+        return self._limits[key]
 
     def kind(self, index: int) -> str:
         return "table" if self.sheets[index].tables else "cards"
@@ -149,6 +209,32 @@ def shown_sample(part: str) -> str:
     return _SAMPLE_NUMBER.sub("○○", part)
 
 
+ANSWER_LEAST = 40  # 요구에 답하는 글을 쓸 만한 칸의 글자 수
+ROW_SHARES = (1.0, 0.85, 0.7, 0.55, 0.4)
+ROW_MARGIN = 0.85  # 낱말 길이에 따라 줄이 더 늘 수 있어 여유를 둔다
+_FILL = "기록 관리와 권한 점검을 적용하고 산출물로 결과를 확인 "
+_TOPIC_WORD = re.compile(r"[가-힣]{2,}|[A-Za-z]{2,}")
+# 어느 항목에나 나와서 주제를 가르지 못하는 말
+_ANY_TOPIC = frozenset("방안 대응 상세 핵심 제안 사업 계획 관리 요구사항 요구 구축 구성 체계 수립 수행 적용 전략 목표 달성 항목 항목별 기준 원칙 특화 주요 시스템 데이터 "
+                       "입력하세요 입력 제안사 내용 추진 운영 세부 표준 준수".split())
+_WORD_TAIL = re.compile(r"(?<=[가-힣]{2})(?:으로|에서|를|을|의|와|과|는|은)$")
+
+
+def _topic_words(text: str) -> set[str]:
+    return {_WORD_TAIL.sub("", word) for word in _TOPIC_WORD.findall(text)} - _ANY_TOPIC
+
+
+_INSTRUCTION = re.compile(r"(?:입력|기재|작성|서술)(?:하세요|하십시오|해\s*주세요)")
+
+
+def _plain_hint(cell: Cell) -> str:
+    """주제가 다른 장표의 칸 설명: 안내 문구는 「(예: …)」를 빼고 보이고, 예시 글은 보이지 않는다."""
+    if cell.role == "key_message" or not _INSTRUCTION.search(cell.hint or ""):
+        return ""
+    text = re.sub(r"\s*\((?:예|ex)\s*[:：.][^()]*(?:\([^()]*\)[^()]*)*\)", "", cell.hint)
+    return f" 「{text}」" if _INSTRUCTION.search(text) else ""
+
+
 def _hint(cell: Cell) -> str:
     """칸에 무엇을 쓰는지 알려 주는 예시. 안내 문구가 아닌 긴 예시 문장은 앞부분만 보인다(그대로 베끼는 모델이 있다)."""
     if not cell.hint or (cell.role == "key_message" and not GUIDE.search(cell.hint)):
@@ -156,20 +242,20 @@ def _hint(cell: Cell) -> str:
     return f" 「{' / '.join(map(shown_sample, cell.hint.split(' / ')))}」"
 
 
-def _block_summary(block: Block) -> str:
+def _block_summary(block: Block, plain: bool = False) -> str:
     item = block.items[0]
     parts = [f"글 칸 {len([cell for cell in item.cells if cell.role != 'fixed'])}개"] if item.cells else []
     labels = [cell.text.replace("\n", " ") for cell in item.cells if cell.role == "fixed"]
     if labels:
         parts.append("이름표 " + "·".join(labels))
-    parts += [f"안쪽 {_block_summary(inner)}" for inner in item.blocks]
-    name = next((cell.hint for cell in item.cells if cell.hint), "")
+    parts += [f"안쪽 {_block_summary(inner, plain)}" for inner in item.blocks]
+    name = "" if plain else next((cell.hint for cell in item.cells if cell.hint), "")
     return f"{'가로' if block.axis == 'x' else '세로'} {len(block.items)}묶음({', '.join(parts)}{', 예: ' + name if name else ''})"
 
 
-def _summary(sheet: Sheet) -> str:
-    names = [cell.hint for cell in sheet.cells if cell.role in ("headline", "heading") and cell.hint]
-    parts = [_block_summary(block) for block in sheet.blocks]
+def _summary(sheet: Sheet, plain: bool = False) -> str:
+    names = [] if plain else [cell.hint for cell in sheet.cells if cell.role in ("headline", "heading") and cell.hint]
+    parts = [_block_summary(block, plain) for block in sheet.blocks]
     for table in sheet.tables:
         plain = [name for index, name in enumerate(table.columns) if index not in table.period and name]
         parts.append(f"표 {len(table.limits)}열×{table.max_rows}행까지" + (f"({', '.join(plain)})" if plain else "")
@@ -185,19 +271,20 @@ def shown_limit(limit: int) -> int:
     return limit if limit <= 12 else max(12, int(limit * SHOWN))
 
 
-def _line(cell: Cell) -> str:
-    return (f"{cell.id}: {_ROLE.get(cell.role, '글')}, {shown_limit(cell.limit)}자·{cell.lines}줄 이하"
-            + (", 글머리표 줄" if cell.bullets else "") + _hint(cell))
+def _line(cell: Cell, plain: bool = False) -> str:
+    role = _ROLE.get(cell.role, "짧은 이름" if plain and cell.limit <= 20 else "글")
+    return (f"{cell.id}: {role}, {shown_limit(cell.limit)}자·{cell.lines}줄 이하"
+            + (", 글머리표 줄" if cell.bullets else "") + (_plain_hint(cell) if plain else _hint(cell)))
 
 
-def _block_spec(block: Block, depth: int) -> list[str]:
+def _block_spec(block: Block, depth: int, plain: bool = False) -> list[str]:
     pad = "  " * depth
     out = [f"{pad}- {'가로' if block.axis == 'x' else '세로'} 묶음 {len(block.items)}개(내용이 적으면 뒤쪽 묶음을 비운다)"]
     for number, item in enumerate(block.items, 1):
-        cells = [f"[{cell.text.replace(chr(10), ' ')}]" if cell.role == "fixed" else _line(cell) for cell in item.cells]
+        cells = [f"[{cell.text.replace(chr(10), ' ')}]" if cell.role == "fixed" else _line(cell, plain) for cell in item.cells]
         out.append(f"{pad}  {number}) " + " | ".join(cells))
         for inner in item.blocks:
-            out += _block_spec(inner, depth + 2)
+            out += _block_spec(inner, depth + 2, plain)
     return out
 
 
@@ -227,10 +314,13 @@ def value_places(table: SheetTable) -> list[int]:
     return list(range(1, len(text), 2)) if guides and named and len(text) % 2 == 0 and all(at % 2 for at in guides) else []
 
 
-def _spec(sheet: Sheet, months: int | None = None) -> str:
-    out = ["- " + _line(cell) for cell in sheet.cells if cell.role not in SERVER_ROLES]
+def _spec(sheet: Sheet, months: int | None = None, plain: bool = False) -> str:
+    out = ["- " + _line(cell, plain) for cell in sheet.cells if cell.role not in SERVER_ROLES]
+    if plain and sheet.blocks:
+        out.insert(0, "(이 장표의 예시는 다른 주제여서 보이지 않습니다. 묶음을 이 장의 내용을 나누는 단위로 씁니다. 조직이면 총괄·관리·수행·지원 같은 "
+                      "역할, 절차면 단계, 교육이면 과정)")
     for block in sheet.blocks:
-        out += _block_spec(block, 0)
+        out += _block_spec(block, 0, plain)
     for table in sheet.tables:
         text = [index for index in range(len(table.limits)) if index not in table.period]
         form = [text[at] for at in value_places(table)] or [index for index in text if GUIDE.search(table.columns[index])]

@@ -11,14 +11,20 @@ from ..studio_source_reader import SourceText
 from ..studio_v2_generation import GenerationContext
 from ..studio_workspace import StudioError
 from .outline import ancestors
+from .pptx_sheet_deck import named_requirements
 from .sheet_catalog import SheetBook
 from .sheet_evidence import BUSINESS, COMMON, Evidence, content_kind, is_past_proposal
-from .sheet_story import (Written, check_sheets, mark_pending, nameless, official, sheet_plan_prompt, sheet_tighten_prompt, sheet_write_prompt, smaller_sheet,
-                          tightened, validate_sheet_plan)
+from .sheet_story import (SAMPLE_FLAG, Written, answer_cells, body_text, check_sheets, cut_cells, given_answers, long_cells, mark_pending, nameless, official, sheet_answer_prompt,
+                          sheet_plan_prompt, sheet_rows_prompt, sheet_tighten_prompt, sheet_write_prompt, short_prompt, short_texts, shorter_cells, smaller_sheet, tightened,
+                          validate_sheet_plan, with_answers, with_cells, with_tables)
 from .storyline import storyline_chunks
 from .style_profile import _REFERENCE_PARTY
 
 REWRITES = 2
+CELLS_PER_ASK = 10  # 한 번에 줄일 표 칸 수(많으면 글자 수를 지키지 못한다)
+ASKS = 3  # 넘친 표 하나를 한 차례 줄일 때 묻는 횟수
+ANSWERS = 2  # 답이 빠진 요구를 다시 묻는 횟수
+SHORTEN = (0.9, 0.7)  # 한 쪽을 넘친 표를 다시 물을 때 쓰게 할 글자 수(한 쪽에 들어가는 글자 수의 비율)
 TIGHTEN = (0.7, 0.5)  # 넘친 칸만 다시 물을 때 쓰게 할 글자 수(칸에 들어가는 글자 수의 비율)
 _LOG = logging.getLogger(__name__)
 
@@ -108,6 +114,8 @@ class SheetWriter:
         needs = [(str(name), texts[str(name)]) for name in unit.get("requirement_ids") or [] if str(name) in texts]
         sheets, used = sheet_neighbours(current, unit)
         book = self.book.for_topic([label, unit.get("title") or ""], company_known=company_known(current))
+        deck = [row["sheet"] for other in current.get("units") or [] if other.get("key") != unit.get("key")
+                for row in other.get("slides") or [] if isinstance(row.get("sheet"), int)]
         chunks = storyline_chunks(n)
         rows: list[dict[str, Any]] = []
         for start, size in chunks:
@@ -118,7 +126,8 @@ class SheetWriter:
             failure: StudioError | None = None
             for _ in range(2):
                 prompt = sheet_plan_prompt(unit, size, book, label=label, overview=overview, glossary=glossary, requirements=share,
-                                           violations=best[1] if best else (), part=(start + 1, start + size, n) if len(chunks) > 1 else None, **options)
+                                           violations=best[1] if best else (), part=(start + 1, start + size, n) if len(chunks) > 1 else None,
+                                           deck_sheets=[*deck, *(row["sheet"] for row in rows)], **options)
                 try:
                     data = self._ask(prompt).data
                 except StudioError as error:
@@ -198,7 +207,7 @@ class SheetWriter:
             again, issues = [], []
             for row in batch:
                 found = done.get(int(row["slide_no"]))
-                if found is not None and (not found.issues or (turn and not (found.sparse or found.copied or found.long or found.wrong or found.unanswered))):
+                if found is not None and (not found.issues or (turn and not (found.empty or found.sparse or found.copied or found.long or found.wrong or found.unanswered))):
                     continue
                 if found is None:
                     again.append(row)
@@ -211,7 +220,7 @@ class SheetWriter:
                 sheets[number] = found.sheet if smaller is None else smaller
                 row = {**row, "sheet": found.sheet}
                 again.append(row if smaller is None else {**row, "sheet": smaller})
-                issues += found.issues if smaller is None else \
+                issues += [*found.issues, *found.notes] if smaller is None else \
                     [f"{row['slide_no']}번 장표: 내용이 적어 칸이 더 적은 장표로 바꿨습니다. 새 spec의 칸에 맞춰 다시 쓰세요"]
             if not again:
                 break
@@ -221,24 +230,88 @@ class SheetWriter:
                 _LOG.warning("AUTHORING_SHEET_REWRITE_FAILED")  # 앞 답을 쓴다
                 break
             for number, found in check_sheets(second.data, again, self.book, evidence, kind=kind, used=used).items():
-                if number not in done or _worse(found) < _worse(done[number]):
+                before = done.get(number)
+                if before is None:
                     done[number] = found
+                    continue
+                choices = [found]
+                if before.values["tables"] and before.sheet == found.sheet:  # 칸 글만 고치고 표를 빠뜨리거나 나쁘게 쓰기도 한다
+                    row = next(row for row in again if int(row["slide_no"]) == number)
+                    choices += check_sheets({"slides": [{**with_tables(found, before), "slide_no": number}]}, [row], self.book, evidence, kind=kind, used=used).values()
+                best = min(choices, key=_worse)
+                if _worse(best) < _worse(before):
+                    done[number] = best
             terms += _terms(second.data)
         for row in batch:
             number = int(row["slide_no"])
             if number in done:
-                done[number] = self._tighten(done[number], row, evidence, kind, used)
+                done[number] = self._tighten(done[number], row, evidence, kind, used, needs)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return done, terms, provider
 
-    def _tighten(self, found: Written, row: Mapping[str, Any], evidence: Evidence, kind: str, used: Mapping[int, Any]) -> Written:
-        """넘친 칸과 옛 회사 이름이 든 칸만 다시 물어 고친다. 그래도 남은 이름은 서버가 바꾸고 확인할 값으로 표시한다."""
+    def _tighten(self, found: Written, row: Mapping[str, Any], evidence: Evidence, kind: str, used: Mapping[int, Any],
+                 needs: Mapping[str, str]) -> Written:
+        """답이 빠진 요구를 채우고, 넘친 칸과 옛 회사 이름이 든 칸만 다시 물어 고친다. 그래도 남은 이름은 서버가 바꾸고 확인할 값으로 표시한다."""
         row = {**row, "sheet": found.sheet}
 
         def checked(item: Mapping[str, Any]) -> Written:
             return check_sheets({"slides": [{**item, "slide_no": int(row["slide_no"])}]}, [row], self.book, evidence, kind=kind, used=used)[int(row["slide_no"])]
+
+        def kept(new: Written) -> bool:
+            """고친 장에 앞 장에 없던 문제가 생기지 않았다."""
+            return new.long <= found.long and new.sparse <= found.sparse and not set(new.flags) - set(found.flags) and not set(new.pending) - set(found.pending)
+
+        def marked(new: Written) -> Written:
+            if SAMPLE_FLAG in found.flags and SAMPLE_FLAG not in new.flags:  # 고쳐 놓은 값으로 다시 보면 표시가 빠진다
+                new.flags.append(SAMPLE_FLAG)
+            for value in found.pending:
+                mark_pending(new, value)
+            return new
+
+        def shortened(texts: Mapping[Any, str]) -> Written:
+            new = checked(with_cells(found, texts)) if texts else found
+            if new is found or sum(new.spill.values()) > sum(found.spill.values()) or new.unanswered > found.unanswered or not kept(new):
+                return found
+            return marked(new)
+        working = True
+        for _ in range(ANSWERS):
+            missing = [name for name in official(row.get("requirements")) if name not in named_requirements(body_text(found.values)) and name in named_requirements(name)]
+            if not missing or not answer_cells(found, self.book):
+                break
+            try:
+                answers = given_answers(self._ask(sheet_answer_prompt(row, found, self.book, missing, needs)).data, found, self.book, missing, needs)
+                long = {name: text for name, (text, _, size) in answers.items() if len(text) > size}
+                if long:
+                    data = self._ask(short_prompt(row["headline"], [(name, int(answers[name][2] * SHORTEN[0]), text) for name, text in long.items()])).data
+                    answers.update({name: (text, *answers[name][1:]) for name, text in short_texts(data, long).items()})
+            except StudioError:
+                _LOG.warning("AUTHORING_SHEET_ANSWER_FAILED")  # 앞 답을 쓴다
+                working = False
+                break
+            for part in [answers, *({name: answer} for name, answer in answers.items())]:  # 한 칸의 답이 나쁘면 나머지만 따로 넣는다
+                item = with_answers(found, part)
+                new = found if item is None else checked(item)
+                if new.unanswered < found.unanswered and kept(new):
+                    found = marked(new)
+                    if part is answers:
+                        break
+        for share in SHORTEN:
+            cells = long_cells(found, self.book, share)[:CELLS_PER_ASK * ASKS] if found.spill and working else []
+            texts: dict[Any, str] = {}
+            for at in range(0, len(cells), CELLS_PER_ASK):
+                part = cells[at:at + CELLS_PER_ASK]
+                try:
+                    texts.update(shorter_cells(self._ask(sheet_rows_prompt(row, found, part)).data, found, part))
+                except StudioError:
+                    _LOG.warning("AUTHORING_SHEET_TIGHTEN_FAILED")  # 앞 답을 쓴다
+                    working = False
+                    break
+            found = shortened(texts)
+        if found.spill:
+            new = shortened(cut_cells(found, self.book))
+            found = new if sum(new.spill.values()) < sum(found.spill.values()) else found  # 그래도 넘치면 글을 자르지 않는다
         for share in TIGHTEN:
-            if not found.tight:
+            if not found.tight or not working:
                 break
             try:
                 item = tightened(self._ask(sheet_tighten_prompt(row, found, self.book, share)).data, found)
@@ -261,8 +334,8 @@ class SheetWriter:
         return found
 
 
-def _worse(found: Written) -> tuple[bool, bool, bool, int, int, int]:
-    return found.sparse, found.copied, found.wrong, found.unanswered, len(found.issues), found.long
+def _worse(found: Written) -> tuple[int, bool, bool, bool, int, int, int, int]:
+    return found.empty, found.sparse, found.copied, found.wrong, found.unanswered, sum(found.spill.values()), len(found.issues), found.long
 
 
 def _terms(data: Any) -> list[Any]:
