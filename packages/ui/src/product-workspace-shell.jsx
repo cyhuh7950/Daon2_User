@@ -1836,7 +1836,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
         turns: (current.turns ?? []).map((turn) => turn.id === turnId ? { ...turn, answer: safeAnswer, error: null, pending: false } : turn),
         conversationSafeError: null,
         answerIntent: conversationMode === "work_support"
-          ? (viewState.selectedSource || selectedKnowledgeId ? "work_support_source_backed" : "work_support_ungrounded")
+          ? ((safeAnswer.grounding ? safeAnswer.grounding !== "ungrounded" : viewState.selectedSource || selectedKnowledgeId) ? "work_support_source_backed" : "work_support_ungrounded")
           : conversationMode,
       }));
       reportIdempotencyRef.current = null;

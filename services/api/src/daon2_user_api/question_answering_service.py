@@ -23,6 +23,7 @@ from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, LOCAL_LIMIT_WITH_EXTERNAL, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, append_system_rule, build_plan_prompt, run_planned,
     default_requests, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
+from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
 from .document_index_postgres import IndexedEvidenceChunk
 from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors
 from .question_answering import (
@@ -1267,7 +1268,8 @@ class QuestionAnsweringService:
         context_sources: tuple[QuestionInputSource, ...] | None = None,
         run_id: str | None = None,
     ) -> PreparedQuestionAuthorization:
-        general = is_general_conversation_intent(question) or (source_id is None and source_version_id is None)
+        guide = is_proposal_request(question)  # 문서 작성 안내만 하므로 자료를 찾지도 모델에 보내지도 않는다
+        general = guide or is_general_conversation_intent(question) or (source_id is None and source_version_id is None)
         if (source_id is None) != (source_version_id is None):
             raise QuestionAnsweringError("QUESTION_CONTEXT_INVALID")
         sources = () if general and source_id is None else self._context_sources(
@@ -1288,7 +1290,7 @@ class QuestionAnsweringService:
             if not evidence:
                 general = True
         # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
-        external = self._external_evidence(context, question, tools, answer_run_id=run_id)
+        external = () if guide else self._external_evidence(context, question, tools, answer_run_id=run_id)
         mixed = bool(evidence) and bool(external)
         evidence = merge_evidence(evidence, external)
         use_general = general and not external
@@ -1358,10 +1360,11 @@ class QuestionAnsweringService:
             )
             if replay is not None:
                 return replay
-        general = is_general_conversation_intent(question) or (source_id is None and source_version_id is None)
+        guide = is_proposal_request(question)
+        general = guide or is_general_conversation_intent(question) or (source_id is None and source_version_id is None)
         if general and ((source_id is None) != (source_version_id is None)):
             raise QuestionAnsweringError("QUESTION_CONTEXT_INVALID")
-        sources = () if general and source_id is None else self._context_sources(
+        sources = () if guide or general and source_id is None else self._context_sources(
             source_id or "", source_version_id or "", context_sources,
         )
         resolved_sources = sources
@@ -1375,7 +1378,7 @@ class QuestionAnsweringService:
             else:
                 source_id = sources[0].source_id
                 source_version_id = sources[0].source_version_id
-        external = self._external_evidence(context, question, tools, answer_run_id=run_id)
+        external = () if guide else self._external_evidence(context, question, tools, answer_run_id=run_id)
         model_context = WorkspaceModelContext(
             context.tenant_id, context.workspace_id, context.actor_id,
         )
@@ -1538,6 +1541,13 @@ class QuestionAnsweringService:
         # 일반 대화(소스·지식 없이 답함)의 과정: 소스 0개, 근거 찾기 없음.
         general_draft = {"scope": self._process_scope((), (), {}, tools), "evidence": None, "model": model_block}
         pre_called = bool(getattr(external, "pre_called", False))
+        if is_proposal_request(question):
+            return self._complete_without_model(
+                context, selection=selection, run_id=run_id, question=question,
+                answer=PROPOSAL_GUIDE, request_fingerprint=request_fingerprint,
+                approved_authorization=approved_authorization, access_options=access_options,
+                recheck=recheck, insufficient=False, process_draft=general_draft,
+            )
         blocked = self._blocking_verdict(external)
         if blocked is not None or (general and not external and not is_chat_question(question)):
             general_draft["scope"]["knowledge_packages"] = [{"name": name} for name in getattr(external, "packages", ()) if name]
