@@ -39,6 +39,7 @@ function DesktopWorkspaceRoute({ workspaceId, notebookTitle, workspaceAdapter, s
 const WEB_SETTINGS = Object.freeze({
   license: ["/settings/license", "라이선스"],
   "model-connections": ["/settings/model-connections", "LLM 설정"],
+  "mcp-connections": ["/settings/mcp-connections", "MCP 연결"],
   "organization-join": ["/organization/join", "조직 가입"],
   "organization-policy": ["/settings/organization", "조직 정책"],
   "user-management": ["/admin", "사용자 관리"],

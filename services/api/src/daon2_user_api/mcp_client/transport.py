@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from .errors import McpError
@@ -23,11 +26,53 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _guarded_handlers(guard: Callable[[str], None], tls_context: ssl.SSLContext | None) -> list[urllib.request.BaseHandler]:
+    """실제로 접속하는 그 주소를 검사한다. 이름을 미리 조회해 검사하면 그사이 주소가 바뀔 수 있다."""
+    def connect(address, timeout=None, source_address=None):  # type: ignore[no-untyped-def]
+        found = socket.getaddrinfo(address[0], address[1], 0, socket.SOCK_STREAM)
+        for info in found:
+            guard(str(info[4][0]).split("%")[0])
+        failure: OSError = OSError("no address")
+        for family, kind, proto, _name, target in found:
+            sock = socket.socket(family, kind, proto)
+            try:
+                if isinstance(timeout, (int, float)):
+                    sock.settimeout(timeout)
+                sock.connect(target)
+                return sock
+            except OSError as error:
+                sock.close()
+                failure = error
+        raise failure
+
+    class Plain(http.client.HTTPConnection):
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            super().__init__(*args, **kwargs)
+            self._create_connection = connect
+
+    class Secure(http.client.HTTPSConnection):
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            super().__init__(*args, **kwargs)
+            self._create_connection = connect
+
+    class PlainHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):  # type: ignore[no-untyped-def]
+            return self.do_open(Plain, req)
+
+    class SecureHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):  # type: ignore[no-untyped-def]
+            return self.do_open(Secure, req, context=tls_context or ssl.create_default_context())
+
+    return [urllib.request.ProxyHandler({}), PlainHandler(), SecureHandler()]
+
+
 class HttpJsonRpcTransport:
     def __init__(self, endpoint: str, *, token: str | None = None, timeout_seconds: float = 25.0,
                  max_response_bytes: int = MAX_RESPONSE_BYTES, extra_headers: Mapping[str, str] | None = None,
                  token_provider: Callable[[], str] | None = None, direct: bool = False,
-                 tls_context: ssl.SSLContext | None = None) -> None:
+                 tls_context: ssl.SSLContext | None = None, general: bool = False,
+                 address_guard: Callable[[str], None] | None = None) -> None:
+        """general: 바깥 MCP 서버용. 이벤트 스트림 응답을 받겠다고 알린다. address_guard: 접속 직전 실제 IP를 검사한다."""
         parsed = urlsplit(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
             raise McpError("MCP_ENDPOINT_INVALID")
@@ -37,16 +82,20 @@ class HttpJsonRpcTransport:
         self._timeout = timeout_seconds
         self._max = max_response_bytes
         self._extra = dict(extra_headers or {})
+        self._general = general
         handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
-        if direct:
-            handlers.append(urllib.request.ProxyHandler({}))
-        if tls_context is not None:
-            handlers.append(urllib.request.HTTPSHandler(context=tls_context))
+        if address_guard is not None:
+            handlers += _guarded_handlers(address_guard, tls_context)
+        else:
+            if direct:
+                handlers.append(urllib.request.ProxyHandler({}))
+            if tls_context is not None:
+                handlers.append(urllib.request.HTTPSHandler(context=tls_context))
         self._opener = urllib.request.build_opener(*handlers)
         self._counter = 0
 
     def __repr__(self) -> str:  # 토큰을 노출하지 않는다.
-        return f"HttpJsonRpcTransport(endpoint={self._endpoint!r}, token={'set' if self._token or self._token_provider else 'none'})"
+        return f"HttpJsonRpcTransport(endpoint={self._endpoint.split('?')[0]!r}, token={'set' if self._token or self._token_provider else 'none'})"
 
     def request(self, method: str, params: Mapping[str, Any] | None = None, *, protocol_version: str | None = None,
                 session_id: str | None = None, timeout_seconds: float | None = None) -> tuple[Mapping[str, Any], Mapping[str, str]]:
@@ -77,12 +126,17 @@ class HttpJsonRpcTransport:
             headers["Mcp-Method"] = str(body["method"])
             if body["method"] == "tools/call":
                 headers["Mcp-Name"] = str(body["params"]["name"])
+        if self._general:
+            headers["Accept"] = "application/json, text/event-stream"
+            headers.setdefault("User-Agent", "daon2-user")
         if session_id:
             headers["Mcp-Session-Id"] = session_id
         request = urllib.request.Request(self._endpoint, data=json.dumps(body, separators=(",", ":")).encode("utf-8"), headers=headers, method="POST")
         try:
             with self._opener.open(request, timeout=timeout_seconds or self._timeout) as response:
-                raw = response.read(self._max + 1)
+                stream = "text/event-stream" in str(response.headers.get("Content-Type", "")).lower()
+                raw = (self._read_event(response, body.get("id"), timeout_seconds or self._timeout) if stream and expect_result
+                       else b"" if stream else self._read_all(response, timeout_seconds or self._timeout) if self._general else response.read(self._max + 1))
                 response_headers = {k.lower(): v for k, v in response.headers.items()}
                 status = response.status
         except urllib.error.HTTPError as error:
@@ -94,7 +148,7 @@ class HttpJsonRpcTransport:
             except (ValueError, AttributeError, OSError):
                 pass
             raise McpError(code, retryable=error.code in {408, 429} or error.code >= 500, status=error.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
             raise McpError("MCP_UNAVAILABLE", retryable=True) from None
         if len(raw) > self._max:
             raise McpError("MCP_RESPONSE_TOO_LARGE")
@@ -119,3 +173,45 @@ class HttpJsonRpcTransport:
         if not isinstance(result, dict):
             raise McpError("MCP_RESPONSE_INVALID")
         return result, response_headers
+
+    @staticmethod
+    def _chunks(response: Any, timeout: float) -> Iterator[bytes]:
+        """도착한 만큼씩 읽는다. 조금씩 흘려보내는 서버도 정한 시간에 끊는다."""
+        deadline = time.monotonic() + timeout
+        while data := response.read1(65536):
+            yield data
+            if time.monotonic() > deadline:
+                raise McpError("MCP_UNAVAILABLE", retryable=True)
+
+    def _read_all(self, response: Any, timeout: float) -> bytes:
+        raw = b""
+        for data in self._chunks(response, timeout):
+            raw += data
+            if len(raw) > self._max:
+                break
+        return raw
+
+    def _read_event(self, response: Any, request_id: object, timeout: float) -> bytes:
+        """이벤트 스트림에서 이 요청의 답만 꺼낸다. 답을 받으면 서버가 스트림을 닫지 않아도 끝낸다."""
+        size, lines, rest, source = 0, [], b"", self._chunks(response, timeout)
+        while True:
+            while b"\n" not in rest and (more := next(source, b"")):
+                rest += more
+                size += len(more)
+                if size > self._max:
+                    raise McpError("MCP_RESPONSE_TOO_LARGE")
+            line, newline, rest = rest.partition(b"\n")
+            line += newline
+            text = line.strip(b"\r\n")
+            if text.startswith(b"data:"):
+                lines.append(text[5:].lstrip(b" "))
+            elif not text and lines:
+                data, lines = b"\n".join(lines), []
+                try:
+                    message = json.loads(data.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    raise McpError("MCP_RESPONSE_INVALID") from None
+                if isinstance(message, dict) and message.get("id") == request_id and ("result" in message or "error" in message):
+                    return data
+            if not line:
+                raise McpError("MCP_RESPONSE_INVALID")

@@ -25,6 +25,7 @@ from .template_source import is_template_filename
 from .text_document_understanding import TEXT_UNDERSTANDING_MAX_BYTES as TEXT_SOURCE_MAX_BYTES  # 텍스트 소스 원문 상한(NB4-F1b, 2 MiB)
 from .document_understanding_adapter import DocumentUnderstandingError
 from .question_answering import GroundedTextResult, TextModelSelection
+from .question_external_evidence import MCP_ORIGIN, RAG_ORIGIN, external_origin
 from .schema_revisions import since
 from .operations_telemetry import make_cost_receipt, TelemetryUnavailable
 from .operations_telemetry_postgres import record_cost_in_transaction
@@ -89,7 +90,7 @@ class CitationContent:
     media_type: str
 
 
-EXTERNAL_RAG_ORIGIN = "mcp_daon_rag"
+EXTERNAL_RAG_ORIGIN = RAG_ORIGIN
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,20 +497,24 @@ class PostgresQuestionAnsweringRepository:
         grouped: dict[str, list[StoredCitation]] = {}
         for row in rows:
             grouped.setdefault(str(row[0]), []).append(StoredCitation(
-                str(row[1]), str(row[2]), str(row[3]), str(row[4]), int(row[5]), EXTERNAL_RAG_ORIGIN, str(row[6]), {"kind": "section", "value": str(row[4])}, str(row[7])[:1024] if row[7] else None))
+                str(row[1]), str(row[2]), str(row[3]), str(row[4]), int(row[5]), external_origin(row[6]), str(row[6]), {"kind": "section", "value": str(row[4])}, str(row[7])[:1024] if row[7] else None))
         return {key: tuple(value) for key, value in grouped.items()}
 
     def _read_external_citation(self, context: QuestionContext, citation_id: str) -> tuple[CitationContent, dict[str, str]]:
         try:
             with self._cloud_store._transaction(self._cloud_context(context, "citation.read")) as connection:
                 row = connection.execute(
-                    "SELECT project_name,work_package_name,document_name,page,body,block_id,document_id,document_version_id FROM question_external_citations "
+                    "SELECT project_name,work_package_name,document_name,page,body,block_id,document_id,document_version_id,work_package_id,retrieved_at FROM question_external_citations "
                     "WHERE tenant_id=%s AND workspace_id=%s AND citation_id=%s AND notebook_id=%s",
                     (context.tenant_id, context.workspace_id, citation_id, context.notebook_id)).fetchone()
         except CloudDatabaseError as error:
             raise QuestionRepositoryError("CITATION_CONTENT_UNAVAILABLE", status=503, retryable=error.retryable) from None
         if row is None:
             raise QuestionRepositoryError("CITATION_CONTENT_UNAVAILABLE", status=404)
+        if external_origin(row[8]) == MCP_ORIGIN:
+            heading = f"MCP: {row[0]}\n도구: {str(row[2] or '').rpartition(' · ')[2]}\n받은 시각: {row[9].isoformat(timespec='seconds')}\n\n"
+            return (CitationContent(str(row[6]), str(row[7]), "mcp-result.txt", (heading + str(row[4])).encode("utf-8"), "text/plain"),
+                    {"kind": "section", "value": str(row[5])})
         heading = f"프로젝트: {row[0]}\n업무 패키지: {row[1]}\n문서: {row[2] or row[6]}\n페이지: {row[3]}\n\n"
         return (CitationContent(str(row[6]), str(row[7]), "approved-knowledge.txt", (heading + str(row[4])).encode("utf-8"), "text/plain"),
                 {"kind": "section", "value": str(row[5])})
@@ -1698,7 +1703,7 @@ class PostgresQuestionAnsweringRepository:
         )
         external_rows = tuple(
             (StoredCitation(self._opaque_id("extcit", run_result_id, item.chunk.chunk_id), item.document_id, item.document_version_id, item.block_id, item.page,
-                            EXTERNAL_RAG_ORIGIN, item.work_package_id, {"kind": "section", "value": item.block_id}, item.document_name[:1024] if item.document_name else None), item)
+                            item.origin, item.work_package_id, {"kind": "section", "value": item.block_id}, item.document_name[:1024] if item.document_name else None), item)
             for item in external_citations
         )
         try:

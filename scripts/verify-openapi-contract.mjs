@@ -266,7 +266,7 @@ function validateOpenLawContract(document) {
   const selection={notebook_id:id,mst:numeric,effective_date:date,article_code:article};
   const envelope=data=>object({data,meta:object({trace_id:id})});
   const expected={
-    OpenLawSearchRequest:object({notebook_id:id,query:{type:'string',minLength:1,maxLength:100},page:{type:'integer',minimum:1,maximum:100},public_query_confirmed:{type:'boolean',const:true}}),
+    OpenLawSearchRequest:object({notebook_id:id,query:{type:'string',minLength:1,maxLength:100},page:{type:'integer',minimum:1,maximum:100}}),
     OpenLawPreviewRequest:object(selection),OpenLawImportRequest:object({...selection,expected_raw_sha256:digest,expected_text_sha256:digest}),
     OpenLawSearchItem:object(law),OpenLaw:object({...law,article_code:article}),
     OpenLawSearchEnvelope:envelope(object({items:{type:'array',maxItems:20,items:ref('OpenLawSearchItem')},page:{type:'integer',minimum:1,maximum:100},total_count:{type:'integer',minimum:0}})),

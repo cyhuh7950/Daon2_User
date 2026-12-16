@@ -281,7 +281,7 @@ test('open law exact four methods body snapshot17 and selection query reject mut
   for(const mutate of [
     d=>{delete d.paths[prefix+'law-search'];},
     d=>{d.paths[prefix+'law-search'].get=d.paths[prefix+'law-search'].post;},
-    d=>{d.components.schemas.OpenLawSearchRequest.properties.public_query_confirmed.const=false;},
+    d=>{d.components.schemas.OpenLawSearchRequest.properties.query.maxLength=101;},
     d=>{d.components.schemas.OpenLawSnapshotView.properties.text={type:'string'};},
     d=>{d.components.schemas.OpenLawSnapshotView.properties.title.maxLength=301;},
     d=>{d.components.schemas.OpenLawPreviewRequest.properties.article_code.pattern='.*';},

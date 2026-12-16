@@ -438,22 +438,26 @@ const TOOL_REASONS = new Set(["NO_SCOPE_SELECTED", "CONNECTOR_NOT_READY", "CONNE
 const CONNECTOR_KINDS = new Set(["daon2_rag", "daon2", "law"]);
 // 승인 지식이 찾는 범위(Daon2-RAG·Daon2 연결 상태 요약). 예전 서버는 보내지 않는다.
 const TOOL_COVERAGE = new Set(["documents_ontology_rules", "documents_only", "not_connected"]);
-const TOOL_ID = /^(?:approved_knowledge|connector:[A-Za-z0-9][A-Za-z0-9._:-]{0,245})$/u;
+const TOOL_ID = /^(?:approved_knowledge|connector:[A-Za-z0-9][A-Za-z0-9._:-]{0,245}|mcp:mcp-[0-9a-f]{32})$/u;
 
 function validTool(item) {
   if (!isObject(item) || typeof item.id !== "string" || !TOOL_ID.test(item.id)) return false;
   const connector = item.kind === "connector";
-  if (!connector && !(item.kind === "approved_knowledge" && item.id === "approved_knowledge")) return false;
+  const mcp = item.kind === "mcp";
+  if (mcp !== item.id.startsWith("mcp:")) return false;
+  if (!connector && !mcp && !(item.kind === "approved_knowledge" && item.id === "approved_knowledge")) return false;
+  const preset = mcp && Object.hasOwn(item, "preset");
+  if (preset && item.preset !== "open_law") return false;
   if (connector && (!item.id.startsWith("connector:") || !CONNECTOR_KINDS.has(item.connector_kind))) return false;
-  const coverage = !connector && Object.hasOwn(item, "coverage");
+  const coverage = !connector && !mcp && Object.hasOwn(item, "coverage");
   if (coverage && !TOOL_COVERAGE.has(item.coverage)) return false;
-  const keys = ["id", "kind", ...(connector ? ["connector_kind"] : []), ...(coverage ? ["coverage"] : []), "label", "available", "enabled", ...(item.available === false ? ["reason"] : [])];
+  const keys = ["id", "kind", ...(connector ? ["connector_kind"] : []), ...(coverage ? ["coverage"] : []), ...(preset ? ["preset"] : []), "label", "available", "enabled", ...(item.available === false ? ["reason"] : [])];
   return exact(item, keys) && typeof item.label === "string" && item.label.length >= 1 && item.label.length <= 120
     && typeof item.available === "boolean" && typeof item.enabled === "boolean"
     && (item.available || (TOOL_REASONS.has(item.reason) && item.enabled === false));
 }
 
-const validQuestionTools = (d) => exact(d, ["tools"]) && Array.isArray(d.tools) && d.tools.length <= 65 && d.tools.every(validTool);
+const validQuestionTools = (d) => exact(d, ["tools"]) && Array.isArray(d.tools) && d.tools.length <= 200 && d.tools.every(validTool);
 
 /** 이 노트북에서 내가 켜고 끈 질문 도구. 사용할 수 없는 도구(available=false)는 reason과 함께 꺼짐으로 온다. */
 export async function getQuestionTools(workspaceId, { notebookId, signal, fetchImpl } = {}) {

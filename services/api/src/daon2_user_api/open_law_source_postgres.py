@@ -14,7 +14,7 @@ from .authorization import Action
 from .data_canon import CanonicalContext,PostgresDataCanonStore,canonical_json_bytes
 from .open_law_client import OpenLawSelection
 from .open_law_mcp_server import PROTOCOL,SCHEMA_DIGEST
-from .open_law_source_access import OpenLawAccessError,require_open_law_source_access,current_open_law_policy
+from .open_law_source_access import OpenLawAccessError,require_open_law_source_access,require_law_grant
 from .open_law_source_import import (OpenLawImportClaim,OpenLawImportError,OpenLawImportResult,
     OpenLawSnapshotView,checked_document,object_id,_SAFE_ERROR_STATUS)
 from .website_source_import import _store_deadline
@@ -74,9 +74,7 @@ class PostgresOpenLawSourceRepository:
         if row is None:raise OpenLawImportError('OPEN_LAW_ACCESS_DENIED',403)
 
     def _connector(self,conn,ctx):
-        from .open_law_source_access import open_law_enabled
-        if not open_law_enabled(ctx):raise OpenLawImportError('OPEN_LAW_ACCESS_DENIED',403)
-        current_open_law_policy(ctx,conn,action=Action.EDIT)
+        require_law_grant(ctx,conn,action=Action.EDIT)
         row=conn.execute("SELECT verification_json FROM workspace_connectors WHERE tenant_id=%s AND workspace_id=%s "
             "AND connector_id=%s AND status='connected' FOR SHARE",(ctx.tenant_id,ctx.workspace_id,CONNECTOR)).fetchone()
         if (row is None or not isinstance(row[0],dict) or set(row[0])!={'protocol_version','tool_schema_digest','checked_at'}

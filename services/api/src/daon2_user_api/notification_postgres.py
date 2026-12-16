@@ -470,6 +470,15 @@ _FUNCTIONS = {
     'current_restore_completed_notification_target(text)': ('3738977457a3c1be764ea99ec7c9ea54', True),
     'materialize_restore_completed_notification(text,boolean)': ('1f7e4c0ff76d59fa31c60e50abbec0ad', True),
 }
+# 0099(WO-N14): 법령 자료 알림에서 외부 전송 정책 조건만 뺀 본문. 0098까지는 위 값, 0099부터는 이 값이다.
+LAW_FUNCTIONS_0099 = {
+    'enqueue_studio_notification(text,text,text)': 'bbf95e7bb47ff65801de5f5134f9ed64',
+    'enqueue_completed_notification(text,text)': '4329783e03806001347a69cd410ad1d2',
+    'current_completed_notification_target(text)': '16ae111537fd8e3a5096bb70f76fd72a',
+    'current_studio_notification_version(text)': '406e93b3f570839a1b06b4bcb0f14f62',
+    'current_studio_notice_notification_target(text)': 'f0839e7041d64fe929b1560e178dda43',
+    'source_access_notification_access(text,text)': '457d88c60a6b85237b55c4256c0c9979',
+}
 _PRIVATE_FUNCTIONS = frozenset({'current_studio_notification_version(text)','current_completed_notification_target(text)',
     'current_account_notification_event(text)','current_account_notification_target(text)',
     'current_studio_notice_notification_target(text)',
@@ -737,7 +746,8 @@ def notification_storage_is_protected(connection) -> bool:
                   WHERE a.grantee<>ALL(%s::regrole[]) OR a.is_grantable),
                 pg_catalog.has_function_privilege('daon_app',p.oid,'EXECUTE')
                 FROM pg_catalog.pg_proc p WHERE p.oid=pg_catalog.to_regprocedure(%s)""",(owner,expected_config,allowed_roles,'public.'+signature)).fetchone()
-            if row is None or values(row)!=(digest,definer,True,True,True,definer and signature not in _PRIVATE_FUNCTIONS): return False
+            if (row is None or values(row)[0] not in {digest,LAW_FUNCTIONS_0099.get(signature,digest)}
+                or values(row)[1:]!=(definer,True,True,True,definer and signature not in _PRIVATE_FUNCTIONS)): return False
             if signature == _ORGANIZATION_ORIGIN_FUNCTION:
                 private = connection.execute("""SELECT
                     pg_catalog.has_function_privilege('daon_notebook_delete',p.oid,'EXECUTE'),

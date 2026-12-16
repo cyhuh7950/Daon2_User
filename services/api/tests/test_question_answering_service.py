@@ -730,7 +730,8 @@ class OpenLawExecutionRecheckTests(unittest.TestCase):
         transport = GeneralAnswerTransport()
         service = QuestionAnsweringService(FakeProviderSettings(),repo,FakeIndex(()),
             FakeCredential(),transport,FakeEgress())
-        with patch.dict('os.environ',{'DAON_OPEN_LAW_ENABLED':'false'}):
+        from daon2_user_api.open_law_source_access import OpenLawAccessError
+        with patch('daon2_user_api.open_law_source_access.require_law_grant',side_effect=OpenLawAccessError('OPEN_LAW_ACCESS_DENIED')):
             with self.assertRaises((QuestionAnsweringError,QuestionRepositoryError)):
                 service.ask(QuestionContext('tenant-cp3','workspace-cp3','actor-cp3','trace','policy','notebook'),
                     source_id='source-cp3',source_version_id='source-version-cp3',question='선택 문서 내용은?',run_id='run-disabled-law')

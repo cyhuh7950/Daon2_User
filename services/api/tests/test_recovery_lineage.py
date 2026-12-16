@@ -221,12 +221,16 @@ def test_lineage_current_acl_special_source_and_deleted_predecessor(monkeypatch)
             row = case.tables["source_versions"][0]
             recanonical(row, dict(row["canonical_json"], origin_kind="mcp_open_law" if defect == "law-disabled" else "website",
                 connector_id="mcp-open-law-go-kr", snapshot_id="snapshot-original", text_sha256="a" * 64))
-            monkeypatch.setenv("DAON_OPEN_LAW_ENABLED", "false")
+            if defect == "law-disabled":
+                from daon2_user_api import open_law_source_access as access
+                def denied(*_args, **_kwargs): raise access.OpenLawAccessError("OPEN_LAW_ACCESS_DENIED")
+                monkeypatch.setattr(access, "require_law_grant", denied)
             if defect == "web-disconnected":
                 original = case.auth.execute
                 case.auth.execute = lambda sql, params=(): RowCursor([]) if "FROM public.website_source_snapshots" in sql else original(sql, params)
         with pytest.raises(RecoveryError) as caught: case.resolve()
         assert caught.value.status == 404 and str(caught.value) == "BACKUP_UNAVAILABLE"
+        monkeypatch.undo()
     case = Ledger(); case.auth.auth_active = False
     with pytest.raises(RecoveryError) as caught: case.resolve()
     assert caught.value.status == 403
@@ -235,12 +239,11 @@ def test_lineage_current_acl_special_source_and_deleted_predecessor(monkeypatch)
         case = Ledger(); case.chain(1); row = case.tables["source_versions"][0]
         recanonical(row, dict(row["canonical_json"], origin_kind=kind, connector_id="mcp-open-law-go-kr",
             snapshot_id="snapshot-law", raw_sha256="f" * 64, text_sha256="a" * 64))
-        monkeypatch.setenv("DAON_OPEN_LAW_ENABLED", "true")
-        monkeypatch.setenv("DAON_OPEN_LAW_QA_WORKSPACE_ID", "workspace-lineage")
         assert case.resolve().total_bytes == 10
         queries = [sql for sql, _ in case.auth.queries]
         assert sum("SELECT w.snapshot_id FROM " in sql for sql in queries) == 2
-        if kind == "mcp_open_law": assert sum(sql.startswith("SELECT binding.tenant_id") for sql in queries) == 4
+        # MCP로 가져온 공개 법령은 외부 전송 정책을 읽지 않는다(WO-N14).
+        assert not any(sql.startswith("SELECT binding.tenant_id") for sql in queries)
     case = Ledger(); execute = case.execute
     def failed(sql, params=()):
         if "FROM identity_auth_source_access" in sql:

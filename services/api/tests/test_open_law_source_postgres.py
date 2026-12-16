@@ -81,7 +81,7 @@ def test_law_connector_projection_counts_owned_active_snapshot_bindings_not_meta
     from daon2_user_api.connector_postgres import PostgresConnectorRepository
     from daon2_user_api.cloud_storage import PostgresCloudStore
     import psycopg
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg);attempt=claim(repo,ctx);result=repo.complete(ctx,attempt,document(),*promoted(pg,ctx,attempt))
     cloud=PostgresCloudStore(pg);connectors=PostgresConnectorRepository(cloud)
     try:
@@ -100,28 +100,21 @@ def test_law_connector_projection_counts_owned_active_snapshot_bindings_not_meta
     finally:cloud.close();repo.close()
 
 
-def test_confirmed_failure_cas_blocks_saved_copy_and_preserves_new_verification(pg,monkeypatch):
+def test_disconnect_blocks_saved_copy_until_verified_again(pg,monkeypatch):
     from daon2_user_api.connector_postgres import PostgresConnectorRepository
     from daon2_user_api.cloud_storage import PostgresCloudStore
     from daon2_user_api.open_law_source_import import OpenLawImportError
     from daon2_user_api.open_law_mcp_server import PROTOCOL,SCHEMA_DIGEST
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg);attempt=claim(repo,ctx);stored=repo.complete(ctx,attempt,document(),*promoted(pg,ctx,attempt))
     cloud=PostgresCloudStore(pg);connectors=PostgresConnectorRepository(cloud)
     try:
         assert repo.get_snapshot(ctx,stored.source_version_id).source_id==stored.source_id
-        _,_,observed=connectors.law_verification(ctx.tenant_id,ctx.workspace_id,ctx.actor_id)
-        assert connectors.mark_law_unavailable(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,'OPEN_LAW_CREDENTIAL_REQUIRED',observed)
-        with pytest.raises(OpenLawImportError,match='OPEN_LAW_ACCESS_DENIED'):repo.get_snapshot(ctx,stored.source_version_id)
-        # Existing reconnect remains local/unverified, and explicit successful
-        # probe produces a new revision. Old failure must not replace it.
         connectors.set_status(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,'mcp-open-law-go-kr',status='unavailable',error_code='CONNECTOR_NOT_VERIFIED')
+        with pytest.raises(OpenLawImportError,match='OPEN_LAW_ACCESS_DENIED'):repo.get_snapshot(ctx,stored.source_version_id)
         _,_,fresh=connectors.law_verification(ctx.tenant_id,ctx.workspace_id,ctx.actor_id)
         receipt={'protocol_version':PROTOCOL,'tool_schema_digest':SCHEMA_DIGEST,'checked_at':'2026-10-16T00:00:00Z'}
         connectors.verify_law(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,receipt,fresh)
-        assert not connectors.mark_law_unavailable(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,'OPEN_LAW_CREDENTIAL_REQUIRED',observed)
-        assert not connectors.mark_law_unavailable(ctx.tenant_id,'other-workspace',ctx.actor_id,'OPEN_LAW_UPSTREAM_FAILED',fresh)
-        assert connectors.get(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,'mcp-open-law-go-kr').status=='connected'
         assert repo.get_snapshot(ctx,stored.source_version_id).source_id==stored.source_id
     finally:cloud.close();repo.close()
 
@@ -151,7 +144,7 @@ def test_missing_policy_never_opens_claim_database():
 
 
 def test_same_law_hash_reuses_version(pg,monkeypatch):
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         first=claim(repo,ctx);result=repo.complete(ctx,first,document(),*promoted(pg,ctx,first))
@@ -163,7 +156,7 @@ def test_same_law_hash_reuses_version(pg,monkeypatch):
 
 def test_tenant_notebook_and_connector_isolation(pg,monkeypatch):
     import psycopg
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         owned=claim(repo,ctx);result=repo.complete(ctx,owned,document(),*promoted(pg,ctx,owned))
@@ -178,7 +171,7 @@ def test_tenant_notebook_and_connector_isolation(pg,monkeypatch):
 
 def test_snapshot_immutable_and_legacy_unverified(pg,monkeypatch):
     import psycopg
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         owned=claim(repo,ctx);result=repo.complete(ctx,owned,document(),*promoted(pg,ctx,owned))
@@ -199,7 +192,6 @@ def test_snapshot_immutable_and_legacy_unverified(pg,monkeypatch):
 def test_key_conflict_and_concurrent_import(pg,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     ctx=seed(pg);repo=repository(pg)
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
     try:
         def attempt():
             try:return claim(repo,ctx)
@@ -218,8 +210,6 @@ def test_question_commit_holds_connector_lock_through_result_writes(pg, monkeypa
     from daon2_user_api.question_answering_postgres import PostgresQuestionAnsweringRepository
     from daon2_user_api.question_answering import GroundedTextResult, TextModelSelection
     ctx = seed(pg)
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED', 'true')
-    monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID', ctx.workspace_id)
     repo = repository(pg)
     store = PostgresCloudStore(pg)
     try:
@@ -265,8 +255,6 @@ def test_general_fallback_commit_rejects_disconnected_selected_law(pg, monkeypat
     from daon2_user_api.question_answering_postgres import PostgresQuestionAnsweringRepository, QuestionRepositoryError
     from daon2_user_api.question_answering import GroundedTextResult, TextModelSelection
     ctx = seed(pg)
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED', 'true')
-    monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID', ctx.workspace_id)
     repo = repository(pg)
     store = PostgresCloudStore(pg)
     try:
@@ -297,8 +285,6 @@ def test_unregister_unbinds_only_actor_notebooks_without_deleting_originals(pg, 
     from daon2_user_api.connector_postgres import PostgresConnectorRepository
     from daon2_user_api.mcp_connector import ConnectorError
     ctx = seed(pg)
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true')
-    monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID', ctx.workspace_id)
     repo = repository(pg)
     store = PostgresCloudStore(pg)
     try:
@@ -339,8 +325,6 @@ def test_stale_killed_import_retries_with_history_and_old_writer_fencing(pg, mon
     from concurrent.futures import ThreadPoolExecutor
     from daon2_user_api.open_law_source_import import object_id
     ctx = seed(pg)
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true')
-    monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
     repo = repository(pg)
     try:
         template = claim(repo,ctx,'template')
@@ -395,7 +379,7 @@ def unregister_and_restore_verified_fixture(dsn,ctx):
 
 def test_explicit_reimport_after_unregister_creates_new_source_version(pg,monkeypatch):
     import psycopg
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         first=claim(repo,ctx);old=repo.complete(ctx,first,document(),*promoted(pg,ctx,first))
@@ -420,7 +404,7 @@ def test_explicit_reimport_after_unregister_creates_new_source_version(pg,monkey
 def test_reimport_preserves_history_and_deduplicates_current_binding(pg,monkeypatch):
     import psycopg
     from concurrent.futures import ThreadPoolExecutor
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         first=claim(repo,ctx);old=repo.complete(ctx,first,document(),*promoted(pg,ctx,first))
@@ -442,7 +426,7 @@ def test_database_rejects_active_identity_duplicate_without_application_dedup(pg
     import psycopg
     from contextlib import contextmanager
     from types import SimpleNamespace
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         first=claim(repo,ctx);repo.complete(ctx,first,document(),*promoted(pg,ctx,first))
@@ -475,7 +459,7 @@ def test_actual_studio_worker_blocks_law_revoked_after_enqueue(pg,monkeypatch):
     from daon2_user_api.studio_workspace_postgres import PostgresStudioWorkspaceRepository
     from daon2_user_api.studio_generation_queue import PostgresStudioGenerationQueue
     from daon2_user_api.studio_generation_worker import StudioGenerationWorker
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg);store=PostgresCloudStore(pg);queue=PostgresStudioGenerationQueue(pg,store)
     studio=PostgresStudioWorkspaceRepository(store)
     try:
@@ -500,7 +484,7 @@ def test_actual_studio_worker_blocks_law_revoked_after_enqueue(pg,monkeypatch):
 def test_index_failure_rolls_back_all_new_source_relations_and_tracks_objects(pg,monkeypatch):
     import psycopg
     from daon2_user_api.open_law_source_import import OpenLawImportError
-    ctx=seed(pg);monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
+    ctx=seed(pg)
     repo=repository(pg)
     try:
         owned=claim(repo,ctx);objects=promoted(pg,ctx,owned);insert=repo._insert
@@ -521,7 +505,6 @@ def test_index_failure_rolls_back_all_new_source_relations_and_tracks_objects(pg
 
 def test_current_auth_workspace_admin_allows_law_without_legacy_role_authority(pg,monkeypatch):
     ctx=seed(pg,auth_role='workspace_admin',required_approver='workspace_manager')
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
     repo=repository(pg)
     try:
         owned=claim(repo,ctx);result=repo.complete(ctx,owned,document(),*promoted(pg,ctx,owned))
@@ -538,7 +521,6 @@ def test_auth_revocation_with_legacy_role_remaining_blocks_real_queued_consumer(
     from daon2_user_api.studio_generation_queue import PostgresStudioGenerationQueue
     from daon2_user_api.studio_generation_worker import StudioGenerationWorker
     ctx=seed(pg,auth_role='workspace_admin',required_approver='workspace_manager')
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true');monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
     repo=repository(pg);store=PostgresCloudStore(pg);queue=PostgresStudioGenerationQueue(pg,store)
     studio=PostgresStudioWorkspaceRepository(store)
     try:
@@ -614,8 +596,6 @@ def test_settings_change_rechecks_new_law_selection_before_any_new_version_write
     from daon2_user_api.studio_workspace import StudioContext,StudioError
     from daon2_user_api.studio_workspace_postgres import PostgresStudioWorkspaceRepository
     ctx=seed(pg)
-    monkeypatch.setenv('DAON_OPEN_LAW_ENABLED','true')
-    monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID',ctx.workspace_id)
     repo=repository(pg)
     class AppStore(PostgresCloudStore):
         @contextmanager

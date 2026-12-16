@@ -34,7 +34,7 @@ from daon2_user_api.notification_events import (
 )
 from daon2_user_api.open_law_source_access import (
     OpenLawAccessError,
-    current_open_law_policy,
+    require_law_grant,
     require_open_law_source_access,
 )
 from daon2_user_api.postgres_adapters import PostgresAuthorizationRepository
@@ -69,10 +69,6 @@ def source_access_special_case(request, monkeypatch):
         assert connection.execute("SELECT shobj_description(oid,'pg_database') FROM pg_database "
             'WHERE datname=current_database()').fetchone() == (
                 'S42 L2a disposable QA 2026-10-17 main owned; remove after tests; no production data',)
-    if kind == 'law':
-        # 기존 환경 gate를 시험 프로세스/새 QA Workspace에만 설정하고 종료 시 monkeypatch가 복원한다.
-        monkeypatch.setenv('DAON_OPEN_LAW_ENABLED', 'true')
-        monkeypatch.setenv('DAON_OPEN_LAW_QA_WORKSPACE_ID', ctx.workspace_id)
     stored = _studio_case_special_source(scope, kind)
     store = PostgresCloudStore(scope.app, min_size=0, max_size=1, notification_inbox_enabled=True)
     audit = PostgresSecurityAuditStore(scope.app, min_size=0, max_size=1)
@@ -231,7 +227,7 @@ def test_special_source_access_grant_binds_original_snapshot_notebook_atomically
 @pytest.mark.parametrize('source_access_special_case,boundary', (
     ('law', 'non_owner'), ('website', 'non_owner'),
     ('law', 'explicit_acl_deny'), ('website', 'explicit_acl_deny'),
-    ('law', 'connector_unavailable'), ('law', 'egress_denied'),
+    ('law', 'connector_unavailable'),  # 외부 전송 정책은 MCP로 가져온 공개 법령과 무관하다(WO-N14)
 ), indirect=['source_access_special_case'])
 def test_special_source_access_current_rejection_keeps_acl_success_and_source_zero(
     source_access_special_case, boundary,
@@ -252,31 +248,13 @@ def test_special_source_access_current_rejection_keeps_acl_success_and_source_ze
                     "VALUES(%s,%s,'personal_owner','active',1,now())", (ctx.tenant_id, recipient))
             peer = replace(case.special_context, actor_id=recipient)
             with case.store._transaction(CloudAccessContext(ctx.tenant_id, ctx.workspace_id, recipient, 'view')) as connection:
-                assert current_open_law_policy(peer, connection).mode == 'allow_approved_external'
+                assert require_law_grant(peer, connection) is not None
         assert not _current_special_access(case, actor_id=recipient)
     elif boundary == 'connector_unavailable':
         with psycopg.connect(case.scope.admin, connect_timeout=3) as connection:
             assert connection.execute("UPDATE public.workspace_connectors SET status='unavailable' WHERE tenant_id=%s "
                 "AND workspace_id=%s AND connector_id='mcp-open-law-go-kr' AND status='connected' RETURNING status",
                 (ctx.tenant_id, ctx.workspace_id)).fetchall() == [('unavailable',)]
-        assert not _current_special_access(case)
-    elif boundary == 'egress_denied':
-        # 기존 정책 버전 저장 API를 같은 실제 연결에 조립한다. 불변 정책 본문 UPDATE/검사 대역은 없다.
-        with case.store._transaction(CloudAccessContext(ctx.tenant_id, ctx.workspace_id, ctx.actor_id, 'egress_policy.write')) as connection:
-            class SameConnectionStore:
-                _notification_inbox_enabled = False
-
-                @contextmanager
-                def _transaction(self, _context):
-                    yield connection
-
-            policies = PostgresEgressPolicyRepository(SameConnectionStore())
-            policy_context = EgressPolicyContext(ctx.tenant_id, ctx.tenant_id, ctx.workspace_id,
-                ctx.actor_id, ctx.trace_id, ctx.policy_version)
-            previous = policies.current(policy_context, 'workspace')
-            stored = policies.create_and_activate(policy_context, 'workspace', EgressPolicyPayload.deny_external(),
-                previous.etag, 's42-source-acl-special-policy-deny')
-            assert stored.policy_version == previous.policy_version + 1 and stored.payload.mode == 'deny_external'
         assert not _current_special_access(case)
     else:
         assert _current_special_access(case)

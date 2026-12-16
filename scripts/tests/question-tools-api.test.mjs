@@ -15,6 +15,8 @@ const TOOLS = [
   { id: "approved_knowledge", kind: "approved_knowledge", label: "Daon 승인 지식", coverage: "documents_ontology_rules", available: true, enabled: true },
   { id: "connector:kc-law-2", kind: "connector", connector_kind: "law", label: "법령 2", available: true, enabled: false },
   { id: "connector:kc-law", kind: "connector", connector_kind: "law", label: "법령", available: false, enabled: false, reason: "CONNECTOR_NOT_READY" },
+  { id: `mcp:mcp-${"a".repeat(32)}`, kind: "mcp", label: "사내 위키", available: true, enabled: true },
+  { id: `mcp:mcp-${"b".repeat(32)}`, kind: "mcp", preset: "open_law", label: "국가법령정보센터", available: false, enabled: false, reason: "CONNECTOR_NOT_READY" },
 ];
 
 function makeProxy(captured) {
@@ -145,7 +147,7 @@ test("OpenAPI는 질문 도구 GET·PUT과 정확한 항목 모양을 공개하�
   const tool = contract.components.schemas.QuestionTool;
   assert.equal(tool.additionalProperties, false);
   assert.deepEqual(tool.required, ["id", "kind", "label", "available", "enabled"]);
-  assert.deepEqual(tool.properties.kind.enum, ["approved_knowledge", "connector"]);
+  assert.deepEqual(tool.properties.kind.enum, ["approved_knowledge", "connector", "mcp"]);
   assert.deepEqual(tool.properties.connector_kind.enum, ["daon2_rag", "daon2", "law"]);
   assert.deepEqual(tool.properties.reason.enum, ["NO_SCOPE_SELECTED", "CONNECTOR_NOT_READY", "CONNECTOR_DISABLED"]);
   assert.deepEqual(tool.properties.coverage.enum, ["documents_ontology_rules", "documents_only", "not_connected"]);

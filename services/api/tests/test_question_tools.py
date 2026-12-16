@@ -254,6 +254,60 @@ class QuestionToolsSaveTests(unittest.TestCase):
         self.assertEqual(question_tools.enabled_ids(data), ["approved_knowledge", "connector:kc-law"])
 
 
+class McpToolTests(unittest.TestCase):
+    """연결한 MCP는 노트북에서 고른 것만 쓴다(WO-N14)."""
+
+    def setUp(self):
+        self.db, self.rows = FakeDb(), [{"connection_id": "mcp-" + "a" * 32, "name": "사내 위키", "status": "connected", "tools": [{"name": "search", "enabled": True}]},
+                                        {"connection_id": "mcp-" + "b" * 32, "name": "wiki.example.com", "status": "failed", "tools": [{"name": "search", "enabled": True}]}]
+        owner = self
+
+        class Mcp:
+            def list(self, ctx):
+                owner.seen = (ctx.tenant_id, ctx.actor_id)
+                return owner.rows
+
+        self.service = QuestionToolsService(self.db, None, None, Mcp())
+        self.first = "mcp:mcp-" + "a" * 32
+        self.second = "mcp:mcp-" + "b" * 32
+
+    def test_mcp_is_off_until_chosen(self):
+        tools = by_id(self.service.get(CTX, "notebook-1"))
+        self.assertEqual(tools[self.first], {"id": self.first, "kind": "mcp", "label": "사내 위키", "available": True, "enabled": False})
+        self.assertEqual((tools[self.second]["label"], tools[self.second]["reason"]), ("wiki example com", "CONNECTOR_NOT_READY"))
+        self.assertEqual(self.seen, ("tenant-1", "actor-1"))
+        self.assertEqual(self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1").mcp_connections, frozenset())
+
+    def test_chosen_mcp_reaches_the_question(self):
+        tools = by_id(self.service.put(CTX, "notebook-1", {self.first: True, self.second: True}))
+        self.assertTrue(tools[self.first]["enabled"])
+        self.assertFalse(tools[self.second]["enabled"])
+        state = self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1")
+        self.assertEqual((state.mcp_connections, state.labels), (frozenset({"mcp-" + "a" * 32, "mcp-" + "b" * 32}), ("Daon 승인 지식", "사내 위키")))
+
+    def test_chosen_mcp_that_failed_its_last_check_is_still_tried(self):
+        """마지막 확인이 실패했어도 질문 때 다시 불러 본다. 안 되면 답변이 그 이름을 알려 준다."""
+        self.service.put(CTX, "notebook-1", {self.second: True})
+        tools = {t["id"]: t for t in self.service.get(CTX, "notebook-1")["tools"]}
+        self.assertEqual((tools[self.second]["available"], tools[self.second]["enabled"]), (False, False))
+        self.assertEqual(self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1").mcp_connections, frozenset({"mcp-" + "b" * 32}))
+
+    def test_mcp_without_enabled_tools_cannot_be_used(self):
+        self.service.put(CTX, "notebook-1", {self.first: True})
+        self.rows[0]["tools"] = [{"name": "weather", "enabled": False}]
+        tools = {t["id"]: t for t in self.service.get(CTX, "notebook-1")["tools"]}
+        self.assertEqual((tools[self.first]["available"], tools[self.first]["reason"]), (False, "CONNECTOR_DISABLED"))
+        self.assertEqual(self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1").mcp_connections, frozenset())
+
+    def test_disconnected_mcp_disappears(self):
+        self.service.put(CTX, "notebook-1", {self.first: True})
+        self.rows = []
+        self.assertEqual(self.service.read_state("tenant-1", "workspace-1", "notebook-1", "actor-1").mcp_connections, frozenset())
+        with self.assertRaises(QuestionToolsError) as caught:
+            self.service.put(CTX, "notebook-1", {self.first: True})
+        self.assertEqual(caught.exception.code, "QUESTION_TOOL_UNKNOWN")
+
+
 class QuestionToolStateTests(unittest.TestCase):
     """질문 처리 경로가 쓰는 적용 상태. 화면이 보낸 값이 아니라 서버 저장값으로 정한다."""
 

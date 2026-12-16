@@ -2,7 +2,7 @@
 const CITATION_KEYS = Object.freeze(["citation_id", "source_id", "source_version_id", "evidence_span_id", "page", "origin", "context_item_id", "locator"]);
 
 export function citationKeys(value) {
-  const named = value && typeof value === "object" && value.origin === "mcp_daon_rag" && "document_name" in value;
+  const named = value && typeof value === "object" && ["mcp_daon_rag", "mcp_external"].includes(value.origin) && "document_name" in value;
   return named ? [...CITATION_KEYS, "document_name"] : CITATION_KEYS;
 }
 

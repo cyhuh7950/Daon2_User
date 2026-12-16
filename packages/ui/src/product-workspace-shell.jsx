@@ -11,6 +11,7 @@ import { StudioFallbackGate } from "./studio-panel.jsx";
 import { NotebookTools } from "./notebook-menu.jsx";
 import { ModelSelectionBar } from "./model-selection-bar.jsx";
 import { InfoTip } from "./info-tip.jsx";
+import { McpPicker } from "./mcp-picker.jsx";
 import { QuestionToolsMenu } from "./question-tools-menu.jsx";
 import { NotebookOverview } from "./notebook-overview.jsx";
 import { DaonKnowledgeScopeSection } from "./daon-knowledge-scope-section.jsx";
@@ -18,7 +19,7 @@ import { StudioIcon } from "./studio-icon.js";
 import "./studio-icon.css";
 import { classifyConversationIntent } from "./conversation-intent.js";
 import { secureUuid } from "./secure-uuid.js";
-import { approvedKnowledgeCitationDetail, approvedKnowledgeCitationLabel, citationKeys, citationOriginLabel, numberDuplicateLabels, parseAnswerBlocks, shouldSubmitOnEnter, usesApprovedKnowledge, validCitationDocumentName } from "./answer-presentation.js";
+import { approvedKnowledgeCitationDetail, approvedKnowledgeCitationLabel, citationKeys, citationOriginLabel, isOutsideCitation, numberDuplicateLabels, parseAnswerBlocks, shouldSubmitOnEnter, usesApprovedKnowledge, usesMcp, validCitationDocumentName } from "./answer-presentation.js";
 import { ManualHubView } from "./manual-hub-view.jsx";
 import { AnswerProcess } from "./answer-process.jsx";
 import { MemoOriginBadge } from "./memo-source.jsx";
@@ -32,8 +33,8 @@ import { parseAudioSegment, isAudioSegmentContent, audioSourceSha256 } from "./s
 
 const audioTime = ms => `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
 
-export function OpenLawSourceForm({adapter,connector,onImported,onConnected}) {
-  const [query,setQuery]=useState(''),[confirmed,setConfirmed]=useState(false),[result,setResult]=useState(null);
+export function OpenLawSourceForm({adapter,onImported,onConnected}) {
+  const [query,setQuery]=useState(''),[result,setResult]=useState(null);
   const [selection,setSelection]=useState(null),[article,setArticle]=useState(''),[preview,setPreview]=useState(null);
   const [pending,setPending]=useState(false),[error,setError]=useState(null);
   const request=useRef(null),identity=useRef(null);
@@ -47,22 +48,21 @@ export function OpenLawSourceForm({adapter,connector,onImported,onConnected}) {
     finally{if(current()){request.current=null;setPending(false);}}
   };
   const search=page=>run(async(signal,current)=>{
-    if(!confirmed || !query.trim())return;
+    if(!query.trim())return;
     setPreview(null);setSelection(null);identity.current=null;
-    const value=await adapter.searchOpenLaw({query,page,public_query_confirmed:true},{signal});if(current()){setResult(value);onConnected?.();}
+    const value=await adapter.searchOpenLaw({query,page},{signal});if(current()){setResult(value);onConnected?.();}
   });
   const selected=selection?{mst:selection.mst,effective_date:selection.effective_date,article_code:article || null}:null;
   return <div className="open-law-source-form">
-    <strong>국가법령정보센터 MCP · {result?'공개 조회 확인됨':connector?.status==='connected'?'연결 확인됨':'공개 검색으로 연결 확인 필요'}</strong>
-    <label>공개 법령명<input aria-label="공개 법령명" value={query} maxLength={100} disabled={pending} onChange={event=>{setQuery(event.target.value);setResult(null);setSelection(null);setPreview(null);identity.current=null;}} /></label>
-    <label><input type="checkbox" aria-label="공개 법령명 전송 확인" checked={confirmed} disabled={pending} onChange={event=>{setConfirmed(event.target.checked);setPreview(null);}} />공개 법령명만 외부 전송하는 데 동의합니다. Source·질문·로그인 정보는 보내지 않습니다.</label>
-    <button type="button" disabled={pending || !confirmed || !query.trim() || typeof adapter?.searchOpenLaw!=='function'} onClick={()=>void search(1)}>법령 검색</button>
+    <strong>법령 가져오기<InfoTip label="법령 가져오기">법령 본문이나 조문을 이 노트북의 소스로 저장합니다. 질문할 때 찾아보기만 하려면 위에서 고르기만 하면 됩니다.</InfoTip></strong>
+    <label>법령명<input aria-label="법령명" value={query} maxLength={100} disabled={pending} onChange={event=>{setQuery(event.target.value);setResult(null);setSelection(null);setPreview(null);identity.current=null;}} /></label>
+    <button type="button" disabled={pending || !query.trim() || typeof adapter?.searchOpenLaw!=='function'} onClick={()=>void search(1)}>법령 검색</button>
     {result?<><ul>{result.items.map(item=><li key={`${item.mst}:${item.effective_date}`}><button type="button" disabled={pending} aria-pressed={selection?.mst===item.mst && selection?.effective_date===item.effective_date} onClick={()=>{setSelection(item);setArticle('');setPreview(null);identity.current=null;}}>{item.title} · 시행 {item.effective_date}</button><small>공포일 {item.promulgation_date ?? '미제공'} · 소관부처 {item.ministry ?? '미제공'}</small></li>)}</ul>
       <span>페이지 {result.page} · 총 {result.total_count}건</span><button type="button" disabled={pending || result.page<=1} onClick={()=>void search(result.page-1)}>이전 페이지</button><button type="button" disabled={pending || result.page>=100 || result.page*20>=result.total_count} onClick={()=>void search(result.page+1)}>다음 페이지</button></>:null}
     {selected?<><label>조문 6자리 (비우면 본문)<input aria-label="조문 6자리" value={article} maxLength={6} disabled={pending} onChange={event=>{setArticle(event.target.value);setPreview(null);identity.current=null;}} /></label>
-      <button type="button" disabled={pending || !confirmed || (article!=='' && !/^[0-9]{6}$/u.test(article))} onClick={()=>void run(async(signal,current)=>{const value=await adapter.previewOpenLaw(selected,{signal});if(current())setPreview(value);})}>본문 미리보기</button></>:null}
+      <button type="button" disabled={pending || (article!=='' && !/^[0-9]{6}$/u.test(article))} onClick={()=>void run(async(signal,current)=>{const value=await adapter.previewOpenLaw(selected,{signal});if(current())setPreview(value);})}>본문 미리보기</button></>:null}
     {preview?<><p>시행 {preview.law.effective_date} · 라이선스 미상<br /><small>공포일 {preview.law.promulgation_date ?? '미제공'} · 소관부처 {preview.law.ministry ?? '미제공'}</small></p><pre>{preview.text}</pre>
-      <button type="button" disabled={pending || !confirmed} onClick={()=>void run(async(signal,current)=>{
+      <button type="button" disabled={pending} onClick={()=>void run(async(signal,current)=>{
         const input={...selected,expected_raw_sha256:preview.raw_sha256,expected_text_sha256:preview.text_sha256};
         const fingerprint=JSON.stringify(input);if(identity.current?.fingerprint!==fingerprint)identity.current={fingerprint,key:secureUuid()};
         const value=await adapter.importOpenLaw(input,{idempotencyKey:identity.current.key,signal});if(current()){setPreview(null);identity.current=null;onImported?.(value);}
@@ -629,7 +629,7 @@ export function projectSafeQuestionAnswer(answer, workspaceId, citationUrl, sele
             && citation.context_item_id === source.sourceId)
           : citation.origin === "daon_knowledge"
             ? citation.context_item_id === selectedKnowledgeId
-          : citation.origin === "mcp_daon_rag"
+          : isOutsideCitation(citation)
       );
     if (!validCitation) throw new Error("QUESTION_RESPONSE_INVALID");
     let contentUrl;
@@ -655,10 +655,10 @@ function projectAnswerProcess(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) && value.version === 1 ? value : null;
 }
 
-// 답변 과정의 근거 항목과 같은 소스·버전의 Citation(같은 쪽 우선). 승인 지식 외부 링크(mcp_daon_rag)는 제외한다.
+// 답변 과정의 근거 항목과 같은 소스·버전의 Citation(같은 쪽 우선). 승인 지식·MCP의 외부 근거는 제외한다.
 export function citationForEvidence(answerValue, item) {
   if (!item || typeof item.source_id !== "string" || typeof item.source_version_id !== "string") return null;
-  const candidates = (answerValue?.citations ?? []).filter((citation) => citation.origin !== "mcp_daon_rag"
+  const candidates = (answerValue?.citations ?? []).filter((citation) => !isOutsideCitation(citation)
     && citation.source_id === item.source_id && citation.source_version_id === item.source_version_id);
   return candidates.find((citation) => Number.isSafeInteger(item.page) && citation.page === item.page) ?? candidates[0] ?? null;
 }
@@ -1031,6 +1031,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
   };
   const [knowledgePackages, setKnowledgePackages] = useState([]);
   const [connectors, setConnectors] = useState([]);
+  // MCP는 설정에서 연결하고 「MCP 선택」에서 고른다. 여기에는 법령 소스를 가져올 수 있게 연결된 것만 보인다(WO-N14).
+  const listedConnectors = connectors.filter((connector) => connector.kind !== "mcp" || connector.status === "connected");
+  const [questionToolsRevision, setQuestionToolsRevision] = useState(0);
   const [lawSourcesOnly,setLawSourcesOnly]=useState(false);
   // 스튜디오·질문에 쓸 Source 체크 목록. null이면 준비된 모든 Source(기본). 보고 있는 Source(selectedSource)와 별개다.
   const [uncheckedSourceVersionIds,setUncheckedSourceVersionIds]=useState(()=>new Set());
@@ -1623,21 +1626,9 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
     setSourceAddText("");
   };
 
-  const registerMcpConnector = async () => {
-    if (typeof adapter?.registerConnector !== "function" || sourceAddPending) return;
-    setSourceAddPending(true);
-    setSourceAddError(null);
-    try {
-      await adapter.registerConnector({ kind: "mcp", name: "국가법령정보센터" }, {
-        signal: lifetimeControllerRef.current?.signal,
-      });
-      setSourceAddOpen(false);
-      setLoadRevision((current) => current + 1);
-    } catch (error) {
-      setSourceAddError(safeErrorCode(error, "CONNECTOR_REGISTER_FAILED"));
-    } finally {
-      setSourceAddPending(false);
-    }
+  const openMcpSettings = () => {
+    setSettingsMenuOpen(false);
+    if (onSettingsNavigate) onSettingsNavigate("/settings/mcp-connections"); else window.location.assign("/settings/mcp-connections");
   };
 
   const unregisterMcpConnector = async (connector) => {
@@ -1667,20 +1658,6 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
       }
     }catch(error){if(!signal?.aborted && epoch===workspaceLoadEpochRef.current)setConnectorSafeError(safeErrorCode(error,'CONNECTOR_LIST_FAILED'));}
   };
-  const reconnectLawConnector=async connector=>{
-    if(reconnectRequestRef.current || typeof adapter?.reconnectConnector!=='function')return;
-    const token={controller:new AbortController()},epoch=workspaceLoadEpochRef.current,signal=token.controller.signal;
-    reconnectRequestRef.current=token;setConnectorPending(true);setConnectorSafeError(null);
-    const current=()=>!signal?.aborted && epoch===workspaceLoadEpochRef.current && reconnectRequestRef.current===token;
-    try{const value=await adapter.reconnectConnector(connector.connector_id,{signal});
-      if(current()){
-        setConnectors(items=>items.map(item=>item.connector_id===value.connector_id?value:item));
-        setSourceAddMode('mcp');setSourceAddOpen(true);
-      }
-    }catch(error){if(current())setConnectorSafeError(safeErrorCode(error,'CONNECTOR_RECONNECT_FAILED'));}
-    finally{if(reconnectRequestRef.current===token){reconnectRequestRef.current=null;setConnectorPending(false);}}
-  };
-
   const reconnectNonLawConnector = async (connector) => {
     if (reconnectRequestRef.current || typeof adapter?.reconnectConnector !== "function") return;
     const token = { controller: new AbortController() }, epoch = workspaceLoadEpochRef.current;
@@ -2311,6 +2288,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
               <button type="button" role="menuitem" onClick={() => openModal("organization-policy", settingsButtonRef.current)}><StudioIcon name={ICON_NAMES.policy} size={18} className="menu-icon" /><span><strong>조직 정책</strong><small>읽기 전용</small></span></button>
               <button type="button" role="menuitem" onClick={() => openModal("license", settingsButtonRef.current)}><StudioIcon name={ICON_NAMES.license} size={18} className="menu-icon" /><span><strong>라이선스</strong><small>Edition과 사용 한도</small></span></button>
               <button type="button" role="menuitem" onClick={() => openModal("manual", settingsButtonRef.current)}><StudioIcon name={ICON_NAMES.manual} size={18} className="menu-icon" /><span><strong>사용자 설명서</strong><small>가이드 검색·읽기·다운로드</small></span></button>
+              <button type="button" role="menuitem" data-href="/settings/mcp-connections" onClick={openMcpSettings}><StudioIcon name={ICON_NAMES.model} size={18} className="menu-icon" /><span><strong>MCP 연결</strong><small>주소와 인증키로 연결·끊기</small></span></button>
               <button type="button" role="menuitem" data-href="/settings/tts-engines" onClick={() => { setSettingsMenuOpen(false); if (onSettingsNavigate) onSettingsNavigate("/settings/tts-engines"); else window.location.assign("/settings/tts-engines"); }}><StudioIcon name={ICON_NAMES.model} size={18} className="menu-icon" /><span><strong>음성 엔진</strong><small>오디오·동영상 개요용(관리자)</small></span></button>
               {documentTemplatesSettings ? <button type="button" role="menuitem" data-href="/settings/document-templates" onClick={() => { setSettingsMenuOpen(false); const href = `/settings/document-templates${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`; if (onSettingsNavigate) onSettingsNavigate(href); else window.location.assign(href); }}><StudioIcon name={ICON_NAMES.output} size={18} className="menu-icon" /><span><strong>문서 템플릿</strong><small>작성 결과 문서 모양(PPTX·DOCX)</small></span></button> : null}
               <button type="button" role="menuitem" data-href="/organization/join" onClick={() => { setSettingsMenuOpen(false); if (onSettingsNavigate) onSettingsNavigate("/organization/join"); else window.location.assign("/organization/join"); }}><StudioIcon name={ICON_NAMES.model} size={18} className="menu-icon" /><span><strong>조직 가입</strong><small>초대코드로 조직에 가입 신청</small></span></button>
@@ -2332,13 +2310,12 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
           {sourceAddOpen ? <section className="source-action-dialog source-add-dialog" role="dialog" aria-modal="true" aria-label="Source 추가">
             <header><strong>Source 추가</strong><button type="button" onClick={() => { resetDriveSource(); setSourceAddOpen(false); }} disabled={sourceAddPending} aria-label="Source 추가 닫기">×</button></header>
             <nav className="source-add-tabs" aria-label="Source 유형">
-              {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 연결']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
+              {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 선택']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
             </nav>
             {sourceAddMode === "file" ? <label className="source-add-dropzone"><strong>파일을 선택하세요</strong><small>PDF·TXT·MD·CSV·XLSX·PNG·JPG·PPTX·DOCX·WAV·POTX·DOTX<InfoTip label="지원 형식">질문·Studio 처리 지원: PDF(문서 모델 필요), TXT/MD/CSV, XLSX(내부 모델·셀 검증 필요), PNG/JPG/JPEG(내부 Vision 모델·OCR 필요). PPTX·DOCX(원본 그대로 받음: 병합 표·묶음 도형·노트·머리말 포함, 내부 모델 필요. 매크로·암호·외부 그림 연결 파일은 받지 않음). WAV(PCM16·1~120초·25MiB, QA 내부 ASR와 의미 모델 필요). POTX·DOTX(문서 템플릿 전용: 질문·학습 문서에는 쓰지 않음, 매크로·외부 그림 연결 파일은 받지 않음). MP3/M4A는 미지원</InfoTip></small><input type="file" accept=".pdf,.xlsx,.docx,.pptx,.potx,.dotx,.csv,.txt,.md,.png,.jpg,.jpeg,.wav" onChange={uploadSource} disabled={sourceAddPending} /></label> : null}
             {sourceAddMode === "text" ? <><textarea value={sourceAddText} onChange={(event) => setSourceAddText(event.target.value)} placeholder="복사한 텍스트를 붙여 넣으세요" disabled={sourceAddPending} /><button type="button" className="primary-button" onClick={() => void submitPastedText()} disabled={sourceAddPending || !sourceAddText.trim()}>{sourceAddPending ? "등록 중" : "텍스트 등록"}</button></> : null}
-            {sourceAddMode === "mcp" ? (connectors.some(item=>item.connector_id==='mcp-open-law-go-kr')
-              ? <OpenLawSourceForm adapter={adapter} connector={connectors.find(item=>item.connector_id==='mcp-open-law-go-kr')} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} />
-              : <div className="source-add-unavailable"><strong>국가법령정보센터 MCP<InfoTip label="MCP 연결 등록">명시 등록 후 공개 법령 검색으로 연결을 확인합니다.</InfoTip></strong><button type="button" className="primary-button" onClick={() => void registerMcpConnector()} disabled={sourceAddPending}>{sourceAddPending ? "등록 중" : "MCP 연결 등록"}</button></div>) : null}
+            {sourceAddMode === "mcp" ? <McpPicker studio={adapter?.studioV2} onOpenSettings={openMcpSettings} onChanged={()=>setQuestionToolsRevision(current=>current+1)}
+              renderLaw={typeof adapter?.searchOpenLaw==='function' ? ()=><OpenLawSourceForm adapter={adapter} onConnected={()=>void refreshLawConnector()} onImported={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} /> : null} /> : null}
             {sourceAddMode === "website" ? <WebsiteSourceForm key={workspaceId} adapter={adapter} onRegistered={()=>{setSourceAddOpen(false);setLoadRevision(current=>current+1);}} /> : null}
             {sourceAddMode === "drive" ? <div>
               <label className="source-add-dropzone"><strong>로컬·Google Drive 파일 선택<InfoTip label="Drive 파일 선택">PC에 연결된 Google Drive 또는 로컬 위치에서 파일 사본을 선택하세요. Google 웹 연결·자동 동기화는 지원하지 않습니다.</InfoTip></strong>
@@ -2369,16 +2346,16 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
             {knowledgeSafeError ? <div className="inline-alert compact" role="alert">승인 지식을 불러오지 못했습니다.</div> : null}
           </section>}
           <section className="source-group" aria-labelledby="connector-source-title">
-            <div className="source-group-heading"><h3 id="connector-source-title">연결형 Source</h3><span>{connectors.length}</span></div>
+            <div className="source-group-heading"><h3 id="connector-source-title">연결형 Source</h3><span>{listedConnectors.length}</span></div>
             <ul className="source-list connector-list" aria-label="MCP 및 Daon 승인 지식 Connector 목록">
-              {connectors.map((connector) => (
+              {listedConnectors.map((connector) => (
                 <li className="source-list-row connector-list-row" key={connector.connector_id}>
                   <button type="button" disabled={connector.status !== "connected"} title={connector.status === "connected" ? "연결형 Source 선택" : "사용 불가"} onClick={()=>{if(connector.connector_id==='mcp-open-law-go-kr'){setLawSourcesOnly(true);const source=viewState.sources.find(item=>item.lawSnapshot && item.ready);if(source)selectSource(source);}}}>
                     <span className="source-file-icon knowledge-icon" aria-hidden="true">{connector.kind === "mcp" ? "M" : "K"}</span>
                     <span className="source-row-copy"><strong>{connector.name}</strong><small>{connector.status === "connected" ? `Source ${connector.source_count}개 · ${connector.endpoint_label}` : "사용 불가"}</small></span>
                     <span className={`source-ready-dot ${connector.status === "connected" ? "is-ready" : ""}`} aria-hidden="true" />
                   </button>
-                  {connector.status !== "connected" && typeof adapter?.reconnectConnector === "function" ? <button type="button" disabled={connectorPending} className="source-action-trigger" title="Connector 재연결" aria-label={`${connector.name} 재연결`} onClick={() => {if(connector.connector_id==='mcp-open-law-go-kr')void reconnectLawConnector(connector);else void reconnectNonLawConnector(connector);}}>↻</button> : null}
+                  {connector.status !== "connected" && typeof adapter?.reconnectConnector === "function" ? <button type="button" disabled={connectorPending} className="source-action-trigger" title="Connector 재연결" aria-label={`${connector.name} 재연결`} onClick={() => void reconnectNonLawConnector(connector)}>↻</button> : null}
                   {connector.kind === "mcp" && typeof adapter?.unregisterConnector === "function" ? <button type="button" className="source-action-trigger" title="MCP 연결 삭제" aria-label={`${connector.name} 연결 삭제`} onClick={() => void unregisterMcpConnector(connector)}>×</button> : null}
                 </li>
               ))}
@@ -2507,7 +2484,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
             if (!turns.length) return <div className="conversation-empty"><span className="conversation-orbit" aria-hidden="true"><StudioIcon name="sparkle" size={28} /></span><h3>{viewState.selectedSource || selectedKnowledgeId ? "Source에 대해 무엇이든 물어보세요." : "Source를 추가한 뒤 질문하세요."}<InfoTip label="질문 안내">{viewState.selectedSource || selectedKnowledgeId ? "선택한 Source의 근거와 Citation을 사용해 답합니다." : "답변은 Source가 제공한 지식으로만 만듭니다. Source가 없으면 모델을 호출하지 않습니다."}</InfoTip></h3></div>;
             // Citation을 눌렀을 때 소스 보기(원문 창)를 여는 함수. 답변 과정의 근거 항목도 같은 함수로 연다.
             const openCitation = (event, citation) => {
-              if (citation.origin === "mcp_daon_rag") return;
+              if (isOutsideCitation(citation)) return;
               textCitationRequest.current?.abort();
               setTextCitation(null);
               if(citation.origin==='raw_source' && citation.locator.kind==='section' && /^law-source-[0-9a-f]{32}$/u.test(citation.source_id)){
@@ -2661,11 +2638,11 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                 onOpenEvidence={(event, item) => openEvidence(event, answerValue, item)} />
             </div>;
             // 칩 이름(후속 A-4): 이름이 같은 칩에만 순번을 붙인다.
-            const citationChipLabel = (citation) => citation.origin === "mcp_daon_rag" ? `${citationOriginLabel(citation)} · ${approvedKnowledgeCitationDetail(citation)}` : `${citationOriginLabel(citation, citationSourceName(viewState.sources, citation))} · ${citation.locator.kind === "audio_segment" ? `음성 ${audioTime(parseAudioSegment(citation.locator.value).start_ms)}–${audioTime(parseAudioSegment(citation.locator.value).end_ms)}` : citation.locator.kind === "pptx_block" ? pptxBlockLabel(citation.locator.value) : isOfficePageKind(citation.locator.kind) ? officePageLabel(citation.locator.kind, citation.locator.value) : citation.locator.kind === "docx_block" ? `${parseDocxBlock(citation.locator.value)?.block} · ${parseDocxBlock(citation.locator.value)?.start}–${parseDocxBlock(citation.locator.value)?.end}` : citation.locator.kind === "sheet_cell" ? `${parseSheetCell(citation.locator.value)?.sheet} · ${parseSheetCell(citation.locator.value)?.range}` : citation.locator.kind === "page" ? `${citation.page}쪽` : citation.locator.kind === "image_region" ? "이미지 영역" : "지식 구간"}`;
+            const citationChipLabel = (citation) => isOutsideCitation(citation) ? `${citationOriginLabel(citation)} · ${approvedKnowledgeCitationDetail(citation)}` : `${citationOriginLabel(citation, citationSourceName(viewState.sources, citation))} · ${citation.locator.kind === "audio_segment" ? `음성 ${audioTime(parseAudioSegment(citation.locator.value).start_ms)}–${audioTime(parseAudioSegment(citation.locator.value).end_ms)}` : citation.locator.kind === "pptx_block" ? pptxBlockLabel(citation.locator.value) : isOfficePageKind(citation.locator.kind) ? officePageLabel(citation.locator.kind, citation.locator.value) : citation.locator.kind === "docx_block" ? `${parseDocxBlock(citation.locator.value)?.block} · ${parseDocxBlock(citation.locator.value)?.start}–${parseDocxBlock(citation.locator.value)?.end}` : citation.locator.kind === "sheet_cell" ? `${parseSheetCell(citation.locator.value)?.sheet} · ${parseSheetCell(citation.locator.value)?.range}` : citation.locator.kind === "page" ? `${citation.page}쪽` : citation.locator.kind === "image_region" ? "이미지 영역" : "지식 구간"}`;
             const renderCitations = (answerValue) => {
               const labels = numberDuplicateLabels((answerValue?.citations ?? []).map(citationChipLabel));
               return <div className="citation-row">{answerValue?.citations?.map((citation, citationIndex) => (
-            <a key={citation.citation_id} href={citation.content_url} {...(citation.origin === "mcp_daon_rag" ? { target: "_blank", rel: "noopener noreferrer", title: approvedKnowledgeCitationLabel(citation) } : {})} onClick={(event) => openCitation(event, citation)}>{labels[citationIndex]}</a>
+            <a key={citation.citation_id} href={citation.content_url} {...(isOutsideCitation(citation) ? { target: "_blank", rel: "noopener noreferrer", title: approvedKnowledgeCitationLabel(citation) } : {})} onClick={(event) => openCitation(event, citation)}>{labels[citationIndex]}</a>
           ))}</div>;
             };
             return turns.map((turn, index) => {
@@ -2683,7 +2660,8 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                   {last && memoSave.error ? <p className="inline-alert compact" role="alert">{memoSave.error}</p> : null}</div></article> : null}
                 {turn.answer?.insufficient ? <div className="context-selection-status" role="status"><strong>근거 부족</strong>{turn.answer.next_actions?.length ? <ul>{turn.answer.next_actions.map((action, actionIndex) => <li key={actionIndex}>{action}</li>)}</ul> : null}</div> : null}
                 {!turn.answer?.insufficient && usesApprovedKnowledge(turn.answer) ? <div className="context-selection-status" role="status">승인 지식 사용</div> : null}
-                {last && !turn.answer?.insufficient && !usesApprovedKnowledge(turn.answer) && (viewState.answerIntent === "general_ungrounded" || viewState.answerIntent === "work_support_ungrounded")
+                {!turn.answer?.insufficient && usesMcp(turn.answer) ? <div className="context-selection-status" role="status">MCP 사용</div> : null}
+                {last && !turn.answer?.insufficient && !usesApprovedKnowledge(turn.answer) && !usesMcp(turn.answer) && (viewState.answerIntent === "general_ungrounded" || viewState.answerIntent === "work_support_ungrounded")
                   ? <div className="context-selection-status" role="status">작업 상담 · 근거 미사용</div> : null}
                 {last && !turn.answer?.insufficient && viewState.answerIntent === "work_support_source_backed"
                   ? <div className="context-selection-status" role="status">작업 상담 · Source 사용</div> : null}
@@ -2728,7 +2706,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
               {imageCitationLoaded ? <span className="citation-image-region" aria-label="근거 영역" style={{ left: `${imageCitation.region.x / imageCitation.region.imageWidth * 100}%`, top: `${imageCitation.region.y / imageCitation.region.imageHeight * 100}%`, width: `${imageCitation.region.width / imageCitation.region.imageWidth * 100}%`, height: `${imageCitation.region.height / imageCitation.region.imageHeight * 100}%` }} /> : null}
             </div>}
           </section> : null}</div><form className="conversation-composer" onSubmit={askQuestion}>
-            <QuestionToolsMenu studio={adapter?.studioV2} disabled={questionPending} />
+            <QuestionToolsMenu studio={adapter?.studioV2} disabled={questionPending} revision={questionToolsRevision} />
             <ModelSelectionBar studio={adapter?.studioV2} disabled={questionPending} />
             <label><span className="sr-only">질문</span><textarea rows="1" ref={questionInputRef} disabled={questionPending} placeholder={viewState.selectedSource || selectedKnowledgeId ? "선택한 지식과 작업에 대해 질문하세요" : "작업 내용이나 궁금한 점을 질문하세요"} value={question} onChange={(event) => setQuestion(event.currentTarget.value)} onKeyDown={(event) => { if (!shouldSubmitOnEnter(event)) return; refocusQuestionRef.current = true; void askQuestion(event); }} /></label>
             <button className="composer-submit" type="submit" aria-label="질문 실행" disabled={questionPending || !question.trim()}>↑</button>

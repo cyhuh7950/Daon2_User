@@ -585,7 +585,7 @@ impl WorkspaceCitation {
             && valid_id(&self.source_version_id)
             && valid_id(&self.evidence_span_id)
             && self.page >= 1
-            && matches!(self.origin.as_str(), "raw_source" | "daon_knowledge" | "mcp_daon_rag")
+            && matches!(self.origin.as_str(), "raw_source" | "daon_knowledge" | "mcp_daon_rag" | "mcp_external")
             && valid_id(&self.context_item_id)
             && matches!(self.locator.kind.as_str(), "page" | "section" | "sheet_cell" | "image_region" | "docx_block" | "pptx_block" | "audio_segment" | "pptx_slide" | "docx_part")
             && self.document_name.as_deref().is_none_or(|value| safe_text(value, 255))

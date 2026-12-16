@@ -50,7 +50,7 @@ from .open_law_mcp_client import OpenLawMcpClient
 from .open_law_mcp_server import PROTOCOL as LAW_PROTOCOL,SCHEMA_DIGEST as LAW_SCHEMA_DIGEST
 from .open_law_source_import import OpenLawImportError,OpenLawSourceImportService,OpenLawObjectPromoter
 from .open_law_source_postgres import PostgresOpenLawSourceRepository
-from .open_law_source_access import open_law_enabled,require_open_law_source_access
+from .open_law_source_access import require_open_law_source_access
 from .data_canon import PostgresDataCanonStore
 from .data_canon import canonical_json_bytes
 from .authorization import (
@@ -1039,6 +1039,7 @@ class RuntimeDependencies:
     studio_v2_service: Any | None = None
     memo_source_service: Any | None = None
     knowledge_connector_service: Any | None = None
+    mcp_connection_service: Any | None = None
     tts_engine_service: Any | None = None
     studio_approval_lifecycle_repository: Any | None = None
     organization_repository: SqliteOrganizationRepository | None = None
@@ -2578,7 +2579,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
     )
     connector_registry = dependencies.connector_registry or ConnectorRegistry(
         (
-            create_open_law_connector(api_key=os.environ.get("DAON_OPEN_LAW_API_KEY")),
+            create_open_law_connector(),
         )
     )
     connector_repository = dependencies.connector_repository or (
@@ -2819,6 +2820,11 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         knowledge_connector_service = KnowledgeConnectorService(
             dependencies.cloud_store, provider_cipher, egress_gate=_ConnectorEgressGate(egress_policy_service) if egress_policy_service is not None else None,
             **_connector_env())
+    # 사용자가 설정에서 연결하는 MCP(WO-N14). 관리자 지식 연결과 따로이며 서버 배포 설정이 필요 없다.
+    mcp_connection_service = dependencies.mcp_connection_service
+    if mcp_connection_service is None and dependencies.cloud_store is not None and provider_cipher is not None:
+        from .mcp_connections import McpConnectionService, PostgresMcpConnectionStore
+        mcp_connection_service = McpConnectionService(PostgresMcpConnectionStore(dependencies.cloud_store), provider_cipher)
     if studio_v2_service is not None and knowledge_connector_service is not None and hasattr(studio_v2_service, "set_knowledge_status"):
         from .knowledge_connector_service import ConnectorContext as _ConnectorContext
         _connectors_for_stale = knowledge_connector_service
@@ -4221,10 +4227,12 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             return response
         except WebsiteImportError:raise OpenLawImportError('OPEN_LAW_CONTENT_TOO_LARGE') from None
 
+    LAW_RULE=hashlib.sha256(b'mcp-connection-v1').hexdigest()  # 저장 양식이 요구하는 고정 표시값(정책 아님)
+
     def law_access(ctx,request,action):
         if getattr(request.state,'law_cancelled',False) or time.monotonic()>=request.state.law_deadline:raise OpenLawImportError('OPEN_LAW_TIMEOUT')
         principal=_principal(request,dependencies)
-        if principal.tenant_id!=ctx.tenant_id or principal.user_id!=ctx.actor_id or not open_law_enabled(ctx):
+        if principal.tenant_id!=ctx.tenant_id or principal.user_id!=ctx.actor_id:
             raise OpenLawImportError('OPEN_LAW_ACCESS_DENIED')
         grant=dependencies.authorization_service.authorize_action(principal=principal,workspace_id=ctx.workspace_id,action=action,
             trace_id=ctx.trace_id,policy_version=ctx.policy_version)
@@ -4234,45 +4242,48 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if view.status=='disconnected':raise OpenLawImportError('OPEN_LAW_UNAVAILABLE')
         return principal,grant
 
-    def law_policy(ctx,request,frozen,action=Action.EDIT):
-        principal,grant=law_access(ctx,request,action)
-        if egress_policy_service is None:raise OpenLawImportError('OPEN_LAW_EGRESS_BLOCKED')
-        effective=egress_policy_service.get_effective(_egress_policy_context(principal,ctx.workspace_id,request,dependencies))
-        approvers={'workspace_manager':{Role.PERSONAL_OWNER,Role.ORGANIZATION_ADMIN,Role.WORKSPACE_ADMIN},
-            'organization_admin':{Role.PERSONAL_OWNER,Role.ORGANIZATION_ADMIN},'none':set(Role)}
-        if (effective.mode!='allow_approved_external' or effective.classification!='public'
-            or 'external_api' not in effective.allowed_provider_kinds or 'www.law.go.kr' not in effective.allowed_destinations
-            or effective.max_bytes<=0 or grant.role not in approvers.get(effective.required_approver,set())
-            or frozen and frozen[0]!=effective.fingerprint):raise OpenLawImportError('OPEN_LAW_EGRESS_BLOCKED')
-        # Source-free public law parameters and fixed headers only; privacy
-        # flags remain unchanged, no Source/question/session content is sent.
-        if not frozen:frozen.append(effective.fingerprint)
-        return effective
+    def law_policy(ctx,request,action=Action.EDIT):
+        """도구를 쓰기 전후에 로그인·작업공간·노트북 권한을 다시 본다. MCP 조회는 외부 전송 정책 대상이 아니다(WO-N14)."""
+        law_access(ctx,request,action)
+        return LAW_RULE
 
-    def law_client(ctx,request,frozen):
-        effective=law_policy(ctx,request,frozen)
+    def law_key(ctx):
+        if mcp_connection_service is None:return None
+        from .cloud_storage import CloudDatabaseError
+        from .mcp_connections import McpConnectionContext,McpConnectionError
+        try:return mcp_connection_service.law_key(McpConnectionContext(ctx.tenant_id,ctx.actor_id,ctx.trace_id))
+        except (McpConnectionError,CloudDatabaseError):raise OpenLawImportError('OPEN_LAW_STORAGE_UNAVAILABLE') from None
+
+    def law_register(ctx,request):
+        """설정에서 연결한 사람이 처음 쓸 때 작업공간 등록을 대신 만든다. 화면에서 따로 등록하지 않는다."""
+        principal=_principal(request,dependencies)
+        dependencies.authorization_service.authorize_action(principal=principal,workspace_id=ctx.workspace_id,action=Action.EDIT,
+            trace_id=ctx.trace_id,policy_version=ctx.policy_version)
+        if dependencies.open_law_client is None and not law_key(ctx):raise OpenLawImportError('OPEN_LAW_CREDENTIAL_REQUIRED')
+        try:
+            if scoped_open_law(principal,ctx.workspace_id).status=='disconnected':
+                set_scoped_open_law(principal,ctx.workspace_id,'unavailable','CONNECTOR_NOT_VERIFIED')
+        except ConnectorError:
+            view=create_open_law_connector(has_key=True).view()
+            if connector_repository is not None:connector_repository.register(ctx.tenant_id,ctx.workspace_id,ctx.actor_id,view)
+            else:open_law_registrations[(ctx.tenant_id,ctx.workspace_id)]=view
+
+    def law_client(ctx,request):
+        law_policy(ctx,request)
+        key=None if dependencies.open_law_client is not None else law_key(ctx)
+        if dependencies.open_law_client is None and not key:raise OpenLawImportError('OPEN_LAW_CREDENTIAL_REQUIRED')
         def delegate():
-            return dependencies.open_law_client or OpenLawMcpClient(api_key=os.environ.get('DAON_OPEN_LAW_API_KEY'),enabled=True,qa_workspace_id=ctx.workspace_id,
-                authorize_context=lambda current:law_policy(current,request,frozen).fingerprint,
-                max_raw_bytes=min(2097152,effective.max_bytes),
+            return dependencies.open_law_client or OpenLawMcpClient(api_key=key,enabled=True,qa_workspace_id=ctx.workspace_id,
+                authorize_context=lambda current:law_policy(current,request),
                 timeout_seconds=min(10,max(.001,request.state.law_deadline-time.monotonic())))
         def invoke(current,tool,inputs,function,*args):
-            law_policy(current,request,frozen);started=time.monotonic();code='OPEN_LAW_TOOL_SUCCEEDED'
-            principal=_principal(request,dependencies)
-            observed=connector_repository.law_verification(current.tenant_id,current.workspace_id,current.actor_id)[2] if connector_repository is not None else scoped_open_law(principal,current.workspace_id)
+            law_policy(current,request);started=time.monotonic();code='OPEN_LAW_TOOL_SUCCEEDED'
             outcome=AuditOutcome.SUCCEEDED
             try:
-                value=function(current,*args);law_policy(current,request,frozen)
+                value=function(current,*args);law_policy(current,request)
                 return value
             except (OpenLawError,OpenLawImportError) as error:
                 code=OpenLawImportError(str(error)).code;outcome=AuditOutcome.FAILED
-                if code in {'OPEN_LAW_CREDENTIAL_REQUIRED','OPEN_LAW_UPSTREAM_FAILED'}:
-                    if connector_repository is not None:
-                        connector_repository.mark_law_unavailable(current.tenant_id,current.workspace_id,current.actor_id,code,observed)
-                    elif open_law_registrations.get((current.tenant_id,current.workspace_id)) is observed and observed.status=='connected':
-                        open_law_registrations[(current.tenant_id,current.workspace_id)]=replace(observed,status='unavailable',error_code=code,
-                            last_checked_at=datetime.now(timezone.utc).isoformat().replace('+00:00','Z'))
-                        open_law_receipts.pop((current.tenant_id,current.workspace_id),None)
                 raise
             except Exception:
                 code='OPEN_LAW_UPSTREAM_FAILED';outcome=AuditOutcome.FAILED
@@ -4283,7 +4294,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                     action='open_law.tool',target_type='connector',target_id='mcp-open-law-go-kr',outcome=outcome,
                     trace_id=current.trace_id,policy_version=current.policy_version,metadata={'notebook_id':current.notebook_id,
                         'destination_id':'www.law.go.kr','tool_id':tool,'input_fingerprint':hashlib.sha256(canonical_json_bytes(inputs)).hexdigest(),
-                        'policy_fingerprint':frozen[0],'reason_code':code,'elapsed_ms':max(0,int((time.monotonic()-started)*1000))}))
+                        'reason_code':code,'elapsed_ms':max(0,int((time.monotonic()-started)*1000))}))
         class ScopedClient:
             def search(self,current,query,page):return invoke(current,'search_law',{'query':query,'page':page},delegate().search,query,page)
             def read(self,current,selection):return invoke(current,'get_law_text',_dataclass_json(selection),delegate().read,selection)
@@ -4298,22 +4309,22 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if (view.status!='connected' or not isinstance(receipt,dict) or set(receipt)!={'protocol_version','tool_schema_digest','checked_at'}
             or receipt['protocol_version']!=LAW_PROTOCOL or receipt['tool_schema_digest']!=LAW_SCHEMA_DIGEST):raise OpenLawImportError('OPEN_LAW_UNAVAILABLE')
 
-    def law_repository(ctx,request,frozen):
+    def law_repository(ctx,request):
         if dependencies.open_law_repository is not None:return dependencies.open_law_repository,False
         dsn=dependencies.settings.cloud_database_dsn
         if dsn is None:raise OpenLawImportError('OPEN_LAW_STORAGE_UNAVAILABLE')
         return _OpenLawRequestRepository(dsn,request_deadline=request.state.law_deadline,
             cancelled=lambda:getattr(request.state,'law_cancelled',False),
             canon_store=PostgresDataCanonStore(dsn,creation_enforcer=enforce_license_creation if license_enforcement_enabled else None),
-            policy_fingerprint=lambda current:law_policy(current,request,frozen).fingerprint),True
+            policy_fingerprint=lambda current:law_policy(current,request)),True
 
-    def law_service(ctx,request,frozen):
+    def law_service(ctx,request):
         principal,_=law_access(ctx,request,Action.EDIT);law_verified(ctx,principal)
-        client=law_client(ctx,request,frozen)
+        client=law_client(ctx,request)
         if dependencies.open_law_import_service is not None:return dependencies.open_law_import_service,None
         if dependencies.object_queue_store is None or dependencies.website_storage is None:raise OpenLawImportError('OPEN_LAW_STORAGE_UNAVAILABLE')
-        repo,owned=law_repository(ctx,request,frozen)
-        def authorize(current):law_policy(current,request,frozen)
+        repo,owned=law_repository(ctx,request)
+        def authorize(current):law_policy(current,request)
         return OpenLawSourceImportService(repo,_OpenLawRequestPromoter(dependencies.object_queue_store,dependencies.website_storage,request_deadline=request.state.law_deadline),
             client=client,authorize_context=authorize),repo if owned else None
 
@@ -4334,21 +4345,20 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         try:return await asyncio.to_thread(function,*args)
         except OpenLawError as error:raise OpenLawImportError(str(error)) from None
 
-    async def law_request_context(id,body,request):
+    async def law_request_context(id,body,request,register=False):
         principal=_principal(request,dependencies)
         ctx=website_context(principal,id,body['notebook_id'],request)
+        if register:await asyncio.to_thread(law_register,ctx,request)
         await asyncio.to_thread(law_access,ctx,request,Action.EDIT)
         return ctx,principal
 
     @app.post('/api/v1/workspaces/{id}/connectors/mcp-open-law-go-kr/law-search',operation_id='searchOpenLaw')
     async def search_open_law(id:str,request:Request):
-        body=await law_body(request,{'notebook_id','query','page','public_query_confirmed'})
-        try:
-            validate_search(body['query'],body['page'])
-            if body['public_query_confirmed'] is not True:raise ValueError
-        except (OpenLawError,ValueError):raise OpenLawImportError('OPEN_LAW_INPUT_INVALID') from None
-        ctx,principal=await law_request_context(id,body,request);frozen=[]
-        client=law_client(ctx,request,frozen)
+        body=await law_body(request,{'notebook_id','query','page'})
+        try:validate_search(body['query'],body['page'])
+        except OpenLawError:raise OpenLawImportError('OPEN_LAW_INPUT_INVALID') from None
+        ctx,principal=await law_request_context(id,body,request,register=True)
+        client=law_client(ctx,request)
         if connector_repository is not None:
             view,receipt,registration=await asyncio.to_thread(connector_repository.law_verification,ctx.tenant_id,id,ctx.actor_id)
         else:
@@ -4360,16 +4370,16 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             if (not isinstance(receipt,dict) or set(receipt)!={'protocol_version','tool_schema_digest','checked_at'}
                 or receipt.get('protocol_version')!=LAW_PROTOCOL or receipt.get('tool_schema_digest')!=LAW_SCHEMA_DIGEST
                 or not isinstance(receipt.get('checked_at'),str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T.{1,48}',receipt['checked_at'])):raise OpenLawImportError('OPEN_LAW_PROTOCOL_INVALID')
-            law_policy(ctx,request,frozen)
+            law_policy(ctx,request)
             if connector_repository is not None:
                 await asyncio.to_thread(connector_repository.verify_law,ctx.tenant_id,id,ctx.actor_id,receipt,registration)
             else:
                 if scoped_open_law(principal,id) is not registration:raise OpenLawImportError('OPEN_LAW_UNAVAILABLE')
                 open_law_receipts[(ctx.tenant_id,id)]=receipt
                 set_scoped_open_law(principal,id,'connected',None)
-        law_policy(ctx,request,frozen)
+        law_policy(ctx,request)
         result=await law_call(client.search,ctx,body['query'],body['page'])
-        law_policy(ctx,request,frozen)
+        law_policy(ctx,request)
         try:validate_search_result(result,body['page'])
         except OpenLawError:raise OpenLawImportError('OPEN_LAW_PROTOCOL_INVALID') from None
         return law_json({'data':result,'meta':{'trace_id':ctx.trace_id}})
@@ -4379,9 +4389,9 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         body=await law_body(request,{'notebook_id','mst','effective_date','article_code'})
         try:selection=OpenLawSelection(body['mst'],body['effective_date'],body['article_code'])
         except OpenLawError:raise OpenLawImportError('OPEN_LAW_INPUT_INVALID') from None
-        ctx,_=await law_request_context(id,body,request);frozen=[];service,owned=law_service(ctx,request,frozen)
+        ctx,_=await law_request_context(id,body,request);service,owned=law_service(ctx,request)
         try:
-            document=await law_call(service.preview,ctx,selection);law_policy(ctx,request,frozen)
+            document=await law_call(service.preview,ctx,selection);law_policy(ctx,request)
             return law_json({'data':{'law':document.law,'text':document.text_content.decode('utf-8'),'raw_sha256':document.raw_sha256,
                 'text_sha256':document.text_sha256,'fetched_at':document.fetched_at,'extraction_version':document.extraction_version},'meta':{'trace_id':ctx.trace_id}})
         finally:
@@ -4394,10 +4404,10 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}',key) or any(not isinstance(body[k],str) or not re.fullmatch('[0-9a-f]{64}',body[k]) for k in ('expected_raw_sha256','expected_text_sha256')):raise OpenLawImportError('OPEN_LAW_INPUT_INVALID')
         try:selection=OpenLawSelection(body['mst'],body['effective_date'],body['article_code'])
         except OpenLawError:raise OpenLawImportError('OPEN_LAW_INPUT_INVALID') from None
-        ctx,_=await law_request_context(id,body,request);frozen=[];service,owned=law_service(ctx,request,frozen)
+        ctx,_=await law_request_context(id,body,request);service,owned=law_service(ctx,request)
         try:
             result=await law_call(service.import_selection,ctx,selection,body['expected_raw_sha256'],body['expected_text_sha256'],key)
-            law_policy(ctx,request,frozen)
+            law_policy(ctx,request)
             return law_json({'data':{'kind':'open_law_import','id':result.snapshot_id,'version':'1','attributes':_dataclass_json(result)},'meta':{'trace_id':ctx.trace_id}},status=200 if result.replayed else 201)
         finally:
             if owned is not None:owned.close()
@@ -4407,8 +4417,8 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if set(request.query_params)!={'notebook_id'} or len(request.query_params.getlist('notebook_id'))!=1 or not re.fullmatch(r'law-version-[0-9a-f]{32}',version_id):raise OpenLawImportError('OPEN_LAW_INPUT_INVALID')
         nb=request.query_params['notebook_id']
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}',nb):raise OpenLawImportError('OPEN_LAW_INPUT_INVALID')
-        principal=_principal(request,dependencies);ctx=website_context(principal,id,nb,request);frozen=[]
-        law_policy(ctx,request,frozen,Action.VIEW);law_verified(ctx,principal);repo,owned=law_repository(ctx,request,frozen)
+        principal=_principal(request,dependencies);ctx=website_context(principal,id,nb,request)
+        law_policy(ctx,request,Action.VIEW);law_verified(ctx,principal);repo,owned=law_repository(ctx,request)
         try:
             def read():
                 snapshot=repo.get_snapshot(ctx,version_id)
@@ -4424,7 +4434,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 if repo.get_snapshot(ctx,version_id)!=snapshot:raise OpenLawImportError('OPEN_LAW_ACCESS_DENIED')
                 return snapshot,raw.decode('utf-8',errors='strict')
             snapshot,text=await asyncio.to_thread(read)
-            law_policy(ctx,request,frozen,Action.VIEW)
+            law_policy(ctx,request,Action.VIEW)
             return law_json({'data':{'snapshot':_dataclass_json(snapshot),'text':text},'meta':{'trace_id':ctx.trace_id}})
         finally:
             if owned:repo.close()
@@ -4596,7 +4606,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             trace_id=request.state.trace_id, policy_version=dependencies.settings.policy_version,
         )
         if body.kind == "mcp" and body.name == "국가법령정보센터":
-            connector = create_open_law_connector(api_key=os.environ.get("DAON_OPEN_LAW_API_KEY"))
+            connector = create_open_law_connector(has_key=True)
         else:
             raise ConnectorError("CONNECTOR_KIND_UNSUPPORTED")
         # Law registration has no Notebook/public consent input. Do not probe
@@ -5041,7 +5051,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if intent not in _QUESTION_MODES:
             raise QuestionAnsweringError("QUESTION_RESPONSE_INVALID", status=500)
         citations = tuple(getattr(stored, "citations", ()))
-        has_source_context = context_mode != "general_ungrounded" or any(getattr(item, "origin", "") == "mcp_daon_rag" for item in citations)
+        has_source_context = context_mode != "general_ungrounded" or any(getattr(item, "origin", "") in {"mcp_daon_rag", "mcp_external"} for item in citations)
         mode = intent
         if has_source_context and intent == "work_support":
             mode = "explicit_source_lookup"
@@ -5351,6 +5361,34 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             answer, request, id, question=body.question, context_mode=context_mode,
         )
 
+    def _recent_question_turns(context):  # type: ignore[no-untyped-def]
+        if notebook_copy_service is None:
+            return ()
+        turns = notebook_copy_service.list_chat_turns(
+            NotebookContext(context.tenant_id, context.workspace_id, context.actor_id, context.trace_id, context.policy_version),
+            context.notebook_id, limit=3)
+        return tuple((str(turn["question"]), str((turn.get("answer") or {}).get("answer", ""))) for turn in turns)
+
+    def _knowledge_plan_audit(context, selection):  # type: ignore[no-untyped-def]
+        dependencies.audit_store.append(AuditEventDraft(
+            event_id="kp-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
+            tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.knowledge_plan", target_type="notebook",
+            target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED, trace_id=context.trace_id, policy_version=context.policy_version,
+            metadata={"provider_kind": selection.provider_kind}))
+
+    if mcp_connection_service is not None and question_answering_service is not None and hasattr(question_answering_service, "set_mcp"):
+        from .question_mcp import QuestionMcp
+
+        def _question_mcp_audit(context, record):  # type: ignore[no-untyped-def]
+            dependencies.audit_store.append(AuditEventDraft(
+                event_id="mq-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
+                tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.mcp_call", target_type="mcp_connection",
+                target_id=str(record["connection_id"]), outcome=AuditOutcome.SUCCEEDED if record["reason_code"] is None else AuditOutcome.FAILED,
+                trace_id=context.trace_id, policy_version=context.policy_version,
+                metadata={"notebook_id": context.notebook_id, **{k: record[k] for k in ("tool", "reason_code", "elapsed_ms")}}))
+
+        question_answering_service.set_mcp(QuestionMcp(mcp_connection_service, audit=_question_mcp_audit),
+                                           history=_recent_question_turns, plan_audit=_knowledge_plan_audit)
     if knowledge_connector_service is not None:
         register_knowledge_connector_routes(app, dependencies, knowledge_connector_service)
         from .knowledge_scope_service import KnowledgeScopeService, register_knowledge_scope_routes
@@ -5372,21 +5410,6 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if os.environ.get("DAON_NOTEBOOK_EXTERNAL_EVIDENCE_ENABLED", "false") == "true" and hasattr(question_answering_service, "set_external_evidence"):
             from .question_external_evidence import NotebookKnowledgeEvidence
             knowledge_evidence = NotebookKnowledgeEvidence(knowledge_scope_service, knowledge_connector_service)
-
-            def _recent_question_turns(context):  # type: ignore[no-untyped-def]
-                if notebook_copy_service is None:
-                    return ()
-                turns = notebook_copy_service.list_chat_turns(
-                    NotebookContext(context.tenant_id, context.workspace_id, context.actor_id, context.trace_id, context.policy_version),
-                    context.notebook_id, limit=3)
-                return tuple((str(turn["question"]), str((turn.get("answer") or {}).get("answer", ""))) for turn in turns)
-
-            def _knowledge_plan_audit(context, selection):  # type: ignore[no-untyped-def]
-                dependencies.audit_store.append(AuditEventDraft(
-                    event_id="kp-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
-                    tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.knowledge_plan", target_type="notebook",
-                    target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED, trace_id=context.trace_id, policy_version=context.policy_version,
-                    metadata={"provider_kind": selection.provider_kind}))
 
             def _knowledge_plan_dropped_audit(context, selection, dropped):  # type: ignore[no-untyped-def]
                 dependencies.audit_store.append(AuditEventDraft(
@@ -5473,6 +5496,9 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             from .notebook_overview import NotebookOverviewService, register_notebook_overview_routes
             register_notebook_overview_routes(app, dependencies, NotebookOverviewService(dependencies.cloud_store))
 
+    if mcp_connection_service is not None:
+        from .mcp_connection_routes import register_mcp_connection_routes
+        register_mcp_connection_routes(app, dependencies, mcp_connection_service)
     if dependencies.cloud_store is not None:
         from .knowledge_package_import import PostgresKnowledgePackageImporter
         from .knowledge_package_import_routes import register_knowledge_package_import_routes
@@ -5489,7 +5515,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         # 질문 도구(NB2-F1): 노트북·사용자별 저장값을 질문 처리 때 서버가 다시 읽어 적용한다. 지식 연결 목록은 질문 경로와 같은 공용 연결 기준이다.
         from .question_tools import QuestionToolsService, register_question_tools_routes
         question_tools_service = QuestionToolsService(
-            dependencies.cloud_store, knowledge_connector_service, os.environ.get("DAON_SHARED_KNOWLEDGE_CONNECTOR_TENANT") or None)
+            dependencies.cloud_store, knowledge_connector_service, os.environ.get("DAON_SHARED_KNOWLEDGE_CONNECTOR_TENANT") or None, mcp_connection_service)
         register_question_tools_routes(app, dependencies, question_tools_service)
         if question_answering_service is not None and hasattr(question_answering_service, "set_question_tools_reader"):
             question_answering_service.set_question_tools_reader(question_tools_service.read_state)
