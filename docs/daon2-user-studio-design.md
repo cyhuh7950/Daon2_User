@@ -463,7 +463,7 @@ Daon2-User의 본질은 **Daon2·Daon2-RAG가 만든 지식 자산(RAG, GraphRAG
 | Connector 레지스트리 | `services/api/.../mcp_connector.py` (종류 `mcp`, `daon_approved_knowledge`, 상태 `connected/disconnected/unavailable`) | **구현됨.** 단, 이름과 달리 표준 MCP 클라이언트가 아니라 "MCP 유사" 서버 소유 레지스트리 |
 | 승인 지식 Connector | `approved_knowledge_connector.py` (`publish/read/search`) | **메모리 기반 스텁 수준**(원격 Daon2 호출 없음) |
 | RuleSet Connector | `ruleset_connector.py` | 스텁 수준 |
-| 실제 MCP 연결 | 기존 설계서 §46 (국가법령정보센터 한정, 고정 stdio 서버) | **설계 존재, 법령 1종 한정.** 임의 MCP URL·사용자 명령 실행 제외 |
+| 실제 MCP 연결 | 기존 설계서 §46 (국가법령정보센터 한정, 고정 stdio 서버) | **일반 MCP로 넓힘(WO-N14, 2026-12-16).** 사용자가 설정 「MCP 연결」에서 임의 MCP URL을 연결한다. 사용자 명령 실행은 제외 |
 | GraphRAG·온톨로지·외부 vector | 기존 설계서 §40·§42 등 "제외" 명시 | **Daon2-User 쪽 미구현·명시적 제외** |
 | **Daon2-RAG의 MCP** | WSL-server `~/deploy/daon2-rag` 설계서 §5.10(문서 RAG MCP, 소스 개발·기본 OFF·미인수)과 `engines/daon_runtime/app/mcp_*.py`(런타임 어댑터, 2025-06-18) | **설계·소스 존재, 미가동·미검증.** 상세는 §7A.3.2 |
 | **Daon2의 MCP 서버** | `~/deploy/daon2` 결정 기록 | **없음.** MCP는 Daon2가 외부 도구를 호출하는 용도, 범용 gateway는 Daon3 |
@@ -487,7 +487,7 @@ Daon2-User (MCP Host/Client)
 #### 7A.3.1 표준 준수
 
 - MCP 공식 사양을 따른다. 기준 판본은 Daon2-RAG 설계서(§5.10)가 고정한 **2026-07-28**이며, 구현된 런타임 어댑터(2025-06-18)와 기존 daon-user §46의 2025-11-25도 판본 어댑터(§7A.10.3)로 지원한다. 구현 착수 시점에 공식 사양을 재확인한다.
-- 전송: **Streamable HTTP**를 원격 서버(Daon2·Daon2-RAG) 기본으로, stdio는 로컬·번들 서버(법령)에 한정. 현재 Daon2-RAG 런타임 어댑터는 단순 JSON-RPC POST이므로 이를 우선 지원한다.
+- 전송: **Streamable HTTP**를 원격 서버(Daon2·Daon2-RAG) 기본으로, stdio는 로컬·번들 서버(법령)에 한정. 사용자가 연결하는 일반 MCP는 Streamable HTTP만(WO-N14). 현재 Daon2-RAG 런타임 어댑터는 단순 JSON-RPC POST이므로 이를 우선 지원한다.
 - 수명주기: 판본에 따라 `server/discover`(2026-07-28) 또는 `initialize`(구 판본) → capability 협상 → `tools/list`·`resources/list`·`prompts/list` → 호출.
 - 인증: MCP 권한 부여(OAuth 2.1 계열) 또는 조직 서비스 토큰. 자격정보는 서버 측에만 보관하고 브라우저에는 노출하지 않는다.
 - 호스트가 모든 호출을 중개한다. LLM이 임의 URL·명령을 지정할 수 없다(기존 §46.3 원칙 유지).
@@ -1147,6 +1147,7 @@ POST /api/v1/notebooks/nb_1/studio/outputs
 | 2026-10-20 | 1차에 넣을 NotebookLM 부가 동작: **마인드맵 노드에서 질문, 플래시카드·퀴즈 학습 히스토리, 보고서 형식 선택(요약·브리핑·블로그 등)**. | §5.2에 명세 추가. 나머지(오디오 대화 개입 등)는 후속 | §5.2, §16-8 |
 | 2026-10-20 | 일일 생성 수·비용 할당 정책은 **1차에 없음**. 외부 Provider 사용 시 기존 운영 한도 정책을 따른다. | §12 동시 생성 한도만 적용 | §16-9 |
 | 2026-10-20 | Daon2-RAG·Daon2 MCP의 사용자 권한 전달 방식은 **미정**(수신측 회신 후 결정). 가상 서버는 서비스 계정 + 범위 필터 방식으로 시험한다. | 요청 R-RAG-08, R-D2-08 | §7A.8 |
+| 2026-12-16 | **연결 가능한 모든 MCP를 설정 「MCP 연결」에서 연결하고, 노트북 「MCP 선택」에서 쓸 것만 고른다.** MCP는 외부 정보를 참조하는 통로이므로 외부 전송 정책을 적용하지 않는다(신산님). | 「임의 MCP URL 제외」를 대체. 명령 실행 제외는 유지 | §7A.2, WO-N14 |
 | 2026-10-20 | 개발은 로컬, 테스트는 WSL-server `~/deploy/daon2-user` 배포. 원격은 `sinsan-develop/Daon2_User`. | 환경 문서 참조 | 환경 문서 |
 
 > 기존 §16 열린 질문 중 위 결정으로 해소된 항목은 1, 2(LLM 부분), 13, 14, 15번이다(17번은 수신측 회신 대기, 18·19번 해소). 인터뷰 2차로 4(공유), 10(맞춤설정), 11(복사), 12(애널리틱스)도 해소되었다. 나머지는 인터뷰에서 계속 확정한다.
