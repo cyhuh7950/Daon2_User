@@ -123,21 +123,27 @@ def fallback_calls(tools: Sequence[Mapping[str, Any]], question: str) -> tuple[C
 
 
 _PARTICLE = re.compile(r"(?<=[가-힣]{2})(?:에서|으로|에게|까지|부터|은|는|이|가|을|를|과|와|의|에|로|도|만)$")
-_ASKING = re.compile(r"언제|어디|누구|누가|무엇|무슨|어떤|어떻게|얼마|몇|왜|뭐|해야|하나요|되나요|인가요|있나요|알려|찾아|설명해|요약|정리해|해줘|주세요")
+_ASKING = re.compile(r"(?:언제|어디|누구|누가|무엇|무슨|어떤|어떻게|얼마|몇|왜|뭐)(?:나|든지|인지|인가요|인가|이에요|예요|야)?|해야|하나요|되나요|인가요|있나요|주나요|합니까|됩니까|입니까"
+                     r"|(?:(?:알려|찾아|설명해|요약해|정리해)(?:줘|줄래|주세요|주십시오|봐|요)?|요약|해줘|주세요)")
+
+
+MAX_GRAMS = 200  # 긴 입력에서 고르는 시간이 길어지지 않게 한다
 
 
 def _grams(text: str) -> set[str]:
     """찾을 말을 두 글자씩 나눈다. 묻는 말과 조사는 어느 부분에나 나와 엉뚱한 곳을 고르게 하므로 뺀다."""
-    words = [_PARTICLE.sub("", w) for w in re.findall(r"[0-9a-z]+|[가-힣]+", text.lower()) if not _ASKING.match(w)]
-    return {w[i:i + 2] for w in words for i in range(max(1, len(w) - 1))}
+    words = [_PARTICLE.sub("", w) for w in re.findall(r"[0-9a-z]+|[가-힣]+", text.lower())]
+    words = [w for w in words if not _ASKING.fullmatch(w)] or words
+    return set(list(dict.fromkeys(w[i:i + 2] for w in words for i in range(max(1, len(w) - 1))))[:MAX_GRAMS])
 
 
 def _relevance(passages: Sequence[str], about: str) -> list[float]:
     """부분마다 질문과 맞는 정도(BM25). 드문 말일수록, 되풀이될수록 높다."""
     average = sum(map(len, passages)) / len(passages)
     scores = [0.0] * len(passages)
+    lowered = [passage.lower() for passage in passages]
     for gram in sorted(_grams(about)):
-        counts = [passage.lower().count(gram) for passage in passages]
+        counts = [passage.count(gram) for passage in lowered]
         held = sum(count > 0 for count in counts)
         for n, count in enumerate(counts):
             if count:
@@ -215,7 +221,7 @@ class QuestionMcp:
                 started, code = self._clock(), None
                 try:
                     text = self._connections.call(scope, tool["connection_id"], tool["name"], arguments).text
-                    passages = pick_passages(text, question + " " + " ".join(str(v) for v in arguments.values()))
+                    passages = pick_passages(text, question + " " + " ".join(str(v) for v in arguments.values() if not re.fullmatch(r"\d{5,}", str(v))))  # 문서 번호와 날짜는 찾을 말이 아니다
                     found = [_evidence(tool, arguments, passage) for passage in passages] + found  # 목록보다 뒤에 읽은 본문이 먼저다
                     results.append((f"{tool['connection_name']} / {tool['name']}", "\n\n".join(passages) or "결과 없음"))
                     answers += 1

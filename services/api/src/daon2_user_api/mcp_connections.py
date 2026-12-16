@@ -104,9 +104,14 @@ _LAW_CHAT_TOOLS: dict[str, dict[str, Any]] = {
                          "mst": {"type": "string", "description": "search_law 결과의 mst"}, "effective_date": {"type": "string", "description": "search_law 결과의 effective_date"},
                          "article_code": {"type": "string", "description": "읽을 조문 하나. 예: 제95조의2"}}}},
 }
-_ARTICLE = re.compile(r"제?(\d{1,4})(?:조)?(?:의(\d{1,2}))?(?!\d)")
+_ARTICLE = re.compile(r"(?<!\d)(\d{1,4})조(?:의(\d{1,2})(?!\d))?")
+_ARTICLE_NUMBER = re.compile(r"제?(\d{1,4})(?:(?:의|-)(\d{1,2}))?")
 _ARTICLE_START = re.compile(r"\n(?=\s*제\d+(?:장|절|관|조)(?:의\d+)?[ (])")  # 조문 단위로 나눠야 질문과 맞는 조문을 고를 수 있다.
-_LAW_NAME = re.compile(r"^.*?(?:법률|법|규정|규칙|세칙|령)(?:\s*시행(?:령|규칙))?(?=$|\s|에서|에|의|은|는|을|를|이|가|도|상|과|와)")
+_LAW_END = r"(?:법률|법|규정|규칙|세칙|령)(?:\s*시행(?:령|규칙))?(?=$|\s|으로|로|에서|에|의|은|는|을|를|이|가|도|상|과|와)"
+_LAW_NAME = re.compile(r"^.*?" + _LAW_END)
+_LONG_LAW_NAME = re.compile(r"^.*(?:관한|위한|대한|따른|의한)\s+(?:\S+\s+)?\S*?" + _LAW_END)  # 「○○에 관한 (특별)법률」
+_LAST_LAW_NAME = re.compile(r"\S+?" + _LAW_END + "$")
+_NOT_A_LAW = frozenset({"법", "법률", "법령", "규정", "규칙", "대통령", "시행령", "시행규칙"})
 
 
 def law_article(value: object) -> str | None:
@@ -114,15 +119,19 @@ def law_article(value: object) -> str | None:
     text = re.sub(r"\s+", "", str(value or ""))
     if re.fullmatch(r"\d{6}", text):
         return text
-    found = _ARTICLE.match(text)
+    found = _ARTICLE.search(text) or _ARTICLE_NUMBER.fullmatch(text)
     return f"{int(found[1]):04}{int(found[2] or 0):02}" if found else None
 
 
-def law_name(query: str) -> str:
-    """긴 검색어 앞부분의 법령 이름. 국가법령정보센터는 법령 이름으로만 찾는다."""
-    query = re.split(r"\s*제\s*\d+\s*조", query, maxsplit=1)[0].strip() or query
-    found = _LAW_NAME.match(query)
-    return (found[0] if found else query).strip()[:100]
+def law_names(query: str) -> tuple[str, ...]:
+    """긴 검색어에서 찾아볼 법령 이름(차례대로). 국가법령정보센터는 법령 이름으로만 찾는다. 조문·낫표·문장부호를 떼고, 긴 이름부터 본다."""
+    quoted = re.search(r"[「『]([^」』]{2,100})[」』]", query)
+    text = re.sub(r"[^\w\s·ㆍ-]+", " ", quoted[1] if quoted else query)
+    text = re.sub(r"\s+", " ", re.split(r"제?\s*\d+\s*조", text, maxsplit=1)[0] if not re.match(r"\s*제?\s*\d+\s*조", text) else text).strip()
+    names = [text[:100], *(found[0].strip() for found in (_LONG_LAW_NAME.match(text), _LAW_NAME.match(text)) if found)]
+    last = _LAST_LAW_NAME.search(names[-1])
+    names += [last[0]] if last else []
+    return tuple(dict.fromkeys(name for name in names if name and name not in _NOT_A_LAW))
 
 
 def _clean_tools(listed: Sequence[Mapping[str, Any]], previous: Mapping[str, bool]) -> list[dict[str, Any]]:
@@ -480,10 +489,14 @@ class McpConnectionService:
         try:
             if tool == "search_law":
                 asked, page = str(arguments.get("query") or "").strip(), arguments.get("page")
-                page = page if type(page) is int else 1
-                found = client.search(law, asked, page) if 0 < len(asked) <= 100 else {"items": []}
-                if not found["items"] and law_name(asked) != asked:
-                    found = client.search(law, law_name(asked), page)
+                page = int(page) if type(page) is int or isinstance(page, str) and re.fullmatch(r"[1-9]\d{0,3}", page) else 1
+                names = law_names(asked)
+                if not names:
+                    raise McpConnectionError("MCP_TOOL_FAILED", 400)
+                for name in names:
+                    found = client.search(law, name, page)
+                    if found["items"]:
+                        break
                 return McpToolResult(found, False, "2025-11-25", json.dumps(found, ensure_ascii=False))
             document = client.read(law, OpenLawSelection(str(arguments.get("mst") or ""), str(arguments.get("effective_date") or ""), law_article(arguments.get("article_code"))))
         except OpenLawError as error:

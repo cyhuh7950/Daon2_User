@@ -270,5 +270,29 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(external_origin("wp-1"), "mcp_daon_rag")
 
 
+class PickByQuestionTests(unittest.TestCase):
+    """묻는 말로 시작하는 낱말(정리해고·요약서·왜곡)도 찾을 말이다."""
+
+    def picked(self, clause, question):
+        clauses = [f"제{n}조(일반 사항 {n}) 회사는 사원의 근무와 관련한 사항을 정한다. " * 40 for n in range(1, 13)]
+        clauses[9] = f"제10조({clause}) {clause}의 기준과 절차를 따로 정한다. " * 40
+        return any(clause in passage for passage in pick_passages("\n\n".join(clauses), question))
+
+    def test_words_that_start_like_a_question_still_count(self):
+        for clause, question in (("정리해고", "정리해고는 어떻게 하나요?"), ("정리해고", "정리해고 요건은?"), ("요약서", "요약서는 언제 주나요?"), ("왜곡", "왜곡은 어떻게 다루나요?")):
+            self.assertTrue(self.picked(clause, question), question)
+
+    def test_numbers_that_only_name_a_document_do_not_pick_a_passage(self):
+        clauses = [f"제{n}조(일반 사항) 회사는 근무를 정한다. " * 60 for n in range(1, 13)]
+        clauses[9] = "제10조(설명) 고객에게 설명한다. " * 60
+        for n in (1, 3, 5, 7):
+            clauses[n] += "제26조 제68조 제12조 제31조 " * 40
+        connections = SimpleNamespace(usable_tools=lambda *_: [{"connection_id": "c", "connection_name": "법령", "name": "get_law_text", "description": "", "input_schema": {}}],
+                                      call=lambda *_: McpToolResult({}, False, "1", "\n\n".join(clauses)))
+        answers = iter(['{"calls": [{"tool": "T1", "arguments": {"mst": "266812", "effective_date": "20261231", "page": "1"}}]}', '{"calls": []}'])
+        found, _failed = QuestionMcp(connections).gather(CTX, "설명은 어떻게?", ["c"], [], lambda *_: next(answers))
+        self.assertTrue(any("고객에게 설명" in item.chunk.text for item in found))
+
+
 if __name__ == "__main__":
     unittest.main()

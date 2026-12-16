@@ -105,7 +105,7 @@ def _evidence_anchors(value: str) -> frozenset[str]:
     return frozenset(anchors)
 
 
-_COMPACT_DATE = re.compile(r"(?<![\w-])((?:19|20)\d{2})(\d{2})(\d{2})(?![\w-])")
+_COMPACT_DATE = re.compile(r"(?<![\w.-])((?:19|20)\d{2})(\d{2})(\d{2})(?![\w-]|\.\d)")
 
 
 def source_anchors(value: str) -> frozenset[str]:

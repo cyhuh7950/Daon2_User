@@ -958,7 +958,7 @@ class OllamaTextGenerationAdapter:
             not answer or len(answer) > 8_000 or len(cited) != len(set(cited))
             or not set(cited).issubset(allowed) or (insufficient and cited)
             or (not insufficient and not cited)
-            or not _evidence_anchors(answer).issubset(_evidence_anchors(cited_text))
+            or not _evidence_anchors(answer).issubset(source_anchors(cited_text))
         ):
             raise ValueError("TEXT_GENERATION_GROUNDING_INVALID")
         if request.evidence and (all(item.locator_kind == 'pptx_block' for item in request.evidence) or all(item.locator_kind == 'audio_segment' for item in request.evidence)):
