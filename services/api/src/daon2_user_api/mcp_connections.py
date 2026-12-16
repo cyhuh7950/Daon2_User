@@ -94,6 +94,37 @@ def is_read_tool(tool: Mapping[str, Any]) -> bool:
     return bool(words & _READ_WORDS) and not words & _WRITE_WORDS
 
 
+# 채팅 모델에 보여 주는 법령 도구. 사람이 쓰는 조문 표기와 빠뜨려도 되는 입력을 알려 준다.
+_LAW_CHAT_TOOLS: dict[str, dict[str, Any]] = {
+    "search_law": {"description": "국가법령정보센터에서 법령 이름으로 법령을 찾는다. 조문이나 내용으로는 찾지 못한다. 결과의 mst와 effective_date로 get_law_text를 부르면 본문을 읽는다.",
+                   "input_schema": {"type": "object", "required": ["query"], "properties": {
+                       "query": {"type": "string", "description": "법령 이름만. 예: 보험업법"}, "page": {"type": "integer", "description": "기본 1"}}}},
+    "get_law_text": {"description": "search_law로 찾은 법령의 본문을 읽는다. 조문을 모르면 article_code를 빼고 부른다.",
+                     "input_schema": {"type": "object", "required": ["mst", "effective_date"], "properties": {
+                         "mst": {"type": "string", "description": "search_law 결과의 mst"}, "effective_date": {"type": "string", "description": "search_law 결과의 effective_date"},
+                         "article_code": {"type": "string", "description": "읽을 조문 하나. 예: 제95조의2"}}}},
+}
+_ARTICLE = re.compile(r"제?(\d{1,4})(?:조)?(?:의(\d{1,2}))?(?!\d)")
+_ARTICLE_START = re.compile(r"\n(?=\s*제\d+(?:장|절|관|조)(?:의\d+)?[ (])")  # 조문 단위로 나눠야 질문과 맞는 조문을 고를 수 있다.
+_LAW_NAME = re.compile(r"^.*?(?:법률|법|규정|규칙|세칙|령)(?:\s*시행(?:령|규칙))?(?=$|\s|에서|에|의|은|는|을|를|이|가|도|상|과|와)")
+
+
+def law_article(value: object) -> str | None:
+    """「제95조의2」처럼 쓴 조문을 국가법령정보센터의 여섯 자리 번호로 바꾼다. 읽을 수 없으면 법령 전체를 읽게 None."""
+    text = re.sub(r"\s+", "", str(value or ""))
+    if re.fullmatch(r"\d{6}", text):
+        return text
+    found = _ARTICLE.match(text)
+    return f"{int(found[1]):04}{int(found[2] or 0):02}" if found else None
+
+
+def law_name(query: str) -> str:
+    """긴 검색어 앞부분의 법령 이름. 국가법령정보센터는 법령 이름으로만 찾는다."""
+    query = re.split(r"\s*제\s*\d+\s*조", query, maxsplit=1)[0].strip() or query
+    found = _LAW_NAME.match(query)
+    return (found[0] if found else query).strip()[:100]
+
+
 def _clean_tools(listed: Sequence[Mapping[str, Any]], previous: Mapping[str, bool]) -> list[dict[str, Any]]:
     tools: list[dict[str, Any]] = []
     for raw in map(clean, listed):
@@ -411,7 +442,8 @@ class McpConnectionService:
     def usable_tools(self, ctx: McpConnectionContext, connection_ids: Sequence[str]) -> list[dict[str, Any]]:
         """질문에 쓸 수 있는 도구(켜 둔 것만). 모델에 보여 줄 설명과 입력 모양을 함께 준다."""
         wanted = set(connection_ids)
-        return [{"connection_id": r["connection_id"], "connection_name": r["name"], **{k: t[k] for k in ("name", "description", "input_schema")}}
+        return [{"connection_id": r["connection_id"], "connection_name": r["name"], **{k: t[k] for k in ("name", "description", "input_schema")},
+                 **(_LAW_CHAT_TOOLS.get(t["name"], {}) if r["preset"] == PRESET_LAW else {})}
                 for r in self._store.list(ctx) if r["connection_id"] in wanted for t in r["tools"] if t["enabled"]]
 
     def call(self, ctx: McpConnectionContext, connection_id: str, tool: str, arguments: Mapping[str, Any]) -> McpToolResult:
@@ -447,10 +479,14 @@ class McpConnectionService:
         client, law = self._law_client(key), self._law_context(ctx)
         try:
             if tool == "search_law":
-                found = client.search(law, arguments.get("query"), arguments.get("page", 1))
+                asked, page = str(arguments.get("query") or "").strip(), arguments.get("page")
+                page = page if type(page) is int else 1
+                found = client.search(law, asked, page) if 0 < len(asked) <= 100 else {"items": []}
+                if not found["items"] and law_name(asked) != asked:
+                    found = client.search(law, law_name(asked), page)
                 return McpToolResult(found, False, "2025-11-25", json.dumps(found, ensure_ascii=False))
-            document = client.read(law, OpenLawSelection(str(arguments.get("mst") or ""), str(arguments.get("effective_date") or ""), arguments.get("article_code") or None))
+            document = client.read(law, OpenLawSelection(str(arguments.get("mst") or ""), str(arguments.get("effective_date") or ""), law_article(arguments.get("article_code"))))
         except OpenLawError as error:
             raise self._law_failure(error) from None
         head = f"{document.law['title']} (시행 {document.law['effective_date']})\n"
-        return McpToolResult({}, False, "2025-11-25", head + document.text_content.decode("utf-8"))
+        return McpToolResult({}, False, "2025-11-25", head + "\n" + _ARTICLE_START.sub("\n\n", document.text_content.decode("utf-8")))

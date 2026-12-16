@@ -14,7 +14,7 @@ from typing import Iterable, Mapping, Protocol, cast
 from urllib.parse import urlsplit
 
 from .document_index_postgres import IndexedEvidenceChunk
-from .document_understanding_adapter import _evidence_anchors
+from .document_understanding_adapter import _evidence_anchors, source_anchors
 from .provider_settings import ProviderSettingsSnapshot
 from .operations_telemetry import CostReceipt,ReportedCost,reported_cost_from_usage
 from .openai_chat import openai_chat_payload
@@ -411,7 +411,7 @@ class OpenAICompatibleTextGenerationAdapter:
             item.text for item in request.evidence if item.chunk_id in set(cited)
         )
         material_anchors_supported = _evidence_anchors(answer).issubset(
-            _evidence_anchors(cited_text)
+            source_anchors(cited_text)
         )
         if insufficient and not cited and answer and not material_anchors_supported:
             # 인용 없는 근거 없음 답변은 사실을 주장하지 않는다. 설명에 섞인 숫자 때문에 질문 전체를
@@ -439,8 +439,8 @@ class OpenAICompatibleTextGenerationAdapter:
             detail = ""
             if reason == "anchors_unsupported":
                 # N1-B14: 막힌 값의 종류별 개수와, 그 값이 인용하지 않은 다른 근거에 있는지(인용 누락)만 남긴다. 값은 남기지 않는다.
-                missing = _evidence_anchors(answer) - _evidence_anchors(cited_text)
-                everywhere = _evidence_anchors("\n".join(item.text for item in request.evidence))
+                missing = _evidence_anchors(answer) - source_anchors(cited_text)
+                everywhere = source_anchors("\n".join(item.text for item in request.evidence))
                 kinds = {kind: sum(1 for anchor in missing if anchor.startswith(kind + ":")) for kind in ("date", "identifier", "quantity")}
                 detail = (" " + " ".join(f"missing_{kind}={count}" for kind, count in kinds.items())
                           + f" missing_in_uncited={len(missing & everywhere)}")

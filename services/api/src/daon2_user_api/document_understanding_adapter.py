@@ -12,6 +12,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Callable, Mapping, Protocol, cast
 from urllib.parse import urlsplit
 
@@ -102,6 +103,20 @@ def _evidence_anchors(value: str) -> frozenset[str]:
     remaining = _QUANTITY.sub(quantity_anchor, remaining)
     anchors.update(f"number:{_canonical_number(match.group(0))}" for match in _NUMBER.finditer(remaining))
     return frozenset(anchors)
+
+
+_COMPACT_DATE = re.compile(r"(?<![\w-])((?:19|20)\d{2})(\d{2})(\d{2})(?![\w-])")
+
+
+def source_anchors(value: str) -> frozenset[str]:
+    """답을 대조할 근거 쪽 값. 공공 API가 주는 20250131 같은 여덟 자리 날짜는 2025-01-31과 같은 날짜로도 본다."""
+    dates = set()
+    for match in _COMPACT_DATE.finditer(unicodedata.normalize("NFKC", value)):
+        try:
+            dates.add("date:" + date(*map(int, match.groups())).isoformat())
+        except ValueError:
+            continue
+    return _evidence_anchors(value) | dates
 
 
 def _has_material_evidence_conflict(key_facts: tuple[str, ...], parser_text: str) -> bool:

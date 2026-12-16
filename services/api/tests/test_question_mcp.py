@@ -10,7 +10,7 @@ from daon2_user_api.mcp_connections import McpConnectionError
 from daon2_user_api.question_answering_postgres import external_origin
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import APPROVED_MARK, MCP_MARK, MCP_ORIGIN, PRIORITY_RULE, merge_evidence
-from daon2_user_api.question_mcp import MAX_CALLS, MAX_TOOLS_SHOWN, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
+from daon2_user_api.question_mcp import MAX_CALLS, MAX_FAILURES, MAX_TOOLS_SHOWN, QuestionMcp, build_prompt, fallback_calls, parse_calls, pick_passages
 from daon2_user_api.question_tools import QuestionToolState
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings
 from test_question_external_evidence import CTX, _PlanEgress, _Repository, external, local
@@ -44,6 +44,16 @@ class Connections:
 
 
 class PlanTests(unittest.TestCase):
+    def test_a_plan_missing_its_last_bracket_is_still_used(self):
+        whole = plan(("T1", {"query": "휴가 {연차}"}))
+        for raw in (whole[:-1], whole[:-2], whole[:-1] + "\n"):
+            self.assertEqual(parse_calls(raw, [SEARCH, READ], 3), ((SEARCH, {"query": "휴가 {연차}"}),), raw)
+        self.assertIsNone(parse_calls('{"calls":[{"tool":"T1","arguments":{"query":"휴', [SEARCH, READ], 3))
+
+    def test_a_tool_may_be_called_by_its_own_name(self):
+        self.assertEqual(parse_calls(plan(("get_doc", {"id": "7"})), [SEARCH, READ], 3), ((READ, {"id": "7"}),))
+        self.assertEqual(parse_calls(plan(("search_docs", {"query": "x"})), [SEARCH, OTHER], 3), ())
+
     def test_prompt_shows_names_not_ids(self):
         text = build_prompt("휴가는?", [("앞 질문", "앞 답")], [SEARCH, READ], [])
         for part in ("T1", "사내 위키", "search_docs", "위키 문서를 찾는다", "query", "앞 질문", "휴가는?"):
@@ -104,6 +114,38 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(([i.project_name for i in found], failed), (["사내 위키"], ("고장난 곳",)))
         self.assertEqual([(r["tool"], r["reason_code"]) for r in self.audits], [("broken", "MCP_UNREACHABLE"), ("search_docs", None)])
         self.assertNotIn("휴가", json.dumps(self.audits, ensure_ascii=False))
+
+    def test_an_mcp_that_answered_after_a_failed_try_is_not_named(self):
+        connections = Connections(results={"get_doc": McpConnectionError("MCP_TOOL_FAILED", 502)})
+        found, failed = self.gather(connections, [plan(("T2", {"id": ""}), ("T1", {"query": "휴가"}))])
+        self.assertEqual((len(found), failed), (1, ()))
+
+    def test_long_text_keeps_the_part_that_is_about_the_question(self):
+        """묻는 말(언제까지)이나 조사에 끌려가지 않고, 물은 낱말이 되풀이되는 조문을 고른다."""
+        common = "개인정보처리자는 개인정보를 이 법에서 정한 대로 다룬다. " * 30
+        parts = [f"제{n}조(일반) {common}" for n in range(1, 12)]
+        for n in (2, 3, 4):
+            parts[n] = f"제{n + 1}조(기한) 이 법에서 언제까지 해야 하는지는 따로 정한다. 유출 통지에 대비한다. " + common
+        parts[8] = "제34조(개인정보 유출 등의 통지) " + "개인정보처리자는 유출을 알면 통지하고, 통지할 때 유출된 개인정보를 적는다. " * 25
+        picked = pick_passages("\n\n".join(parts), "개인정보 보호법에서 개인정보 유출 통지는 언제까지 해야 해?")
+        self.assertTrue(any("제34조(" in text for text in picked))
+
+    def test_a_failed_try_does_not_use_up_a_call(self):
+        """검색 결과를 받기 전에 빈 값으로 본문을 읽으려 한 호출 때문에 정작 읽을 차례가 없어지지 않는다."""
+        class Reads(Connections):
+            def call(self, ctx, connection_id, tool, arguments):
+                result = super().call(ctx, connection_id, tool, arguments)
+                if arguments.get("id") == "":
+                    raise McpConnectionError("MCP_TOOL_FAILED", 502)
+                return result
+        connections = Reads()
+        self.gather(connections, [plan(("T1", {"query": "휴가"}), ("T2", {"id": ""})), plan(("T2", {"id": "1"})), plan(("T2", {"id": "2"})), plan(("T2", {"id": "3"}))])
+        self.assertEqual([a.get("id") for _c, _t, a in connections.calls], [None, "", "1", "2"])
+
+    def test_an_mcp_that_always_fails_is_not_called_forever(self):
+        connections = Connections(results={"search_docs": McpConnectionError("MCP_UNREACHABLE", 502)})
+        self.gather(connections, [plan(("T1", {"query": f"말{n}"})) for n in range(20)])
+        self.assertEqual(len(connections.calls), MAX_FAILURES)
 
     def test_unreadable_plan_searches_with_the_question(self):
         connections = Connections()
