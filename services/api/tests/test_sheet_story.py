@@ -54,7 +54,7 @@ def test_every_requirement_lands_on_some_sheet():
     data = plan([LAYERS, RESPONSE])
     data["slides"][0]["requirements"] = ["SFR-001", "XXX-9"]
     rows, _ = checked(data, 2, requirement_ids=["SFR-001", "SFR-002"])
-    assert [row["requirements"] for row in rows] == [["SFR-001"], ["SFR-002"]]
+    assert [row["requirements"] for row in rows] == [[], ["SFR-002", "SFR-001"]]  # 요구는 표가 있는 장에서 답한다
 
 
 def test_duplicate_headline_is_reported_and_replaced():
@@ -195,7 +195,7 @@ def test_past_proposal_by_title():
 def test_spec_keeps_its_lines():
     options = {"unit": UNIT, "label": "구성", "overview": "", "glossary": [], "evidence": evidence(), "kind": BUSINESS}
     user = sheet_write_prompt([row_of(RESPONSE)], BOOK, **options).user
-    assert all(f"\n{line}" in user for line in BOOK.spec(RESPONSE).split("\n") if "<" not in line and "&" not in line)
+    assert all(f"\n{line}" in user for line in BOOK.spec(RESPONSE, plain=True).split("\n") if "<" not in line and "&" not in line)
 
 
 def test_copied_sample_sentences_are_dropped_but_short_names_stay():
@@ -477,7 +477,7 @@ def test_companies_without_evidence_are_reported():
 def test_left_over_requirements_are_spread_over_the_sheets():
     data = plan([LAYERS, RESPONSE, SCHEDULE])
     rows, _ = checked(data, 3, requirement_ids=[f"SFR-{n:03d}" for n in range(1, 7)])
-    assert [len(row["requirements"]) for row in rows] == [2, 2, 2]
+    assert [len(row["requirements"]) for row in rows] == [0, 4, 2]  # 표가 없는 장의 몫은 표가 있는 장으로
 
 
 def test_missing_requirement_numbers_are_asked_for():

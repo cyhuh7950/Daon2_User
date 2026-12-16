@@ -141,7 +141,8 @@ def test_matrix_points_to_the_answering_pages():
 def test_prompts_carry_kind_and_requirements():
     _, llm, _ = generate(session_of())
     writes = [prompt.user for prompt in llm.prompts if prompt.schema_name == "authoring_sheet_write"]
-    assert "빠짐없이" in writes[0] and "SFR-001: 규정을 검색해야 한다" in writes[0]
+    answers = [text for text in writes if "SFR-001: 규정을 검색해야 한다" in text]
+    assert len(answers) == 1 and "빠짐없이" in answers[0] and "- 표 t" in answers[0]  # 요구는 표가 있는 장에서 답한다
     assert "되도록 그대로" in writes[-1] and "품질 관리" in writes[-1]
 
 

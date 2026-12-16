@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from mcp_general_server import GeneralMcpServer
 
-from daon2_user_api.mcp_connections import McpConnectionContext, McpConnectionError, McpConnectionService, _clean_tools, is_read_tool
+from daon2_user_api.mcp_connections import McpConnectionContext, McpConnectionError, McpConnectionService, _clean_tools, is_read_tool, law_names
 from daon2_user_api.open_law_client import OpenLawError
 from daon2_user_api.provider_credentials import ProviderCredentialCipher
 
@@ -232,6 +233,87 @@ def test_law_needs_only_the_key():
     assert [t["enabled"] for t in view["tools"]] == [True, True]
     assert s.law_key(ME) == "oc-key" and s.law_key(OTHER) is None
     assert "민법" in s.call(McpConnectionContext("t1", "me", workspace_id="w", notebook_id="n"), view["connection_id"], "search_law", {"query": "민법"}).text
+
+
+class ReadingLaw(FakeLaw):
+    """법령명으로만 찾고, 조문은 여섯 자리 번호로만 읽는 실제 서버와 같은 동작."""
+    titles = ("보험업법", "개인정보 보호법", "개인정보 보호법 시행령")
+
+    def __init__(self):
+        super().__init__()
+        self.searched, self.read_codes = [], []
+
+    def search(self, context, query, page):
+        self.searched.append((query, page))
+        items = [{"mst": "1", "title": t, "effective_date": "20250131"} for t in self.titles if query in t]
+        return {"items": items, "page": page, "total_count": len(items)}
+
+    def read(self, context, selection):
+        self.read_codes.append(selection.article_code)
+        return SimpleNamespace(law={"title": "보험업법", "effective_date": selection.effective_date}, text_content="제95조의2(설명의무 등)\n① 설명한다.\n제96조(통신수단)".encode())
+
+
+def law_service():
+    law = ReadingLaw()
+    s = service(law_client=lambda _key: law)
+    return s, s.connect(ME, {"preset": "open_law", "credential": "oc-key"})["connection_id"], law
+
+
+@pytest.mark.parametrize(("written", "code"), [
+    ("제95조의2", "009502"), ("95조의2", "009502"), ("제34조", "003400"), ("34", "003400"), ("제 95 조의 2", "009502"),
+    ("제95조의2 제1항", "009502"), ("95의2", "009502"), ("009502", "009502"), ("", None), (None, None), ("부칙", None),
+    ("제3장 제12조", "001200"), ("보험업법 제95조의2", "009502"), ("「제95조」", "009500"), ("95-2", "009502"), ("제2장", None), ("제1항", None), ("2025년", None)])
+def test_law_articles_are_read_as_people_write_them(written, code):
+    s, law_id, law = law_service()
+    text = s.call(ME, law_id, "get_law_text", {"mst": "1", "effective_date": "20250131", "article_code": written}).text
+    assert law.read_codes == [code] and "설명의무" in text
+
+
+@pytest.mark.parametrize(("written", "found"), [
+    ("보험업법 제95조의2", "보험업법"), ("개인정보 보호법 개인정보 유출 통지", "개인정보 보호법"),
+    ("개인정보 보호법에서 개인정보 유출 통지는 언제까지 해야 해?", "개인정보 보호법"), ("개인정보 보호법 시행령 제40조", "개인정보 보호법 시행령"),
+    ("「보험업법」 제95조의2", "보험업법"), ("보험업법(제95조의2)", "보험업법"), ("보험업법, 제95조", "보험업법"), ("보험업법으로 정한 설명의무", "보험업법"),
+    ("설명의무는 보험업법에서", "보험업법"), ("현행 보험업법 설명의무", "보험업법"), ("보험업법?", "보험업법")])
+def test_law_search_finds_the_law_inside_a_longer_phrase(written, found):
+    s, law_id, law = law_service()
+    assert f'"title": "{found}"' in s.call(ME, law_id, "search_law", {"query": written}).text
+    assert law.searched[-1] == (found, 1) and len(law.searched) <= 4
+
+
+@pytest.mark.parametrize(("written", "name"), [
+    ("법인세법 접대비", "법인세법"), ("법률구조법 대상", "법률구조법"), ("금융소비자 보호에 관한 법률 시행령 제3조", "금융소비자 보호에 관한 법률 시행령"),
+    ("전자금융감독규정 망분리", "전자금융감독규정"), ("책임보험", "책임보험"),
+    ("대통령 등의 경호에 관한 법률 제4조", "대통령 등의 경호에 관한 법률"), ("법령 등 공포에 관한 법률 제11조 알려줘", "법령 등 공포에 관한 법률")])
+def test_the_whole_name_of_the_law_is_searched(written, name):
+    assert name in law_names(written) and not {"법", "법률", "법령", "대통령"} & set(law_names(written))
+
+
+@pytest.mark.parametrize("arguments", [{}, {"query": "  "}, {"query": None}])
+def test_a_law_search_without_a_name_is_an_error(arguments):
+    s, law_id, law = law_service()
+    with pytest.raises(McpConnectionError, match="MCP_TOOL_FAILED"):
+        s.call(ME, law_id, "search_law", arguments)
+    assert law.searched == []
+
+
+def test_a_page_written_as_text_is_the_same_page():
+    s, law_id, law = law_service()
+    s.call(ME, law_id, "search_law", {"query": "보험업법", "page": "2"})
+    assert law.searched == [("보험업법", 2)]
+
+
+def test_law_tools_tell_the_model_what_may_be_left_out():
+    s, law_id, _law = law_service()
+    tools = {t["name"]: t for t in s.usable_tools(ME, [law_id])}
+    assert tools["search_law"]["input_schema"]["required"] == ["query"]
+    assert tools["get_law_text"]["input_schema"]["required"] == ["mst", "effective_date"]
+    assert "제95조의2" in json.dumps(tools["get_law_text"], ensure_ascii=False)
+
+
+def test_a_whole_law_is_split_into_articles():
+    s, law_id, _law = law_service()
+    text = s.call(ME, law_id, "get_law_text", {"mst": "1", "effective_date": "20250131"}).text
+    assert text.split("\n\n")[1:] == ["제95조의2(설명의무 등)\n① 설명한다.", "제96조(통신수단)"]
 
 
 def test_law_key_that_is_refused_is_not_saved():

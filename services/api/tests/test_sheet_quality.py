@@ -192,7 +192,8 @@ def test_the_model_is_shown_shorter_limits():
 def test_too_much_text_on_a_sheet_is_reported():
     data = filled(RESPONSE)
     data["slides"][0]["tables"][0]["rows"] = [["구분", "가나다라 " * (TABLE.limits[1] // 3), "마바사아 " * (TABLE.limits[2] // 3)]] * TABLE.max_rows
-    assert any("글이 많습니다" in text for text in check(data).issues) and not any("글이 많습니다" in text for text in check(filled(RESPONSE)).issues)
+    result, good = check(data), check(filled(RESPONSE))
+    assert any("글이 많" in text for text in [*result.issues, *result.notes]) and not any("글이 많" in text for text in [*good.issues, *good.notes])
 
 
 def test_the_same_sheet_never_follows_itself():
