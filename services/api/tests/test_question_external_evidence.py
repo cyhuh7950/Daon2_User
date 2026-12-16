@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import unittest
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from daon2_user_api.document_index_postgres import IndexedEvidenceChunk
@@ -798,13 +799,21 @@ class RepositoryTests(unittest.TestCase):
                                               result=GroundedTextResult("답변", (), False, {}), context_mode="general_ungrounded", context_sources=(), external_citations=(external(),))
 
     def test_snapshot_is_read_back_as_text_with_provenance(self):
-        self.store.connection.citation_row = ("프로젝트", "패키지", "약관.pdf", 3, "저장된 본문", "b1", "doc-1", "ver-1")
+        self.store.connection.citation_row = ("프로젝트", "패키지", "약관.pdf", 3, "저장된 본문", "b1", "doc-1", "ver-1", "wp-1", None)
         content, locator = self.repository.read_citation_content(CTX, "extcit-abc")
         self.assertEqual(locator, {"kind": "section", "value": "b1"})
         self.assertEqual(content.media_type, "text/plain")
         text = content.content.decode("utf-8")
         for part in ("패키지", "약관.pdf", "3", "저장된 본문"):
             self.assertIn(part, text)
+
+    def test_mcp_result_is_read_back_with_its_own_name(self):
+        """MCP에서 받은 글을 승인 지식처럼 보이게 하지 않는다(WO-N14)."""
+        self.store.connection.citation_row = ("사내 위키", "사내 위키", "사내 위키 · get_doc", 1, "휴가는 3일 전", "b1", "doc-1", "ver-1",
+                                              "mcp-connection:mcp-" + "a" * 32, datetime(2026, 12, 16, tzinfo=timezone.utc))
+        content, _locator = self.repository.read_citation_content(CTX, "extcit-abc")
+        self.assertEqual(content.filename, "mcp-result.txt")
+        self.assertEqual(content.content.decode("utf-8"), "MCP: 사내 위키\n도구: get_doc\n받은 시각: 2026-12-16T00:00:00+00:00\n\n휴가는 3일 전")
 
     def test_unknown_snapshot_is_not_disclosed(self):
         with self.assertRaises(QuestionRepositoryError) as caught:

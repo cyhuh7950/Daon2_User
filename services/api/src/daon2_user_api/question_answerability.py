@@ -191,6 +191,8 @@ class GatedEvidence(tuple):  # type: ignore[type-arg]
     verdict: Verdict | None
     pre_called: bool
     packages: tuple[str, ...]
+    mcp_used: bool = False  # 이 질문에서 선택한 MCP를 확인했는가(WO-N14)
+    mcp_failed: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, evidence: Sequence[ExternalEvidence], verdict: Verdict | None, pre_called: bool = False, packages: Sequence[str] = ()) -> "GatedEvidence":

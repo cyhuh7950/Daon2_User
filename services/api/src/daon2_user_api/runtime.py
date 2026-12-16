@@ -5051,7 +5051,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if intent not in _QUESTION_MODES:
             raise QuestionAnsweringError("QUESTION_RESPONSE_INVALID", status=500)
         citations = tuple(getattr(stored, "citations", ()))
-        has_source_context = context_mode != "general_ungrounded" or any(getattr(item, "origin", "") == "mcp_daon_rag" for item in citations)
+        has_source_context = context_mode != "general_ungrounded" or any(getattr(item, "origin", "") in {"mcp_daon_rag", "mcp_external"} for item in citations)
         mode = intent
         if has_source_context and intent == "work_support":
             mode = "explicit_source_lookup"
@@ -5361,6 +5361,34 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             answer, request, id, question=body.question, context_mode=context_mode,
         )
 
+    def _recent_question_turns(context):  # type: ignore[no-untyped-def]
+        if notebook_copy_service is None:
+            return ()
+        turns = notebook_copy_service.list_chat_turns(
+            NotebookContext(context.tenant_id, context.workspace_id, context.actor_id, context.trace_id, context.policy_version),
+            context.notebook_id, limit=3)
+        return tuple((str(turn["question"]), str((turn.get("answer") or {}).get("answer", ""))) for turn in turns)
+
+    def _knowledge_plan_audit(context, selection):  # type: ignore[no-untyped-def]
+        dependencies.audit_store.append(AuditEventDraft(
+            event_id="kp-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
+            tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.knowledge_plan", target_type="notebook",
+            target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED, trace_id=context.trace_id, policy_version=context.policy_version,
+            metadata={"provider_kind": selection.provider_kind}))
+
+    if mcp_connection_service is not None and question_answering_service is not None and hasattr(question_answering_service, "set_mcp"):
+        from .question_mcp import QuestionMcp
+
+        def _question_mcp_audit(context, record):  # type: ignore[no-untyped-def]
+            dependencies.audit_store.append(AuditEventDraft(
+                event_id="mq-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
+                tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.mcp_call", target_type="mcp_connection",
+                target_id=str(record["connection_id"]), outcome=AuditOutcome.SUCCEEDED if record["reason_code"] is None else AuditOutcome.FAILED,
+                trace_id=context.trace_id, policy_version=context.policy_version,
+                metadata={"notebook_id": context.notebook_id, **{k: record[k] for k in ("tool", "reason_code", "elapsed_ms")}}))
+
+        question_answering_service.set_mcp(QuestionMcp(mcp_connection_service, audit=_question_mcp_audit),
+                                           history=_recent_question_turns, plan_audit=_knowledge_plan_audit)
     if knowledge_connector_service is not None:
         register_knowledge_connector_routes(app, dependencies, knowledge_connector_service)
         from .knowledge_scope_service import KnowledgeScopeService, register_knowledge_scope_routes
@@ -5382,21 +5410,6 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         if os.environ.get("DAON_NOTEBOOK_EXTERNAL_EVIDENCE_ENABLED", "false") == "true" and hasattr(question_answering_service, "set_external_evidence"):
             from .question_external_evidence import NotebookKnowledgeEvidence
             knowledge_evidence = NotebookKnowledgeEvidence(knowledge_scope_service, knowledge_connector_service)
-
-            def _recent_question_turns(context):  # type: ignore[no-untyped-def]
-                if notebook_copy_service is None:
-                    return ()
-                turns = notebook_copy_service.list_chat_turns(
-                    NotebookContext(context.tenant_id, context.workspace_id, context.actor_id, context.trace_id, context.policy_version),
-                    context.notebook_id, limit=3)
-                return tuple((str(turn["question"]), str((turn.get("answer") or {}).get("answer", ""))) for turn in turns)
-
-            def _knowledge_plan_audit(context, selection):  # type: ignore[no-untyped-def]
-                dependencies.audit_store.append(AuditEventDraft(
-                    event_id="kp-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
-                    tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.knowledge_plan", target_type="notebook",
-                    target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED, trace_id=context.trace_id, policy_version=context.policy_version,
-                    metadata={"provider_kind": selection.provider_kind}))
 
             def _knowledge_plan_dropped_audit(context, selection, dropped):  # type: ignore[no-untyped-def]
                 dependencies.audit_store.append(AuditEventDraft(
@@ -5502,7 +5515,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
         # 질문 도구(NB2-F1): 노트북·사용자별 저장값을 질문 처리 때 서버가 다시 읽어 적용한다. 지식 연결 목록은 질문 경로와 같은 공용 연결 기준이다.
         from .question_tools import QuestionToolsService, register_question_tools_routes
         question_tools_service = QuestionToolsService(
-            dependencies.cloud_store, knowledge_connector_service, os.environ.get("DAON_SHARED_KNOWLEDGE_CONNECTOR_TENANT") or None)
+            dependencies.cloud_store, knowledge_connector_service, os.environ.get("DAON_SHARED_KNOWLEDGE_CONNECTOR_TENANT") or None, mcp_connection_service)
         register_question_tools_routes(app, dependencies, question_tools_service)
         if question_answering_service is not None and hasattr(question_answering_service, "set_question_tools_reader"):
             question_answering_service.set_question_tools_reader(question_tools_service.read_state)
