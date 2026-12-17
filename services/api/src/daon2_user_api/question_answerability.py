@@ -177,7 +177,7 @@ class Verdict:
         return self.state != ANSWERABLE and not self.searched
 
     def disclosure(self) -> str:
-        if self.searched and self.reason == "withdrawal_period_guidance":
+        if self.reason == "withdrawal_period_guidance":
             return WITHDRAWAL_PERIOD_NOTICE
         return NOT_JUDGED_NOTICE if self.searched else self.unjudged_notice()
 
@@ -188,8 +188,6 @@ class Verdict:
     def notice(self) -> str:
         """답변 모델 없이 끝낼 때 보여 줄 문장. 내부 키는 넣지 않는다."""
         if self.state == NO_BASIS:
-            if self.reason == "withdrawal_period_guidance":
-                return "승인 약관에서 청약철회 기간 근거를 확인하지 못했습니다."
             return NO_BASIS_NOTICE
         if self.state == MISSING:
             lines = [MISSING_PREFIX, *(f"- {name}" for name in self.missing)]

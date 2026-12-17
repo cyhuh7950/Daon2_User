@@ -476,9 +476,12 @@ class NotebookKnowledgeEvidence:
         return list(found.values())
 
     def withdrawal_period_evidence(self, target: EvidenceTarget) -> tuple[ExternalEvidence, ...]:
-        """게시 규칙의 근거 중 동일 승인 문서 판본·블록의 청약철회 기간 조항만 반환한다."""
+        """게시 규칙의 근거 중 동일 승인 문서 판본·블록의 청약철회 기간 조항만 반환한다. 규칙이 하나로 정해지지 않으면 비어 있다."""
+        from .question_answerability import MAX_PACKAGES
         from .question_rule_first import Stale, list_rules, read_published_rule
 
+        if len(target.packages) > MAX_PACKAGES:
+            return ()
         candidates = []
         with _knowledge_errors():
             for package in target.packages:
