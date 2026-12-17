@@ -885,6 +885,19 @@ class QuestionAnsweringService:
         return GatedEvidence.of(found, getattr(found, "verdict", None), bool(self._pre_calls.seen), names)
 
     def _gated_evidence(self, context: QuestionContext, question: str, target) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
+        from .question_answerability import Verdict, is_withdrawal_period_question
+
+        if getattr(target, "answerability", False) and is_withdrawal_period_question(question):
+            try:
+                evidence = self._external_planner.withdrawal_period_evidence(target)
+            except ExternalEvidenceError:
+                evidence = ()
+            if evidence:  # 기간 규칙이 없거나 확인하지 못하면 아래의 원래 확인 흐름으로 답한다.
+                verdict = Verdict(NO_BASIS, searched=True, reason="withdrawal_period_guidance",
+                                  trace={"state": NO_BASIS, "reason": "withdrawal_period_guidance", "searched": len(evidence)})
+                if self._answerability_audit is not None:
+                    self._answerability_audit(context, dict(verdict.trace))
+                return GatedEvidence.of(evidence, verdict)
         extraction, message, gated = None, question, False
         if getattr(target, "answerability", False):
             try:
