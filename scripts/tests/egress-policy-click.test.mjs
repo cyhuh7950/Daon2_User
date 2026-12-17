@@ -142,3 +142,24 @@ test("정책 React는 이미 선택된 scope 탭을 다시 눌러도 입력 중�
     }
   } finally { if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount())); dom.restore(); await rm(output, { recursive: true, force: true }); }
 });
+
+test("정책 React는 http 주소(crypto.randomUUID 없음)에서도 저장 요청을 보낸다", async () => {
+  const rootPath = path.resolve(import.meta.dirname, "../..");
+  const output = await mkdtemp(path.join(rootPath, ".egress-policy-http-react-"));
+  const dom = installMinimalDom(); const webCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto"); const random = globalThis.crypto; let reactRoot;
+  try {
+    const { build } = await import("vite"); const { createElement, act } = await import("react"); const { createRoot } = await import("react-dom/client");
+    await build({ configFile: false, logLevel: "silent", root: rootPath, build: { outDir: output, emptyOutDir: false, lib: { entry: path.join(rootPath, "packages/ui/src/egress-policy-pane.jsx"), formats: ["es"], fileName: "egress-policy" }, rollupOptions: { external: ["react", "react-dom", "react-dom/client"] } } });
+    const entry = (await readdir(output)).find((name) => name.startsWith("egress-policy") && /\.m?js$/u.test(name)); const { EgressPolicyPane } = await import(`${pathToFileURL(path.join(output, entry)).href}?http=${Date.now()}`);
+    const saves = []; const adapter = { load: async () => view("allow_approved_external", "1"), saveOrganization: async ({ idempotencyKey }) => { saves.push(idempotencyKey); }, saveWorkspace: async () => {} };
+    const container = dom.document.createElement("div"); dom.document.body.appendChild(container); reactRoot = createRoot(container);
+    await act(async () => { reactRoot.render(createElement(EgressPolicyPane, { organizationId: "tenant-1", workspaceId: "workspace-1", adapter })); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => buttonByText(container, "1. 조직 정책").dispatchEvent(new MinimalEvent("click")));
+    const password = findElements(container, (node) => node.tagName === "INPUT").at(-1); password.value = "memory-only";
+    await act(async () => password.dispatchEvent(new MinimalEvent("input")));
+    Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues: (array) => random.getRandomValues(array) } });
+    await act(async () => { findElements(container, (node) => node.tagName === "FORM")[0].dispatchEvent(new MinimalEvent("submit")); await Promise.resolve(); await Promise.resolve(); });
+    assert.doesNotMatch(container.textContent, /저장하지 못했습니다/u);
+    assert.equal(saves.length, 1); assert.match(saves[0], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+  } finally { Object.defineProperty(globalThis, "crypto", webCrypto); if (reactRoot) await import("react").then(({ act }) => act(async () => reactRoot.unmount())); dom.restore(); await rm(output, { recursive: true, force: true }); }
+});
