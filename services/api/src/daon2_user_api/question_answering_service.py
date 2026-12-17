@@ -732,8 +732,9 @@ class QuestionAnsweringService:
             except PreCallNotAllowed:
                 kept = reached  # 전송 정책이 허용하지 않으면 고르지 않고 모두 쓴다.
             cached = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, frozenset(item.chunk.chunk_id for item in kept), bool(self._pre_calls.seen))
-            with self._external_lock:
-                cached = self._related_cache.setdefault(key, cached)
+        with self._external_lock:  # 다시 쓸 때마다 늘려, 승인 확인과 실제 질문 사이에 끝나지 않게 한다
+            cached = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, *self._related_cache.get(key, cached)[1:])
+            self._related_cache[key] = cached
         out = GatedEvidence.of([item for item in external if item.origin != MCP_ORIGIN or item.chunk.chunk_id in cached[1]], getattr(external, "verdict", None),
                                bool(getattr(external, "pre_called", False)) or cached[2], getattr(external, "packages", ()))
         out.mcp_used, out.mcp_failed = getattr(external, "mcp_used", False), getattr(external, "mcp_failed", ())
@@ -1265,7 +1266,7 @@ class QuestionAnsweringService:
             selected.append({"title": titles.get(key), "page": chunk.page if chunk.locator_kind == "page" else None,
                              "origin": origins.get(key, "raw_source"), "source_id": chunk.source_id,
                              "source_version_id": chunk.source_version_id})
-        return {"searched": int(cast(int, trace.get("searched", 0))) + len(external), "selected": selected}
+        return {"searched": int(cast(int, trace.get("searched", 0))) + int(cast(int, trace.get("external", len(external)))), "selected": selected}
 
     @staticmethod
     def _process_model(selection: object) -> dict[str, object]:
@@ -1409,6 +1410,7 @@ class QuestionAnsweringService:
         # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
         external = () if guide else self._external_evidence(context, question, tools, answer_run_id=run_id)
         if self._blocking_verdict(external) is None:
+            search_trace["external"] = len(external)  # 관계없어 뺀 것도 찾은 수에는 넣는다
             external = self._related_evidence(context, question, question_for_search(question, turns), evidence, external)
         mixed = bool(evidence) and bool(external)
         evidence = merge_evidence(evidence, external)
@@ -1430,7 +1432,7 @@ class QuestionAnsweringService:
                         selection, evidence, question_for_answer(question, turns), context.trace_id, self._transport,
                     )
                 )
-                if external:
+                if external or (evidence and getattr(external, "mcp_used", False)):
                     prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, mixed, external))
                 prepared = self._prepare_qa_structured_payload(context, prepared)
                 wire = canonical_json_bytes(prepared.provider_payload)
@@ -1761,6 +1763,7 @@ class QuestionAnsweringService:
         turns = self._turns_pointed_to(context, question, run_id)
         search_trace: dict[str, object] = {}
         local_evidence = () if general else self._search_context(context, sources, question, search_trace, question_for_search(question, turns))
+        search_trace["external"] = len(external)
         external = self._related_evidence(context, question, question_for_search(question, turns), local_evidence, external)
         evidence = merge_evidence(local_evidence, external)
         if general:  # 소스 없이 선택한 승인 지식만으로 답한다. 실행 기록은 소스 없는 질문으로 남긴다.
@@ -1787,7 +1790,8 @@ class QuestionAnsweringService:
                 raw_code if raw_code.startswith("TEXT_") else "TEXT_GENERATION_FAILED",
                 status=503 if raw_code.startswith("TEXT_PROVIDER_") else 502,
             ) from None
-        if external:
+        looked_up = bool(external) or bool(getattr(external, "mcp_used", False))  # MCP 결과가 모두 빠졌어도 답 형식 규칙과 다시 만들기는 같다
+        if looked_up:
             prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, bool(local_evidence), external))
         original_format = prepared.provider_payload.get("format")
         prepared = self._prepare_qa_structured_payload(context, prepared)
@@ -1844,7 +1848,7 @@ class QuestionAnsweringService:
         try:
             self._charge_plan_call(context, selection, run_id, question)
             generate_trace: dict[str, object] = {}
-            generated = self._generate_answer(context, prepared, cost_session, bool(external), generate_trace)
+            generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace)
         except (ValueError, DocumentUnderstandingError) as error:
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
             code = (

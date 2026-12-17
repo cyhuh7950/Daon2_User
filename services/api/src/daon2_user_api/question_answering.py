@@ -204,15 +204,20 @@ def drop_leaked_fields(answer: str) -> str:
 
 
 # 조사가 바로 붙어 위 정리에서 남은 내부 번호(「chunk-…에 있습니다」). 번호만 지우면 「은 에 있습니다」가 되므로 낱말로 바꾼다.
-_ID_LEFT = r"(?<![0-9A-Za-z_-])(?:ext|chunk)-[0-9a-f]{8,}(?![0-9A-Za-z_-])"
-_IDS_IN_SENTENCE = re.compile(rf"(?:(?:증거|근거)[ \t]?[ \t,，·、]{{0,20}})?{_ID_LEFT}(?:[ \t]{{0,3}}(?:[,，·、]|와|과|및)[ \t]{{0,3}}{_ID_LEFT}){{0,20}}(?=[가-힣])")
-_EMPTY_LABEL_LEAD = re.compile(r"(?<=[(\[（])(?:증거|근거)[ \t]{1,3}[,，·、][ \t,，·、]{0,20}(?=[^ \t,，·、)\]）])")
-_EMPTY_LABEL = re.compile(r"[(\[（](?:증거|근거)[ \t]{1,3}[,，·、][ \t,，·、]{0,20}[)\]）]")
+_ID_LEFT = r"(?<![0-9A-Za-z_-])(?:ext|chunk)-[0-9a-f]{32}(?![0-9A-Za-z_-])"
+_IDS_IN_SENTENCE = re.compile(
+    rf"(?:(?:(?:증거|근거)(?:[ \t]?자료)?|자료)[ \t]?[ \t,，·、]{{0,20}})?{_ID_LEFT}(?:[ \t]{{0,3}}(?:[,，·、]|와|과|및)[ \t]{{0,3}}{_ID_LEFT}){{0,20}}"
+    r"(?:(은|을|과|이|으로)(?=\s)|(?=[가-힣]))", re.I)
+_AFTER_VOWEL = {"은": "는", "을": "를", "과": "와", "이": "가", "으로": "로"}
+# 쉼표만 본다. 「(증거 · 증인)」의 가운뎃점은 본문이다.
+_EMPTY_LABEL_LEAD = re.compile(r"(?<=[(\[（])(?:증거|근거)[ \t]{1,3}[,，][ \t,，]{0,20}(?=[^ \t,，)\]）])")
+_EMPTY_LABEL = re.compile(r"[(\[（](?:증거|근거)[ \t]{1,3}[,，][ \t,，]{0,20}[)\]）]")
 
 
 def name_leaked_ids(answer: str) -> str:
     """번호를 지운 뒤 문장에 남은 내부 번호와 빈 표지를 정리한다. MCP를 확인한 답에만 쓴다."""
-    return _EMPTY_LABEL_LEAD.sub("", _EMPTY_LABEL.sub("", _IDS_IN_SENTENCE.sub("근거 자료", answer)))
+    named = _IDS_IN_SENTENCE.sub(lambda found: "근거 자료" + _AFTER_VOWEL.get(found[1] or "", ""), answer)
+    return _EMPTY_LABEL_LEAD.sub("", _EMPTY_LABEL.sub("", named))
 
 
 @dataclass(frozen=True, slots=True)

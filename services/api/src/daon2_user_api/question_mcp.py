@@ -271,8 +271,8 @@ def related(question: str, items: Sequence[ExternalEvidence], ask: Callable[[str
         return ()
     text = "\n\n".join([*(f"[관계를 볼 결과 {n}] {item.document_name}\n{item.text}" for n, item in enumerate(items, 1)),
                         f"[이번 질문]\n{question.strip()}", "[할 일] 질문에 답하지 말고 남길 결과의 번호만 쓰세요."])
-    raw = str(ask(SORT_SYSTEM, text) or "").strip().strip("[]{}.").strip().lower()
-    if raw in ("none", "없음"):
+    raw = str(ask(SORT_SYSTEM, text) or "").strip().strip("[]{}.").strip()
+    if raw in ("none", "없음"):  # 「None」은 빈 답이 글로 바뀐 것일 수 있어 모두 남긴다
         return ()
     numbers = {int(n) for n in raw.split(",")} if re.fullmatch(r"\d{1,3}(?:\s*,\s*\d{1,3})*", raw) else set()
     return tuple(item for n, item in enumerate(items, 1) if n in numbers) if numbers and numbers <= set(range(1, len(items) + 1)) else tuple(items)
