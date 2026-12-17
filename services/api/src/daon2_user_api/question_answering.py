@@ -203,6 +203,18 @@ def drop_leaked_fields(answer: str) -> str:
     return "\n".join(lines).strip()
 
 
+# 조사가 바로 붙어 위 정리에서 남은 내부 번호(「chunk-…에 있습니다」). 번호만 지우면 「은 에 있습니다」가 되므로 낱말로 바꾼다.
+_ID_LEFT = r"(?<![0-9A-Za-z_-])(?:ext|chunk)-[0-9a-f]{8,}(?![0-9A-Za-z_-])"
+_IDS_IN_SENTENCE = re.compile(rf"(?:(?:증거|근거)[ \t]?[ \t,，·、]{{0,20}})?{_ID_LEFT}(?:[ \t]{{0,3}}(?:[,，·、]|와|과|및)[ \t]{{0,3}}{_ID_LEFT}){{0,20}}(?=[가-힣])")
+_EMPTY_LABEL_LEAD = re.compile(r"(?<=[(\[（])(?:증거|근거)[ \t]{1,3}[,，·、][ \t,，·、]{0,20}(?=[^ \t,，·、)\]）])")
+_EMPTY_LABEL = re.compile(r"[(\[（](?:증거|근거)[ \t]{1,3}[,，·、][ \t,，·、]{0,20}[)\]）]")
+
+
+def name_leaked_ids(answer: str) -> str:
+    """번호를 지운 뒤 문장에 남은 내부 번호와 빈 표지를 정리한다. MCP를 확인한 답에만 쓴다."""
+    return _EMPTY_LABEL_LEAD.sub("", _EMPTY_LABEL.sub("", _IDS_IN_SENTENCE.sub("근거 자료", answer)))
+
+
 @dataclass(frozen=True, slots=True)
 class TextModelSelection:
     provider_code: str

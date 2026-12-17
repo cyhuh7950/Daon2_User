@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from daon2_user_api.mcp_client import McpToolResult
 from daon2_user_api.mcp_connections import McpConnectionError
-from daon2_user_api.question_answering import drop_leaked_fields
+from daon2_user_api.question_answering import drop_leaked_fields, name_leaked_ids
 from daon2_user_api.question_answering_postgres import external_origin
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import APPROVED_MARK, MCP_MARK, MCP_ORIGIN, PRIORITY_RULE, merge_evidence
@@ -130,6 +130,25 @@ class LeakedFieldTests(unittest.TestCase):
             drop_leaked_fields(text)
         self.assertLess(time.perf_counter() - started, 2)
 
+    def test_ids_left_in_a_sentence_become_words(self):
+        a, b, c = "chunk-" + "a" * 32, "ext-" + "b" * 32, "chunk-" + "c" * 32
+        for answer, want in (
+            (f"해당 내용은 {a}에 있습니다.", "해당 내용은 근거 자료에 있습니다."),
+            (f"이는 {a}와 {c}에 명시된 내용입니다.", "이는 근거 자료에 명시된 내용입니다."),
+            (f"증거 ··{b}에 담긴 규칙", "근거 자료에 담긴 규칙"),
+            (f"이 내용은 증거 {a}, {b}에서 확인됩니다.", "이 내용은 근거 자료에서 확인됩니다."),
+            ("알려야 합니다(증거 , 제34조제1항).", "알려야 합니다(제34조제1항)."),
+            ("규정(증거 , , )에는 없습니다.", "규정에는 없습니다."),
+        ):
+            self.assertEqual(name_leaked_ids(answer), want)
+        for answer in ("증거 자료에 따르면 14일입니다.", "사과, 배, 감을 냅니다.", "(근거: 제34조)", "신청·승인·보관", "f(a, b)", "(증거, 자료)", "증거, 증인에 관한 규칙"):
+            self.assertEqual(name_leaked_ids(answer), answer)
+
+    def test_long_marks_do_not_take_long(self):
+        for text in ("증거 " + "· " * 20000, "(" * 20000, "증거" * 20000, ("chunk-" + "a" * 32 + ", ") * 2000 + "x", "(증거 " + "," * 20000 + "x"):
+            started = time.perf_counter()
+            name_leaked_ids(text)
+            self.assertLess(time.perf_counter() - started, 1.0)
 
 class GatherTests(unittest.TestCase):
     def gather(self, connections, answers, question="휴가는 며칠 전에 신청하나요?", ids=(A,), history=()):
@@ -396,12 +415,15 @@ class _Transport:
 
     def __init__(self, plans, cited):
         self.plans, self.cited, self.payloads, self.answer_text = list(plans), cited, [], "3일 전에 신청합니다."
+        self.kept = "1,2,3,4,5"  # 질문과 관계있는 결과를 고르는 답
 
     def post_json(self, **kwargs):
         text = json.dumps(kwargs["payload"], ensure_ascii=False)
         self.payloads.append(text)
         if "[사용할 수 있는 MCP 도구]" in text:
             answer = {"answer": self.plans.pop(0) if self.plans else '{"calls":[]}'}
+        elif "[관계를 볼 결과 1]" in text:
+            answer = {"answer": self.kept}
         else:
             cited = self.cited(text) if callable(self.cited) else self.cited
             answer = {"answer": self.answer_text, "cited_chunk_ids": cited, "insufficient": False}
@@ -457,6 +479,49 @@ class ServiceTests(unittest.TestCase):
     def test_unselected_mcp_is_never_called(self):
         self.ask(self.service(ids=frozenset()))
         self.assertEqual((self.connections.calls, self.connections.asked, self.transport.payloads), ([], [], []))
+
+    def mixed(self, kept, **options):
+        """올린 문서에서도, MCP에서도 무엇인가 찾은 질문."""
+        own = dataclasses.replace(local(1), text="신청서는 팀장에게 3일 전에 냅니다.")
+        service = self.service(chunks=(own,), cited=[own.chunk_id], **options)
+        self.transport.kept = kept
+        return service
+
+    def sorting(self):
+        return [text for text in self.transport.payloads if "[관계를 볼 결과 1]" in text]
+
+    def test_unrelated_mcp_results_are_left_out_when_the_source_has_evidence(self):
+        service = self.mixed("none")
+        prepared = service.prepare_authorization(CTX, source_id="source-a", source_version_id="version-a", question=self.QUESTION, run_id="run-a")
+        self.ask(service, source_id="source-a", source_version_id="version-a")
+        sent = self.transport.payloads[-1]
+        self.assertIn("팀장에게", sent)
+        self.assertNotIn("휴가 신청은 3일 전에", sent)
+        self.assertEqual(service._egress.sent, [prepared.provider_payload])  # 승인받은 글과 보낸 글이 같다
+        self.assertEqual(len(self.sorting()), 1)  # 승인 확인 때 고른 것을 다시 쓴다
+        self.assertNotIn("팀장에게", self.sorting()[0])  # 승인 전이라 올린 문서 내용은 보내지 않는다
+        self.assertEqual([i["origin"] for i in self.repository.persisted["process"]["evidence"]["selected"]], ["raw_source"])
+
+    def test_related_or_unreadable_results_are_kept(self):
+        for kept in ("1", "1,2,3,4,5", "", "{", "휴가에 대한 결과입니다.", "7", "0"):
+            self.ask(self.mixed(kept), source_id="source-a", source_version_id="version-a")
+            self.assertIn("휴가 신청은 3일 전에", self.transport.payloads[-1], kept)
+
+    def test_results_are_not_sorted_without_evidence_of_the_users_own(self):
+        self.ask(self.service())
+        self.assertEqual(self.sorting(), [])
+
+    def test_a_refused_check_keeps_the_results(self):
+        self.ask(self.mixed("none", allowed=False), source_id="source-a", source_version_id="version-a")
+        self.assertEqual(self.sorting(), [])
+        self.assertIn("휴가", self.transport.payloads[-1])
+
+    def test_a_failed_mcp_is_still_named_after_the_rest_is_left_out(self):
+        service = self.mixed("none")
+        gather = service._mcp.gather
+        service._mcp.gather = lambda *args: (gather(*args)[0], ("다른 위키",))
+        self.ask(service, source_id="source-a", source_version_id="version-a")
+        self.assertIn("다른 위키에서 자료를 받지 못했습니다", self.repository.persisted["result"].answer)
 
     def test_greeting_and_proposal_request_do_not_call_mcp(self):
         service = self.service()
