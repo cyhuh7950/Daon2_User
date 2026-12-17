@@ -77,6 +77,13 @@ test("부분ready/추가필드/잘못된ID DTO와 위험 오류 원문을 노출
   await assert.rejects(m.importWebsiteSource("workspace-1", input, { idempotencyKey: "k", fetchImpl: async () => Response.json({ error: { code: "private upstream password" } }, { status: 503 }) }), /^Error: WEBSITE_FETCH_FAILED$/);
 });
 
+test("서버가 알린 거부 이유를 그대로 화면에 넘긴다", async () => {
+  const m = await api();
+  for (const code of ["WEBSITE_POLICY_BLOCKED", "WEBSITE_POLICY_CLASSIFICATION", "WEBSITE_POLICY_ROLE", "WEBSITE_DESTINATION_NOT_ALLOWED"]) {
+    await assert.rejects(m.importWebsiteSource("workspace-1", input, { idempotencyKey: "k", fetchImpl: async () => Response.json({ error: { code } }, { status: 403 }) }), new RegExp(`^Error: ${code}$`));
+  }
+});
+
 test('웹 consumer는 초과 Content-Length를 body allocation 전에 거부한다',async()=>{
   const m=await api();
   await assert.rejects(m.importWebsiteSource('workspace-1',input,{idempotencyKey:'k',fetchImpl:async()=>Response.json(envelope(),{status:201,headers:{'Content-Length':'32769'}})}),/WEBSITE_RESPONSE_INVALID/);

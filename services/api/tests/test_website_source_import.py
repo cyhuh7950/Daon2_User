@@ -154,6 +154,33 @@ def test_current_permission_and_confirmation_fail_before_fetch_or_claim():
     assert repository.rows == {} and promoter.objects == []
 
 
+@pytest.mark.parametrize('code', ['WEBSITE_POLICY_BLOCKED', 'WEBSITE_POLICY_CLASSIFICATION', 'WEBSITE_POLICY_ROLE'])
+def test_policy_denial_reason_reaches_user_before_claim(code):
+    repository = Repository()
+    def denied(ctx):
+        raise api().WebsiteImportError(code, 403)
+    with pytest.raises(api().WebsiteImportError, match=f'^{code}$') as caught:
+        service(repository, authorize=denied).import_url(context(), 'https://example.com/', True, 'key')
+    assert caught.value.status == 403 and repository.rows == {}
+
+
+def test_only_policy_reasons_pass_the_permission_check():
+    def denied(ctx):
+        raise api().WebsiteImportError('WEBSITE_STORAGE_UNAVAILABLE', 503)
+    with pytest.raises(api().WebsiteImportError, match='^WEBSITE_ACCESS_DENIED$'):
+        service(authorize=denied).import_url(context(), 'https://example.com/', True, 'key')
+
+
+def test_destination_outside_allow_list_is_recorded_with_its_reason():
+    from daon2_user_api.safe_http_fetch import WebsiteFetchError
+    repository = Repository()
+    def blocked(ctx, url):
+        raise WebsiteFetchError('WEBSITE_DESTINATION_NOT_ALLOWED')
+    with pytest.raises(api().WebsiteImportError, match='^WEBSITE_DESTINATION_NOT_ALLOWED$') as caught:
+        service(repository, fetch=blocked).import_url(context(), 'https://example.com/', True, 'key')
+    assert caught.value.status == 403 and repository.orphans[0][1] == 'WEBSITE_DESTINATION_NOT_ALLOWED'
+
+
 def test_corrupted_page_and_store_deadline_cannot_complete():
     repository = Repository()
     svc = service(repository=repository, fetch=lambda ctx,url: replace(page(url), text_sha256='0' * 64))

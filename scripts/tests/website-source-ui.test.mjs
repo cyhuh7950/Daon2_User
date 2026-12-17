@@ -137,6 +137,21 @@ test('웹 입력 확인/중복 click/실패 멱등키 보존과 입력변경 새
   }finally{if(!calls[2])await w.cleanup();}
 });
 
+test('가져오기가 거부되면 막은 이유와 고칠 곳을 알린다',async()=>{
+  const cases={WEBSITE_POLICY_CLASSIFICATION:/분류.*public/,WEBSITE_POLICY_BLOCKED:/외부 전송 정책/,WEBSITE_POLICY_ROLE:/승인자/,
+    WEBSITE_DESTINATION_NOT_ALLOWED:/허용 목적지/,WEBSITE_ACCESS_DENIED:/권한/,WEBSITE_FETCH_BLOCKED:/보안/};
+  for(const [code,reason] of Object.entries(cases)){
+    const w=await mount(module.WebsiteSourceForm,{adapter:{validWebsiteUrl,importWebsite:async()=>{throw Error(code);}}});
+    try{
+      const inputs=findElements(w.container,n=>n.tagName==='INPUT');const type=n=>n.type??n.getAttribute('type');
+      await w.act(async()=>{change(inputs.find(n=>type(n)==='url'),'https://example.com/');change(inputs.find(n=>type(n)==='checkbox'),true);});
+      await w.act(async()=>buttonByText(w.container,'웹사이트 가져오기').dispatchEvent(new MinimalEvent('click')));
+      const alert=findElements(w.container,n=>n.getAttribute?.('role')==='alert')[0].textContent;
+      assert.match(alert,reason,code);assert.ok(alert.includes(`(${code})`),code);
+    }finally{await w.cleanup();}
+  }
+});
+
 test('원문 escape/unknown license/닫기와 선택전환 늦은 응답 차단',async()=>{
   let delayed=false;const wait=deferred();const calls=[];
   const adapter={getWebsiteSnapshot:async()=>snapshot,listSources:async options=>{

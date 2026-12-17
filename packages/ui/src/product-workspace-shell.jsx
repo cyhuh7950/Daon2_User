@@ -87,6 +87,16 @@ export function OpenLawOriginal({adapter,source}) {
     {open && error?<p role="alert">법령 원문 사용 불가 ({error})</p>:null}</section>;
 }
 
+// 웹사이트 가져오기가 거부된 이유와 고칠 곳(코드는 그대로 함께 보인다).
+const WEBSITE_DENIAL_HINTS = Object.freeze({
+  WEBSITE_POLICY_BLOCKED: "외부 전송 정책이 외부 API 전송을 막고 있습니다. 설정의 외부 전송 정책을 확인하세요.",
+  WEBSITE_POLICY_CLASSIFICATION: "외부 전송 정책의 분류가 조직과 Workspace 모두 public일 때만 가져올 수 있습니다.",
+  WEBSITE_POLICY_ROLE: "외부 전송 정책의 필수 승인자만 가져올 수 있습니다.",
+  WEBSITE_DESTINATION_NOT_ALLOWED: "이 주소나 이동한 주소가 외부 전송 정책의 허용 목적지에 없습니다.",
+  WEBSITE_ACCESS_DENIED: "이 노트북에 자료를 추가할 권한을 확인하지 못했습니다.",
+  WEBSITE_FETCH_BLOCKED: "웹 수집 보안 규칙에 맞지 않아 막았습니다.",
+});
+
 export function WebsiteSourceForm({ adapter, onRegistered }) {
   const [url,setUrl]=useState(''), [confirmed,setConfirmed]=useState(false);
   const [pending,setPending]=useState(false), [error,setError]=useState(null);
@@ -110,7 +120,7 @@ export function WebsiteSourceForm({ adapter, onRegistered }) {
     <label>공개 HTTPS URL<InfoTip label="외부 전송">입력한 공개 주소만 외부 사이트로 전송합니다. Source·질문·로그인 정보는 보내지 않습니다.</InfoTip><input type="url" aria-label="공개 HTTPS URL" value={url} onChange={event=>setUrl(event.target.value)} disabled={pending} maxLength={2048} /></label>
     <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} disabled={pending} />로그인 없이 공개된 페이지이며 수집 권한을 확인했습니다.</label>
     <button type="button" className="primary-button" disabled={pending || !confirmed || !adapter?.validWebsiteUrl?.(url)} onClick={()=>void submit()}>{pending?'웹사이트 수집 중':'웹사이트 가져오기'}</button>
-    {error?<p role="alert">웹사이트를 가져오지 못했습니다. ({error})</p>:null}
+    {error?<p role="alert">웹사이트를 가져오지 못했습니다.{WEBSITE_DENIAL_HINTS[error]?` ${WEBSITE_DENIAL_HINTS[error]}`:''} ({error})</p>:null}
   </div>;
 }
 

@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from .data_canon import CanonicalContext, PostgresDataCanonStore, canonical_json_bytes
 from .safe_http_fetch import normalize_public_url
 from .website_source_import import (WebsiteImportError, WebsiteImportClaim, WebsiteImportResult,
-    WebsiteSnapshotView, object_id, validate_page, _store_deadline)
+    WebsiteSnapshotView, object_id, validate_page, _store_deadline, WEBSITE_POLICY_CODES)
 
 
 def website_text_chunks(source_id, source_version_id, text):
@@ -232,7 +232,7 @@ class PostgresWebsiteSourceRepository:
     def fail(self,context,claim,safe_error_code):
         allowed={'WEBSITE_ACCESS_DENIED','WEBSITE_FETCH_BLOCKED','WEBSITE_FETCH_FAILED','WEBSITE_FETCH_TIMEOUT',
                  'WEBSITE_CONTENT_TOO_LARGE','WEBSITE_MEDIA_UNSUPPORTED','WEBSITE_TEXT_UNAVAILABLE','WEBSITE_URL_INVALID',
-                 'WEBSITE_STORAGE_UNAVAILABLE'}
+                 'WEBSITE_STORAGE_UNAVAILABLE','WEBSITE_DESTINATION_NOT_ALLOWED',*WEBSITE_POLICY_CODES}
         if safe_error_code not in allowed:
             raise WebsiteImportError('WEBSITE_STORAGE_UNAVAILABLE')
         with self._transaction(context,enforce_deadline=False) as conn:

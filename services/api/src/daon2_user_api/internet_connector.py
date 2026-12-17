@@ -227,7 +227,7 @@ class InternetConnector:
             if (policy.fingerprint, policy.allowed_hosts, policy.max_bytes) != frozen:
                 raise WebsiteFetchError('WEBSITE_FETCH_BLOCKED')
             if urlsplit(target).hostname not in frozen[1]:
-                raise WebsiteFetchError('WEBSITE_FETCH_BLOCKED')
+                raise WebsiteFetchError('WEBSITE_DESTINATION_NOT_ALLOWED')
             try:
                 outcome = authorize_hop(target, policy)
                 if outcome is not None:
