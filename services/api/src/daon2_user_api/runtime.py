@@ -4179,10 +4179,13 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 _egress_policy_context(principal, ctx.workspace_id, request, dependencies))
             approvers = {"workspace_manager": {Role.PERSONAL_OWNER, Role.WORKSPACE_ADMIN, Role.ORGANIZATION_ADMIN},
                 "organization_admin": {Role.PERSONAL_OWNER, Role.ORGANIZATION_ADMIN}, "none": set(Role)}
-            if (effective.mode != "allow_approved_external" or effective.classification != "public"
-                    or "external_api" not in effective.allowed_provider_kinds or effective.max_bytes <= 0
-                    or grant.role not in approvers.get(effective.required_approver, set())):
-                raise WebsiteImportError("WEBSITE_FETCH_BLOCKED", 403)
+            if (effective.mode != "allow_approved_external" or "external_api" not in effective.allowed_provider_kinds
+                    or effective.max_bytes <= 0):
+                raise WebsiteImportError("WEBSITE_POLICY_BLOCKED", 403)
+            if effective.classification != "public":
+                raise WebsiteImportError("WEBSITE_POLICY_CLASSIFICATION", 403)
+            if grant.role not in approvers.get(effective.required_approver, set()):
+                raise WebsiteImportError("WEBSITE_POLICY_ROLE", 403)
             if frozen and frozen[0] != effective.fingerprint:
                 raise WebsiteImportError("WEBSITE_FETCH_BLOCKED", 403)
             if not frozen:

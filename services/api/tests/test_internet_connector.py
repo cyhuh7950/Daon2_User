@@ -117,6 +117,16 @@ def test_redirect_revalidates_scope():
         fetch_case(responses=[net.HttpFetchResponse(302, {'location': '/' + str(i)}, b'') for i in range(4)])
 
 
+def test_destination_outside_allow_list_has_its_own_reason_and_no_network():
+    m, net = public_api()
+    policy = m.WebsiteFetchPolicy('p', ('other.example',), 2097152)
+    with pytest.raises(net.WebsiteFetchError, match='^WEBSITE_DESTINATION_NOT_ALLOWED$'):
+        fetch_case(policy=policy)
+    # 허용한 주소에서 허용하지 않은 주소로 옮겨 가도 같은 이유로 막는다.
+    with pytest.raises(net.WebsiteFetchError, match='^WEBSITE_DESTINATION_NOT_ALLOWED$'):
+        fetch_case(responses=[net.HttpFetchResponse(302, {'location': 'https://other.example/'}, b'')])
+
+
 def test_frozen_policy_checked_after_callback_and_dns():
     m, net = public_api()
     policy = m.WebsiteFetchPolicy('p', ('example.com',), 2097152)

@@ -152,6 +152,18 @@ def test_source_scope_and_atomic_commit(pg):
     repo.close()
 
 
+@pytest.mark.parametrize('code', ['WEBSITE_DESTINATION_NOT_ALLOWED','WEBSITE_POLICY_BLOCKED','WEBSITE_POLICY_CLASSIFICATION','WEBSITE_POLICY_ROLE'])
+def test_denial_reason_is_recorded_and_request_can_be_retried(pg,code):
+    import psycopg
+    ctx=seed(pg); repo=api().PostgresWebsiteSourceRepository(pg, policy_fingerprint=lambda ctx:'test-policy-fingerprint-v1')
+    claim=repo.claim(ctx,'https://example.com/','denied')
+    repo.fail(ctx,claim,code)
+    with psycopg.connect(pg) as conn:
+        assert conn.execute('SELECT state,safe_error_code FROM website_import_requests WHERE tenant_id=%s AND request_id=%s',
+            (ctx.tenant_id,claim.request_id)).fetchone()==('failed',code)
+    assert repo.claim(ctx,'https://example.com/','denied').request_id!=claim.request_id
+
+
 def test_concurrent_import_and_recovery(pg):
     from concurrent.futures import ThreadPoolExecutor
     from daon2_user_api.website_source_import import WebsiteImportError

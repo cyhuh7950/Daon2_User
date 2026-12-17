@@ -26,6 +26,10 @@ from .object_queue import (ObjectQueueCoordinator, DurableObjectWorker, MinioObj
 _store_deadline: ContextVar[float | None] = ContextVar('website_store_deadline', default=None)
 
 
+# 정책 때문에 막힌 이유. 사용자가 고칠 수 있도록 일반 거부로 바꾸지 않고 그대로 알린다.
+WEBSITE_POLICY_CODES = frozenset({'WEBSITE_POLICY_BLOCKED', 'WEBSITE_POLICY_CLASSIFICATION', 'WEBSITE_POLICY_ROLE'})
+
+
 class WebsiteImportError(RuntimeError):
     def __init__(self, code: str, status: int = 503):
         self.code, self.status = code, status
@@ -111,8 +115,9 @@ class WebsiteSourceImportService:
             try:
                 if self._authorize(context) is not None:
                     raise PermissionError
-            except Exception:
-                raise WebsiteImportError('WEBSITE_ACCESS_DENIED', 403) from None
+            except Exception as error:
+                code = getattr(error, 'code', None) if isinstance(error, WebsiteImportError) else None
+                raise WebsiteImportError(code if code in WEBSITE_POLICY_CODES else 'WEBSITE_ACCESS_DENIED', 403) from None
         check()
         claim = self._repository.claim(context, url, idempotency_key)
         if claim.replayed:
@@ -144,7 +149,7 @@ class WebsiteSourceImportService:
             if isinstance(error, WebsiteImportError):
                 safe_error = error
             elif isinstance(error, WebsiteFetchError):
-                status = {'WEBSITE_FETCH_BLOCKED':403,'WEBSITE_FETCH_TIMEOUT':504,
+                status = {'WEBSITE_FETCH_BLOCKED':403,'WEBSITE_DESTINATION_NOT_ALLOWED':403,'WEBSITE_FETCH_TIMEOUT':504,
                           'WEBSITE_URL_INVALID':400,'WEBSITE_CONTENT_TOO_LARGE':413,
                           'WEBSITE_MEDIA_UNSUPPORTED':415,'WEBSITE_TEXT_UNAVAILABLE':422}.get(str(error),502)
                 safe_error = WebsiteImportError(str(error), status)

@@ -147,7 +147,7 @@ class WebsiteRuntimeTests(unittest.IsolatedAsyncioTestCase):
         from daon2_user_api.authorization import Role
         from contextlib import ExitStack
         import httpx
-        for scenario in ('root','fingerprint','role','destination','deny','title255','title256','longFallback'):
+        for scenario in ('root','fingerprint','role','destination','deny','classification','provider','bytes','approver','title255','title256','longFallback'):
             calls=[]
             policy=SimpleNamespace(mode='allow_approved_external',classification='public',allowed_provider_kinds=('external_api',),
                 max_bytes=2097152,masking_required=True,redaction_required=True,required_approver='organization_admin',
@@ -178,6 +178,10 @@ class WebsiteRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.dependencies.egress_policy_service=SimpleNamespace(get_effective=lambda ctx:policy)
             if scenario=='destination':policy.allowed_destinations=('other.example',)
             if scenario=='deny':policy.mode='deny_external'
+            if scenario=='classification':policy.classification='internal'
+            if scenario=='provider':policy.allowed_provider_kinds=('server_internal',)
+            if scenario=='bytes':policy.max_bytes=0
+            if scenario=='approver':role[0]=Role.WORKSPACE_ADMIN
             original_authorize=self.authorization.authorize_action
             def authorize(**kwargs):
                 grant=original_authorize(**kwargs)
@@ -199,7 +203,10 @@ class WebsiteRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code,502,response.text)
                 self.assertEqual(response.json()['error']['code'],'WEBSITE_FETCH_FAILED')
             else:self.assertEqual(response.status_code,403,response.text)
-            self.assertEqual(len(calls),0 if scenario in ('destination','deny') else 1)
+            reason={'destination':'WEBSITE_DESTINATION_NOT_ALLOWED','deny':'WEBSITE_POLICY_BLOCKED','provider':'WEBSITE_POLICY_BLOCKED',
+                'bytes':'WEBSITE_POLICY_BLOCKED','classification':'WEBSITE_POLICY_CLASSIFICATION','approver':'WEBSITE_POLICY_ROLE'}.get(scenario)
+            if reason:self.assertEqual(response.json()['error']['code'],reason,scenario)
+            self.assertEqual(len(calls),0 if reason else 1,scenario)
             if calls:self.assertEqual(calls[0],(body['url'],('8.8.8.8',)))
             self.assertTrue(policy.masking_required and policy.redaction_required)
 
