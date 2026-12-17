@@ -1,5 +1,7 @@
 "use client";
 
+import { secureUuid } from "@daon2-user/ui/secure-uuid";
+
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const VIEW_KEYS = Object.freeze([
   "product", "edition", "license_id_hint", "issued_at", "expires_at", "status",
@@ -105,7 +107,7 @@ export async function applyCurrentOrganizationLicenseWithStepUp(document, passwo
   try { session = await sessionResponse.json(); } catch { throw new Error("SESSION_RESPONSE_INVALID"); }
   const tenantId = session?.data?.tenant_id;
   if (!sessionResponse.ok || !safeId(tenantId)) throw new Error("SESSION_RESPONSE_INVALID");
-  const idempotencyKey = options.idempotencyKey ?? crypto.randomUUID();
+  const idempotencyKey = options.idempotencyKey ?? secureUuid();
   const stepUpResponse = await fetchImpl("/bff/api/session/step-up", {
     method: "POST", credentials: "same-origin", cache: "no-store", signal: options.signal,
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },

@@ -2,6 +2,7 @@
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { InfoTip } from "./info-tip.jsx";
+import { secureUuid } from "./secure-uuid.js";
 import { POLICY_CHOICE_LABELS, applyPolicyChoice, createEgressPolicyDraft, egressPolicyReducer, policyChoice } from "./egress-policy-model.js";
 
 export function EgressPolicyPane(props) {
@@ -109,7 +110,7 @@ export function EgressPolicyPaneInner({ organizationId, workspaceId, adapter }) 
         organizationId: snapshot.context.organizationId, workspaceId: snapshot.context.workspaceId,
         etag: snapshot.scope === "organization"
           ? state.effective.organization_etag : state.effective.workspace_etag,
-        idempotencyKey: crypto.randomUUID(), draft: state.draft, sensitive,
+        idempotencyKey: secureUuid(), draft: state.draft, sensitive,
         signal: operation.signal,
       });
       if (!isCurrent(snapshot)) return;

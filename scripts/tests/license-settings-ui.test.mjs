@@ -70,3 +70,19 @@ test("Workspace 설정에는 일반 사용자 read-only와 관리자 Step-up 적
   assert.match(actual, /applyCurrentOrganizationLicenseWithStepUp/);
   assert.match(css, /license-settings/);
 });
+
+test("라이선스 등록은 http 주소(crypto.randomUUID 없음)에서도 요청을 보낸다", async () => {
+  const { applyCurrentOrganizationLicenseWithStepUp } = await import("../../apps/web/lib/license-api.js");
+  const webCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto"); const random = globalThis.crypto; const keys = [];
+  const fetchImpl = async (path, options) => {
+    if (path === "/bff/api/session") return Response.json({ data: { tenant_id: "tenant-001" } });
+    keys.push([path, options.headers["Idempotency-Key"]]);
+    return path.endsWith("/step-up") ? Response.json({ data: { step_up_authorization: "step-up-001" } }) : Response.json({ error: { code: "STOP" } }, { status: 400 });
+  };
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues: (array) => random.getRandomValues(array) } });
+  try {
+    await assert.rejects(applyCurrentOrganizationLicenseWithStepUp({ schema_version: 1 }, "memory-only-value", { fetchImpl }), /STOP/u);
+  } finally { Object.defineProperty(globalThis, "crypto", webCrypto); }
+  assert.deepEqual(keys.map(([path]) => path), ["/bff/api/session/step-up", "/bff/api/organizations/tenant-001/license"]);
+  assert.match(keys[0][1], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u); assert.equal(keys[0][1], keys[1][1]);
+});
