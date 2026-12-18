@@ -1558,3 +1558,8 @@
   - GraphRAG 활성 실제 조회: v6 ACTIVE, v9 build run 없음. 작업기 DAON_GRAPHRAG_ENABLED=1 및 AUTO_BUILD_ENABLED=1, 로그 auto build reservation deferred(graphrag_registered_embedding_unavailable), registry.default.profile_revision stale/current_retained_profile_revision. 실제 관리자 GET: 기존 primary Ollama bge-m3, fallback Solar Embedding 2 등록 프로파일 둘 다 policy_state=stale, 선택 ineligible/policy_not_current, effective none. 제품 정식 policies/regenerate API는 개정 검증·실행 정책 재생성·현재 슬롯의 동일 프로파일 개정 갱신을 동일 트랜잭션으로 처리. 공용 GraphRAG 설정의 1차·2차 기존 모델과 순서를 유지한 정책 갱신 승인 요청. 변경 미실행. 임시 Key 폐기·기존 Media Bridge 복원 보존.
   - INCOMPLETE: v9 GraphRAG 자동 구축/활성, echoIT 로그인 화면 일반 기간·개인 사례·부정 표현·경과일 및 실제 근거 열기, 자동 Broker 병합/merged-main 배포/정리 미검증. 창 제어 승인 별도 요청, WSL·수동 PR 미사용. 기존 원격 브랜치 보존.
 
+
+- 2026-12-18 echoIT P1 v9 GraphRAG 등록 실행 정책 정상화 및 자동 구축 착수(Codex, 신산님 기존 1차/2차 모델 유지·정책 재생성·GraphRAG 구축/활성·실화면 및 Broker 승인).
+  - 기존 primary Ollama bge-m3, fallback Solar Embedding 2 프로파일의 실제 stale 정책에 정식 POST policies/regenerate 각각 200. 두 프로파일 ID·모델·순서는 유지, 동일 슬롯의 정책 개정 자동 갱신(default_repointed/fallback_repointed 각각 true). GET 200에서 양 정책 current, 양 슬롯 current, effective profile, QA 세션 모두 폐기. 다른 프로파일·Provider·Task·Secret 변경 없음.
+  - 자동 작업기 로그 17:12:36Z P1 v9 reservation BUILDING, 17:12:41Z GraphRAG build limits 시작. v9 실제 build run 026c39c8… 모니터링 진행, 이전 v6 GraphRAG 활성 포인터 유지 중. 완료/활성화·실제 청약철회/원문 근거 열기·Broker 및 main 재배포 아직 UNVERIFIED.
+
