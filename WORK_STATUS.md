@@ -1487,3 +1487,10 @@
   - P1 v9 수정 재개 요청·새 전문가 배정 접수 성공(첫 2회 422: 필수 범위 쿼리 누락, 최종 범위·사유 포함 HTTP 200). 규칙 초안 상태 1 failed, 0 completed, 오류 model_unassigned. 기준 기반 규칙 초안 Task는 실행 가능하지만 실제 Task 설정 목록 0건. Media Bridge Server의 uss/solar-pro4 모델 등록 확인. 모델 지정은 승인 대기, 다른 설정·원천 자료 변경 없음.
   - 모든 사용한 서버 내부 QA 운영자 세션의 session_revoked=true 확인. 공개 인증 설정 변경·WSL 사용·수동 PR 없음. 이번 turn에서는 창 제어 미사용.
   - 상태 INCOMPLETE: v9 규칙 제안 생성·원문 대조·반영·시뮬레이션·게시, echoIT 실제 청약철회 질문/근거 열기, 자동 Broker 병합 및 main 배포·정리 미완료. 승인된 모델 지정 후 재개. 이미 ysna 후보 1b5addae 로그인 화면 검수 통과 기록 보존.
+
+- 2026-12-18 echoIT 기준 기반 규칙 초안 Task 지정 및 v9 부분 반영·시뮬레이션(Codex, 신산님 Media Bridge 모델 지정·게시·검수 및 통과 시 Broker 승인).
+  - Core 모델 등록부 Task 연결시험과 지정은 422(실제 Task 화면 정본이 아님), 모델 자체 실제 재검증은 healthy. 관리자 화면의 통합 RAG /rag/api 정본에서 Media Bridge Server uss/solar-pro4 연결시험 200/434ms, 해당 Task 한 건 지정 PUT 200 및 GET 재조회 일치. 실제 DB 작업기 읽기 정본 함수도 active, Core 모델 연결 확인. 다른 Task 설정 변경 없음.
+  - 기존 제출 기준 32건의 일괄 요청 200(3건 건너뜀), 최신 시도 32건 전부 종료: 6건 completed/proposed, 26건 contract_invalid(청약철회 가능 기간 포함). Media Bridge 호출 자체 성공, 조건·결론·이름 등 제안의 계약 검사 실패. ysna의 실제 v9 기준 기반 제안은 OmniRoute provider-default로 생성됨. 현재 Task는 Media Bridge 유지, 실패 건 한정 OmniRoute 임시 재생성 및 Media Bridge 복구 승인 요청.
+  - ysna와 echoIT의 공통 기준 최신 35건 원문 인용·내용·적용 범위 전부 일치, ysna v9 추가 기준 1건은 아직 미생성. 게시 원본 33개 적용 제안의 규칙 총 92개를 읽기 전용 비교함. 성공한 echoIT 제안 6건을 원본 제안과 정식 edit API로 일치시켜 반영 6건 모두 200, 그래프 r74→100, 규칙 11개 생성. 실제 AST 속성 ID를 이름·자료형으로 대조하여 11개 모두 형식·조건·결론 일치 확인.
+  - 기존 게시 시나리오의 사실·행동 ID를 echoIT의 동일 속성에 매핑해 충돌 검사 및 시뮬레이션 11개/81개 모두 통과(실제 DB). 첫 시뮬레이션 요청에서 이전 규칙 판본 사용 409, 새 판본 재조회 후 통과. 규칙 제출 409는 전체 온톨로지 EDITING으로 인한 필수 검토 제출 선행조건임(GET submission_prerequisites 확인), 시뮬레이션 자체는 정상. 전체 원문 대조·반영 후 온톨로지 먼저 제출하고 규칙을 제출해야 함.
+  - INCOMPLETE: echoIT v8 ACTIVE, v9 초안 r100·11개 규칙 SIMULATED, 나머지 26개 제안 및 보충 기준·제안 1개 생성/반영, 전체 92개 시뮬레이션·제출·승인·게시·GraphRAG 동작, echoIT 실제 질문/근거 열기, 자동 Broker 병합·정리 미완료. 모든 실행 영수증 session_revoked=true, 창 제어 및 WSL 미사용, 수동 PR 없음. 작업 브랜치와 현황 원격 체크포인트 보존.
