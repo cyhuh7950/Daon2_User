@@ -1525,3 +1525,8 @@
   - 기준 규칙 실제 모델 입력 계약은 기준 제목·요약·인용 원문·표·적용 대상뿐 아니라 현재 초안의 속성/클래스 명칭도 전송함. 양 서버 원문 동일성이 echoIT 편집 중의 생성 입력 전체 동일성 또는 외부 전송 허용을 보증하지 않는다. 실제 승인 사례/계획은 등록 Task 모델을 사용하지만 echoIT→ysna 목적지 허용을 명시하지 않음.
   - Daon2-User 별도 egress 정책 구현: 조직/Workspace 활성 정책 교집합·목적지 allowlist·분류·마스킹/가림 필수 조건. echoIT User API 환경은 개발 단계 true, dev allowlist 0건(ysna 목적지 미등록). DB app role로 정책 행 가시성 0건은 강제 RLS 상태이므로 실제 등록 정책 부재로 단정하지 않음. Daon2 원천 전송 승인 증빙으로도 대체 불가.
   - 검증 중단: 대상 자료와 ysna OmniRoute 목적지를 연결하는 현재 전송 허용 근거 미확인. 사용자 조건에 따라 대표 모델 호출 0건, echoIT→ysna 원문/초안 전송 0건, 재생성·전체 재시도·게시·Broker 미실행. 기존 19규칙/111시나리오 보존, 설정·정책 변경 및 Codex 설치/인증 없음. 다음: 현재 정책의 명시 허용 근거 확보 후 동일 입력 1건만 실행하고 계약·근거·판정 대조.
+
+- 2026-12-18 P1 v9 승인 범위 대표 단건 동일 요청 검수(Codex, 신산님 이번 검수 한정 echoIT→ysna OmniRoute 자료 전송 및 대표 한 건 통과 시 나머지 처리 승인, 실패 시 중단).
+  - echoIT 원문을 로컬 도구로 추출하는 명령은 자동 승인 심사에서 별도 로컬 목적지로 거부되어 실행되지 않음. 대안: echoIT 과거 실패 당시 r100·기준 r2에서 원문을 출력하지 않고 모델 입력 SHA-256만 계산. ysna에 이미 동일 승인 원문과 6개 게시 제안이 저장돼 있어 ysna 자체 DB의 동일 원문·속성 그래프를 메모리 재구성. 입력 SHA-256 47de415e… 일치, 17,522바이트, 속성·클래스 각각 100, 근거 인용 2건. 실제 제품 작업기 어댑터 준비 결과 전체 HTTP body SHA-256 6b56e248… 기존 실패 receipt와 정확히 일치, 24,945바이트. echoIT 원문/비밀값 로컬 반출·서버간 추가 전송 없음.
+  - ysna 기존 등록 OmniRoute router_auto 및 기존 서버 내 credential로 준비한 동일 body에서 실제 모델 호출 정확히 1회. actual_model=gemini-3.1-flash-lite(자동 선택), usage invalid, 응답 자체 수신. 계약 검사 실패: name_duplicate(new_properties[8].name), target_not_conclusion(rules[0].conclusion.target). 원래 승인 규칙 5개, 유효 제안 0개. 기존 승인 RuleSet 비교·실제 정책 판정·화면은 미실행.
+  - 사용자 중단 조건 충족: 대표 한 건 FAIL, 추가 모델 호출/재시도 0, P1 v9 게시·Broker 병합 미실행. echoIT 19개 SIMULATED·111/111 이전 통과 데이터 보존 및 모든 제품 DB 읽기 전용(시뮬레이션 저장·원장 쓰기 없음), 모델/정책/Provider 설정 변경 없음, Codex 설치·인증 없음. INCOMPLETE: v9 게시 및 실제 화면·근거 열기 UNVERIFIED. 사용자에게 실패 원인 정확 보고. 작업 브랜치 원격 체크포인트 보존.
