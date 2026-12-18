@@ -1507,3 +1507,9 @@
   - 정상 생성된 3건은 ysna 승인 원본과 정식 edit API로 정규화 내용 일치 확인 후 반영 200(그래프 r100→126, 추가 규칙 8개). 실제 AST의 조건·결론·자료형·속성 이름 일치. 추가 8개 규칙 충돌 검사 및 시뮬레이션 16요청 HTTP 200. DB 누적 기준 기반 규칙 19건 SIMULATED, 원본 시나리오 111/111 통과. 나머지 기준 반영 후 전체 온톨로지 제출 선행 필요.
   - 26건 종료 직후 Task Media Bridge Server uss/solar-pro4 PUT/GET 200 복구 확인. 모든 사용한 QA 운영자 세션 폐기 true 확인. WSL·창 제어·수동 PR 없음.
   - INCOMPLETE: P1 v8 ACTIVE 유지, echoIT v9 r126 초안, 23개 미반영 기준 및 보충 기준 1개·전체 92개 규칙 반영 및 검증·게시·GraphRAG 활성·실제 청약철회와 근거 열기·Broker 병합과 배포 미완료. 안전한 원격 작업 브랜치 보존.
+
+- 2026-12-18 echoIT 승인된 OmniRoute 명시 GPT 모델 연결시험 및 원복(Codex, 신산님 cxa/gpt-6.2-sol 임시 지정 후 기존 자동 모드·Media Bridge 복구 승인).
+  - Core OmniRoute 실제 mode impact 조회: 자동 모드, 영향 Task·RAG Task·기본 역할 0건, 기존 등록 OmniRoute 모델 0건. explicit_model 임시 변경 PUT 200, cxa/gpt-6.2-sol Text 모델 1건 신규 등록 POST 201(비활성 초기 상태).
+  - 실제 정확한 모델 연결시험 POST 201(증거 저장)은 provider_unavailable/HTTP 503, safe provider message: Codex app-server transport is not configured (missing url or token). 모델 자체 실행 자격 미확보, 등록 상태 inactive/usable=false. 규칙 초안 Task에 해당 모델 지정 및 실제 규칙 재요청 없음. 사용자 승인된 동일 모델의 실행 경로를 복구하려면 echoIT OmniRoute Codex app-server 실제 연결 설정 확인·복구 필요.
+  - Core 기존 router_auto 복구 200, mode impact GET 200(영향 사용처 0). 통합 RAG 설정도 OmniRoute router_auto, 대상 Task Media Bridge Server uss/solar-pro4 그대로 조회 200. 신규 모델은 연결시험 기록이 있는 비활성 등록 상태로 남음(정식 QA 세션 명령은 DELETE 미지원), 추가 설정·비밀값 변경 없음. QA 운영자 세션 모두 폐기 true, WSL·창 제어·수동 PR 미사용.
+  - INCOMPLETE: echoIT P1 v8 ACTIVE, v9 초안 r126, 19개 기준 기반 규칙 SIMULATED(111/111). 나머지 23개 기준 및 추가 보충 기준 1개 생성·반영, 전체 92개 규칙 제출/승인/게시·실화면 검수 및 Broker 병합 미실행. 사용자에게 OmniRoute app-server 연결 설정 확인·복구 범위 승인 요청. 작업 브랜치 안전한 원격 체크포인트 보존.
