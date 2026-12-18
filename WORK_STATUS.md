@@ -1519,3 +1519,9 @@
   - 공식 설치 소스의 appServerConfig 및 CODEX-APP-SERVER-PROVIDER 문서 대조: 실제 signed-in Codex CLI 및 app-server WebSocket URL+capability token이 필요. echoIT 사용자 기본 PATH 및 기존 OmniRoute 설치 ~/.local 하위에 Codex CLI/인증 파일 없음, Codex app-server 프로세스/1456 수신 없음. Node·npm은 기존 사용자 Node 설치 경로에 존재. 기존 설정 복원 대상이 없는 신규 구성 상태 확인.
   - 실행/변경: 실제 서비스·등록 설정·토큰·시스템 권한 변경 없음, 새 CLI/sidecar·포트·계정 인증 설치 없음. 기존 OmniRoute router_auto 및 Media Bridge 설정 유지. 전문·관리 QA 세션 신규 발급 없음, 창 제어·WSL-server 사용 없음.
   - INCOMPLETE: 신규 echoIT Codex CLI 설치/내부 WebSocket 서비스·사용자 최초 인증·OmniRoute 연결 구성(서버 권한 필요) 또는 기존 정상 ysna OmniRoute 연결 사용 중 사용자 결정 필요. 기존 v9 r126/19규칙 SIMULATED 111/111 보존. P1 v9 게시·실제 화면·근거·자동 Broker 병합 미검수/미실행.
+
+- 2026-12-18 echoIT→ysna OmniRoute 자료 전송 허용 범위 선행 확인(Codex, 신산님 echoIT Codex 설치·인증 금지, 정책 확인 통과 시 대표 실패 1건만 재생성 승인).
+  - Daon2 Core 직접 RAG 원천 조회: 양 서버의 동일 원문 PDF SHA-256·RAG 승인 지문·원천 지문·인덱스 판본·manifest 91개 블록 일치. 문서 contract/available/active, 버전 ready/RAG approved/consumer enabled. 해당 문서에 별도 egress_policy profile 0건. Core ontology_evaluation_authorization_receipt_sources 0건(평가 용도 별도 계약). RAG 승인 자체는 타 서버로 전송 허용 증명 아님.
+  - 기준 규칙 실제 모델 입력 계약은 기준 제목·요약·인용 원문·표·적용 대상뿐 아니라 현재 초안의 속성/클래스 명칭도 전송함. 양 서버 원문 동일성이 echoIT 편집 중의 생성 입력 전체 동일성 또는 외부 전송 허용을 보증하지 않는다. 실제 승인 사례/계획은 등록 Task 모델을 사용하지만 echoIT→ysna 목적지 허용을 명시하지 않음.
+  - Daon2-User 별도 egress 정책 구현: 조직/Workspace 활성 정책 교집합·목적지 allowlist·분류·마스킹/가림 필수 조건. echoIT User API 환경은 개발 단계 true, dev allowlist 0건(ysna 목적지 미등록). DB app role로 정책 행 가시성 0건은 강제 RLS 상태이므로 실제 등록 정책 부재로 단정하지 않음. Daon2 원천 전송 승인 증빙으로도 대체 불가.
+  - 검증 중단: 대상 자료와 ysna OmniRoute 목적지를 연결하는 현재 전송 허용 근거 미확인. 사용자 조건에 따라 대표 모델 호출 0건, echoIT→ysna 원문/초안 전송 0건, 재생성·전체 재시도·게시·Broker 미실행. 기존 19규칙/111시나리오 보존, 설정·정책 변경 및 Codex 설치/인증 없음. 다음: 현재 정책의 명시 허용 근거 확보 후 동일 입력 1건만 실행하고 계약·근거·판정 대조.
