@@ -1563,3 +1563,8 @@
   - 기존 primary Ollama bge-m3, fallback Solar Embedding 2 프로파일의 실제 stale 정책에 정식 POST policies/regenerate 각각 200. 두 프로파일 ID·모델·순서는 유지, 동일 슬롯의 정책 개정 자동 갱신(default_repointed/fallback_repointed 각각 true). GET 200에서 양 정책 current, 양 슬롯 current, effective profile, QA 세션 모두 폐기. 다른 프로파일·Provider·Task·Secret 변경 없음.
   - 자동 작업기 로그 17:12:36Z P1 v9 reservation BUILDING, 17:12:41Z GraphRAG build limits 시작. v9 실제 build run 026c39c8… 모니터링 진행, 이전 v6 GraphRAG 활성 포인터 유지 중. 완료/활성화·실제 청약철회/원문 근거 열기·Broker 및 main 재배포 아직 UNVERIFIED.
 
+
+- 2026-12-18 echoIT P1 v9 GraphRAG 1차 구축 실패와 제품 정식 재시도(Codex, 승인된 구축·활성 범위).
+  - 17:12:36Z 예약 후 GraphRAG 격리 산출물의 Parquet 메타데이터로 문서/텍스트 단위 각각 80·엔터티 771·관계 1786·커뮤니티 150 생성 확인. 17:45:37Z 88번째 텍스트 호출 response_invalid → 제품 내 자동 재시도 1회, 예산 19 잔여. 18:06:56Z 142번째 텍스트 호출에서 provider_timeout(159.3초), 나머지 동시 요청은 graphrag_job_limit로 종료. 18:07:02Z run 026c39c8… 실제 FAILED/GRAPHRAG_TEXT_CALL_FAILED, 임베딩 호출 0, 활성화 미실행. 모델은 현재 GraphRAG 엔진 기존 UPSTAGE solar-pro4, GET 200. 이전 P1 v9 ACTIVE, v6 GraphRAG 활성 유지. 전체 규칙 및 시뮬레이션 재실행 없음.
+  - 실패 원장 확정 확인 후 제품 정식 관리자 build API 신규 구축 요청 1회 HTTP 200, created true, run 479f92f2… BUILDING. 기존 run 원장·모델/순서/설정 보존, 세션 폐기. 두 번째 구축 진행 중. 활성화·실화면/근거 열기·자동 Broker 미완료.
+
