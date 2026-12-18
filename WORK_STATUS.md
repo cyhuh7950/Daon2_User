@@ -1513,3 +1513,9 @@
   - 실제 정확한 모델 연결시험 POST 201(증거 저장)은 provider_unavailable/HTTP 503, safe provider message: Codex app-server transport is not configured (missing url or token). 모델 자체 실행 자격 미확보, 등록 상태 inactive/usable=false. 규칙 초안 Task에 해당 모델 지정 및 실제 규칙 재요청 없음. 사용자 승인된 동일 모델의 실행 경로를 복구하려면 echoIT OmniRoute Codex app-server 실제 연결 설정 확인·복구 필요.
   - Core 기존 router_auto 복구 200, mode impact GET 200(영향 사용처 0). 통합 RAG 설정도 OmniRoute router_auto, 대상 Task Media Bridge Server uss/solar-pro4 그대로 조회 200. 신규 모델은 연결시험 기록이 있는 비활성 등록 상태로 남음(정식 QA 세션 명령은 DELETE 미지원), 추가 설정·비밀값 변경 없음. QA 운영자 세션 모두 폐기 true, WSL·창 제어·수동 PR 미사용.
   - INCOMPLETE: echoIT P1 v8 ACTIVE, v9 초안 r126, 19개 기준 기반 규칙 SIMULATED(111/111). 나머지 23개 기준 및 추가 보충 기준 1개 생성·반영, 전체 92개 규칙 제출/승인/게시·실화면 검수 및 Broker 병합 미실행. 사용자에게 OmniRoute app-server 연결 설정 확인·복구 범위 승인 요청. 작업 브랜치 안전한 원격 체크포인트 보존.
+
+- 2026-12-18 echoIT OmniRoute Codex app-server 연결 복구 환경 확인(Codex, 신산님 app-server 연결 설정 확인·복구 승인).
+  - echoIT OmniRoute 20128 실제 system service active, UID echoit, systemd 환경은 /etc/omniroute/instance.env 및 daon2-bind.env. API 프로세스 및 supervisor 실제 환경의 OMNIROUTE_CODEX_APPSERVER_WS, WS_TOKEN, WS_TOKEN_FILE 모두 unset(값 출력 없음), 서비스 환경 파일 읽기·쓰기 권한 없음, 비대화형 sudo 불가.
+  - 공식 설치 소스의 appServerConfig 및 CODEX-APP-SERVER-PROVIDER 문서 대조: 실제 signed-in Codex CLI 및 app-server WebSocket URL+capability token이 필요. echoIT 사용자 기본 PATH 및 기존 OmniRoute 설치 ~/.local 하위에 Codex CLI/인증 파일 없음, Codex app-server 프로세스/1456 수신 없음. Node·npm은 기존 사용자 Node 설치 경로에 존재. 기존 설정 복원 대상이 없는 신규 구성 상태 확인.
+  - 실행/변경: 실제 서비스·등록 설정·토큰·시스템 권한 변경 없음, 새 CLI/sidecar·포트·계정 인증 설치 없음. 기존 OmniRoute router_auto 및 Media Bridge 설정 유지. 전문·관리 QA 세션 신규 발급 없음, 창 제어·WSL-server 사용 없음.
+  - INCOMPLETE: 신규 echoIT Codex CLI 설치/내부 WebSocket 서비스·사용자 최초 인증·OmniRoute 연결 구성(서버 권한 필요) 또는 기존 정상 ysna OmniRoute 연결 사용 중 사용자 결정 필요. 기존 v9 r126/19규칙 SIMULATED 111/111 보존. P1 v9 게시·실제 화면·근거·자동 Broker 병합 미검수/미실행.
