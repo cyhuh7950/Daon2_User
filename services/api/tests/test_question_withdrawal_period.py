@@ -117,6 +117,31 @@ def test_actual_published_period_rule_name():
     assert WITHDRAWAL_PERIOD_NOTICE in harness.repository.persisted["result"].answer
 
 
+def test_period_guidance_preserves_the_published_phone_age_exception():
+    article = (
+        "제17조 [청약의 철회]\n"
+        "① 계약자는 보험증권을 받은 날부터 15일 이내에 그 청약을 철회(撤回)할 수 있습니다. "
+        "다만, 전문금융소비자(단체보\n험계약자, 주권상장법인 제외)가 체결한 계약은 청약을 철회할 수 없습니다.\n"
+        "용어 해설\n<일반금융소비자> 전문금융소비자가 아닌 계약자를 말합니다.\n"
+        "② 제1항에도 불구하고 청약한 날부터 30일(단, 전화를 통해 가입하는 계약 중 계약자의 나이가 만65세 이상인 계약은 \n45일)이 초과된 계약은 청약을 철회할 수 없습니다.\n"
+        "③ 청약철회는 전화로 신청할 수 있습니다."
+    )
+    harness, service = period_service("기본 기간 내 청약철회 허용", rows=[
+        evidence_row("policy", "v1", "block-18", 18, article)])
+    harness.transport.answer_text = "보험증권 수령일부터 15일, 전화 가입 65세 이상은 45일입니다. 어떤 경우든 청약일부터 30일이 초과되면 철회할 수 없습니다."
+    harness.ask(service, question=GENERAL)
+    answer = harness.repository.persisted["result"].answer
+    assert "어떤 경우든" not in answer
+    assert "보험증권을 받은 날부터 15일" in answer
+    assert "청약한 날부터 30일" in answer
+    assert "만 65세 이상" in answer and "45일" in answer
+    assert "두 기간 중 먼저 도래하는 날" in answer
+    assert "전문금융소비자(단체보험계약자, 주권상장법인 제외)" in answer
+    assert WITHDRAWAL_PERIOD_NOTICE in answer
+    assert harness.repository.persisted["provider_called"] is False
+    assert [item.page for item in harness.repository.persisted["external_citations"]] == [18]
+
+
 def test_six_page_published_list_is_not_read_twice_when_guidance_has_no_source():
     harness, service = period_service("기본 기간 내 청약철회 허용", rows=[])
     listed = harness.connectors.responses["ruleset_list"][0]

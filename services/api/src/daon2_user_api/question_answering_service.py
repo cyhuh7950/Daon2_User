@@ -21,7 +21,7 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
+    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned,
@@ -894,7 +894,7 @@ class QuestionAnsweringService:
             except ExternalEvidenceError:
                 evidence = ()
             if evidence:  # 기간 규칙이 없거나 확인하지 못하면 아래의 원래 확인 흐름으로 답한다.
-                verdict = Verdict(NO_BASIS, searched=True, reason="withdrawal_period_guidance",
+                verdict = Verdict(NO_BASIS, searched=True, reason="withdrawal_period_guidance", evidence=evidence,
                                   trace={"state": NO_BASIS, "reason": "withdrawal_period_guidance", "searched": len(evidence)})
                 if self._answerability_audit is not None:
                     self._answerability_audit(context, dict(verdict.trace))
@@ -1794,6 +1794,30 @@ class QuestionAnsweringService:
                 approved_authorization=approved_authorization, access_options=access_options,
                 recheck=recheck, process_draft=process_draft, pre_called=pre_called, charge_pre_calls=bool(getattr(external, "mcp_used", False)),
             )
+        verdict = getattr(external, "verdict", None)
+        if verdict is not None and verdict.reason == "withdrawal_period_guidance":
+            guidance = withdrawal_period_answer(verdict.evidence)
+            if guidance is not None and any(chunk.chunk_id == guidance[1].chunk.chunk_id for chunk in evidence):
+                answer, source = guidance
+                recheck()
+                egress_authorization = self._egress.authorize(
+                    context, run_id=run_id, source_id=source_id, source_version_id=source_version_id,
+                    selection=selection, provider_payload=b"", no_external_payload=True,
+                    approved_authorization=approved_authorization, question=question,
+                    context_mode=context_mode, request_fingerprint=request_fingerprint,
+                )
+                self._charge_plan_call(context, selection, run_id, question)
+                return self._repository.persist_completed(
+                    context, run_id=run_id, source_id=source_id, source_version_id=source_version_id,
+                    question=question, selection=selection, evidence=(),
+                    result=GroundedTextResult(f"{answer}\n\n{verdict.disclosure()}", (), False, {}),
+                    external_citations=(source,), provider_called=False, egress_authorization=egress_authorization,
+                    context_mode=context_mode, context_sources=sources, request_fingerprint=request_fingerprint,
+                    **access_options,
+                    process=self._answer_process(
+                        process_draft, self._process_egress(selection, egress_authorization, no_external_payload=True, pre_called=pre_called),
+                        {"citations": 1, "valid": True, "insufficient": False, "retried": False}, model_called=pre_called),
+                )
         try:
             prepared = self._adapter_registry.prepare(
                 selection, evidence, question_for_answer(question, turns), context.trace_id, transport,
