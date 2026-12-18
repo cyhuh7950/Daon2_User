@@ -1552,3 +1552,9 @@
   - 기존 승인 ysna 규칙·시나리오를 서버 간 직접 연결로 echoIT 서버 메모리에서만 대조. 규칙 이름·조건·결론·예외·우선순위와 속성 이름·자료형을 재귀 매핑해 92/92 AST 일치. 첫 비교는 예외 내부의 서버별 식별자를 정규화하지 않아 1건 불일치, 예외 조건·대상 매핑을 보완해 실제 의미 일치 확인(데이터 변경 없음).
   - 기존 SIMULATED 19개/111개 시나리오 보존, 신규 73개만 실제 충돌 검사와 423개 시나리오 실행. 8개 작업 묶음 146요청 HTTP 200, 세션 모두 폐기. 실제 DB 92개 SIMULATED, 534/534 시나리오 통과. 온톨로지 검토 r329 EDITING, 노드 771, 간선 1786, fatal/warning 0, validation PASS. 기존 v8 유지 상태에서 r329 제출·92개 규칙 제출·v9 승인/독립 검토/게시 진행 예정. 게시 및 실화면 검수 미완료.
 
+
+- 2026-12-18 echoIT P1 v9 정식 게시와 GraphRAG 실행 정책 진단(Codex, 신산님 게시 승인).
+  - 온톨로지 r329 REVIEW_SUBMITTED HTTP 200, 92규칙 제출 92/92 HTTP 200. P1 v9 후보 REVIEWED, 규칙 118(기존 26+기준 기반 92), 원천 1, fatal/conflict/knowledge_required 모두 0. 기존 v8 활성 포인터를 조건으로 관리자 승인 STAGED·다른 QA 관리자 계정 검토·게시 모두 HTTP 200. 같은 Codex가 두 QA 관리자 계정을 사용한 절차로 사람의 독립 인수는 아님. GET 재조회 v9 ACTIVE, active_version 9, v8 SUPERSEDED, 승인/검토 true, 모든 임시 QA 세션 폐기. 기존 ysna 원본 및 19개 통과 결과 유지.
+  - GraphRAG 활성 실제 조회: v6 ACTIVE, v9 build run 없음. 작업기 DAON_GRAPHRAG_ENABLED=1 및 AUTO_BUILD_ENABLED=1, 로그 auto build reservation deferred(graphrag_registered_embedding_unavailable), registry.default.profile_revision stale/current_retained_profile_revision. 실제 관리자 GET: 기존 primary Ollama bge-m3, fallback Solar Embedding 2 등록 프로파일 둘 다 policy_state=stale, 선택 ineligible/policy_not_current, effective none. 제품 정식 policies/regenerate API는 개정 검증·실행 정책 재생성·현재 슬롯의 동일 프로파일 개정 갱신을 동일 트랜잭션으로 처리. 공용 GraphRAG 설정의 1차·2차 기존 모델과 순서를 유지한 정책 갱신 승인 요청. 변경 미실행. 임시 Key 폐기·기존 Media Bridge 복원 보존.
+  - INCOMPLETE: v9 GraphRAG 자동 구축/활성, echoIT 로그인 화면 일반 기간·개인 사례·부정 표현·경과일 및 실제 근거 열기, 자동 Broker 병합/merged-main 배포/정리 미검증. 창 제어 승인 별도 요청, WSL·수동 PR 미사용. 기존 원격 브랜치 보존.
+
