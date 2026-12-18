@@ -556,7 +556,7 @@ def _set_aside(call: Call, result: Mapping[str, Any], results: Mapping[str, str]
     return main, name
 
 
-def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None) -> Verdict:
+def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None, initial_rules: Sequence[Rule] | None = None) -> Verdict:
     """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다).
 
     budget은 질문 전체가 함께 쓰는 answerability_check 남은 횟수다(check_budget). 다 쓰면 부르지 않고 실패로 끝낸다.
@@ -584,7 +584,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         trace.update(state=state, checks=checks[0], reason=values.get("reason") or "")
         return Verdict(state, trace=dict(trace), **values)
 
-    def attempt() -> Verdict:
+    def attempt(rules: Sequence[Rule] | None) -> Verdict:
         trace.update(narrowed=False, chosen=[], fact_names=[], condition_results=[])
         trace.pop("set_aside", None)
         trace.pop("set_aside_skip", None)
@@ -605,7 +605,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 bodies[key] = found
             return found
 
-        pick = pick_rules(list_rules(counted), message, counted_ask)
+        pick = pick_rules(list_rules(counted) if rules is None else rules, message, counted_ask)
         trace.update(pick=pick.kind, chosen=[rule.name for rule in pick.rules])
         conditions: list[Condition] = read_conditions(listed_call, pick.rules)
         rule_text = " ".join(f"{rule.name} {rule.purpose}" for rule in pick.rules)
@@ -682,9 +682,9 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(listed_call, make, result, used))
 
     try:
-        for _ in range(ATTEMPTS):
+        for index in range(ATTEMPTS):
             try:
-                return attempt()
+                return attempt(initial_rules if index == 0 else None)
             except Stale:
                 continue
         return done(FAILED, reason="stale")

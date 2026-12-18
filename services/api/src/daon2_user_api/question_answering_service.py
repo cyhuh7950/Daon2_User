@@ -887,9 +887,10 @@ class QuestionAnsweringService:
     def _gated_evidence(self, context: QuestionContext, question: str, target) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         from .question_answerability import Verdict, is_withdrawal_period_question
 
+        rule_lists: dict = {}
         if getattr(target, "answerability", False) and is_withdrawal_period_question(question):
             try:
-                evidence = self._external_planner.withdrawal_period_evidence(target)
+                evidence = self._external_planner.withdrawal_period_evidence(target, rule_lists)
             except ExternalEvidenceError:
                 evidence = ()
             if evidence:  # 기간 규칙이 없거나 확인하지 못하면 아래의 원래 확인 흐름으로 답한다.
@@ -906,13 +907,13 @@ class QuestionAnsweringService:
             except PreCallNotAllowed:
                 gated = False  # 전송 정책이 사전 호출을 허용하지 않으면 확인을 시도할 수 없어 기존대로 한다.
         if extraction is not None and extraction.judgment:
-            return self._answerability(context, question, target, extraction, message)
+            return self._answerability(context, question, target, extraction, message, rule_lists=rule_lists)
         requests = self._plan_requests(context, question, target)
         if gated:
             # 자료 계획이 규칙 판정을 고르면 그것도 먼저 확인한다. 용어도 계획도 읽지 못했으면 판정이 필요한지 알 수 없어 끝낸다.
             planned_judgment = requests is not None and any(len(item) > 2 and item[2] == "judgment" for item in requests)
             if planned_judgment or (extraction is None and requests is None):
-                return self._answerability(context, question, target, extraction, message, requests)
+                return self._answerability(context, question, target, extraction, message, requests, rule_lists=rule_lists)
         fallback = default_requests(target, question)
         chosen = fallback if requests is None else requests
         judging = any(len(item) > 2 and item[2] == "judgment" for item in chosen)
@@ -963,12 +964,12 @@ class QuestionAnsweringService:
             return parse_extraction(raw, question), question  # 새 질문이면 앞선 질문의 용어를 쓰지 않는다.
         return None, question
 
-    def _answerability(self, context: QuestionContext, question: str, target, extraction: Extraction | None, message: str, requests=None) -> GatedEvidence:  # type: ignore[no-untyped-def]
+    def _answerability(self, context: QuestionContext, question: str, target, extraction: Extraction | None, message: str, requests=None, rule_lists=None) -> GatedEvidence:  # type: ignore[no-untyped-def]
         if extraction is None:
             verdict = failed("unreadable")
         else:
             verdict = self._external_planner.answerability(
-                target, extraction, message, lambda system, text: self._ask_pre_call(context, question, system, text))
+                target, extraction, message, lambda system, text: self._ask_pre_call(context, question, system, text), **({"rule_lists": rule_lists} if rule_lists else {}))
         evidence = () if verdict.blocking else verdict.evidence
         if verdict.state == NO_BASIS:
             # 승인 규칙이 없으면 승인 지식에서 찾아 답한다. 규칙 판정은 하지 않고, 찾은 것이 없으면 「승인 근거 없음」으로 끝낸다.

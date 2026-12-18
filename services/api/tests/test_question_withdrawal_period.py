@@ -31,8 +31,8 @@ def test_period_guidance_only_for_general_questions(question, expected):
     ("전문금융소비자가 아닙니까?", None),
     ("다른 소비자가 아닙니다", None),
 ])
-def test_explicit_category_denial_must_name_the_condition(quote, value):
-    label = "전문금융소비자 해당 여부"
+@pytest.mark.parametrize("label", ["전문금융소비자 해당 여부", "전문금융소비자 여부(단체보험계약자·주권상장법인 제외)"])
+def test_explicit_category_denial_must_name_the_condition(quote, value, label):
     condition = Condition("p", label, ({"subject": "p", "datatype": "boolean", "operator": "EQUALS", "value": True},))
     assert _checked_value({"value": False, "quote": quote}, condition, quote, ())[0] is value
 
@@ -48,6 +48,22 @@ def test_denial_cut_out_of_another_persons_sentence_is_not_used(message):
     condition = Condition("p", label, ({"subject": "p", "datatype": "boolean", "operator": "EQUALS", "value": True},))
     quote = "전문금융소비자가 아닙니" + ("까" if "까" in message else "다")
     assert _checked_value({"value": False, "quote": quote}, condition, message, ())[0] is None
+
+
+@pytest.mark.parametrize("label, message, value, expected", [
+    ("보험증권 수령일부터 철회 판단일까지 경과일", "보험증권을 받은 지 10일", 10, 10),
+    ("보험증권 수령일부터 철회 판단일까지 경과일", "증권 받은 지 10일, 청약한 지 12일", 10, 10),
+    ("청약일부터 철회 판단일까지 경과일", "증권 받은 지 10일, 청약한 지 12일", 12, 12),
+    ("청약일부터 철회 판단일까지 경과일", "증권 받은 지 10일", 10, None),
+    ("보험증권 수령일부터 철회 판단일까지 경과일", "청약한 지 12일", 12, None),
+    ("청약일부터 철회 판단일까지 경과일", "남편은 청약한 지 12일", 12, None),
+    ("청약일부터 철회 판단일까지 경과일", "청약한 지 12일인가요?", 12, None),
+    ("청약일부터 철회 판단일까지 경과일", "만약 청약한 지 12일이라면", 12, None),
+    ("청약일부터 철회 판단일까지 경과일", "청약한 지 12시간", 12, None),
+])
+def test_published_elapsed_day_conditions(label, message, value, expected):
+    condition = Condition("days", label, ({"subject": "days", "datatype": "integer", "operator": "LTE", "value": 15},))
+    assert _checked_value({"value": value, "quote": message}, condition, message, ())[0] == expected
 
 
 def period_service(*names, rows=None, detail=None):
@@ -83,6 +99,39 @@ def test_period_guidance_uses_only_the_published_rule_document():
     assert [item.page for item in harness.repository.persisted["external_citations"]] == [18]
 
 
+def test_actual_published_period_rule_name():
+    harness, service = period_service("기본 기간 내 청약철회 허용", rows=[
+        evidence_row("policy", "v1", "block-18", 18, PERIOD)])
+    names = [
+        "증권 수령 기준 기간 초과 시 철회 불가", "고령 계약자 전화 가입 연장 기간 적용",
+        "전화 이외 가입 계약의 30일 초과 시 청약철회 불가", "전문금융소비자 계약의 철회 제한",
+        "만65세 미만 전화 가입 계약의 30일 초과 시 청약철회 불가", "모든 계약의 청약일 기준 45일 초과 시 청약철회 불가",
+    ]
+    listed = harness.connectors.responses["ruleset_list"][0]
+    first = listed["rulesets"][0]
+    first["package_version"] = 9
+    harness.connectors.responses["ruleset_get"][0]["package_version"] = 9
+    listed["rulesets"].extend({**first, "ruleset_id": f"rule-{i}", "name": name} for i, name in enumerate(names))
+    harness.ask(service, question=GENERAL)
+    assert harness.connectors.tools() == ["ruleset_list", "ruleset_get", "search_document_evidence"]
+    assert WITHDRAWAL_PERIOD_NOTICE in harness.repository.persisted["result"].answer
+
+
+def test_six_page_published_list_is_not_read_twice_when_guidance_has_no_source():
+    harness, service = period_service("기본 기간 내 청약철회 허용", rows=[])
+    listed = harness.connectors.responses["ruleset_list"][0]
+    first = listed["rulesets"][0]
+    unrelated = [{**first, "ruleset_id": f"unrelated-{i}", "name": f"다른 업무 규칙 {i}"} for i in range(117)]
+    rules = [first, *unrelated]
+    harness.connectors.responses["ruleset_list"] = [
+        {**listed, "rulesets": rules[start:start + 20], "next_cursor": str(start + 20) if start + 20 < len(rules) else None}
+        for start in range(0, len(rules), 20)
+    ]
+    harness.ask(service, question=GENERAL)
+    assert harness.connectors.tools().count("ruleset_list") == 6
+    assert harness.audits[-1].get("reason") != "withdrawal_period_guidance"
+
+
 def same_as_without_guidance(monkeypatch, build):
     """기간 안내를 쓰지 못하면 안내가 없을 때와 같은 판정·답이어야 한다."""
     harness, service = build()
@@ -100,11 +149,13 @@ def same_as_without_guidance(monkeypatch, build):
 def test_without_one_period_rule_the_question_is_answered_as_before(monkeypatch, names):
     harness = same_as_without_guidance(monkeypatch, lambda: period_service(*names))
     assert harness.audits[-1].get("reason") != "withdrawal_period_guidance"
+    assert harness.connectors.tools().count("ruleset_list") == 1
 
 
 def test_stale_rule_source_falls_back_to_the_usual_check(monkeypatch):
-    same_as_without_guidance(monkeypatch, lambda: period_service("건강보험 청약철회 기간", rows=[
+    harness = same_as_without_guidance(monkeypatch, lambda: period_service("건강보험 청약철회 기간", rows=[
         evidence_row("policy", "stale", "block-18", 18, PERIOD)]))
+    assert harness.connectors.tools().count("ruleset_list") == 1
 
 
 def test_failed_rule_list_falls_back_to_the_usual_check(monkeypatch):
