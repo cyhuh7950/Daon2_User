@@ -1568,3 +1568,9 @@
   - 17:12:36Z 예약 후 GraphRAG 격리 산출물의 Parquet 메타데이터로 문서/텍스트 단위 각각 80·엔터티 771·관계 1786·커뮤니티 150 생성 확인. 17:45:37Z 88번째 텍스트 호출 response_invalid → 제품 내 자동 재시도 1회, 예산 19 잔여. 18:06:56Z 142번째 텍스트 호출에서 provider_timeout(159.3초), 나머지 동시 요청은 graphrag_job_limit로 종료. 18:07:02Z run 026c39c8… 실제 FAILED/GRAPHRAG_TEXT_CALL_FAILED, 임베딩 호출 0, 활성화 미실행. 모델은 현재 GraphRAG 엔진 기존 UPSTAGE solar-pro4, GET 200. 이전 P1 v9 ACTIVE, v6 GraphRAG 활성 유지. 전체 규칙 및 시뮬레이션 재실행 없음.
   - 실패 원장 확정 확인 후 제품 정식 관리자 build API 신규 구축 요청 1회 HTTP 200, created true, run 479f92f2… BUILDING. 기존 run 원장·모델/순서/설정 보존, 세션 폐기. 두 번째 구축 진행 중. 활성화·실화면/근거 열기·자동 Broker 미완료.
 
+
+- 2026-12-18 echoIT P1 v9 GraphRAG 2차 구축이 산출물 저장 MIME 계약에서 실패(Codex, 기존 설정 유지 및 구축 재시도 승인 범위).
+  - 2차 run 479f92f2… 18:09:58Z→18:18:56Z, 텍스트 재시도 0/20, 엔진 처리 완료 후 stage/_verify_object HEAD 검사 352행에서 graphrag_artifact_bytes_invalid, 최종 BUILD_EXECUTION_FAILED. 두 실패 원장 모두 artifact_checksum 없음, P1 v9 게시 유지, GraphRAG 활성 v6 유지. 새 시도 추가 실행 0.
+  - echoIT 작업기에서 기존 읽기 전용 마운트 인증으로 제품 S3 SDK HEAD/GET만 사용해 2차 run 7개 객체 진단. 각 크기와 HEAD 길이 동일, metadata sha256과 실제 본문 SHA-256 동일 7/7, artifact-kind=graphrag 7/7. Parquet 6개 HEAD/GET application/octet-stream, vector_store.zip 4,418,980바이트 HEAD/GET application/zip. Daon2 GraphRAG 저장 코드의 PUT은 모든 파일에 application/octet-stream, HEAD 검증은 고정 일치 요구하여 zip의 S3 MIME 자동 반환과 충돌. echoIT 저장소 SeaweedFS 4.56. 비밀값·파일 본문 미출력, 객체 변경/삭제 없음. 실패 격리 구축 임시 폴더 0개 확인.
+  - Daon2 본체 Windows 정본에 별도 기존 작업 브랜치 및 WORK_STATUS 미커밋 상태 존재, 범위 밖 수정·신규 branch·수동 PR 없음. 권장: 본체 소유자가 실제 ZIP에 한해 application/zip 및 application/octet-stream 허용하도록 HEAD/GET 검증 계약·회귀 검수 보완, 길이·SHA-256·metadata 검증 유지, 양 서버 배포 후 v9 구축/활성 재검수. 신산님께 별도 본체 수정 승인 요청. 실패 run의 S3 객체는 원인 대조용 보존(제품 원장과 연결된 정리 방안 검토 필요). INCOMPLETE: 실제 echoIT 청약철회 화면·근거 열기, 자동 Broker 병합·main 배포 미실행. 창 제어 사용하지 않음.
+
