@@ -420,10 +420,17 @@ class KnowledgeConnectorService:
         target = arguments["scope"] if isinstance(arguments.get("scope"), Mapping) else arguments
         pair = {k: target[k] for k in ("project_id", "work_package_id") if k in target}
         scoped_relay = self._is_scoped_private_relay(view)
-        if (pair and scopes and pair not in scopes) or (scoped_relay and tool != "list_knowledge_scopes" and pair not in scopes):
+        document_relay = scoped_relay and tool in {"get_document_text", "get_document_evidence"}
+        if pair and scopes and pair not in scopes:
+            raise ConnectorError("CONNECTOR_SCOPE_DENIED", 403)
+        if scoped_relay and not document_relay and tool != "list_knowledge_scopes" and pair not in scopes:
             raise ConnectorError("CONNECTOR_SCOPE_DENIED", 403)
         if client._connection is None:  # noqa: SLF001
             client.connect()
+        if document_relay:
+            # These tools take a document ID, and the gateway checks its authoritative package.
+            # Recheck the token's single allowed package before a document-ID-only call.
+            self._check_relay_scope(client.call_tool("list_knowledge_scopes", {"limit": 2}), scopes)
         slow = SLOW_TOOL_TIMEOUTS.get(tool)
         result = client.call_tool(tool, arguments, timeout_seconds=slow) if slow else client.call_tool(tool, arguments)
         if scoped_relay and tool == "list_knowledge_scopes":

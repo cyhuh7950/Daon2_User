@@ -176,6 +176,8 @@ class EndpointValidationTests(unittest.TestCase):
         with mock.patch.object(service, "_client", return_value=(client, view)):
             self.assertIs(service.call(context, "kc-test", "list_knowledge_scopes", {"limit": 10}), result)
             self.assertIs(service.call(context, "kc-test", "search_document_evidence", {**pair, "query": "test"}), result)
+            self.assertIs(service.call(context, "kc-test", "get_document_evidence", {"document_id": str(uuid.uuid4())}), result)
+            self.assertEqual(client.call_tool.call_args_list[-2].args, ("list_knowledge_scopes", {"limit": 2}))
             for args in ({"query": "test"}, {**pair, "work_package_id": str(uuid.uuid4())}):
                 with self.assertRaisesRegex(ConnectorError, "CONNECTOR_SCOPE_DENIED"):
                     service.call(context, "kc-test", "search_document_evidence", args)
