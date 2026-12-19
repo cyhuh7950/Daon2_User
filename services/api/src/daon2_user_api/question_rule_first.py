@@ -187,8 +187,9 @@ _NEGATIONS = re.compile(r"않|(?<![가-힣])안\s|(?<![가-힣])안[가-힣]{0,2
 
 def _denied(quote: str, label: str) -> bool:
     """「아니오」는 그 조건을 가리키는 말과 부정하는 말이 인용에 함께 있을 때만 쓴다(말하지 않은 것을 아니오로 채우지 않는다)."""
-    subject = label.removesuffix(" 해당 여부").strip()
-    if subject != label and subject and re.fullmatch(
+    category = re.sub(r"\s*\([^()]*\)\s*$", "", label).strip()
+    subject = re.sub(r"\s+(?:해당\s+)?여부$", "", category)
+    if subject != category and subject and re.fullmatch(
         rf"(?:(?:저는|나는|제가)\s+)?{re.escape(subject)}\s*(?:이|가)\s*아닙니다\.?", quote.strip()
     ):
         return True
@@ -203,7 +204,7 @@ _SCALES = {"": 1, "백": 10 ** 2, "천": 10 ** 3, "만": 10 ** 4, "백만": 10 *
 _NUMBER = re.compile(r"(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(천만|백만|억|만|천|백)?")
 _SPOKEN = re.compile(r"\s*(개월|달|년|주|일|시간|분|초|회|번|차례|명|인|사람|개|대|권|장|건|원|%|퍼센트|살|세)")
 _UNIT_NAMES = {"달": "개월", "번": "회", "차례": "회", "인": "명", "사람": "명", "퍼센트": "%", "살": "세"}
-_LABEL_UNITS = ((("개월", "월수"), {"개월"}), (("년수", "연수"), {"년"}), (("주수",), {"주"}), (("일수",), {"일"}), (("시간",), {"시간"}), (("횟수", "회수"), {"회", "건"}),
+_LABEL_UNITS = ((("개월", "월수"), {"개월"}), (("년수", "연수"), {"년"}), (("주수",), {"주"}), (("일수", "경과일"), {"일"}), (("시간",), {"시간"}), (("횟수", "회수"), {"회", "건"}),
                 (("인원", "명수"), {"명"}), (("나이", "연령"), {"세"}), (("비율", "률", "%"), {"%"}))
 
 
@@ -605,6 +606,12 @@ def _number_act(word: str, label: str) -> bool:
     return any(name in _SAME_ACT and re.fullmatch(_SAME_ACT[name], _plain(word)) for name in names)
 
 
+_WITHDRAWAL_ELAPSED = {
+    "보험증권수령일부터철회판단일까지경과일": r"(?:보험\s*)?증권(?:을|이)?\s*(?:받은|수령한)\s*지\s*$",
+    "청약일부터철회판단일까지경과일": r"청약(?:을)?\s*한\s*지\s*$",
+}
+
+
 def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: str, label: str, asked: bool, rule_text: str = "") -> bool:
     """단위가 어긋나지 않고, 조건 이름이 바로 옆에 있거나 그 조건 하나만 되물은 데 대한 답일 때만 그 조건의 숫자다."""
     left, right, _, unit = row
@@ -616,6 +623,12 @@ def _number_fits(row: tuple[int, int, float, str], part: tuple[int, int], text: 
         return False  # 모르는 단위
     if unit and _RELATIVE.match(text[end:]) and not any(word in label for word in ("전", "뒤", "후", "경과", "지난")):
         return False  # 「3일 전」「3일 안에」「3일마다」는 그 조건의 값이 아니다.
+    elapsed = _WITHDRAWAL_ELAPSED.get(_plain(label))
+    if elapsed and not asked:
+        if _not_own_no(text, [text[part[0]:part[1]]]):
+            return False
+        if unit == "일" and re.search(elapsed, text[part[0]:left]):
+            return bool(re.match(r"\s*(?:[,.;!?]|$|(?:이\s*)?(?:됐|되었|지났|경과했|입니다|이에요|이고|이지만))", text[end:part[1]]))
     return asked or _named(left, right, part, text, label, rule_text)
 
 

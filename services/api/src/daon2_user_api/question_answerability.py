@@ -43,6 +43,39 @@ _WITHDRAWAL_PERIOD_QUESTION = re.compile(
 def is_withdrawal_period_question(question: str) -> bool:
     """계약 사실을 포함하지 않은 일반 기간 문의만 약관 안내로 보낸다."""
     return _WITHDRAWAL_PERIOD_QUESTION.fullmatch(" ".join(question.split())) is not None
+
+
+_WITHDRAWAL_RECEIPT_CLAUSE = re.compile(
+    r"제\d+조\[청약의철회\]①계약자는보험증권을받은날부터(\d+)일이내에그청약을철회(?:\(撤回\))?할수있습니다\."
+    r"다만,전문금융소비자\(단체보험계약자,주권상장법인제외\)가체결한계약은청약을철회할수없습니다\."
+)
+_WITHDRAWAL_APPLICATION_CLAUSE = re.compile(
+    r"②제1항에도불구하고청약한날부터(\d+)일\(단,전화를통해가입하는계약중계약자의나이가만(\d+)세이상인계약은"
+    r"(\d+)일\)이초과된계약은청약을철회할수없습니다\."
+)
+
+
+def withdrawal_period_answer(evidence: Sequence[ExternalEvidence]) -> tuple[str, ExternalEvidence] | None:
+    """같은 승인 약관에 기본 기간·전화 예외 조항이 완전하면 그 수치와 관계로 기간을 안내한다."""
+    if len(evidence) != 1:
+        return None
+    source = evidence[0]
+    text = "".join(unicodedata.normalize("NFC", source.text).split())
+    receipt = _WITHDRAWAL_RECEIPT_CLAUSE.search(text)
+    application = _WITHDRAWAL_APPLICATION_CLAUSE.search(text, receipt.end()) if receipt else None
+    if receipt is None or application is None:
+        return None
+    receipt_days = int(receipt.group(1))
+    application_days, age, extended_days = map(int, application.groups())
+    if not 0 < receipt_days <= application_days < extended_days or age <= 0:
+        return None
+    answer = (
+        f"보험증권을 받은 날부터 {receipt_days}일 이내이면서 청약한 날부터 {application_days}일 이내에 철회할 수 있습니다. "
+        f"다만 전화로 가입한 만 {age}세 이상 계약자는 청약일부터 {extended_days}일 이내가 적용됩니다. "
+        "보험증권 수령일 기준과 해당 청약일 기준의 두 기간 중 먼저 도래하는 날까지 철회해야 합니다. "
+        "전문금융소비자(단체보험계약자, 주권상장법인 제외)가 체결한 계약은 청약을 철회할 수 없습니다."
+    )
+    return answer, source
 # N06: 승인 근거 없음 뒤 문서로 답할 때만 답 쓰기 지시에 더한다. 비슷한 말이 든 다른 보장으로 「네」를 말하지 않게 한다.
 NO_BASIS_ANSWER_RULE = (
     "No approved rule decides this question, so the answer can come only from document evidence. "
@@ -556,7 +589,7 @@ def _set_aside(call: Call, result: Mapping[str, Any], results: Mapping[str, str]
     return main, name
 
 
-def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None) -> Verdict:
+def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None, initial_rules: Sequence[Rule] | None = None) -> Verdict:
     """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다).
 
     budget은 질문 전체가 함께 쓰는 answerability_check 남은 횟수다(check_budget). 다 쓰면 부르지 않고 실패로 끝낸다.
@@ -584,7 +617,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         trace.update(state=state, checks=checks[0], reason=values.get("reason") or "")
         return Verdict(state, trace=dict(trace), **values)
 
-    def attempt() -> Verdict:
+    def attempt(rules: Sequence[Rule] | None) -> Verdict:
         trace.update(narrowed=False, chosen=[], fact_names=[], condition_results=[])
         trace.pop("set_aside", None)
         trace.pop("set_aside_skip", None)
@@ -605,7 +638,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 bodies[key] = found
             return found
 
-        pick = pick_rules(list_rules(counted), message, counted_ask)
+        pick = pick_rules(list_rules(counted) if rules is None else rules, message, counted_ask)
         trace.update(pick=pick.kind, chosen=[rule.name for rule in pick.rules])
         conditions: list[Condition] = read_conditions(listed_call, pick.rules)
         rule_text = " ".join(f"{rule.name} {rule.purpose}" for rule in pick.rules)
@@ -682,9 +715,9 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         return done(ANSWERABLE, judged=len(result["rulesets"]), unjudged=unjudged, evidence=_evidence(listed_call, make, result, used))
 
     try:
-        for _ in range(ATTEMPTS):
+        for index in range(ATTEMPTS):
             try:
-                return attempt()
+                return attempt(initial_rules if index == 0 else None)
             except Stale:
                 continue
         return done(FAILED, reason="stale")

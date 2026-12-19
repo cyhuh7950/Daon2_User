@@ -21,7 +21,7 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question,
+    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned,
@@ -887,13 +887,14 @@ class QuestionAnsweringService:
     def _gated_evidence(self, context: QuestionContext, question: str, target) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         from .question_answerability import Verdict, is_withdrawal_period_question
 
+        rule_lists: dict = {}
         if getattr(target, "answerability", False) and is_withdrawal_period_question(question):
             try:
-                evidence = self._external_planner.withdrawal_period_evidence(target)
+                evidence = self._external_planner.withdrawal_period_evidence(target, rule_lists)
             except ExternalEvidenceError:
                 evidence = ()
             if evidence:  # 기간 규칙이 없거나 확인하지 못하면 아래의 원래 확인 흐름으로 답한다.
-                verdict = Verdict(NO_BASIS, searched=True, reason="withdrawal_period_guidance",
+                verdict = Verdict(NO_BASIS, searched=True, reason="withdrawal_period_guidance", evidence=evidence,
                                   trace={"state": NO_BASIS, "reason": "withdrawal_period_guidance", "searched": len(evidence)})
                 if self._answerability_audit is not None:
                     self._answerability_audit(context, dict(verdict.trace))
@@ -906,13 +907,13 @@ class QuestionAnsweringService:
             except PreCallNotAllowed:
                 gated = False  # 전송 정책이 사전 호출을 허용하지 않으면 확인을 시도할 수 없어 기존대로 한다.
         if extraction is not None and extraction.judgment:
-            return self._answerability(context, question, target, extraction, message)
+            return self._answerability(context, question, target, extraction, message, rule_lists=rule_lists)
         requests = self._plan_requests(context, question, target)
         if gated:
             # 자료 계획이 규칙 판정을 고르면 그것도 먼저 확인한다. 용어도 계획도 읽지 못했으면 판정이 필요한지 알 수 없어 끝낸다.
             planned_judgment = requests is not None and any(len(item) > 2 and item[2] == "judgment" for item in requests)
             if planned_judgment or (extraction is None and requests is None):
-                return self._answerability(context, question, target, extraction, message, requests)
+                return self._answerability(context, question, target, extraction, message, requests, rule_lists=rule_lists)
         fallback = default_requests(target, question)
         chosen = fallback if requests is None else requests
         judging = any(len(item) > 2 and item[2] == "judgment" for item in chosen)
@@ -963,12 +964,12 @@ class QuestionAnsweringService:
             return parse_extraction(raw, question), question  # 새 질문이면 앞선 질문의 용어를 쓰지 않는다.
         return None, question
 
-    def _answerability(self, context: QuestionContext, question: str, target, extraction: Extraction | None, message: str, requests=None) -> GatedEvidence:  # type: ignore[no-untyped-def]
+    def _answerability(self, context: QuestionContext, question: str, target, extraction: Extraction | None, message: str, requests=None, rule_lists=None) -> GatedEvidence:  # type: ignore[no-untyped-def]
         if extraction is None:
             verdict = failed("unreadable")
         else:
             verdict = self._external_planner.answerability(
-                target, extraction, message, lambda system, text: self._ask_pre_call(context, question, system, text))
+                target, extraction, message, lambda system, text: self._ask_pre_call(context, question, system, text), **({"rule_lists": rule_lists} if rule_lists else {}))
         evidence = () if verdict.blocking else verdict.evidence
         if verdict.state == NO_BASIS:
             # 승인 규칙이 없으면 승인 지식에서 찾아 답한다. 규칙 판정은 하지 않고, 찾은 것이 없으면 「승인 근거 없음」으로 끝낸다.
@@ -1793,6 +1794,30 @@ class QuestionAnsweringService:
                 approved_authorization=approved_authorization, access_options=access_options,
                 recheck=recheck, process_draft=process_draft, pre_called=pre_called, charge_pre_calls=bool(getattr(external, "mcp_used", False)),
             )
+        verdict = getattr(external, "verdict", None)
+        if verdict is not None and verdict.reason == "withdrawal_period_guidance":
+            guidance = withdrawal_period_answer(verdict.evidence)
+            if guidance is not None and any(chunk.chunk_id == guidance[1].chunk.chunk_id for chunk in evidence):
+                answer, source = guidance
+                recheck()
+                egress_authorization = self._egress.authorize(
+                    context, run_id=run_id, source_id=source_id, source_version_id=source_version_id,
+                    selection=selection, provider_payload=b"", no_external_payload=True,
+                    approved_authorization=approved_authorization, question=question,
+                    context_mode=context_mode, request_fingerprint=request_fingerprint,
+                )
+                self._charge_plan_call(context, selection, run_id, question)
+                return self._repository.persist_completed(
+                    context, run_id=run_id, source_id=source_id, source_version_id=source_version_id,
+                    question=question, selection=selection, evidence=(),
+                    result=GroundedTextResult(f"{answer}\n\n{verdict.disclosure()}", (), False, {}),
+                    external_citations=(source,), provider_called=False, egress_authorization=egress_authorization,
+                    context_mode=context_mode, context_sources=sources, request_fingerprint=request_fingerprint,
+                    **access_options,
+                    process=self._answer_process(
+                        process_draft, self._process_egress(selection, egress_authorization, no_external_payload=True, pre_called=pre_called),
+                        {"citations": 1, "valid": True, "insufficient": False, "retried": False}, model_called=pre_called),
+                )
         try:
             prepared = self._adapter_registry.prepare(
                 selection, evidence, question_for_answer(question, turns), context.trace_id, transport,

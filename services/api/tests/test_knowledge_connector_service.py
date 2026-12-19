@@ -129,6 +129,65 @@ class EndpointValidationTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
                 service.register(context, {**spec, **change})
 
+    def test_private_combined_rag_requires_scoped_bearer_and_exact_endpoint(self):
+        endpoint = "http://192.168.40.84:8670/mcp"
+        pair = {"project_id": str(uuid.uuid4()), "work_package_id": str(uuid.uuid4())}
+
+        class RegistrationReached(Exception):
+            pass
+
+        class Store:
+            def _transaction(self, scope):
+                raise RegistrationReached
+
+        service = KnowledgeConnectorService(Store(), ProviderCredentialCipher(KEY, encryption_key_version=1),
+                                            production=True, private_approved_knowledge_endpoint=endpoint)
+        context = ConnectorContext("tenant-qa", "actor")
+        spec = {"kind": "daon2_rag", "name": "scoped RAG", "endpoint_url": endpoint,
+                "token": "d2mcp_" + "x" * 43, "allowed_scopes": [pair]}
+        with self.assertRaises(RegistrationReached):
+            service.register(context, spec)
+        for change in (
+            {"endpoint_url": "http://192.168.40.85:8670/mcp"},
+            {"endpoint_url": "http://192.168.40.84:8670/rag/mcp"},
+            {"token": "ordinary-token"},
+            {"allowed_scopes": []},
+            {"allowed_scopes": [pair, pair]},
+            {"allowed_scopes": [{"project_id": pair["project_id"]}]},
+            {"allowed_scopes": [{**pair, "work_package_id": "invalid"}]},
+            {"oauth": {"token_url": endpoint}},
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
+                service.register(context, {**spec, **change})
+
+    def test_scoped_private_relay_checks_scope_list_and_document_arguments(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        endpoint = "http://192.168.40.84:8670/mcp"
+        pair = {"project_id": str(uuid.uuid4()), "work_package_id": str(uuid.uuid4())}
+        view = {"kind": "daon2_rag", "endpoint_url": endpoint, "allowed_scopes": [pair], "status": "verified"}
+        service = KnowledgeConnectorService(object(), ProviderCredentialCipher(KEY, encryption_key_version=1),
+                                            production=True, private_approved_knowledge_endpoint=endpoint)
+        context = ConnectorContext("tenant-qa", "actor")
+        client = mock.Mock()
+        result = SimpleNamespace(structured={"scopes": [pair], "next_cursor": None})
+        client.call_tool.return_value = result
+        with mock.patch.object(service, "_client", return_value=(client, view)):
+            self.assertIs(service.call(context, "kc-test", "list_knowledge_scopes", {"limit": 10}), result)
+            self.assertIs(service.call(context, "kc-test", "search_document_evidence", {**pair, "query": "test"}), result)
+            self.assertIs(service.call(context, "kc-test", "get_document_evidence", {"document_id": str(uuid.uuid4())}), result)
+            self.assertEqual(client.call_tool.call_args_list[-2].args, ("list_knowledge_scopes", {"limit": 2}))
+            for args in ({"query": "test"}, {**pair, "work_package_id": str(uuid.uuid4())}):
+                with self.assertRaisesRegex(ConnectorError, "CONNECTOR_SCOPE_DENIED"):
+                    service.call(context, "kc-test", "search_document_evidence", args)
+            for invalid in ({"scopes": [pair, pair], "next_cursor": None},
+                            {"scopes": [pair], "next_cursor": "more"},
+                            {"scopes": [{**pair, "work_package_id": str(uuid.uuid4())}], "next_cursor": None}):
+                client.call_tool.return_value = SimpleNamespace(structured=invalid)
+                with self.assertRaisesRegex(ConnectorError, "CONNECTOR_SCOPE_DENIED"):
+                    service.call(context, "kc-test", "list_knowledge_scopes", {"limit": 10})
+
     def test_private_document_oauth_is_bound_to_the_exact_tls_issuer_resource_and_scope(self):
         from unittest import mock
 

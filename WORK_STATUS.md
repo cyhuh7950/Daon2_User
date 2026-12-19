@@ -1466,3 +1466,151 @@
   - 올리지 않은 문서: docs/requests의 eoul-gateway 보고서(2026-12-15)와 RAG 검색 시간 요청서(2026-12-11). 비공개 제품의 내부 구조가 적혀 있고 이 저장소는 공개라 로컬에만 둠.
   - 다음 할 일(신산님 결정 대기): 청약철회 기능을 실제 게시 규칙(P1 v9, 7개)에 맞게 고치기. 위 항목의 원인 1~3과 규칙 목록 중복 호출을 함께 고치고, 실제 규칙 이름과 조건으로 먼저 시험한다.
   - 그 밖에 남은 일: 비밀번호가 필요한 정책·라이선스 실제 저장 확인(echoIT), ysna의 MCP 연결·제안서·법령 채팅 확인, eoul-gateway auto 모델 재시험. 신산님 판단: echoIT DB 비밀번호 교체, 제안서에 넣을 회사 정보.
+- 2026-12-18 WO-N13 실제 P1 v9 청약철회 대응(Codex, `codex/withdrawal-p1-v9`, 후보 6fead252, 양쪽 API 배포·ysna 실제 판정 확인, echoIT v9 게시 및 화면 검수 대기).
+  - 실제 게시 확인: ysna의 활성 v9 청약철회 규칙 7건 모두 `EXPERT_APPROVED`, 원문 18쪽 근거 해석 완료. 실제 기본 규칙명과 경과일 조건명, 전문금융소비자 조건명을 반영. echoIT Daon2의 활성 패키지는 v1(5규칙)·v6(26규칙)이며 청약철회 규칙은 확인되지 않음.
+  - 변경: `question_external_evidence.py`(기본 기간 규칙·승인 근거 확인), `question_answering_service.py`·`question_answerability.py`(질문 범위의 성공한 목록 재사용, 판본 변경 시 다시 조회), `question_rule_first.py`(부정·증권 수령일/청약일 경과일 구분), `test_question_withdrawal_period.py`(실제 규칙명과 118건 6쪽 목록 회귀).
+  - 검증: 최초 추가 회귀 8건 실패 재현, 수정 후 질문 관련 566건 및 하위 검사 115건 통과. 전체 질문 시험 파일은 807건 통과·3건 건너뜀·하위 검사 550건 통과. 루트 Python 환경 의존성 누락으로 수집 실패 후 API 전용 환경으로 실행. `git diff --check` 통과. DB 변경 없음.
+  - 배포: ysna·echoIT 양쪽 후보 6fead252 API 이미지 재빌드·기동, API·웹 healthy, 재시작 0, 실행 파일과 체크아웃 지문 일치. echoIT는 기존 설치 폴더의 compose.env 사용(첫 경로 확인 실패 후 정상 배포). 기존 DB·Compose·비밀 파일 유지. WSL 미사용.
+  - ysna 실제 서버 서비스 검수: 기존 WO-N13 시험 노트북의 승인 업무 패키지 1건, 실제 `ruleset_list` 6회·118규칙, `ruleset_get` 1회·승인 근거 18쪽, 실제 문서 검색 5행 중 일치 근거 1건. 최초 근거 조회 외부 오류 후 도구별 확인에서 성공. Media Bridge `uss/solar-pro4`로 합성 개인 사례 판정: 전문금융소비자 부정, 청약 경과일, 보험증권 수령 경과일 모두 `used`, 최종 `answerable` 및 근거 2건. 개인 사례에서 목록 6회, 판정 2회. 실제 로그인 화면과 최종 답 글은 미검수.
+  - echoIT 실제 활성 P1 v6 규칙 26건을 후보 API 기간 안내 경로에 읽기 전용으로 연결해 목록 2회·기간 근거 0건 확인. P1 v9 게시본과 WO-N13 시험 노트북이 없어 실제 v9 청약철회 판정은 미검수. 별도 Daon2 게시 작업에 대한 신산님 결정 필요.
+  - PAUSED: 담당 Codex, 안전한 원격 후보 6fead252. 신산님 브라우저 검수 창 제어 및 echoIT P1 v9 준비 범위 응답 후 재개. 실제 v9 양쪽 검수 완료 또는 미검증 범위의 별도 승인 후 자동 Broker만 사용하고 병합 main·브랜치·worktree 정리 확인. 수동 PR 없음.
+- 2026-12-18 WO-N13 실제 로그인 검수 재개(Codex, 신산님 echoIT P1 v9 게시·창 제어·통과 후 자동 Broker 승인).
+  - ysna admin 기존 시험 노트북 화면: 개인 사례(전문금융소비자 아님, 증권 수령 10일, 청약 12일) 최종 답변 허용, 기본 규칙 판정 근거 열기에서 3개 사실과 허용 결과 일치. 일반 기간 답변은 45일 예외와 '어떤 경우든 30일'이 충돌하는 오류 1건 발견. 원문 18쪽 제17조 열기 성공.
+  - 보완: `question_answerability.py`에서 정확히 일치하는 승인 약관 제17조의 수령일·청약일·전화가입 고령 예외 조항으로 기간 답안을 구성. `question_answering_service.py`에서 완전 원문이 확인된 경우 해당 근거로 직접 저장(답변 모델 미호출, 답변 과정·근거 유지). 불완전한 다른 문서의 기존 동작 유지. 재현 회귀 실패 1건→통과, 전체 질문 시험 808건 통과·3건 건너뜀·하위 검사 550건 통과.
+  - echoIT: 동일 P1 scope의 v6 ACTIVE, v7 SUPERSEDED, v8·v9 레코드 미존재. 운영자 QA 세션 비활성 상태이며 기준 RuleSet 생성 API는 배포본에 존재. 실제 관리자·사용자 로그인 필요. 아직 P1 게시 상태, 원천 데이터, 서버 설정 변경 없음. 정확한 기존 v9 산출물의 정식 게시 경로 확인 및 신규 후보 재배포·양쪽 화면 검수 후 Broker 실행 예정.
+  - 후보 1b5addae(문구 보완) 양쪽 API 재배포 healthy. ysna 동일 후보의 로그인 화면에서 일반 기간(수령일부터 15일, 청약일부터 30일, 전화가입 만65세 이상 45일, 먼저 도래하는 날, 전문금융소비자 제외)과 해당 약관 18쪽 근거 열기 통과. 개인 사례도 재실행하여 10일·12일·전문금융소비자 아님 조건 인정 / 허용 답변 / 실제 기본 규칙 판정 근거 열기 통과.
+  - echoIT P1 활동 현황: 최신 대상 초안 r72, 기준 기반 규칙 제안 0건. ysna의 v8은 r74·기준 32건·규칙 26건 게시, v9은 기준 33건·규칙 118건 게시. echoIT에는 기존 P1 v6/7 이후의 실제 기준과 생성·검토·게시 과정이 필요하다. 관리자·사용자 화면 로그인 확인, 실제 관리자 최종 승인·게시 화면에서 해당 문서 최신 v7의 [수정 재개 요청] 성공. DB 재확인 v6 ACTIVE, v7 SUPERSEDED, 초안 r72 REVISION_REQUESTED. 주 담당은 어울 테스트 전문가이며 현재 전문가 화면 로그인 계정의 배정은 0건. 담당 전문가 로그인 전환 대기. PAUSED(담당 Codex), 안전한 원격 후보 1b5addae와 이 검수 기록, 실제 양쪽 검수 통과 후에만 자동 Broker 실행. WSL 미사용.
+- 2026-12-18 echoIT 전문가 인증 재검수(Codex, 기존 P1 v9 게시 승인 유지). 정상 전문가 로그인 HTTP 200, 활성 FULL 세션 유효기간 확인, 사용자 직접 보험 약관 업무 범위 저장도 화면 확인. 그러나 화면 제어 인수 뒤 범위·검토 API가 다시 401, 새로고침 시 로그인 화면으로 복귀. 관리자 탭 종료 후에도 재현, 기존 공개 origin·쿠키 도메인 설정 변경 없음. 담당 초안 편집·승인·게시 미실행. v8의 정확한 승인 기준 1건·편집 명령 2건, v9 추가 기준 1건과 게시된 규칙 118건 기준을 ysna에서 읽기 전용 대조함. 기존 서버 내부 QA 운영자 세션 기능의 echoIT 이번 P1 한정 사용 승인 요청(시험 계정·정식 API·즉시 폐기, 공개 인증 설정 변경 없음). 신산님 승인 후 재개. Broker 미실행.
+
+- 2026-12-18 echoIT P1 v8 선행 게시 및 v9 규칙 초안 작업기 모델 미지정 확인(Codex, 신산님 이번 P1 작업 한정 QA 운영자 세션 사용 승인).
+  - 승인된 ysna v8 기준 및 그래프 편집과 대조: echoIT 전문가 배정 접수 r72, 정식 edit-events 2건 r72→74, 기준 생성·제출 1건(인용 지문·제목·적용 범위 일치), 온톨로지 r74 검토 제출 성공. 후보 v8 REVIEWED, 규칙 26건, 치명 오류·충돌·미결 기준 0건. 관리자 승인·다른 QA 관리자 검토·게시 모두 HTTP 200, v8 ACTIVE. 두 관리자 계정 모두 Codex가 조작한 QA 절차임.
+  - P1 v9 수정 재개 요청·새 전문가 배정 접수 성공(첫 2회 422: 필수 범위 쿼리 누락, 최종 범위·사유 포함 HTTP 200). 규칙 초안 상태 1 failed, 0 completed, 오류 model_unassigned. 기준 기반 규칙 초안 Task는 실행 가능하지만 실제 Task 설정 목록 0건. Media Bridge Server의 uss/solar-pro4 모델 등록 확인. 모델 지정은 승인 대기, 다른 설정·원천 자료 변경 없음.
+  - 모든 사용한 서버 내부 QA 운영자 세션의 session_revoked=true 확인. 공개 인증 설정 변경·WSL 사용·수동 PR 없음. 이번 turn에서는 창 제어 미사용.
+  - 상태 INCOMPLETE: v9 규칙 제안 생성·원문 대조·반영·시뮬레이션·게시, echoIT 실제 청약철회 질문/근거 열기, 자동 Broker 병합 및 main 배포·정리 미완료. 승인된 모델 지정 후 재개. 이미 ysna 후보 1b5addae 로그인 화면 검수 통과 기록 보존.
+
+- 2026-12-18 echoIT 기준 기반 규칙 초안 Task 지정 및 v9 부분 반영·시뮬레이션(Codex, 신산님 Media Bridge 모델 지정·게시·검수 및 통과 시 Broker 승인).
+  - Core 모델 등록부 Task 연결시험과 지정은 422(실제 Task 화면 정본이 아님), 모델 자체 실제 재검증은 healthy. 관리자 화면의 통합 RAG /rag/api 정본에서 Media Bridge Server uss/solar-pro4 연결시험 200/434ms, 해당 Task 한 건 지정 PUT 200 및 GET 재조회 일치. 실제 DB 작업기 읽기 정본 함수도 active, Core 모델 연결 확인. 다른 Task 설정 변경 없음.
+  - 기존 제출 기준 32건의 일괄 요청 200(3건 건너뜀), 최신 시도 32건 전부 종료: 6건 completed/proposed, 26건 contract_invalid(청약철회 가능 기간 포함). Media Bridge 호출 자체 성공, 조건·결론·이름 등 제안의 계약 검사 실패. ysna의 실제 v9 기준 기반 제안은 OmniRoute provider-default로 생성됨. 현재 Task는 Media Bridge 유지, 실패 건 한정 OmniRoute 임시 재생성 및 Media Bridge 복구 승인 요청.
+  - ysna와 echoIT의 공통 기준 최신 35건 원문 인용·내용·적용 범위 전부 일치, ysna v9 추가 기준 1건은 아직 미생성. 게시 원본 33개 적용 제안의 규칙 총 92개를 읽기 전용 비교함. 성공한 echoIT 제안 6건을 원본 제안과 정식 edit API로 일치시켜 반영 6건 모두 200, 그래프 r74→100, 규칙 11개 생성. 실제 AST 속성 ID를 이름·자료형으로 대조하여 11개 모두 형식·조건·결론 일치 확인.
+  - 기존 게시 시나리오의 사실·행동 ID를 echoIT의 동일 속성에 매핑해 충돌 검사 및 시뮬레이션 11개/81개 모두 통과(실제 DB). 첫 시뮬레이션 요청에서 이전 규칙 판본 사용 409, 새 판본 재조회 후 통과. 규칙 제출 409는 전체 온톨로지 EDITING으로 인한 필수 검토 제출 선행조건임(GET submission_prerequisites 확인), 시뮬레이션 자체는 정상. 전체 원문 대조·반영 후 온톨로지 먼저 제출하고 규칙을 제출해야 함.
+  - INCOMPLETE: echoIT v8 ACTIVE, v9 초안 r100·11개 규칙 SIMULATED, 나머지 26개 제안 및 보충 기준·제안 1개 생성/반영, 전체 92개 시뮬레이션·제출·승인·게시·GraphRAG 동작, echoIT 실제 질문/근거 열기, 자동 Broker 병합·정리 미완료. 모든 실행 영수증 session_revoked=true, 창 제어 및 WSL 미사용, 수동 PR 없음. 작업 브랜치와 현황 원격 체크포인트 보존.
+
+- 2026-12-18 echoIT OmniRoute 한정 재생성 및 주소 불일치 진단, Media Bridge 복구(Codex, 신산님 실패한 26건 한시적 OmniRoute 재생성 후 Media Bridge 복구 승인).
+  - 통합 RAG Task 연결시험 503, RAG Provider 카탈로그 시험 409(provider_catalog_not_supported). Core 정본 Provider 준비 상태 allowed 및 실제 연결시험 200 connected=true. 통합 RAG Task 한 건 OmniRoute(router_auto) 변경/재조회 200. 기존 6건 applied, 실패 26건만 backfill 요청 200, queued 26/skipped 9.
+  - 26개 모두 run_status=unknown, receipt_state=UNKNOWN, error_code=receipt_unknown, 모델 snapshot provider-default/omniroute. 정상 제안 0건. 결과 미확정 작업 자동 재전송하지 않음. 원인: echoIT Core 등록 주소는 컨테이너의 127.0.0.1:20128/v1로 되어 있고 API·통합 RAG는 DAON_PROVIDER_LOCAL_HOST_ALIAS=host.docker.internal을 갖지만 온톨로지 작업기에는 미설정. 실제 API와 작업기 양쪽 loopback TCP ConnectionRefused, host.docker.internal:20128 TCP 연결 정상. 작업기에서 비인증 /v1/models는 loopback ConnectionRefused, 내부 호스트 HTTP 401(application/json). 양쪽 네트워크 경로가 달라 Core 시험 성공과 작업기 실패가 공존함.
+  - 26개 종료 확인 후 통합 RAG Task Media Bridge Server uss/solar-pro4 복구 PUT/GET 모두 200, 기존 지정과 일치. Provider endpoint 자체는 변경하지 않음. 모든 QA 운영자 세션 영수증 session_revoked=true. 작업기/컨테이너 설정 변경·WSL·창 제어·수동 PR 없음.
+  - INCOMPLETE: 사용자에게 echoIT OmniRoute 정본 주소의 동일 서버 실제 접근 경로 http://host.docker.internal:20128/v1 수정 및 연결시험·미확정 26건 전문가 재요청 승인 요청. P1 v8 게시 유지, v9 r100·기준 기반 규칙 11개 SIMULATED(81시나리오 통과), 나머지 제안·보충 기준·온톨로지 및 규칙 제출·승인·게시·실제 화면 검수·Broker 병합은 미완료.
+
+- 2026-12-18 echoIT OmniRoute 주소 수정 및 26건 실제 재요청, 19규칙 시뮬레이션(Codex, 신산님 동일 서버 내부 주소 변경·26건 재요청 및 Media Bridge 복구 승인).
+  - Core Provider endpoint 변경 PUT 200, 새 주소 http://host.docker.internal:20128/v1, 정식 Provider 연결시험 200 connected=true. 통합 RAG 정본 기준 기반 규칙 초안 Task만 OmniRoute로 임시 변경·재조회 200. 이전 UNKNOWN 26건 전문가 재요청 각각 202, 이미 적용된 6건 요청 없음.
+  - 26건 종료: 실제 호출 영수증 OBSERVED로 접속 문제 해결, 계약 오류 22건(청약철회 가능 기간 포함), 1건 completed/no computable rule(보험금 지급 지연 이자 계산 기준 문서), 3건 proposed. echoIT 청약철회 실패 실제 모델 solar-pro4, ysna 게시 원본 33개 제안 실제 사용 모델 gpt-6.2-sol 30건·gpt-6.3-astra 3건. 카탈로그 읽기 전용 확인 cxa/gpt-6.2-sol provider_seen. Core OmniRoute 사용처·영향 Task 0건, router_auto. 기준에 맞는 모델을 일시 명시 지정·등록하고 복구할 추가 승인 요청. 모드·등록 모델 변경 미실행.
+  - 정상 생성된 3건은 ysna 승인 원본과 정식 edit API로 정규화 내용 일치 확인 후 반영 200(그래프 r100→126, 추가 규칙 8개). 실제 AST의 조건·결론·자료형·속성 이름 일치. 추가 8개 규칙 충돌 검사 및 시뮬레이션 16요청 HTTP 200. DB 누적 기준 기반 규칙 19건 SIMULATED, 원본 시나리오 111/111 통과. 나머지 기준 반영 후 전체 온톨로지 제출 선행 필요.
+  - 26건 종료 직후 Task Media Bridge Server uss/solar-pro4 PUT/GET 200 복구 확인. 모든 사용한 QA 운영자 세션 폐기 true 확인. WSL·창 제어·수동 PR 없음.
+  - INCOMPLETE: P1 v8 ACTIVE 유지, echoIT v9 r126 초안, 23개 미반영 기준 및 보충 기준 1개·전체 92개 규칙 반영 및 검증·게시·GraphRAG 활성·실제 청약철회와 근거 열기·Broker 병합과 배포 미완료. 안전한 원격 작업 브랜치 보존.
+
+- 2026-12-18 echoIT 승인된 OmniRoute 명시 GPT 모델 연결시험 및 원복(Codex, 신산님 cxa/gpt-6.2-sol 임시 지정 후 기존 자동 모드·Media Bridge 복구 승인).
+  - Core OmniRoute 실제 mode impact 조회: 자동 모드, 영향 Task·RAG Task·기본 역할 0건, 기존 등록 OmniRoute 모델 0건. explicit_model 임시 변경 PUT 200, cxa/gpt-6.2-sol Text 모델 1건 신규 등록 POST 201(비활성 초기 상태).
+  - 실제 정확한 모델 연결시험 POST 201(증거 저장)은 provider_unavailable/HTTP 503, safe provider message: Codex app-server transport is not configured (missing url or token). 모델 자체 실행 자격 미확보, 등록 상태 inactive/usable=false. 규칙 초안 Task에 해당 모델 지정 및 실제 규칙 재요청 없음. 사용자 승인된 동일 모델의 실행 경로를 복구하려면 echoIT OmniRoute Codex app-server 실제 연결 설정 확인·복구 필요.
+  - Core 기존 router_auto 복구 200, mode impact GET 200(영향 사용처 0). 통합 RAG 설정도 OmniRoute router_auto, 대상 Task Media Bridge Server uss/solar-pro4 그대로 조회 200. 신규 모델은 연결시험 기록이 있는 비활성 등록 상태로 남음(정식 QA 세션 명령은 DELETE 미지원), 추가 설정·비밀값 변경 없음. QA 운영자 세션 모두 폐기 true, WSL·창 제어·수동 PR 미사용.
+  - INCOMPLETE: echoIT P1 v8 ACTIVE, v9 초안 r126, 19개 기준 기반 규칙 SIMULATED(111/111). 나머지 23개 기준 및 추가 보충 기준 1개 생성·반영, 전체 92개 규칙 제출/승인/게시·실화면 검수 및 Broker 병합 미실행. 사용자에게 OmniRoute app-server 연결 설정 확인·복구 범위 승인 요청. 작업 브랜치 안전한 원격 체크포인트 보존.
+
+- 2026-12-18 echoIT OmniRoute Codex app-server 연결 복구 환경 확인(Codex, 신산님 app-server 연결 설정 확인·복구 승인).
+  - echoIT OmniRoute 20128 실제 system service active, UID echoit, systemd 환경은 /etc/omniroute/instance.env 및 daon2-bind.env. API 프로세스 및 supervisor 실제 환경의 OMNIROUTE_CODEX_APPSERVER_WS, WS_TOKEN, WS_TOKEN_FILE 모두 unset(값 출력 없음), 서비스 환경 파일 읽기·쓰기 권한 없음, 비대화형 sudo 불가.
+  - 공식 설치 소스의 appServerConfig 및 CODEX-APP-SERVER-PROVIDER 문서 대조: 실제 signed-in Codex CLI 및 app-server WebSocket URL+capability token이 필요. echoIT 사용자 기본 PATH 및 기존 OmniRoute 설치 ~/.local 하위에 Codex CLI/인증 파일 없음, Codex app-server 프로세스/1456 수신 없음. Node·npm은 기존 사용자 Node 설치 경로에 존재. 기존 설정 복원 대상이 없는 신규 구성 상태 확인.
+  - 실행/변경: 실제 서비스·등록 설정·토큰·시스템 권한 변경 없음, 새 CLI/sidecar·포트·계정 인증 설치 없음. 기존 OmniRoute router_auto 및 Media Bridge 설정 유지. 전문·관리 QA 세션 신규 발급 없음, 창 제어·WSL-server 사용 없음.
+  - INCOMPLETE: 신규 echoIT Codex CLI 설치/내부 WebSocket 서비스·사용자 최초 인증·OmniRoute 연결 구성(서버 권한 필요) 또는 기존 정상 ysna OmniRoute 연결 사용 중 사용자 결정 필요. 기존 v9 r126/19규칙 SIMULATED 111/111 보존. P1 v9 게시·실제 화면·근거·자동 Broker 병합 미검수/미실행.
+
+- 2026-12-18 echoIT→ysna OmniRoute 자료 전송 허용 범위 선행 확인(Codex, 신산님 echoIT Codex 설치·인증 금지, 정책 확인 통과 시 대표 실패 1건만 재생성 승인).
+  - Daon2 Core 직접 RAG 원천 조회: 양 서버의 동일 원문 PDF SHA-256·RAG 승인 지문·원천 지문·인덱스 판본·manifest 91개 블록 일치. 문서 contract/available/active, 버전 ready/RAG approved/consumer enabled. 해당 문서에 별도 egress_policy profile 0건. Core ontology_evaluation_authorization_receipt_sources 0건(평가 용도 별도 계약). RAG 승인 자체는 타 서버로 전송 허용 증명 아님.
+  - 기준 규칙 실제 모델 입력 계약은 기준 제목·요약·인용 원문·표·적용 대상뿐 아니라 현재 초안의 속성/클래스 명칭도 전송함. 양 서버 원문 동일성이 echoIT 편집 중의 생성 입력 전체 동일성 또는 외부 전송 허용을 보증하지 않는다. 실제 승인 사례/계획은 등록 Task 모델을 사용하지만 echoIT→ysna 목적지 허용을 명시하지 않음.
+  - Daon2-User 별도 egress 정책 구현: 조직/Workspace 활성 정책 교집합·목적지 allowlist·분류·마스킹/가림 필수 조건. echoIT User API 환경은 개발 단계 true, dev allowlist 0건(ysna 목적지 미등록). DB app role로 정책 행 가시성 0건은 강제 RLS 상태이므로 실제 등록 정책 부재로 단정하지 않음. Daon2 원천 전송 승인 증빙으로도 대체 불가.
+  - 검증 중단: 대상 자료와 ysna OmniRoute 목적지를 연결하는 현재 전송 허용 근거 미확인. 사용자 조건에 따라 대표 모델 호출 0건, echoIT→ysna 원문/초안 전송 0건, 재생성·전체 재시도·게시·Broker 미실행. 기존 19규칙/111시나리오 보존, 설정·정책 변경 및 Codex 설치/인증 없음. 다음: 현재 정책의 명시 허용 근거 확보 후 동일 입력 1건만 실행하고 계약·근거·판정 대조.
+
+- 2026-12-18 P1 v9 승인 범위 대표 단건 동일 요청 검수(Codex, 신산님 이번 검수 한정 echoIT→ysna OmniRoute 자료 전송 및 대표 한 건 통과 시 나머지 처리 승인, 실패 시 중단).
+  - echoIT 원문을 로컬 도구로 추출하는 명령은 자동 승인 심사에서 별도 로컬 목적지로 거부되어 실행되지 않음. 대안: echoIT 과거 실패 당시 r100·기준 r2에서 원문을 출력하지 않고 모델 입력 SHA-256만 계산. ysna에 이미 동일 승인 원문과 6개 게시 제안이 저장돼 있어 ysna 자체 DB의 동일 원문·속성 그래프를 메모리 재구성. 입력 SHA-256 47de415e… 일치, 17,522바이트, 속성·클래스 각각 100, 근거 인용 2건. 실제 제품 작업기 어댑터 준비 결과 전체 HTTP body SHA-256 6b56e248… 기존 실패 receipt와 정확히 일치, 24,945바이트. echoIT 원문/비밀값 로컬 반출·서버간 추가 전송 없음.
+  - ysna 기존 등록 OmniRoute router_auto 및 기존 서버 내 credential로 준비한 동일 body에서 실제 모델 호출 정확히 1회. actual_model=gemini-3.1-flash-lite(자동 선택), usage invalid, 응답 자체 수신. 계약 검사 실패: name_duplicate(new_properties[8].name), target_not_conclusion(rules[0].conclusion.target). 원래 승인 규칙 5개, 유효 제안 0개. 기존 승인 RuleSet 비교·실제 정책 판정·화면은 미실행.
+  - 사용자 중단 조건 충족: 대표 한 건 FAIL, 추가 모델 호출/재시도 0, P1 v9 게시·Broker 병합 미실행. echoIT 19개 SIMULATED·111/111 이전 통과 데이터 보존 및 모든 제품 DB 읽기 전용(시뮬레이션 저장·원장 쓰기 없음), 모델/정책/Provider 설정 변경 없음, Codex 설치·인증 없음. INCOMPLETE: v9 게시 및 실제 화면·근거 열기 UNVERIFIED. 사용자에게 실패 원인 정확 보고. 작업 브랜치 원격 체크포인트 보존.
+
+- 2026-12-18 P1 v9 동일 입력 ysna OmniRoute GPT 명시 모델 단건 검수(Codex, 신산님 gpt-6.2-sol 대표 1회 및 성공 조건부 나머지 처리 승인, 실패 시 중단).
+  - ysna 자체 저장된 승인 자료에서 이전 대표 입력 SHA-256 47de415e… 및 기존 HTTP body 6b56e248… 정확 일치 재확인. 기존 OmniRoute 인증으로 카탈로그만 조회 916개(모델 호출 0), 실제 cxa 아닌 codex/gpt-6.2-sol 및 cx/gpt-6.2-sol 항목 확인.
+  - 공식 gateway에 직접 진단 단건: 기존 제품 준비 HTTP body의 model 필드만 codex/gpt-6.2-sol로 지정, 비모델 필드 전부 동일 assert, 명시 요청 SHA-256 7802517b…. 동일 제품 응답 parser·bounded transport·연결 확인 사용, 기존 저장 모델 Task·Provider 설정, DB 변경 없음. HTTP 실제 모델 요청 1회, PreparedTextObservationError/response_invalid, HTTP 429. 모델 응답/계약 검사까지 도달하지 못함. 429의 제한 종류·잔여 quota·재시도 시점은 응답 요약으로 확인되지 않음.
+  - 사용자 중단 조건 충족: 추가 재시도/model 호출 0, 남은 기준 재생성·P1 v9 승인/게시/화면 검수·Broker 병합 미실행. 기존 19개 SIMULATED/111시나리오 통과 보존. 신규 파일·계정·Codex 설치/인증, 창 제어·WSL 없음. INCOMPLETE, 실제 검수 UNVERIFIED. 안전한 원격 작업 브랜치 보존.
+
+- 2026-12-18 P1 v9 OmniRoute 429 원인 확인 및 GPT 6.3 Astra 대표 단건 계약 검수(Codex, 신산님 429 진단·gpt-6.3-astra 한 건 및 통과 조건부 나머지 처리·게시·Broker 승인).
+  - ysna OmniRoute 기존 call log: codex/gpt-6.2-sol HTTP 429, error_type=rate_limited, 계정 선택 전 설정된 quota threshold 도달(모든 Codex 계정). 당시 session remaining 0%, weekly 59%, session 초기화 15:44:06Z. 한 계정 active, 별도 에러 없음. 정책·quota 설정 변경 없음.
+  - ysna 자체 동일 원문 및 실패 당시 재구성 입력 SHA-256 47de415e…/기존 요청 6b56e248… 일치. 모델 카탈로그 codex/gpt-6.3-astra 확인(모델 호출 0). 비모델 필드 그대로 명시한 요청 SHA-256 36dafcc4…, 실제 모델 호출 정확히 1회 HTTP 200, actual_model=gpt-6.3-astra, 기존 validate_rule_proposal 통과(규칙 5, 위반 0, usage invalid). 원본 의미 비교에서 정확 속성 문자열 일치 false. 기존 응답 감사 기록에서 추가 모델 호출 없이 5개 조건 주체 의미·연산자·일수·부정·예외·결론·인용번호를 비교하여 전부 일치 확인. 전문금융소비자 두 제외 조건도 존재. 일부 속성 이름과 소속 클래스 3건 차이는 승인 원본으로 정식 제안 편집 후 반영해야 함. 대표 생성 계약·의미 검수 PASS, 게시 규칙의 이름·그래프 정확성은 최종 반영 검증 대상.
+  - echoIT 실제 기존 최신 상태 9 applied(19 규칙, 시나리오 111 통과), 22 failed, 1 completed/no computable rule(IN_REVIEW r2), 초안 r126 EDITING. echoIT 등록 OmniRoute는 로컬 host.docker.internal·로컬 자격증명, ysna 공개 gateway 전용 연결 없음(Core 및 로컬 OmniRoute upstream 읽기 검증). 기존 자격증명 서버간 복사 대신 이번 P1 v9 모델 한정 임시 API key 발급·설정·폐기 추가 승인 요청. 사용자 승인 전 기존 Provider/Task/비밀값 변경, 미완료 건 재요청 없음.
+  - INCOMPLETE: 이후 실패 및 미생성 기준만 공식 작업기 재생성·원본 일치 편집·반영·시뮬레이션·게시·실제 화면/근거 검수·자동 Broker. 기존 성공 결과 보존, 원문/Secret 로컬 반출·Codex 설치/인증·창 제어·WSL·수동 PR 없음. 작업 브랜치 안전한 원격 체크포인트 유지.
+
+- 2026-12-18 P1 v9 임시 OmniRoute API Key를 사용한 실패·미생성 기준 생성 및 반영(Codex, 신산님 검수 전용 발급·사용·폐기 승인).
+  - ysna 임시 Key는 4시간 만료, GPT 6.3 Astra 모델과 chat/models 범위 제한, noLog로 발급. Key는 출력·로컬 저장 없이 echoIT 임시 Provider에 등록하고 실제 모델 연결시험 201 확인. 기존 OmniRoute 자동 모드 변경 없이 기준 기반 규칙 초안 Task만 임시 모델로 지정.
+  - 기존 9개 applied 및 19개 SIMULATED(111/111) 보존. 실패 22개 및 미생성 1개 재생성 완료, 23개 정식 제안 편집·승인 원본 일치 확인 및 반영 HTTP 200. 보충 기준 1개는 원문 인용 지문·적용 속성 집합 동일성을 확인하고 정식 생성·제출·제안 편집·반영 HTTP 200. 실제 DB r329, 기준 적용 33개, 규칙 92개(19 SIMULATED, 73 DRAFT). 임시 API Key 삭제 HTTP 200, 재조회 해당 Key 0개 및 기존 Key 유지. 원래 Media Bridge Server uss/solar-pro4 Task 복원 PUT 200, GET 200. 임시 Core 모델·Provider 비활성화 각각 HTTP 200. 사용한 QA 운영자 세션 폐기 확인. 저장된 임시 자격증명의 제품 내 삭제는 QA 명령이 DELETE 미지원이라 별도 UI 확인 필요, 발급처 Key는 폐기 완료.
+  - 게시 전 신규 73개 규칙의 ysna 승인 AST·시나리오와 echoIT 실제 결과 비교 및 충돌·시뮬레이션 실행 명령은 자동 승인 심사에서 ysna→echoIT 방향의 명시적 전송 승인 부족으로 거절되어 실행 0건. 기존 19개 결과 유지. 사용자에게 해당 P1 검수 한정 역방향 전송 승인 요청. echoIT P1 v8 ACTIVE 유지. INCOMPLETE: 73개 규칙 시뮬레이션, 전체 92개 제출·P1 v9 게시·GraphRAG 활성, echoIT 실제 청약철회 화면·근거 열기, 자동 Broker 병합/merged-main 배포 및 최종 정리 UNVERIFIED. WSL·창 제어·수동 PR 미사용.
+
+
+- 2026-12-18 echoIT P1 v9 신규 73개 규칙의 게시 전 검증(Codex, 신산님 P1 한정 ysna→echoIT 데이터 전송 및 게시 승인).
+  - 기존 승인 ysna 규칙·시나리오를 서버 간 직접 연결로 echoIT 서버 메모리에서만 대조. 규칙 이름·조건·결론·예외·우선순위와 속성 이름·자료형을 재귀 매핑해 92/92 AST 일치. 첫 비교는 예외 내부의 서버별 식별자를 정규화하지 않아 1건 불일치, 예외 조건·대상 매핑을 보완해 실제 의미 일치 확인(데이터 변경 없음).
+  - 기존 SIMULATED 19개/111개 시나리오 보존, 신규 73개만 실제 충돌 검사와 423개 시나리오 실행. 8개 작업 묶음 146요청 HTTP 200, 세션 모두 폐기. 실제 DB 92개 SIMULATED, 534/534 시나리오 통과. 온톨로지 검토 r329 EDITING, 노드 771, 간선 1786, fatal/warning 0, validation PASS. 기존 v8 유지 상태에서 r329 제출·92개 규칙 제출·v9 승인/독립 검토/게시 진행 예정. 게시 및 실화면 검수 미완료.
+
+
+- 2026-12-18 echoIT P1 v9 정식 게시와 GraphRAG 실행 정책 진단(Codex, 신산님 게시 승인).
+  - 온톨로지 r329 REVIEW_SUBMITTED HTTP 200, 92규칙 제출 92/92 HTTP 200. P1 v9 후보 REVIEWED, 규칙 118(기존 26+기준 기반 92), 원천 1, fatal/conflict/knowledge_required 모두 0. 기존 v8 활성 포인터를 조건으로 관리자 승인 STAGED·다른 QA 관리자 계정 검토·게시 모두 HTTP 200. 같은 Codex가 두 QA 관리자 계정을 사용한 절차로 사람의 독립 인수는 아님. GET 재조회 v9 ACTIVE, active_version 9, v8 SUPERSEDED, 승인/검토 true, 모든 임시 QA 세션 폐기. 기존 ysna 원본 및 19개 통과 결과 유지.
+  - GraphRAG 활성 실제 조회: v6 ACTIVE, v9 build run 없음. 작업기 DAON_GRAPHRAG_ENABLED=1 및 AUTO_BUILD_ENABLED=1, 로그 auto build reservation deferred(graphrag_registered_embedding_unavailable), registry.default.profile_revision stale/current_retained_profile_revision. 실제 관리자 GET: 기존 primary Ollama bge-m3, fallback Solar Embedding 2 등록 프로파일 둘 다 policy_state=stale, 선택 ineligible/policy_not_current, effective none. 제품 정식 policies/regenerate API는 개정 검증·실행 정책 재생성·현재 슬롯의 동일 프로파일 개정 갱신을 동일 트랜잭션으로 처리. 공용 GraphRAG 설정의 1차·2차 기존 모델과 순서를 유지한 정책 갱신 승인 요청. 변경 미실행. 임시 Key 폐기·기존 Media Bridge 복원 보존.
+  - INCOMPLETE: v9 GraphRAG 자동 구축/활성, echoIT 로그인 화면 일반 기간·개인 사례·부정 표현·경과일 및 실제 근거 열기, 자동 Broker 병합/merged-main 배포/정리 미검증. 창 제어 승인 별도 요청, WSL·수동 PR 미사용. 기존 원격 브랜치 보존.
+
+
+- 2026-12-18 echoIT P1 v9 GraphRAG 등록 실행 정책 정상화 및 자동 구축 착수(Codex, 신산님 기존 1차/2차 모델 유지·정책 재생성·GraphRAG 구축/활성·실화면 및 Broker 승인).
+  - 기존 primary Ollama bge-m3, fallback Solar Embedding 2 프로파일의 실제 stale 정책에 정식 POST policies/regenerate 각각 200. 두 프로파일 ID·모델·순서는 유지, 동일 슬롯의 정책 개정 자동 갱신(default_repointed/fallback_repointed 각각 true). GET 200에서 양 정책 current, 양 슬롯 current, effective profile, QA 세션 모두 폐기. 다른 프로파일·Provider·Task·Secret 변경 없음.
+  - 자동 작업기 로그 17:12:36Z P1 v9 reservation BUILDING, 17:12:41Z GraphRAG build limits 시작. v9 실제 build run 026c39c8… 모니터링 진행, 이전 v6 GraphRAG 활성 포인터 유지 중. 완료/활성화·실제 청약철회/원문 근거 열기·Broker 및 main 재배포 아직 UNVERIFIED.
+
+
+- 2026-12-18 echoIT P1 v9 GraphRAG 1차 구축 실패와 제품 정식 재시도(Codex, 승인된 구축·활성 범위).
+  - 17:12:36Z 예약 후 GraphRAG 격리 산출물의 Parquet 메타데이터로 문서/텍스트 단위 각각 80·엔터티 771·관계 1786·커뮤니티 150 생성 확인. 17:45:37Z 88번째 텍스트 호출 response_invalid → 제품 내 자동 재시도 1회, 예산 19 잔여. 18:06:56Z 142번째 텍스트 호출에서 provider_timeout(159.3초), 나머지 동시 요청은 graphrag_job_limit로 종료. 18:07:02Z run 026c39c8… 실제 FAILED/GRAPHRAG_TEXT_CALL_FAILED, 임베딩 호출 0, 활성화 미실행. 모델은 현재 GraphRAG 엔진 기존 UPSTAGE solar-pro4, GET 200. 이전 P1 v9 ACTIVE, v6 GraphRAG 활성 유지. 전체 규칙 및 시뮬레이션 재실행 없음.
+  - 실패 원장 확정 확인 후 제품 정식 관리자 build API 신규 구축 요청 1회 HTTP 200, created true, run 479f92f2… BUILDING. 기존 run 원장·모델/순서/설정 보존, 세션 폐기. 두 번째 구축 진행 중. 활성화·실화면/근거 열기·자동 Broker 미완료.
+
+
+- 2026-12-18 echoIT P1 v9 GraphRAG 2차 구축이 산출물 저장 MIME 계약에서 실패(Codex, 기존 설정 유지 및 구축 재시도 승인 범위).
+  - 2차 run 479f92f2… 18:09:58Z→18:18:56Z, 텍스트 재시도 0/20, 엔진 처리 완료 후 stage/_verify_object HEAD 검사 352행에서 graphrag_artifact_bytes_invalid, 최종 BUILD_EXECUTION_FAILED. 두 실패 원장 모두 artifact_checksum 없음, P1 v9 게시 유지, GraphRAG 활성 v6 유지. 새 시도 추가 실행 0.
+  - echoIT 작업기에서 기존 읽기 전용 마운트 인증으로 제품 S3 SDK HEAD/GET만 사용해 2차 run 7개 객체 진단. 각 크기와 HEAD 길이 동일, metadata sha256과 실제 본문 SHA-256 동일 7/7, artifact-kind=graphrag 7/7. Parquet 6개 HEAD/GET application/octet-stream, vector_store.zip 4,418,980바이트 HEAD/GET application/zip. Daon2 GraphRAG 저장 코드의 PUT은 모든 파일에 application/octet-stream, HEAD 검증은 고정 일치 요구하여 zip의 S3 MIME 자동 반환과 충돌. echoIT 저장소 SeaweedFS 4.56. 비밀값·파일 본문 미출력, 객체 변경/삭제 없음. 실패 격리 구축 임시 폴더 0개 확인.
+  - Daon2 본체 Windows 정본에 별도 기존 작업 브랜치 및 WORK_STATUS 미커밋 상태 존재, 범위 밖 수정·신규 branch·수동 PR 없음. 권장: 본체 소유자가 실제 ZIP에 한해 application/zip 및 application/octet-stream 허용하도록 HEAD/GET 검증 계약·회귀 검수 보완, 길이·SHA-256·metadata 검증 유지, 양 서버 배포 후 v9 구축/활성 재검수. 신산님께 별도 본체 수정 승인 요청. 실패 run의 S3 객체는 원인 대조용 보존(제품 원장과 연결된 정리 방안 검토 필요). INCOMPLETE: 실제 echoIT 청약철회 화면·근거 열기, 자동 Broker 병합·main 배포 미실행. 창 제어 사용하지 않음.
+
+
+- 2026-12-19 P1 GraphRAG ZIP MIME 본체 수정 격리 검수(Codex, 신산님 목적 branch 예외와 ZIP 검증 수정 승인, 전체 구축·운영 활성 별도 승인 전 금지).
+  - Daon2 본체 branch codex/p1-graphrag-zip-mime, commit caaf93a82. 정확한 vector_store.zip kind/key 한정 두 MIME 허용, 기존 길이·SHA-256·metadata·native marker와 다른 artifact 종류 검증 보존. 실제 합성 ZIP 두 형식의 5개 증명 목적 PASS 및 같은 길이·다른 SHA ZIP 두 형식 각각 거절. 관련 134 PASS, 넓은 fixture 979 PASS 및 독립 Windows 핸들 오류 재실행 PASS, POSIX 1 SKIP, GraphRAG 라이브러리 부재 실제 엔진 검사 2 UNVERIFIED. 정본 기존 RAG branch/미커밋 상태 보존, 수동 PR 미사용.
+  - echoIT 2차 실패 v9 run의 기존 S3 7개 객체 모두 HEAD/GET 길이/sha/kind 일치, Parquet 6개 행 수 80/80/771/1786/150/150, ZIP 84항목 CRC PASS. 최종 DB receipt/artifacts 부재, run FAILED이며 현재 stage는 BUILDING만, verify STAGED만, carry-over ACTIVE만 허용. 물리 파일을 복구 입력으로 쓰는 별도 검증·원장 결합 설계는 가능하나 정식 API로 직접 재활성 불가. 기존 산출물 유지. 본체 원격 후보만 보존, 양 서버 배포·전체 재구축·운영 활성화·실제 청약철회 화면 및 근거·Broker 병합 미실행/UNVERIFIED. 사용자 추가 지시 대기.
+
+- 2026-12-19 P1 v9 기존 산출물 복구 검증 영수증 구현·실자료 격리 검수(Codex, 신산님 기존 실패 이력·산출물 보존 및 외부 모델 0·전체 재구축 0 승인, 운영 활성화는 결과 보고 결정).
+  - Daon2 본체 기존 branch codex/p1-graphrag-zip-mime commit 25a2f1af2, 관리자 정식 POST /api/ontology/graphrag/recovery/verify 구현. 승인 원천·원래 BUILD claim/FAIL 완료 및 효과 미적용 검증/101개 native passage 임베딩 관측/원래 usage 결박, S3 7개 길이·MIME·SHA-256·native marker, 격리 child 원천 identity hash·커뮤니티 150/보고서 150·ZIP CRC 검증. DB/저장소 쓰기 없음. 197 관련 회귀 PASS.
+  - echoIT 실제 기존 2차 실패 run 479f92f2... 격리 process에서 ARTIFACTS_VERIFIED 영수증 2회 생성. 최종 receipt SHA-256 f6accf30cc9eb9d9bacbb3f167aee674abf963a591d8a6278b0506862a19e1f5, candidate manifest SHA-256 c2a25eca4a0808edf974308a5f7bdb2ad44f2c8e006408253edd065fa34ae1b0 두 실행 동일. 7객체, 80 text units, 771 entities, 1786 relationships, 150 communities/reports, ZIP 84 CRC PASS, model_calls=0. DB read-only·S3 HEAD/GET 가드·격리 임시폴더 제거 true. 독립 조회 기존 v9 실패 2건 모두 FAILED/확정 receipt 없음, P1 v9 게시 및 GraphRAG v6 ACTIVE 그대로. 기존 534/534 유지. 외부 호출·재구축·배포·활성화·화면 검수·Broker 미실행. 복구 영수증은 원래 SHA 미확정·현재 검증 지문을 명시하며 활성 토큰 아님. 운영 합법적 등록 및 대표 검색 gate는 별도 승인 후 진행.
+
+- 2026-12-19 P1 v9 복구 배포 및 역할별 QA 계정 준비(Codex, 신산님 승인된 기존 복구·검수 범위, QA 계정 담당자 관리·운영 제외·이전 검수 반복 금지).
+  - Daon2 본체 복구 후보 `30d670d3a`를 양 서버에 배포. echoIT 원본 실패 7객체를 신규 복구의 정식 BUILD/STAGE/VERIFY 경로로 재사용, BUILD 모델 관측 0, 대표 VERIFY/ACTIVATE 각 embedding 1·text 1. 신규 v9 run VERIFIED→ACTIVE 및 ysna 기존 v9 ACTIVE DB 재확인. 두 서버 API·GraphRAG worker·RAG 정상. 실패 이력 및 534/534 시나리오 보존. 재구축·이전 테스트 재실행 없음.
+  - 양쪽 User 앱 개발 단계 true·인증 우회 false 확인. 본체 기존 QA 관리자 2·전문가 1 유지. User 앱 일반 QA 계정 기존 1개 유지, 누락된 `qa-admin`만 서버별 1개 정식 생성·승인·시스템 관리자 지정. 실제 배포 설정의 기존 관리자 목록에 추가하고 User API만 같은 이미지로 재기동했다. secrets 보호 경로에 각 서버별 QA 자격을 mode 600으로 저장하며 소스·Git·로그에 비밀값을 포함하지 않았다.
+  - 관리자 역할 양쪽 정식 BFF 로그인·최초 비밀번호 변경·재로그인·관리자 API 200·로그아웃 200·세션 재접근 401 통과. echoIT 기존 일반 QA는 활성 세션 0 확인 후 합성 이메일의 내부 비밀번호 복구 경로로 자격 복구, 정식 로그인 200·시스템 관리자 false·관리 API 403·로그아웃 및 재접근 401 통과. 기존 노트북 목록 200, 9건. 검수 신규 세션 모두 폐기. 외부 이메일 발송 및 추가 모델 호출 0.
+  - ysna 기존 일반 QA의 미회수 비밀번호 및 80개 유효 QA 세션(최종 갱신 10월 26일, 최근 30일 감사 0)을 확인. 복구하면 기존 세션 모두 폐기되어 자동 승인 심사에서 거절됐다. 해당 작업 미실행 및 기존 80개 세션 보존 재확인. 별도 승인 또는 기존 보호된 자격 확인 후 정식 일반 로그인 검수 진행 필요.
+  - 남은 범위: echoIT 로그인 화면에서 청약철회·근거 열기와 실제 역할별 UI 검수, 자동 Broker 통합·merged-main 검증·작업 브랜치/worktree 정상 정리. 이전 ysna 일반/개인 판정 및 근거 PASS를 반복하지 않으며 현행 GraphRAG 활성 상태 보존. 수동 PR·WSL·운영 환경 계정 변경 없음. 신규 관리자는 개발 환경에만 사용. 사용자에게 담당자 생성 계정 로그인을 요구하지 않는다.
+- 2026-12-19 P1 v9 역할별 실제 로그인 및 승인 지식 연결 확인(Codex, 신산님 ysna 기존 QA 80개 세션 폐기·자격 복구 및 역할별 직접 화면 검수 승인).
+  - ysna 기존 합성 일반 QA의 활성 세션 정확히 80, 최근 감사 0 재검증 후 정식 재설정으로 폐기. 기존 계정 복구, 신규 비밀번호 보호 파일 mode 600, 일반 BFF 로그인 200, 시스템 관리자 false, 관리자 API 403, 로그아웃 200·재접근 401. 재구축·기존 시험 반복 없음.
+  - echoIT 격리 Chrome 시크릿 창에서 일반 `qa-e2e` 실제 로그인 후 기존 노트북 9개 및 관리자 메뉴 없음 확인. 시험 전용 빈 노트북 `[QA] P1 v9 청약철회 검수 20261219` 1개 개설. Daon 승인 지식 선택 시 `KNOWLEDGE_CONNECTOR_NOT_CONFIGURED`(Daon2-RAG 연결 없음). 모델 호출 0. 기존 가상 QA 연결 3개 유지, 실제 비가상 Daon2와 Daon2-RAG는 기존 관리자 테넌트에만 구성되어 있고 echoIT 공용 연결 설정 없음(ysna 공용 설정 있음).
+  - QA 계정 `qa-admin` 실제 별도 로그인 후 시스템 관리자 이름 표시, 사용자·조직 관리 및 정책 메뉴 확인. 일반과 관리자 모두 UI 로그아웃, 실제 DB 양쪽 QA 활성 세션 0. 검수용 시크릿·임시 Chrome 창 제거 및 전용 클립보드 삭제 확인. 기존 사용자 브라우저 세션 제외. 비밀값을 작업현황·도구 출력에 기록하지 않음.
+  - 신규 외부 브라우저 이미지 pull은 자동 승인 심사 거절되어 실행하지 않고 기존 Chrome으로 검수했다. 현재 비가상 QA용 연결 부재 때문에 P1 청약철회 답변·근거 화면 미검증. 기존 전체 사용자·관리자 접근 범위를 넓히지 않기 위해 정확히 P1 1개 범위의 검수 전용 임시 MCP 토큰·연결 발급/검수 후 폐기 승인을 요청했다. 대기 중 GraphRAG v9, 기존 업무 데이터, 원격 작업 브랜치 보존. 신규 빈 QA 노트북은 당회 검수 재개 후 정식 삭제할 대상이다. Broker 병합/정리 미실행.
+- 2026-12-19 echoIT P1 한정 임시 MCP 토큰 발급·실제 통합 연결 사전 검수(Codex, 신산님 임시 토큰·연결 발급/검수 후 폐기 승인).
+  - 정식 관리자 QA 세션에서 scope-options HTTP 200/P1 업무 패키지 선택 가능 확인. `WORK_PACKAGES`·단일 P1 범위·daon2-knowledge/rag-evidence·45분 유효기간 임시 MCP 접속 토큰 발급 HTTP 201. `initialize` 200, `tools/list` 200/규칙 및 범위 도구 있음·문서 근거 도구 없음, `list_knowledge_scopes` 200/정확히 P1 1개. 토큰은 응답에서 메모리 처리 후 즉시 정식 철회 HTTP 200, DB REVOKED·다른 유효 rag-evidence 토큰 0 확인. 관리자 QA 세션 폐기. 비밀값 외부 노출이나 저장 없음.
+  - 원인: echoIT Core `DAON2_MCP_RAG_RELAY_URL` 공백, RAG의 문서 OAuth 허용 범위는 기존 다른 업무 패키지 1개만, `spn:daon2` P1 중계 범위 없음. User의 지정 사설 `/mcp` 주소는 `daon2` bearer만 허용하고 `daon2_rag`는 별도 `/rag/mcp` OAuth로 제한한다. 기존 보안 제한과 운영 서비스 수정 없이 현재 계약에서 P1 근거 연결 불가.
+  - 다음 조치 제안: 공식 통합 MCP 중계 주소 설정, 기존 RAG 허용쌍 보존하면서 중계 주체에 P1 한 쌍만 임시 추가, User에서 지정 통합 MCP 주소·범위 지정된 접속 토큰에 한해 문서 조회 연결 허용 및 회귀시험. 별도 승인 후 해당 서비스만 재배포하고 일반 QA 전용 빈 노트북으로 청약철회·원문 근거 화면 검수, 토큰·연결·시험 노트북 정리, 기존 설정 복구 및 자동 Broker 통합. 현재 새 서비스 설정·소스 수정·모델 호출·사업 데이터 변경·병합 없음. 이전 통과 및 GraphRAG v9 유지.
+- 2026-12-19 P1 한정 통합 MCP 문서 근거 연결 보완(Codex, 신산님 echoIT P1 한정 중계·User 앱 MCP 수정 재배포 승인).
+  - 수정: 지정된 사설 통합 `/mcp` 주소에서만 `daon2_rag`의 MCP 접속 토큰(`d2mcp_`)과 정규 UUID 업무 범위 한 쌍을 허용한다. 연결 검증 및 범위 목록 응답에서 정확한 하나의 범위와 무페이지를 확인하고, 문서 도구 호출은 명시 허용쌍을 요구한다. 다중·누락·불일치·다른 주소·일반 bearer·OAuth 혼합 등록 거절. 기존 사설 Daon2 지식 연결과 직접 문서 OAuth 계약은 유지한다.
+  - 관련 격리 시험 `test_knowledge_connector_service.py`, `test_question_withdrawal_period.py` 49 PASS·7 DB 미구성 SKIP·46 subtests PASS. 추가 실제 서비스 검수는 이후 진행. 모델 호출·DB 변경·전체 구축 없음.
+  - echoIT 기존 Core·RAG 이미지와 설정 파일의 현행 참조 확인. 유효 RAG 접속 토큰 0개, 기존 문서 OAuth 허용쌍 유지하면서 중계용 P1 한 쌍만 한시 적용. RAG·Core API 기존 이미지로 대상 API만 재기동, User API 후보만 배포 후 일반 QA 노트북 실제 화면 및 증거 검수, 토큰/연결 폐기·임시 설정 복귀·자동 Broker 통합 예정.  - 연결 통과 이후 문서 ID만 받는 `get_document_text`·`get_document_evidence`의 기존 MCP 계약을 재확인해, 해당 호출 전 한 쌍 권한을 다시 조회하고 Core의 문서 소속 검증을 사용하도록 보완했다. 관련 49 PASS·7 SKIP·46 subtests 재통과. echoIT 최초 후보 배포 및 기존 Core·RAG 동일 이미지의 임시 중계 설정 적용 성공, 기존 워커/DB 보존. 수정 후보 API 재배포 및 실제 화면 검수 예정.
+
+- 2026-12-19 echoIT P1 한정 RAG 중계 및 일반 QA 질문·근거 API 검수(Codex, 신산님 중계·User 후보 재배포·검수 및 통과 후 Broker 승인).
+  - Core/RAG 동일 이미지의 P1 범위만 한시 허용. 최초 HTTP 421은 중계의 Host에 포트가 포함되어 RAG의 기존 허용 Host와 달랐던 것이 원인. 승인 Host와 일치시켜 도구 목록 확인. User API 후보 53ad3d6c 배포 및 실제 코드 SHA-256 일치. 일반 QA 임시 연결 2개 verified, 승인 문서 3건 및 정확히 P1 하나 목록/노트북 범위 저장 200. 기존 업무 데이터 및 설정 파일 유지.
+  - 최초 BFF 기간 질문은 근거 없음으로 실패. 임시 지식 연결의 명시적 선택 전용 answerability_check 누락 확인, 해당 임시 연결에만 추가하고 verify 성공. 이후 일반 QA 정식 BFF 기간 질문 200/source_backed/insufficient=false, 15·30·45일/65세/먼저 도래/전문금융소비자 조건 확인, 근거 1건 18쪽 HTTP 200. 개인 질문 200/source_backed/insufficient=false, 부정 표현·수령 10일·청약 12일·철회 가능 확인, 근거 2건 HTTP 200. 기존 ysna 통과 항목 반복·GraphRAG 구축 없음.
+  - 실제 브라우저 화면은 UNVERIFIED: QA 로그인 자체는 승인됐으나 원격 QA 비밀번호를 Windows 기록·동기화 제외 클립보드에 전달하는 동작은 자동 승인 심사가 추가 사용자 승인 필요로 거절했다. 비밀번호 전달 미실행, 직접 로그인 요청 없이 검수용 Chrome 창 2개만 닫고 창 제어 해제 확인. 정식 서버 내부 BFF 세션은 모두 로그아웃 HTTP 200. 이전 역할별 실제 로그인 결과는 유지한다.
+  - P1 임시 토큰 2건 모두 REVOKED, 활성 RAG 접속 토큰 0 확인. QA 임시 MCP 연결 2건 제거, 원래 가상 QA 연결 3개 유지. Core 중계 URL/Host와 RAG P1 임시 허용쌍을 원상 복구하고 기존 이미지·허용쌍·GraphRAG 워커 건강 및 v9 ACTIVE 재확인. 검수 기록이 들어 있는 전용 노트북은 남은 화면 검수 재개용으로 보존하고 완료 시 그 1건만 정리한다. QA 임시 비밀값·백업 생성 없음; 기존 업무 데이터 변경 없음.
+  - INCOMPLETE: 브라우저에서 일반 QA 청약철회 답변 표시·근거 열기 실제 검수, 자동 Broker 병합·merged-main 검증 및 브랜치/worktree 정리. 승인 심사 차단 해소 후 검수 연결을 최소 범위로 다시 발급하여 화면만 확인하고 폐기한다. 기존 통과 API 검수는 반복하지 않는다.
+
+- 2026-12-19 echoIT P1 v9 일반 QA 실제 사용자 화면 검수 통과(Codex, 신산님 추가 인증정보 전달·화면·Broker 통합 승인).
+  - P1 한 범위 RAG 중계 재설치, 임시 MCP 토큰 1건 및 일반 QA 전용 RAG/Daon2 연결 2건 verified, answerability_check 명시. 새 시크릿 창에서 qa-e2e 일반 계정 직접 로그인 성공. 비밀번호 기록·동기화 제외 클립보드 전달 후 입력 직후 삭제 확인. 기존 사용자 Chrome 세션 유지.
+  - 저장된 기간 안내(15·30·45일, 65세 전화 가입, 먼저 도래, 전문금융소비자 조건)와 개인 판정(전문금융소비자 아님, 10·12일, 청약철회 가능)이 실제 화면에 정상 재조회됨. 문서 근거 18쪽의 제17조 및 규칙 근거 2건을 링크로 각각 열어 실제 본문 확인. 기본 허용 규칙 충족 및 수령 초과 금지 규칙 미충족과 세 사실 확인. 이전 API 실행 결과를 재조회했으며 추가 모델 호출/전체 구축 0.
+  - 정확한 검수 노트북 1건 정식 영구 삭제 후 기존 9개 노트북 유지 확인. UI 로그아웃·검수용 Chrome 창 2개 종료·제어권 해제 완료. 이번 임시 토큰 REVOKED/이전 임시 2건 포함 총 3건 폐기, 임시 연결 2건 제거/기존 3건 유지, Core/RAG 임시 중계 설정 원상 복구. 기존 같은 이미지·GraphRAG 워커·v9 ACTIVE 재확인. 기존 업무 데이터 유지. 자동 Broker 요청 전 최종 후보의 관련 테스트/실제 사용자 검수 통과, 병합 및 merged-main smoke와 브랜치/worktree 정리 예정.

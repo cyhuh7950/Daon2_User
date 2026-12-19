@@ -14,12 +14,17 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence
 
 from .document_index_postgres import IndexedEvidenceChunk
 from .knowledge_connector_service import ConnectorError
 from .knowledge_scope_service import KnowledgeScopeContext, KnowledgeScopeError
 from .mcp_client import McpError
+
+if TYPE_CHECKING:
+    from .question_rule_first import Rule
+
+    RuleLists = dict[tuple[str, str, str], list[Rule]]
 
 PER_PACKAGE_LIMIT = 5
 EXTERNAL_LIMIT = 5
@@ -475,7 +480,7 @@ class NotebookKnowledgeEvidence:
                     break
         return list(found.values())
 
-    def withdrawal_period_evidence(self, target: EvidenceTarget) -> tuple[ExternalEvidence, ...]:
+    def withdrawal_period_evidence(self, target: EvidenceTarget, rule_lists: RuleLists | None = None) -> tuple[ExternalEvidence, ...]:
         """게시 규칙의 근거 중 동일 승인 문서 판본·블록의 청약철회 기간 조항만 반환한다. 규칙이 하나로 정해지지 않으면 비어 있다."""
         from .question_answerability import MAX_PACKAGES
         from .question_rule_first import Stale, list_rules, read_published_rule
@@ -495,14 +500,21 @@ class NotebookKnowledgeEvidence:
                     rules = list_rules(call)
                 except (Stale, ValueError):
                     return ()
+                if rule_lists is not None:
+                    rule_lists[(package["tenant_id"], package["project_id"], package["work_package_id"])] = rules
                 candidates.extend((package, rule) for rule in rules
-                                  if "청약철회기간" in "".join(rule.name.split()))
+                                  if "청약철회기간" in "".join(rule.name.split())
+                                  or "".join(rule.name.split()) == "기본기간내청약철회허용")
             if len(candidates) != 1:
                 return ()
             package, rule = candidates[0]
             try:
                 detail = read_published_rule(lambda tool, args: self.daon2_call(target, package, tool, args), rule)
-            except (Stale, ValueError):
+            except Stale:
+                if rule_lists is not None:
+                    rule_lists.pop((package["tenant_id"], package["project_id"], package["work_package_id"]), None)
+                return ()
+            except ValueError:
                 return ()
             refs: dict[str, set[tuple[str, str, int]]] = {}
             for item in detail.get("evidence", ()):
@@ -532,7 +544,7 @@ class NotebookKnowledgeEvidence:
                     evidence.append(self._evidence(target.connector_id, package, row, similarity))
             return tuple(evidence)
 
-    def answerability(self, target: EvidenceTarget, extraction: Any, message: str, ask: Any) -> Any:
+    def answerability(self, target: EvidenceTarget, extraction: Any, message: str, ask: Any, rule_lists: RuleLists | None = None) -> Any:
         """질문 화면 경로의 답변 가능 여부 확인(WO-N13). ask(지시문, 내용)는 LLM 답 문자열이나 None을 돌려준다."""
         from .question_answerability import MAX_PACKAGES, check_budget, check_package, combine, failed
 
@@ -547,7 +559,8 @@ class NotebookKnowledgeEvidence:
                 return self._named_evidence(target.daon2_connector_id or "", package, name, document_id, version_id, body, score)
 
             try:
-                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask, budget))
+                initial_rules = (rule_lists or {}).get((package["tenant_id"], package["project_id"], package["work_package_id"]))
+                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask, budget, initial_rules))
             except McpError:
                 raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
         return combine(verdicts)
