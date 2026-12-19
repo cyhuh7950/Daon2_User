@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -180,6 +181,38 @@ class KnowledgeConnectorService:
                 and isinstance(oauth, Mapping) and oauth.get("token_url") == self._private_document_token_url
                 and oauth.get("resource") == endpoint and oauth.get("scope") == "rag.mcp.evidence.read")
 
+    def _is_private_approved_bearer(self, kind: object, endpoint: str, token: object, scopes: object) -> bool:
+        if endpoint != self._private_approved_endpoint or not isinstance(token, str) or not token:
+            return False
+        if kind == "daon2":
+            return True
+        # The combined gateway can relay document evidence only with a scoped MCP access token.
+        if kind != "daon2_rag" or not token.startswith("d2mcp_"):
+            return False
+        if not isinstance(scopes, list) or len(scopes) != 1 or not isinstance(scopes[0], dict):
+            return False
+        pair = scopes[0]
+        if set(pair) != {"project_id", "work_package_id"}:
+            return False
+        try:
+            return all(isinstance(value, str) and str(UUID(value)) == value for value in pair.values())
+        except ValueError:
+            return False
+
+    def _is_scoped_private_relay(self, view: Mapping[str, Any]) -> bool:
+        return (not self._allow_private and view["kind"] == "daon2_rag"
+                and view["endpoint_url"] == self._private_approved_endpoint)
+
+    @staticmethod
+    def _check_relay_scope(result: McpToolResult, expected: list[dict[str, str]]) -> None:
+        page = result.structured
+        rows = page.get("scopes") if isinstance(page, Mapping) else None
+        if not isinstance(rows, list) or len(rows) != 1 or page.get("next_cursor") is not None:
+            raise ConnectorError("CONNECTOR_SCOPE_DENIED", 403)
+        row = rows[0]
+        if not isinstance(row, Mapping) or {key: row.get(key) for key in expected[0]} != expected[0]:
+            raise ConnectorError("CONNECTOR_SCOPE_DENIED", 403)
+
     # ------------------------------------------------------------ 관리
     def register(self, context: ConnectorContext, spec: Mapping[str, Any]) -> dict[str, Any]:
         kind = spec.get("kind")
@@ -192,8 +225,8 @@ class KnowledgeConnectorService:
         if virtual and self._production:
             raise ConnectorError("VIRTUAL_CONNECTOR_FORBIDDEN_IN_PRODUCTION", 403)
         endpoint_url = str(spec.get("endpoint_url", ""))
-        approved_private = (kind == "daon2" and endpoint_url == self._private_approved_endpoint
-                            and bool(spec.get("token")) and not spec.get("oauth"))
+        approved_private = (not spec.get("oauth") and self._is_private_approved_bearer(
+            kind, endpoint_url, spec.get("token"), spec.get("allowed_scopes")))
         document_private = self._is_private_document_oauth(kind, endpoint_url, spec.get("oauth"))
         endpoint = validate_endpoint(endpoint_url, allow_private=self._allow_private or virtual or approved_private or document_private)
         tools = list(dict.fromkeys(spec.get("allowed_tools") or default_tools(kind)))
@@ -314,8 +347,8 @@ class KnowledgeConnectorService:
                     raise
                 except Exception:
                     raise ConnectorError("CONNECTOR_CREDENTIAL_UNAVAILABLE", 503) from None
-            approved_private = (view["kind"] == "daon2" and row[18] == "bearer"
-                                and view["endpoint_url"] == self._private_approved_endpoint)
+            approved_private = (row[18] == "bearer" and self._is_private_approved_bearer(
+                view["kind"], view["endpoint_url"], token, view["allowed_scopes"]))
             validate_endpoint(view["endpoint_url"], allow_private=self._allow_private or view["virtual"] or approved_private or document_private)
             limits = view["limits"]
             transport_options = {"timeout_seconds": float(limits.get("timeout_seconds", self._timeout)),
@@ -349,6 +382,8 @@ class KnowledgeConnectorService:
                 error = "CONNECTOR_TOOLS_REDUCED"
             elif not set(view["allowed_tools"]) <= names:
                 status, error = "failed", "CONNECTOR_TOOLS_MISSING"
+            if status == "verified" and self._is_scoped_private_relay(view):
+                self._check_relay_scope(client.call_tool("list_knowledge_scopes", {"limit": 2}), view["allowed_scopes"])
         except McpError as exc:
             status, error = "failed", exc.code
         except ConnectorError as exc:  # 도구를 줄이는 사이 다른 저장과 겹친 경우 등: 확인 결과로 기록한다
@@ -384,12 +419,16 @@ class KnowledgeConnectorService:
         # Daon2 도구는 범위를 중첩 인자 scope로 받는다.
         target = arguments["scope"] if isinstance(arguments.get("scope"), Mapping) else arguments
         pair = {k: target[k] for k in ("project_id", "work_package_id") if k in target}
-        if pair and scopes and pair not in scopes:
+        scoped_relay = self._is_scoped_private_relay(view)
+        if (pair and scopes and pair not in scopes) or (scoped_relay and tool != "list_knowledge_scopes" and pair not in scopes):
             raise ConnectorError("CONNECTOR_SCOPE_DENIED", 403)
         if client._connection is None:  # noqa: SLF001
             client.connect()
         slow = SLOW_TOOL_TIMEOUTS.get(tool)
-        return client.call_tool(tool, arguments, timeout_seconds=slow) if slow else client.call_tool(tool, arguments)
+        result = client.call_tool(tool, arguments, timeout_seconds=slow) if slow else client.call_tool(tool, arguments)
+        if scoped_relay and tool == "list_knowledge_scopes":
+            self._check_relay_scope(result, scopes)
+        return result
 
     def _authorize_egress(self, context: ConnectorContext, view: Mapping[str, Any], arguments: Mapping[str, Any]) -> None:
         if self._egress_gate is None or view["virtual"]:
