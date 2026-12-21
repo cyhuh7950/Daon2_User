@@ -28,6 +28,8 @@ from .question_external_evidence import (
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
+from .operations_telemetry import reported_cost_from_usage
+from .question_broken_words import BROKEN_WORD_RULE, has_broken_word
 from .question_followup import question_for_answer, question_for_search, refers_back
 from .document_index_postgres import IndexedEvidenceChunk
 from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors, source_anchors
@@ -840,10 +842,10 @@ class QuestionAnsweringService:
             earlier = self._external_plan_calls[key][1] if key in self._external_plan_calls else ()
             self._external_plan_calls[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, (*earlier, call))
 
-    def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None):  # type: ignore[no-untyped-def]
+    def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None, verdict=None, recheck=None):  # type: ignore[no-untyped-def]
         """승인 지식 답변이 검증에 걸리면 같은 근거로 1회만 다시 요청한다. 검증 기준은 바꾸지 않는다."""
         try:
-            return self._generate_with_run_cost(prepared, general=False, session=cost_session)
+            generated = self._generate_with_run_cost(prepared, general=False, session=cost_session)
         except ValueError as error:
             if (not uses_knowledge or cost_session is not None
                     or str(error) not in {"TEXT_GENERATION_GROUNDING_INVALID", "TEXT_GENERATION_RESPONSE_INVALID"}):
@@ -855,6 +857,41 @@ class QuestionAnsweringService:
             if trace is not None:
                 trace["retried"] = True
             return self._generate_with_run_cost(retry, general=False, session=None)
+        return generated if cost_session is not None else self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck)
+
+    def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None):  # type: ignore[no-untyped-def]
+        """깨진 낱말이 있는 답은 같은 근거로 1회만 다시 받는다. 새 답이 더 낫지 않거나 받지 못하면 이미 검증된 첫 답을 쓴다."""
+        known = "\n".join([prepared.request.question, *(item.text for item in prepared.request.evidence)])
+        if not has_broken_word(generated.answer, known):
+            return generated
+        first, outcome = generated, "not_allowed"
+        try:
+            if recheck is not None:
+                recheck()  # 첫 호출 중에 소스 권한이 풀렸으면 근거를 다시 보내지 않는다
+            retry = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, BROKEN_WORD_RULE))
+            authorize = getattr(self._egress, "authorize_plan", None)
+            if callable(authorize) and authorize(context, prepared.selection, canonical_json_bytes(retry.provider_payload)):
+                if trace is not None:
+                    trace["retried"] = True
+                generated = replace(first, reported_cost=None)  # 두 번째 호출이 실패하면 전체 비용을 알 수 없다
+                again = self._generate_with_run_cost(retry, general=False, session=None)
+                better = (not has_broken_word(again.answer, known)
+                          and len(again.answer) * 2 >= len(first.answer)  # 내용이 크게 줄어든 답은 쓰지 않는다
+                          # 뒤에서 안전장치에 걸려 버려질 답으로 바꾸지 않는다
+                          and not (verdict is not None and answer_guard(strip_dangling_citation_key(again.answer), searched=verdict.searched))
+                          and (again.insufficient, again.repaired) == (first.insufficient, first.repaired))
+                outcome = "rewritten" if better else "not_better"
+                # 어느 답을 쓰든 두 호출의 토큰과 공급자가 알려 준 비용을 합쳐 남긴다. 한쪽 비용을 모르면 비용은 모름으로 둔다.
+                usage = {key: first.usage.get(key, 0) + again.usage.get(key, 0) for key in {**first.usage, **again.usage}}
+                costs, cost = (first.reported_cost, again.reported_cost), None
+                if all(costs) and costs[0].currency == costs[1].currency:
+                    cost = reported_cost_from_usage({**usage, "cost": format(costs[0].amount + costs[1].amount, "f"), "currency": costs[0].currency})
+                generated = replace(again if better else first, usage=usage, reported_cost=cost)
+        except Exception as error:  # noqa: BLE001 — 이미 받은 답이 있으므로 다시 쓰기 실패로 질문을 실패시키지 않는다
+            outcome = f"error_{type(error).__name__}"
+        # 결과 종류만 남긴다. 답 글과 낱말은 남기지 않는다.
+        logging.getLogger(__name__).warning("answer_broken_word outcome=%s", outcome)
+        return generated
 
     @staticmethod
     def _knowledge_answer_payload(payload, mixed: bool, external=()):  # type: ignore[no-untyped-def]
@@ -1897,7 +1934,8 @@ class QuestionAnsweringService:
         try:
             self._charge_plan_call(context, selection, run_id, question)
             generate_trace: dict[str, object] = {}
-            generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace)
+            generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace,
+                                              getattr(external, "verdict", None), recheck)
         except (ValueError, DocumentUnderstandingError) as error:
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
             code = (
