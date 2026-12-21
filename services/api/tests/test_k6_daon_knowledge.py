@@ -58,7 +58,7 @@ class SlowToolTimeoutTests(unittest.TestCase):
 import json  # noqa: E402
 
 from daon2_user_api.mcp_client import McpError  # noqa: E402
-from daon2_user_api.question_external_evidence import NotebookKnowledgeEvidence, build_plan_prompt, parse_plan  # noqa: E402
+from daon2_user_api.question_external_evidence import DAON2_TEXT_LIMIT, NotebookKnowledgeEvidence, build_plan_prompt, parse_plan  # noqa: E402
 from test_question_external_evidence import CONCEPT, _Scopes, _ToolConnectors, daon2_target  # noqa: E402
 
 APPROVED = "EXPERT_APPROVED"
@@ -98,6 +98,24 @@ class Daon2KindEvidenceTests(unittest.TestCase):
         self.assertEqual(found[0].document_name, "GraphRAG · 제출 조건")
         self.assertIn("제안서는 기한 내 제출해야 한다.", found[0].text)
         self.assertIn("마감일까지", found[0].text)
+
+    def test_graphrag_evidence_shows_the_source_excerpt_not_raw_data(self):
+        # 실서버(2026-12-21) 근거 항목은 원문 발췌를 excerpt로 준다. 읽을 글이 없는 항목은 원시 데이터 대신 빼 둔다.
+        ids = {"evidence_id": "e1", "source_id": "s1", "package_id": "P1", "package_version": "3", "projection_run_id": "r1"}
+        finder = self.finder(graphrag_query={"answer": "납입최고 뒤 해지된다.", "evidence": [{**ids, "excerpt": "제10조\n  보험료 납입이 연체된 경우"}, {**ids, "evidence_id": "e2"}],
+                                             "snapshot_id": "g1", "provenance": APPROVED})
+        found = finder.run(daon2_target("A"), (("P1", "연체", "graphrag"),))
+        self.assertEqual(found[0].text, "GraphRAG 답: 납입최고 뒤 해지된다.\n- 제10조\n  보험료 납입이 연체된 경우")
+
+    def test_long_graphrag_excerpts_all_stay_within_the_text_limit(self):
+        finder = self.finder(graphrag_query={"answer": "답", "evidence": [{"excerpt": f"근거{n} " + "가" * 1900} for n in range(4)] + [{"excerpt": "근거4 끝"}],
+                                             "snapshot_id": "g1", "provenance": APPROVED})
+        text = finder.run(daon2_target("A"), (("P1", "연체", "graphrag"),))[0].text
+        self.assertLessEqual(len(text), DAON2_TEXT_LIMIT)
+        self.assertTrue(text.endswith("- 근거4 끝"))
+        for n in range(4):
+            self.assertIn(f"- 근거{n} 가", text)
+        self.assertEqual(text.count("…"), 4)
 
     def test_unapproved_graphrag_is_not_used(self):
         finder = self.finder(graphrag_query={"answer": "x", "evidence": [], "provenance": "AUTO"})
