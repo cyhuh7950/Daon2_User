@@ -21,7 +21,7 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, Extraction, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
+    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned,
@@ -867,7 +867,7 @@ class QuestionAnsweringService:
         if verdict is not None and verdict.searched:
             # N06: 승인 근거 없음 뒤 문서로 답할 때만 예/아니오 조건을 더한다. 승인(prepare_authorization)과
             # 실제 전송(ask)이 같은 payload를 쓰도록 이 한 곳에서만 붙인다.
-            payload = append_system_rule(payload, NO_BASIS_ANSWER_RULE)
+            payload = append_system_rule(payload, PROCEDURE_ANSWER_RULE if verdict.reason == PROCEDURE_REASON else NO_BASIS_ANSWER_RULE)
             # 45절: 문서 이름·쪽수를 본문에서 잘못 짝짓지 않게 한다. 근거 칩이 따로 보인다.
             payload = append_system_rule(payload, DOCUMENT_SOURCE_RULE)
         elif verdict is not None and verdict.state == ANSWERABLE:
@@ -885,7 +885,7 @@ class QuestionAnsweringService:
         return GatedEvidence.of(found, getattr(found, "verdict", None), bool(self._pre_calls.seen), names)
 
     def _gated_evidence(self, context: QuestionContext, question: str, target) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
-        from .question_answerability import Verdict, is_withdrawal_period_question
+        from .question_answerability import is_withdrawal_period_question
 
         rule_lists: dict = {}
         if getattr(target, "answerability", False) and is_withdrawal_period_question(question):
@@ -971,14 +971,25 @@ class QuestionAnsweringService:
             verdict = self._external_planner.answerability(
                 target, extraction, message, lambda system, text: self._ask_pre_call(context, question, system, text), **({"rule_lists": rule_lists} if rule_lists else {}))
         evidence = () if verdict.blocking else verdict.evidence
-        if verdict.state == NO_BASIS:
+        # 절차를 묻는 일반 질문에는 말한 사실이 없는 것이 당연하다. 사실을 되묻고 끝내지 않고 승인 지식에서 찾아 답한다.
+        # 앞 대화를 가리키는 질문은 앞에서 말한 사정이 있을 수 있어 넣지 않는다.
+        procedure = verdict.unstated and message == question and is_procedure_question(question) and not refers_back(question)
+        if verdict.state == NO_BASIS or procedure:
             # 승인 규칙이 없으면 승인 지식에서 찾아 답한다. 규칙 판정은 하지 않고, 찾은 것이 없으면 「승인 근거 없음」으로 끝낸다.
             planned = self._plan_requests(context, question, target) if requests is None else requests
             fallback = default_requests(target, question)
             # N08: 규칙 쪽이 이미 「해당 규칙 없음」으로 판정했으므로 규칙 기록(내부 ID가 든 JSON)은 문서 근거가 아니다.
             # 찾지도 넘기지도 않는다. 기존 규칙 근거 경로(_rulesets·_judgment)는 바꾸지 않는다.
             chosen = tuple(item for item in planned or () if len(item) < 3 or item[2] not in RULE_RECORD_KINDS) or fallback
-            evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback) if not _rule_record(item))
+            try:
+                evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback) if not _rule_record(item))
+            except ExternalEvidenceError as error:
+                if not procedure or error.code == "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED":
+                    raise
+                evidence = ()  # 절차 질문은 문서를 찾지 못한 것과 같이 원래 안내로 끝낸다. 연결을 다시 해야 하는 경우만 그대로 알린다.
+            if procedure and evidence:
+                verdict = Verdict(NO_BASIS, reason=PROCEDURE_REASON, unanswered=verdict.notice(),
+                                  trace={**verdict.trace, "state": NO_BASIS, "reason": PROCEDURE_REASON, "judged_state": verdict.state, "judged_reason": verdict.reason or ""})
             verdict = replace(verdict, searched=bool(evidence), trace={**verdict.trace, "searched": len(evidence)})
         if self._answerability_audit is not None:
             self._answerability_audit(context, dict(verdict.trace))
@@ -1914,10 +1925,14 @@ class QuestionAnsweringService:
                 failure_capture.append(_FinalQuestionFailure(
                     raw_code, safe_selection, dict(egress_authorization), sources,"raw_only",
                 ))
-            raise QuestionAnsweringError(
-                code if code.startswith("TEXT_") else "TEXT_GENERATION_FAILED",
-                status=503 if retryable else 502, retryable=retryable,
-            ) from None
+            unanswered = getattr(getattr(external, "verdict", None), "unanswered", "")
+            # 비용 장부를 쓰는 실행은 실패한 호출의 비용 처리를 바꾸지 않도록 기존대로 오류로 끝낸다.
+            if not unanswered or cost_session is not None or raw_code not in {"TEXT_GENERATION_RESPONSE_INVALID", "TEXT_GENERATION_GROUNDING_INVALID"}:
+                raise QuestionAnsweringError(
+                    code if code.startswith("TEXT_") else "TEXT_GENERATION_FAILED",
+                    status=503 if retryable else 502, retryable=retryable,
+                ) from None
+            generated = GroundedTextResult(unanswered, (), True, {})  # 절차 질문: 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
         recheck()
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
@@ -1934,14 +1949,14 @@ class QuestionAnsweringService:
             # 진단 기록이라 저장이 실패해도 이미 비용을 낸 답(바꾼 답)은 저장한다.
             try:
                 self._answer_guard_audit(context, {"kind": guard, "run_id": run_id,
-                                                   "replaced_with": "no_basis" if verdict.searched else "guard_failed"})
+                                                   "replaced_with": "rule_notice" if verdict.unanswered else "no_basis" if verdict.searched else "guard_failed"})
             except Exception:  # noqa: BLE001
                 logging.getLogger(__name__).warning("answer_guard_audit_failed run_id=%s", run_id)
         if no_basis or (guard and verdict.searched):
             # N06: 모델이 근거 부족이라 했는데 인용 보정(N1-B08)으로 답이 된 경우도 승인 근거 없음으로 둔다.
             # 안전장치: 문서 대답이 예/아니오로 시작하거나 내부 값이 섞여도 승인 근거 없음으로 둔다.
             # 바꾼 답은 근거 부족으로 저장해 답변 과정·메모 저장 표시가 바뀐 답과 맞게 한다.
-            generated = replace(generated, answer=NO_BASIS_NOTICE, cited_chunk_ids=(), insufficient=True)
+            generated = replace(generated, answer=verdict.unanswered or NO_BASIS_NOTICE, cited_chunk_ids=(), insufficient=True)
         elif guard:
             # 규칙 판정 답에 내부 값이 섞이면 답을 보여 주지 않는다. 판정 결과를 지어내지 않는다.
             notice = verdict.unjudged_notice()
