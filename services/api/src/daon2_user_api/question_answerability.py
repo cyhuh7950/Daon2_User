@@ -29,11 +29,16 @@ ANSWERABLE, MISSING, NO_BASIS, FAILED = "answerable", "missing_facts", "no_appro
 # 여러 업무 패키지의 결과를 하나로 합칠 때 앞에 있는 것이 이긴다.
 CAUTION = (FAILED, MISSING, ANSWERABLE, NO_BASIS)
 
+PROCEDURE_REASON = "procedure_guidance"
+_UNSETTLED = ("ambiguous", "not_judged")  # 규칙 고르기가 정해지지 않아 끝난 실패. 연결·형식 실패는 넣지 않는다.
+_UNSTATED = {"not_said", "asked_only"}  # 이름 없는 조건은 묻지 않아 말했는지 알 수 없으므로 넣지 않는다
+
 MISSING_PREFIX = "승인된 규칙으로 답하려면 사실을 더 알아야 합니다. 아래 내용을 알려 주세요."
 NO_BASIS_NOTICE = "승인 근거 없음: 이 질문에 답할 승인된 규칙이나 판단 기준이 없습니다."
 NOT_JUDGED_NOTICE = "※ 승인된 규칙이 없어 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
 FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
 WITHDRAWAL_PERIOD_NOTICE = "※ 승인 약관의 청약철회 기간 안내입니다. 개별 계약의 철회 가능 여부는 확인하지 않았습니다."
+PROCEDURE_NOTICE = "※ 절차를 승인 지식에서 찾아 안내했습니다. 규칙으로 판정한 답은 아니며, 개별 계약의 결과는 확인하지 않았습니다."
 _WITHDRAWAL_PERIOD_QUESTION = re.compile(
     r"(?:청약을\s*철회할\s*수\s*있는\s*기간|청약\s*(?:의\s*)?철회\s*기간)(?:은|이|을)?\s*"
     r"(?:(?:언제까지|며칠|얼마)(?:인가요|입니까|인지|예요)?|알려\s*주세요)?[?.!]?"
@@ -43,6 +48,62 @@ _WITHDRAWAL_PERIOD_QUESTION = re.compile(
 def is_withdrawal_period_question(question: str) -> bool:
     """계약 사실을 포함하지 않은 일반 기간 문의만 약관 안내로 보낸다."""
     return _WITHDRAWAL_PERIOD_QUESTION.fullmatch(" ".join(question.split())) is not None
+
+
+# 절차를 묻는 일반 질문. 판단을 묻거나 사정을 말한 질문이 문서만으로 답을 받지 않도록, 빼는 말을 늘어놓지 않고 확실한 문장 모양만 받는다.
+_PROCEDURE = r"(?:절차|방법|과정|순서|흐름)"
+_REQUEST = r"(?:알려|설명해|안내해|가르쳐)\s*(?:줘요?|주세요|주십시오|주시겠어요|주시겠습니까|주실래요)"
+_PROCEDURE_QUESTION = re.compile(
+    r"(?P<head>.*?)(?:"
+    # 「어떤 절차로 (계약이) 해지되나요」: 묻는 말 뒤에는 짧은 풀이말 하나로 문장이 끝나야 한다.
+    rf"(?:어떤|어떠한|무슨)\s*{_PROCEDURE}(?:으로|로|을|를|대로|에\s*따라)\s*(?:[가-힣]{{1,8}}[은는이가을를]\s+)?(?P<verb>[가-힣]{{0,8}})"
+    rf"(?:하나요|되나요|거치나요|밟나요|따르나요|지나요|합니까|됩니까|거칩니까|해요|돼요|하죠|되죠|(?:하는|되는|거치는|지는)지\s*{_REQUEST})"
+    r"|(?:어떤|어떠한|무슨)\s*(?:절차|과정)[가이]\s*필요(?:한가요|합니까|해요|하죠)"
+    # 「절차는 어떻게 되나요」, 「절차를 알려 주세요」, 「절차가 궁금합니다」, 「절차는?」
+    rf"|{_PROCEDURE}(?:[은는이가을를]|에\s*(?:대해서?|대하여|관해서?|관하여))?\s*(?:(?:좀|자세히|자세하게|간단히|간략히|쉽게|구체적으로|차례대로|순서대로|단계별로)\s*)*"
+    rf"(?:{_REQUEST}|어떻게\s*(?:되나요|됩니까|돼요|되죠)|무엇인가요|무엇입니까|뭔가요|뭐예요|궁금합니다|궁금해요|알고\s*싶어요|알고\s*싶습니다)"
+    rf"|{_PROCEDURE}[은는]?)"
+)
+# 결과를 묻는 말이 있으면 절차가 아니라 판단이다(「어떤 방법으로 수술이 보장되나요」, 「보험금이 지급되는 수술 방법」).
+_OUTCOME = re.compile(r"보장|보상|인정|유효|무효|면제|적용|해당|가능|허용|제외|성립|유지|삭감|깎|포함|거절|처리되는")
+# 「보험 처리되는 수술 방법」처럼 의료 행위의 방법·과정을 물으면 절차가 아니라 보장 대상을 묻는 것이다.
+_MEDICAL = re.compile(r"수술|치료|시술|진단|입원|통원|검사|투약|요양")
+_PAID = re.compile(r"(?:지급|지불)(?:되|받|하)|나오|[을를]\s*수\s|수\s*(?:있|없)|(?:^|\s)못|않")
+# 앞부분에 사정·사실·다른 물음이 있으면 받지 않는다. 「연체되면」·「부활하려면」·「해지된 계약은」 같은 일반적인 말만 남는다.
+_CASE = re.compile(
+    r"(?:^|\s)(?:저|제|저희|나|내|우리|본인)(?:[는가의도를]|에게|한테)?(?=\s)|(?:^|\s)(?:제가|내가|저희가)"
+    r"|(?:^|\s)(?:남편|아내|와이프|집사람|신랑|배우자(?!형)|아들|딸|자녀|아이|어머니|아버지|엄마|아빠|부모|시어머니|시아버지|장모|장인|할머니|할아버지|동생|언니|오빠|누나|형|친구|고객|지인|가족)(?=님?(?:[은는이가의을를께도\s]))"
+    # 문장을 잇거나 끝내는 말. 「최고(催告)」와 「청구서」 같은 이름은 뺀다.
+    r"|(?<!최)고(?=[\s,])|(?<!구)(?<!청)(?<!약)(?<!증)(?<!의)서(?=[\s,])|[데니요다만므로라](?=[\s,]|$)|때문|(?:다쳐|아파|걸려|입원해|가입해|당해|연체해|위반해)(?=[\s,])"
+    r"|(?:[는은인한된될할]지|여부)|[?.!;\n]"
+    # 지난 일을 꾸미는 말. 계약 상태를 가리키는 「해지된·소멸된·실효된」만 받는다.
+    r"|(?<!해지)(?<!소멸)(?<!실효)된(?=\s)|[한친긴난린던](?=\s)|(?:받|입|죽|잃|늦|맺|넘)은(?=\s)"
+    r"|(?:^|\s)(?:경우|때|뒤|후|중|상태|사람|이후|다음)(?=[에엔는은의인이\s]|$)"
+    r"|작년|올해|어제|오늘|그제|지난|최근|이번|얼마\s*전|방금|아까|이미|벌써"
+    r"|사고|자살|음주|운전|고의|위반|숨기|속이"
+    # 「2명이면」·「30일이 지났으면」·「석 달」처럼 수로 말한 사실. 「1종 계약」·「17조」는 이름이다.
+    r"|[0-9]\s*(?:명|인|일|개월|달|년|세|살|회|번|차례|원|만|천|백|억|%|퍼센트|주|시간)"
+    r"|(?:^|\s)(?:한|두|세|석|서|네|넉|다섯|여섯|열|스무|일|이|삼|사|오|육|칠|팔|구|십|몇|여러)\s*(?:명|달|개월|년|살|번|차례|주일?)"
+)
+
+
+def _past(text: str) -> bool:
+    """지난 일을 말하는 받침 ㅆ(했·됐·었·았)이 있는지. 「있」은 _PAID가 따로 본다."""
+    return any("가" <= letter <= "힣" and (ord(letter) - 0xAC00) % 28 == 20 for letter in text)
+
+
+def is_procedure_question(question: str) -> bool:
+    """절차·방법·과정·순서·흐름 하나만 묻는 한 문장이고 말한 사정이 없는지. 확실하지 않으면 False로 두어 기존 규칙 확인 결과를 그대로 쓴다."""
+    text = re.sub(r"[?.!\s]+$", "", " ".join(unicodedata.normalize("NFC", question).split()))
+    found = _PROCEDURE_QUESTION.fullmatch(text)
+    if found is None:
+        return False
+    head, asked = found["head"], text[found.end("head"):]
+    if _OUTCOME.search(text) or _past(head) or _CASE.search(head) or _PAID.search(head):
+        return False
+    if re.search(r"방법|과정|흐름", asked) and _MEDICAL.search(text):
+        return False
+    return not re.search(r"(?:방법|과정|흐름).*지급", asked)  # 「어떤 절차로 지급되나요」는 받고 「어떤 방법으로 지급되나요」는 받지 않는다
 
 
 _WITHDRAWAL_RECEIPT_CLAUSE = re.compile(
@@ -84,6 +145,15 @@ NO_BASIS_ANSWER_RULE = (
     "party or situation that only shares words with the question, such as liability for damage caused to others when the "
     "question asks about one's own loss, does not answer it and is not a part of it: then return insufficient=true and "
     "cited_chunk_ids=[]. If the evidence directly answers only part of the question, answer that part with citations."
+)
+# 절차 질문을 문서로 답할 때 NO_BASIS_ANSWER_RULE 대신 쓴다. 질문에 사정이 섞여 있어도 그 결과를 결론 내지 않게 한다.
+PROCEDURE_ANSWER_RULE = (
+    "The user asks how a procedure works in general, and no approved rule has decided any individual case. "
+    "Describe only the steps, order, required notices, periods and conditions that the cited evidence states for exactly that procedure. "
+    "Never conclude whether something is paid, covered, valid, terminated or allowed in the user's own case, even if the question mentions a situation, "
+    "and do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다). "
+    "If the question actually asks for such a decision, or asks which surgery, treatment, accident or situation is paid, covered, reduced or excluded, or the evidence describes only a different procedure, return insufficient=true and cited_chunk_ids=[]. "
+    "If the evidence covers only some of the steps, describe those steps with citations and say that the rest was not found."
 )
 # 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
 # merge_evidence가 근거 앞에 「[문서명 N쪽]」을 붙이므로 숫자 검사는 이 잘못 짝짓기를 막지 못한다. 이 지시가 유일한 방어다.
@@ -204,6 +274,9 @@ class Verdict:
     reason: str | None = None
     trace: Mapping[str, Any] = field(default_factory=dict)
     searched: bool = False  # 승인 규칙이 없어 승인 지식에서 찾은 내용으로 답한다(규칙 판정이 아니다).
+    unstated: bool = False  # 규칙 조건에 대해 질문이 말한 사실이 하나도 없어 판정하지 못했다(연결·형식 실패는 아니다).
+    stated: bool = False  # 조건에 대해 말한 것이 있다(값을 받지 못한 경우 포함)
+    unanswered: str = ""  # 문서에서도 답을 찾지 못했을 때 보여 줄 원래 안내(절차 질문)
 
     @property
     def blocking(self) -> bool:
@@ -212,6 +285,8 @@ class Verdict:
     def disclosure(self) -> str:
         if self.reason == "withdrawal_period_guidance":
             return WITHDRAWAL_PERIOD_NOTICE
+        if self.searched and self.reason == PROCEDURE_REASON:
+            return PROCEDURE_NOTICE
         return NOT_JUDGED_NOTICE if self.searched else self.unjudged_notice()
 
     def unjudged_notice(self) -> str:
@@ -311,8 +386,10 @@ def combine(verdicts: Sequence[Verdict]) -> Verdict:
     if len(verdicts) == 1:
         return verdicts[0]
     traces = [dict(v.trace) for v in verdicts]
+    # 다른 패키지가 답할 수 있다고 판정했거나 거기서 사실을 말했으면 「말한 사실 없음」이 아니다.
+    unstated = (state in (FAILED, MISSING) and all(v.unstated or v.state == NO_BASIS for v in verdicts) and not any(v.stated for v in verdicts))
     return Verdict(state, tuple(dict.fromkeys(name for v in same for name in v.missing)), sum(v.judged for v in same), sum(v.unjudged for v in same),
-                   tuple(item for v in same for item in v.evidence), same[0].reason, {**same[0].trace, "packages": len(traces), "package_states": [t.get("state", "") for t in traces]})
+                   tuple(item for v in same for item in v.evidence), same[0].reason, {**same[0].trace, "packages": len(traces), "package_states": [t.get("state", "") for t in traces]}, unstated=unstated)
 
 
 def _checked(result: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -594,7 +671,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
 
     budget은 질문 전체가 함께 쓰는 answerability_check 남은 횟수다(check_budget). 다 쓰면 부르지 않고 실패로 끝낸다.
     """
-    checks = [0]
+    checks, said = [0], [False]
     left = budget if budget is not None else check_budget()
     trace: dict[str, Any] = {"narrowed": False, "candidates": 0, "pick": "", "chosen": [], "fact_names": [], "condition_results": [], "term_labels": [], "unresolved_terms": 0,
                              "terms": list(extraction.terms), "llm_calls": 0, "truncated": 0}
@@ -615,7 +692,8 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
 
     def done(state: str, **values: Any) -> Verdict:
         trace.update(state=state, checks=checks[0], reason=values.get("reason") or "")
-        return Verdict(state, trace=dict(trace), **values)
+        unstated = (state == MISSING or values.get("reason") in _UNSETTLED) and said[0] is False
+        return Verdict(state, trace=dict(trace), unstated=unstated, stated=said[0], **values)
 
     def attempt(rules: Sequence[Rule] | None) -> Verdict:
         trace.update(narrowed=False, chosen=[], fact_names=[], condition_results=[])
@@ -643,6 +721,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         conditions: list[Condition] = read_conditions(listed_call, pick.rules)
         rule_text = " ".join(f"{rule.name} {rule.purpose}" for rule in pick.rules)
         reading: Reading = read_facts(conditions, message, counted_ask, extraction.replies, rule_text)
+        said[0] = any(result not in _UNSTATED for result in reading.results.values())  # 받지 못한 값도 「말했다」로 본다
         facts, labels = reading.facts, {item.key: item.label or "" for item in conditions}
         trace.update(fact_names=[labels[key] for key in facts], condition_results=[f"{labels[key] or '이름 없음'}: {result}" for key, result in reading.results.items()])
         if reading.rereads:  # 사실 읽기를 다시 물은 조건(흔들림 기록). 값과 인용은 넣지 않는다.
