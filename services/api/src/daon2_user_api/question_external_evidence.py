@@ -65,6 +65,8 @@ SKIP_ANY_FAILURE = frozenset({"graphrag"})
 # 승인 자산은 Daon2가 승인·게시한 것만 검색하지만, 명백히 승인이 아닌 상태는 한 번 더 거른다.
 UNAPPROVED_ASSET_STATES = frozenset({"DRAFT", "PENDING", "REJECTED", "REVOKED", "EXPIRED", "WITHDRAWN", "ARCHIVED"})
 GRAPHRAG_EVIDENCE_LIMIT = 5
+# 실서버 근거 항목은 원문 발췌를 excerpt로 준다.
+GRAPHRAG_TEXT_KEYS = ("label", "name", "title", "text", "content", "summary", "excerpt")
 TRAVERSE_NODE_LIMIT = 10
 JUDGMENT_RULE_LIMIT = 3
 JUDGMENT_FACT_LIMIT = 20
@@ -656,10 +658,12 @@ class NotebookKnowledgeEvidence:
             return []
         lines = [f"GraphRAG 답: {answer.strip()}"]
         evidence = result.get("evidence")
-        for item in (evidence if isinstance(evidence, list) else [])[:GRAPHRAG_EVIDENCE_LIMIT]:
-            if isinstance(item, Mapping):
-                text = " · ".join(str(item[key]) for key in ("label", "name", "title", "text", "content", "summary") if isinstance(item.get(key), str) and item[key].strip())
-                lines.append(f"- {text or json.dumps(item, ensure_ascii=False)[:300]}")
+        items = [item for item in (evidence if isinstance(evidence, list) else [])[:GRAPHRAG_EVIDENCE_LIMIT] if isinstance(item, Mapping)]
+        texts = [" · ".join(item[key].strip() for key in GRAPHRAG_TEXT_KEYS if isinstance(item.get(key), str) and item[key].strip()) for item in items]
+        texts = [text for text in texts if text]  # 읽을 글이 없는 항목은 식별자뿐이라 보여 주지 않는다.
+        # 발췌문이 길어도 뒤쪽 근거가 통째로 잘리지 않게 남은 글자 수를 고르게 나눈다(3 = 줄바꿈과 "- ").
+        share = max((DAON2_TEXT_LIMIT - len(lines[0])) // len(texts) - 3, 0) if texts else 0
+        lines += [f"- {text if len(text) <= share else text[:share - 1] + '…'}" for text in texts if share > 1]
         snapshot = str(result.get("snapshot_id") or "graphrag")
         return [cls._named_evidence(connector_id, package, f"GraphRAG · {query}", hashlib.sha256(query.encode("utf-8")).hexdigest()[:32], snapshot, "\n".join(lines), 0.6)]
 
