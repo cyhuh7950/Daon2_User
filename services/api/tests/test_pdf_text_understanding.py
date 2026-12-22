@@ -277,7 +277,7 @@ class ServicePathTests(unittest.TestCase):
 class PackagingTests(unittest.TestCase):
     def test_runtime_image_installs_the_pdf_reader(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertIn("pypdf==6.21.2", (root / "Dockerfile").read_text(encoding="utf-8"))
+        self.assertIn("pypdf==6.21.4", (root / "Dockerfile").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -64,6 +64,20 @@ class Ocr:
 
 
 class ImageDocumentTests(unittest.TestCase):
+    def test_declared_type_is_the_only_decoder_that_sees_the_bytes(self):
+        # PNG라고 올린 파일이 실제로는 다른 형식이면, 그 형식의 해석기를 아예 부르지 않는다(이미지 해석기 취약점 노출 줄이기).
+        Image.init()
+        opened = []
+        factory, accept = Image.OPEN["TIFF"]
+        tiff = image_bytes(kind="TIFF")
+        Image.OPEN["TIFF"] = (lambda *a, **k: opened.append("TIFF") or factory(*a, **k), accept)
+        try:
+            with self.assertRaises(DocumentUnderstandingError):
+                normalize_image(tiff, "image/png")
+        finally:
+            Image.OPEN["TIFF"] = (factory, accept)
+        self.assertEqual(opened, [])
+
     def setUp(self):
         self.context = DocumentProcessingContext("tenant-1", "workspace-1", "actor-1", "trace-1", "policy-1")
         self.document = StoredSourceDocument("source-1", "sv-1", "image.png", image_bytes(), "image/png")

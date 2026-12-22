@@ -73,7 +73,7 @@ test("Evidence Hub package는 승인된 고정 의존성만 가진다", async ()
     react: "19.2.7",
     "react-dom": "19.2.7"
   });
-  assert.deepEqual(manifest.devDependencies, { vite: "8.1.5" });
+  assert.deepEqual(manifest.devDependencies, { vite: "8.1.7" });
 });
 
 test("Evidence Hub 고유 CSS는 Evidence 앱에만 있고 Desktop 제품 산출물에는 없다", async () => {
