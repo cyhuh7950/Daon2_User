@@ -2231,6 +2231,20 @@ class ModelSelectionApplicationTests(unittest.TestCase):
         self.assertEqual(len(transport.payloads), 1)
         self.assertNotIn("reasoning_effort", transport.payloads[0])
 
+    def test_second_credential_sends_the_payload_that_was_approved(self):
+        class FailsOnce(self.Transport):
+            def post_json(self, **kwargs):  # type: ignore[no-untyped-def]
+                if not self.payloads:
+                    self.payloads.append(kwargs["payload"])
+                    raise ValueError("TEXT_GENERATION_FAILED")
+                return super().post_json(**kwargs)
+
+        transport = FailsOnce()
+        self._ask(self._service(self._default_resolver(), None, transport))
+        self.assertEqual(len(transport.payloads), 2)
+        self.assertEqual(transport.payloads[0], transport.payloads[1])
+        self.assertEqual(transport.payloads[1]["reasoning_effort"], "high")
+
     def test_cost_ledger_run_is_not_changed(self):
         # 비용 장부 실행은 출력 한도(max_tokens)가 작아 추론이 길어지면 답이 잘린다.
         service = self._service(self._default_resolver(), None)

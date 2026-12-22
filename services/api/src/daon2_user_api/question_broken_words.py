@@ -16,8 +16,10 @@ BROKEN_WORD_RULE = (
 )
 _GLUED = re.compile(r"[가-힣]_([A-Za-z]{2,})(?!\w*\.[A-Za-z0-9])|(?<![A-Za-z])([A-Za-z]{2,})_[가-힣]|[가-힣](?!https?:)([a-z]{3,})(?!\w*\.[A-Za-z0-9])")
 _WORD = re.compile(r"[a-z]+")
-# 낱말로 보지 않을 곳: 코드 표시, 괄호 안 풀이, 웹 주소, 이메일, 파일 이름
-_SKIP = re.compile(r"`[^`]*`|\([^()]*\)|(?:https?://|www\.)[^\s가-힣]+|\S+@\S+|[\w-]+(?:\.[A-Za-z0-9]+)+")
+# 낱말로 보지 않을 곳: 코드 표시, 괄호 안 풀이, 웹 주소, 이메일, 파일 이름, 숫자 뒤 단위
+# (길이 상한은 공백 없이 긴 글에서 느려지지 않게 하려는 것이다)
+_SKIP = re.compile(r"`[^`]{0,200}`|[(（\[][^()（）\[\]]{0,200}[)）\]]|(?:https?://|www\.)[^\s가-힣]{1,300}|[^\s@]{1,64}@[^\s@]{1,100}"
+                   r"|[\w-]{1,80}(?:\.[A-Za-z0-9]{1,5})+(?![A-Za-z0-9])|\d\s?[A-Za-z]{1,6}(?![A-Za-z])")
 _ENGLISH = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z]{3,}(?![A-Za-z0-9_-])")
 _MAX_STRAY = 3  # 모르는 영문 낱말이 이보다 많으면 실수가 아니라 영문을 쓰려고 쓴 답으로 본다
 
@@ -31,6 +33,11 @@ def _stray_words(answer: str) -> set[str]:
 
 def has_broken_word(answer: str, known: str) -> bool:
     """known: 질문·근거·지시문 글. 여기에 있는 영문 낱말이면 옮겨 쓴 것으로 본다."""
-    words = set(_WORD.findall(known.lower()))
+    known = known.lower()
+    words = set(_WORD.findall(known))
     glued = {next(filter(None, match.groups())).lower() for match in _GLUED.finditer(answer)}
-    return bool(glued - words) or 1 <= len(_stray_words(answer) - words) <= _MAX_STRAY
+    if glued - words:
+        return True
+    if "영어" in known or "영문" in known:
+        return False  # 영어 표현을 묻거나 영어를 함께 쓰라고 한 경우
+    return 1 <= sum(word not in known for word in _stray_words(answer)) <= _MAX_STRAY

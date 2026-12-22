@@ -1107,15 +1107,20 @@ class QuestionAnsweringService:
             # 선택을 읽지 못하면 다른 모델로 바꿔 실행하지 않고 실패시킨다.
             raise QuestionAnsweringError("SELECTED_MODEL_UNAVAILABLE", status=503, retryable=True) from None
 
+    @staticmethod
+    def _with_default_level(resolved):  # type: ignore[no-untyped-def]
+        """작업공간 기본 모델로 답할 때만 부른다. 사용자가 직접 고른 모델에는 붙이지 않는다."""
+        if isinstance(resolved, ResolvedModel):
+            resolved.grounded_reasoning_level = default_grounded_reasoning_level(resolved.base_url, resolved.provider_code, resolved.model_id)
+        return resolved
+
     @contextmanager
     def _resolve_selected(self, context: QuestionContext, model_context: WorkspaceModelContext):
         """(선택 모델, 사용자가 직접 고른 모델인지). 직접 고른 모델이 막히면 기본 모델로 바꾸지 않는다."""
         chosen = self._selected_model(context)
         if chosen is None:
             with self._model_resolver.resolve(model_context, "text_generation") as resolved:
-                if isinstance(resolved, ResolvedModel):
-                    resolved.grounded_reasoning_level = default_grounded_reasoning_level(resolved.base_url, resolved.provider_code, resolved.model_id)
-                yield resolved, False
+                yield self._with_default_level(resolved), False
             return
         try:
             with self._model_resolver.resolve(
@@ -1635,7 +1640,7 @@ class QuestionAnsweringService:
                     try:
                         with self._model_resolver.resolve(user_context, "text_generation") as fallback:
                             return self._ask_resolved(
-                                context, selection=fallback, sources=sources, general=general,
+                                context, selection=self._with_default_level(fallback), sources=sources, general=general,  # 승인한 payload와 같아야 한다
                                 source_id=source_id, source_version_id=source_version_id,
                                 question=question, run_id=run_id,
                                 approved_authorization=approved_authorization,

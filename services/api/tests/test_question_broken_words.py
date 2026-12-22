@@ -46,9 +46,22 @@ class BrokenWordTests(unittest.TestCase):
 
     def test_intended_english_is_kept(self):
         for answer in ("보험료(premium)를 냅니다", "계약자(the policyholder)입니다", "PDF와 API, USB를 씁니다", "일상생활 기본동작(ADLs) 장해, ADLs 제한", "The policy covers surgery.", "약관은 www.example.com 과 report.docx 에 있습니다",
-                       "문의는 help@example.com 입니다", "Python, Java, Kotlin, Swift를 비교합니다", "kg 단위", "`select` 문을 씁니다"):
+                       "문의는 help@example.com 입니다", "Python, Java, Kotlin, Swift를 비교합니다", "kg 단위", "혈압 140 mmHg, 열량 2,000 kcal", "보험료（premium）와 보험료[premium]", "OracleDB를 Oracle 기반으로", "`select` 문을 씁니다"):
             with self.subTest(answer):
-                self.assertFalse(has_broken_word(answer, "비교해 주세요"))
+                self.assertFalse(has_broken_word(answer, "비교해 주세요 OracleDB"))
+
+    def test_question_about_english_is_kept(self):
+        self.assertFalse(has_broken_word("영어로는 Thank you 입니다", "감사합니다를 영어로 알려 주세요"))
+
+    def test_missing_space_after_a_sentence_is_not_a_file_name(self):
+        self.assertTrue(has_broken_word("지급하지 않습니다.Goldstone형은 다릅니다", "보험"))
+
+    def test_long_answer_without_spaces_is_checked_quickly(self):
+        import time
+        started = time.perf_counter()
+        for unit in ("가", "-", "a_", "(", "`", "a.", "a@"):
+            has_broken_word(unit * (8000 // len(unit)), "")
+        self.assertLess(time.perf_counter() - started, 2)
 
 
 class BrokenWordRetryTests(unittest.TestCase):
