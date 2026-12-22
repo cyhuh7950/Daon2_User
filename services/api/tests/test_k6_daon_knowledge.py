@@ -604,6 +604,101 @@ class SharedCallBudgetTests(unittest.TestCase):
         self.assertEqual([c[2] for c in connectors.calls], ["graphrag_query", "search_document_evidence"])
 
 
+class OntologyWithDocumentsTests(unittest.TestCase):
+    """요약 항목(온톨로지)만 찾았으면 문서 원문도 함께 찾는다. 요약만으로 답해 청약철회 기간을 환급 기한으로 잘못 썼다."""
+
+    ROWS = [{"document_id": "d1", "version_id": "v1", "run_id": "r1", "block_id": f"b{i}", "page_no": i + 1, "similarity": 0.9 - i / 100, "text": f"원문 {i}"} for i in range(5)]
+    QUESTION = (("P1", "청약철회와 계약취소의 차이"),)
+
+    def run_plan(self, requests, fallback=QUESTION, names=("A",), concepts=1, documents=True, rows=ROWS, **responses):
+        from daon2_user_api.question_external_evidence import run_planned
+        found = [{"concept_id": f"c{i}", "snapshot_id": "s1", "score": 0.5, "provenance": APPROVED} for i in range(concepts)]
+        self.connectors = _ToolConnectors(**{"ontology_search_concepts": {"concepts": found}, "ontology_get_concept": CONCEPT, "ontology_traverse": TRAVERSE,
+                                             "search_document_evidence": {"result": rows}, **responses})
+        return run_planned(NotebookKnowledgeEvidence(_Scopes([]), self.connectors), daon2_target(*names), requests, fallback, with_documents=documents)
+
+    def searched(self):
+        return [c[3]["question"] for c in self.connectors.calls if c[2] == "search_document_evidence"]
+
+    @staticmethod
+    def titles(found):
+        return [item.document_name for item in found]
+
+    def test_documents_join_a_summary_only_result(self):
+        found = self.run_plan((("P1", "청약철회", "ontology"),))
+        self.assertEqual(self.searched(), ["청약철회와 계약취소의 차이", "청약철회"])
+        self.assertEqual(len(found), 5)
+        self.assertEqual(sum(str(name).startswith("온톨로지 · ") for name in self.titles(found)), 1)
+
+    def test_many_summary_queries_still_leave_calls_for_documents(self):
+        from daon2_user_api.question_external_evidence import MAX_PLAN_CALLS
+        requests = tuple(("P1", query, "ontology") for query in ("청약철회", "계약취소", "계약해지"))
+        found = self.run_plan(requests, concepts=2)
+        self.assertIn("청약철회와 계약취소의 차이", self.searched())
+        self.assertLessEqual(len(self.connectors.calls), MAX_PLAN_CALLS)
+        self.assertTrue(any(item.text.startswith("원문") for item in found))
+
+    def test_every_package_gets_a_document_search(self):
+        from daon2_user_api.question_external_evidence import MAX_PLAN_CALLS
+        fallback = tuple((f"P{i}", "질문") for i in (1, 2, 3))
+        self.run_plan(tuple((f"P{i}", "용어", "ontology") for i in (1, 2, 3)), fallback, ("A", "B", "C"), concepts=2)
+        self.assertGreaterEqual(self.searched().count("질문"), 3)
+        self.assertLessEqual(len(self.connectors.calls), MAX_PLAN_CALLS)
+
+    def test_no_documents_keeps_the_summary(self):
+        found = self.run_plan((("P1", "청약철회", "ontology"),), rows=[])
+        self.assertEqual(self.titles(found), ["온톨로지 · 보험금 지급"])
+
+    def test_a_plan_with_a_document_search_is_not_searched_again(self):
+        self.run_plan((("P1", "청약철회", "ontology"), ("P1", "철회 기간")))
+        self.assertEqual(self.searched(), ["철회 기간"])
+
+    def test_other_approved_answers_do_not_need_documents(self):
+        self.run_plan((("P1", "흐름", "graphrag"),), graphrag_query={"answer": "답", "provenance": APPROVED})
+        self.assertEqual(self.searched(), [])
+
+    def test_summary_left_alone_by_a_failed_graph_is_joined(self):
+        found = self.run_plan((("P1", "흐름", "graphrag"), ("P1", "청약철회", "ontology")), graphrag_query=McpError("UPSTREAM_UNAVAILABLE", retryable=True))
+        self.assertEqual(len(found), 5)
+
+    def test_a_failed_document_search_keeps_the_summary(self):
+        found = self.run_plan((("P1", "청약철회", "ontology"),), search_document_evidence=McpError("UPSTREAM_UNAVAILABLE", retryable=True))
+        self.assertEqual(self.titles(found), ["온톨로지 · 보험금 지급"])
+
+    def test_a_rejected_connection_is_still_reported(self):
+        from daon2_user_api.question_external_evidence import ExternalEvidenceError
+        with self.assertRaises(ExternalEvidenceError) as caught:
+            self.run_plan((("P1", "청약철회", "ontology"),), search_document_evidence=McpError("MCP_UNAUTHENTICATED"))
+        self.assertEqual(caught.exception.code, "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED")
+
+    def test_summaries_do_not_use_up_the_planned_document_search(self):
+        self.run_plan((("P1", "철회", "ontology"), ("P1", "취소", "ontology"), ("P1", "철회 기간")), concepts=2)
+        self.assertEqual(self.searched(), ["철회 기간"])
+
+    def test_planned_documents_that_find_nothing_are_searched_with_the_question(self):
+        self.run_plan((("P1", "철회", "ontology"), ("P1", "철회 기간")), rows=[])
+        self.assertEqual(self.searched(), ["철회 기간", "청약철회와 계약취소의 차이", "철회"])
+
+    def test_follow_up_question_is_also_searched_with_the_planned_terms(self):
+        self.run_plan((("P1", "청약철회", "ontology"), ("P1", "계약취소", "ontology")), (("P1", "그건 언제까지?"),), concepts=2)
+        self.assertEqual(self.searched(), ["그건 언제까지?", "청약철회", "계약취소"])
+
+    def test_documents_are_not_outnumbered_by_summaries(self):
+        found = self.run_plan((("P1", "청약철회", "ontology"),), concepts=3)
+        self.assertEqual(sum(item.text.startswith("원문") for item in found), 3)
+
+    def test_reserved_calls_do_not_drop_other_approved_knowledge(self):
+        asset = {"asset_id": "a1", "version_id": "v1", "provenance": APPROVED}
+        found = self.run_plan((("P1", "철회", "ontology"), ("P1", "안내", "approved")), tuple((f"P{i}", "질문") for i in (1, 2, 3, 4)), ("A", "B", "C", "D"), concepts=2,
+                              approved_knowledge_search={"assets": [asset], "provenance": APPROVED},
+                              approved_knowledge_read={"content": {"title": "안내", "body": "본문"}, "provenance": APPROVED})
+        self.assertIn("승인 자산 · 안내", self.titles(found))
+
+    def test_callers_that_do_not_ask_keep_the_old_search(self):
+        self.run_plan((("P1", "청약철회", "ontology"),), documents=False)
+        self.assertEqual(self.searched(), [])
+
+
 class StatusCacheTests(KnowledgeStatusTests):
     """패키지 상태는 질문과 같은 호출 한도를 쓰므로, 같은 선택이면 짧게 다시 쓴다."""
 

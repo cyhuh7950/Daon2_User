@@ -956,7 +956,7 @@ class QuestionAnsweringService:
         chosen = fallback if requests is None else requests
         judging = any(len(item) > 2 and item[2] == "judgment" for item in chosen)
         options = {"extract_facts": self._fact_reader(context, question)} if judging else {}
-        return run_planned(self._external_planner, target, chosen, fallback, **options)
+        return run_planned(self._external_planner, target, chosen, fallback, with_documents=True, **options)
 
     def _ask_pre_call(self, context: QuestionContext, question: str, system: str, user_text: str) -> str | None:
         """답변 전에 LLM에 묻는다. 전송 승인을 따로 받고 비용 장부에 올린다. 답을 받지 못하면 None."""
@@ -1020,7 +1020,7 @@ class QuestionAnsweringService:
             # 찾지도 넘기지도 않는다. 기존 규칙 근거 경로(_rulesets·_judgment)는 바꾸지 않는다.
             chosen = tuple(item for item in planned or () if len(item) < 3 or item[2] not in RULE_RECORD_KINDS) or fallback
             try:
-                evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback) if not _rule_record(item))
+                evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback, with_documents=True) if not _rule_record(item))
             except ExternalEvidenceError as error:
                 if not procedure or error.code == "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED":
                     raise
