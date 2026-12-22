@@ -190,9 +190,11 @@ class RunCostTransportSession:
         self._reservation=held
         try:
             response=self._transport.post_json(url=url,api_key=api_key,payload=payload,timeout_seconds=timeout_seconds)
-        except Exception:
+        except Exception as error:
             self.finish(outcome='failed')
-            raise ValueError('RUN_COST_CALL_UNCONFIRMED') from None
+            unconfirmed=ValueError('RUN_COST_CALL_UNCONFIRMED')
+            unconfirmed.timed_out=getattr(error,'timed_out',False)  # 시간 초과였다는 것만 넘긴다
+            raise unconfirmed from None
         self._usage=normalize_upstage_usage(response,self._evidence) or {}
         return response
 

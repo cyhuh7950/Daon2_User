@@ -7,7 +7,8 @@ from unittest import mock
 
 from daon2_user_api.document_understanding_adapter import DocumentUnderstandingError, UrlLibDocumentUnderstandingTransport
 from daon2_user_api.question_answering import IndexedEvidenceChunk
-from daon2_user_api.question_answering_service import QuestionAnsweringError, QuestionAnsweringService, QuestionContext
+from daon2_user_api.question_answering_service import QuestionAdapterRegistry, QuestionAnsweringError, QuestionAnsweringService, QuestionContext
+from daon2_user_api.workspace_model_defaults import ResolvedModel
 from test_question_answering_service import (
     FakeCredential, FakeIndex, FakeRepository, FakeTransport, PersonalCredentialFallbackResolver,
 )
@@ -73,6 +74,54 @@ class AnswerTimeoutTests(unittest.TestCase):
         self.assertEqual(self.transport.calls, 1)
 
 
+    def test_omniroute_answers_get_the_same_time(self):
+        selection = ResolvedModel(
+            connection_id="route", provider_code="OMNIROUTE", model_id="auto", capability="text_generation",
+            base_url="https://omniroute.example/v1", credential_version=1, default_version=1, catalog_version=1,
+            provider_kind="external_api", routing_owner="gateway", daon_fallback_allowed=False, _credential=bytearray(b"test"))
+        prepared = QuestionAdapterRegistry().prepare(selection, EVIDENCE, "What code?", "trace", FakeTransport())
+        self.assertEqual(prepared.adapter._timeout_seconds, 120.0)
+
+    def answer_time_after_preparing_for(self, seconds, *, run_id="run-timeout"):
+        """승인 확인에서 자료를 찾는 데 걸린 시간만큼 답을 쓸 시간이 줄어든다."""
+        clock = [1000.0]
+        with mock.patch("daon2_user_api.question_answering_service._answer_clock", lambda: clock[0]):
+            self.transport = Transport()
+            service = QuestionAnsweringService(PersonalCredentialFallbackResolver(), FakeRepository(), FakeIndex(EVIDENCE),
+                                               FakeCredential(), self.transport, OnceOwnedEgress(), concurrent_wait_seconds=0)
+            service.prepare_authorization(self.CONTEXT, **{**ASK, "run_id": run_id})
+            clock[0] += seconds
+            service.ask(self.CONTEXT, **ASK)
+        self.assertEqual(service._request_started, {} if run_id == ASK["run_id"] else mock.ANY)
+        return self.transport.timeouts
+
+    def test_time_spent_finding_evidence_is_taken_from_the_whole_request(self):
+        self.assertEqual(self.answer_time_after_preparing_for(20), [120.0])
+        self.assertEqual(self.answer_time_after_preparing_for(170), [60.0])
+
+    def test_another_question_does_not_use_up_the_time(self):
+        self.assertEqual(self.answer_time_after_preparing_for(170, run_id="run-other"), [120.0])
+
+
+class RunCostTimeoutTests(unittest.TestCase):
+    def test_cost_ledger_keeps_the_timeout_mark(self):
+        from daon2_user_api.operations_run_cost_postgres import CostReservation, RunCostTransportSession
+        for timed_out in (True, False):
+            with self.subTest(timed_out):
+                session = RunCostTransportSession.__new__(RunCostTransportSession)
+                session._called, session._scope = False, mock.Mock(base_url="https://api.example/v1")
+                session._clock, session._evidence, session._context, session._policy = mock.Mock(), None, None, None
+                session._attempt_key, session.finish = "attempt", mock.Mock()
+                session._repository = mock.Mock(reserve=mock.Mock(return_value=CostReservation.__new__(CostReservation)))
+                session._transport = Transport(unavailable(timed_out=timed_out))
+                with mock.patch("daon2_user_api.operations_run_cost_postgres.verified_upstage_input_bound"), \
+                        mock.patch("daon2_user_api.operations_run_cost_postgres._utc"), \
+                        self.assertRaisesRegex(ValueError, "RUN_COST_CALL_UNCONFIRMED") as caught:
+                    session.post_json(url="https://api.example/v1/chat/completions", api_key="test", payload={}, timeout_seconds=60)
+                self.assertEqual(caught.exception.timed_out, timed_out)
+                session.finish.assert_called_once_with(outcome="failed")
+
+
 class SecondCallBudgetTests(unittest.TestCase):
     service, ask = AnswerRetryTests.service, AnswerRetryTests.ask
 
@@ -128,7 +177,7 @@ class TransportTimeoutTests(unittest.TestCase):
                          ("UNDERSTANDING_PROVIDER_UNAVAILABLE", True))
 
     def test_gateway_timeout_reply_is_marked_and_other_failures_are_not(self):
-        for status, expected in ((b"504 Gateway Timeout", True), (b"503 Service Unavailable", False)):
+        for status, expected in ((b"504 Gateway Timeout", True), (b"408 Request Timeout", True), (b"524 A Timeout Occurred", True), (b"503 Service Unavailable", False)):
             with self.subTest(status):
                 reply = b"HTTP/1.1 " + status + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 self.assertEqual(self.post(lambda peer: peer.sendall(reply), timeout=3), ("UNDERSTANDING_PROVIDER_UNAVAILABLE", expected))
