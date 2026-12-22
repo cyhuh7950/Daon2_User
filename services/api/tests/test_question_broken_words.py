@@ -23,7 +23,7 @@ class BrokenWordTests(unittest.TestCase):
                 self.assertTrue(has_broken_word(answer, ""))
 
     def test_ordinary_writing_is_not_broken(self):
-        for answer in ("API를 호출합니다", "monitoring을 합니다", "보험료(premium)를 냅니다", "면적 10㎡, 무게 3kg입니다", "Daon2-User는 앱입니다",
+        for answer in ("API를 호출합니다", "보험료(premium)를 냅니다", "면적 10㎡, 무게 3kg입니다", "Daon2-User는 앱입니다",
                        "보고서_final.pdf 파일", "주소는https://example.com 입니다", "계약자 A와 B", "항목_이름", "제1조·제2조", "약관PDF를 봅니다", "길이는 약5cm입니다", ""):
             with self.subTest(answer):
                 self.assertFalse(has_broken_word(answer, ""))
@@ -32,6 +32,23 @@ class BrokenWordTests(unittest.TestCase):
         self.assertFalse(has_broken_word("컬럼은 계약_signer 입니다", "계약_signer 컬럼"))
         self.assertFalse(has_broken_word("상태를monitoring한", "Monitoring 절차"))
         self.assertTrue(has_broken_word("상태를monitoring한", "monitoringtool 절차"))
+
+
+    def test_english_word_nobody_used_is_broken(self):
+        for answer in ("무해약환급금 Goldstone형은 지급되지 않습니다", "상품과 consumer 유형에 따라 다릅니다", "해당 상품의 Detail에 따라 다릅니다", "약관 Detail"):
+            with self.subTest(answer):
+                self.assertTrue(has_broken_word(answer, "보험 약관의 상품 유형"))
+
+    def test_english_the_question_evidence_or_rules_use_is_kept(self):
+        for word in ("Goldstone", "consumer", "Detail"):
+            with self.subTest(word):
+                self.assertFalse(has_broken_word(f"상품의 {word}에 따라", f"상품 {word.upper()} 안내"))
+
+    def test_intended_english_is_kept(self):
+        for answer in ("보험료(premium)를 냅니다", "계약자(the policyholder)입니다", "PDF와 API, USB를 씁니다", "일상생활 기본동작(ADLs) 장해, ADLs 제한", "The policy covers surgery.", "약관은 www.example.com 과 report.docx 에 있습니다",
+                       "문의는 help@example.com 입니다", "Python, Java, Kotlin, Swift를 비교합니다", "kg 단위", "`select` 문을 씁니다"):
+            with self.subTest(answer):
+                self.assertFalse(has_broken_word(answer, "비교해 주세요"))
 
 
 class BrokenWordRetryTests(unittest.TestCase):
@@ -47,6 +64,14 @@ class BrokenWordRetryTests(unittest.TestCase):
         first, second = (json.dumps(item, ensure_ascii=False) for item in self.transport.payloads)
         self.assertNotIn(BROKEN_WORD_RULE, first)
         self.assertIn(BROKEN_WORD_RULE, second)
+
+    def test_unknown_english_word_is_written_once_more(self):
+        self.ask(self.service(("보장 Goldstone 내용", ["ext-b1"]), CLEAN))
+        self.assertEqual((self.transport.calls, self.answer), (2, CLEAN[0]))
+
+    def test_words_of_the_instructions_are_known(self):
+        self.ask(self.service(("보장 내용은 evidence 기준입니다", ["ext-b1"]), CLEAN))
+        self.assertEqual(self.transport.calls, 1)
 
     def test_clean_answer_is_not_requested_again(self):
         self.ask(self.service(CLEAN, CLEAN))

@@ -281,6 +281,12 @@ def append_system_rule(payload: Mapping[str, Any], rule: str) -> dict[str, Any]:
     return out
 
 
+def system_text(payload: Mapping[str, Any]) -> str:
+    """요청의 지시문 글(맞춤설정 포함)."""
+    return "\n".join([str(payload.get("system") or ""), *(
+        item["content"] for item in _chat_items(payload) if item.get("role") == "system" and isinstance(item.get("content"), str))])
+
+
 def _plan_system(original: str, system: str = PLAN_SYSTEM) -> str:
     for marker in _SCHEMA_INSTRUCTIONS:
         index = original.find(marker)

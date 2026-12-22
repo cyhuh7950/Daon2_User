@@ -24,11 +24,12 @@ from .question_answerability import (
     ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
 )
 from .question_external_evidence import (
-    ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned,
+    ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned, system_text,
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
 from .operations_telemetry import reported_cost_from_usage
+from .model_selection import default_grounded_reasoning_level
 from .question_broken_words import BROKEN_WORD_RULE, has_broken_word
 from .question_followup import question_for_answer, question_for_search, refers_back
 from .document_index_postgres import IndexedEvidenceChunk
@@ -861,7 +862,7 @@ class QuestionAnsweringService:
 
     def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None):  # type: ignore[no-untyped-def]
         """깨진 낱말이 있는 답은 같은 근거로 1회만 다시 받는다. 새 답이 더 낫지 않거나 받지 못하면 이미 검증된 첫 답을 쓴다."""
-        known = "\n".join([prepared.request.question, *(item.text for item in prepared.request.evidence)])
+        known = "\n".join([prepared.request.question, *(item.text for item in prepared.request.evidence), system_text(prepared.provider_payload)])
         if not has_broken_word(generated.answer, known):
             return generated
         first, outcome = generated, "not_allowed"
@@ -1112,6 +1113,8 @@ class QuestionAnsweringService:
         chosen = self._selected_model(context)
         if chosen is None:
             with self._model_resolver.resolve(model_context, "text_generation") as resolved:
+                if isinstance(resolved, ResolvedModel):
+                    resolved.grounded_reasoning_level = default_grounded_reasoning_level(resolved.base_url, resolved.provider_code, resolved.model_id)
                 yield resolved, False
             return
         try:
@@ -1124,9 +1127,14 @@ class QuestionAnsweringService:
         except WorkspaceModelUnavailable as error:
             raise QuestionAnsweringError("SELECTED_MODEL_UNAVAILABLE", status=409, retryable=error.retryable) from None
 
-    @staticmethod
-    def _with_reasoning(prepared):
-        level = getattr(getattr(prepared, "selection", None), "reasoning_level", None)
+    def _with_reasoning(self, context: QuestionContext, prepared):  # type: ignore[no-untyped-def]
+        selection = getattr(prepared, "selection", None)
+        level = getattr(selection, "reasoning_level", None)
+        if not level and isinstance(prepared.request, GroundedQuestionRequest) and prepared.request.evidence:
+            costs = getattr(self, "_run_cost_sessions", None)
+            # 비용 장부 실행과 QA 진단 실행은 출력 한도가 작아 추론이 길어지면 답이 잘린다.
+            limited = self._qa_media_selection(context, selection) or costs is not None and costs.applies(context, selection, run_kind="question")
+            level = None if limited else getattr(selection, "grounded_reasoning_level", None)
         if not level or not isinstance(prepared.provider_payload, Mapping):
             return prepared
         payload = dict(prepared.provider_payload)
@@ -1190,7 +1198,7 @@ class QuestionAnsweringService:
         self, context: QuestionContext, prepared: QuestionAdapterRegistry.Prepared,
     ) -> QuestionAdapterRegistry.Prepared:
         prepared = self._with_customization(context, prepared)
-        prepared = self._with_reasoning(prepared)
+        prepared = self._with_reasoning(context, prepared)
         cost_sessions=getattr(self,'_run_cost_sessions',None)
         if cost_sessions is not None and cost_sessions.applies(
             context,prepared.selection,run_kind='question'):
@@ -1331,10 +1339,12 @@ class QuestionAnsweringService:
         return {"searched": int(cast(int, trace.get("searched", 0))) + int(cast(int, trace.get("external", len(external)))), "selected": selected}
 
     @staticmethod
-    def _process_model(selection: object) -> dict[str, object]:
+    def _process_model(selection: object, payload: object = None) -> dict[str, object]:
+        """payload를 주면 실제로 보내는 추론 수준을 적는다."""
+        sent = payload.get("reasoning_effort") if isinstance(payload, Mapping) else None
         return {"connection": getattr(selection, "connection_name", None),
                 "model": getattr(selection, "model_id", None),
-                "reasoning": getattr(selection, "reasoning_level", None)}
+                "reasoning": sent or getattr(selection, "reasoning_level", None)}
 
     @staticmethod
     def _process_egress(selection: object, authorization: Mapping[str, object], *, no_external_payload: bool = False, pre_called: bool = False) -> dict[str, object]:
@@ -1504,7 +1514,7 @@ class QuestionAnsweringService:
                 draft = {
                     "scope": self._process_scope(used_sources, external, search_trace, tools),
                     "evidence": None if use_general else self._process_evidence(evidence, used_sources, external, search_trace),
-                    "model": self._process_model(selection),
+                    "model": self._process_model(selection, prepared.provider_payload),
                 }
                 return PreparedQuestionAuthorization(selection, wire, len(evidence), draft)
         except WorkspaceModelUnavailable as error:
@@ -1881,6 +1891,7 @@ class QuestionAnsweringService:
             prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, bool(local_evidence), external))
         original_format = prepared.provider_payload.get("format")
         prepared = self._prepare_qa_structured_payload(context, prepared)
+        process_draft["model"] = self._process_model(selection, prepared.provider_payload)
         # Only the existing verified QA adapter changes section evidence to
         # this choice schema (law); do not repeat its canonical ID/metadata checks.
         qa_law_schema = prepared.provider_payload.get("format") if (

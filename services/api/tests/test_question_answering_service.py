@@ -2174,6 +2174,70 @@ class ModelSelectionApplicationTests(unittest.TestCase):
         self.assertEqual(resolver.calls, [(None, None)])
         self.assertNotIn("reasoning_effort", transport.payloads[0])
 
+    class DefaultResolver(Resolver):
+        """작업공간 기본 모델이 Media Bridge의 solar-pro4인 경우."""
+        base_url, model = "https://media-bridge-gateway.example/v1", "uss/solar-pro4"
+
+        @contextmanager
+        def resolve(self, context, capability, *, connection_id=None, model_id=None):  # type: ignore[no-untyped-def]
+            with super().resolve(context, capability, connection_id=connection_id, model_id=model_id) as selected:
+                selected.provider_code, selected.base_url, selected.model_id = "CUSTOM", self.base_url, self.model
+                selected.adapter_type = "openai_compatible"
+                yield selected
+
+    def _default_resolver(self, **changes):
+        resolver = self.DefaultResolver()
+        for key, value in changes.items():
+            setattr(resolver, key, value)
+        return resolver
+
+    def test_default_solar_model_answers_from_evidence_with_high_reasoning(self):
+        transport = self.Transport()
+        service = self._service(self._default_resolver(), None, transport)
+        self._ask(service)
+        self.assertEqual(transport.payloads[0]["reasoning_effort"], "high")
+        self.assertEqual(service._repository.persisted["process"]["model"]["reasoning"], "high")
+
+    def test_approval_and_answer_use_the_same_payload(self):
+        transport = self.Transport()
+        service = self._service(self._default_resolver(), None, transport)
+        prepared = service.prepare_authorization(self.CONTEXT, source_id="source-cp3", source_version_id="source-version-cp3", question="What code?")
+        self._ask(service)
+        self.assertEqual(json.loads(prepared.provider_payload), transport.payloads[0])
+        self.assertEqual(prepared.process_draft["model"]["reasoning"], "high")
+
+    def test_model_the_user_chose_keeps_the_level_the_user_chose(self):
+        for level in (None, "low"):
+            with self.subTest(level=level):
+                transport = self.Transport()
+                service = self._service(self._default_resolver(), {"connection_id": "conn-x", "model_id": "uss/solar-pro4", "reasoning_level": level}, transport)
+                self._ask(service)
+                self.assertEqual(transport.payloads[0].get("reasoning_effort"), level)
+
+    def test_other_default_models_are_not_changed(self):
+        for change in ({"model": "auto"}, {"base_url": "https://llm.example/v1"}):
+            with self.subTest(change=change):
+                transport = self.Transport()
+                self._ask(self._service(self._default_resolver(**change), None, transport))
+                self.assertNotIn("reasoning_effort", transport.payloads[0])
+
+    def test_general_conversation_is_not_changed(self):
+        transport = self.Transport()
+        service = self._service(self._default_resolver(), None, transport)
+        try:
+            service.ask(self.CONTEXT, source_id=None, source_version_id=None, question="안녕하세요", run_id="run-chat", context_mode="general_ungrounded")
+        except QuestionAnsweringError:
+            pass  # 가짜 응답은 근거 답 형식이라 받아들여지지 않아도 된다. 보낸 요청만 본다.
+        self.assertEqual(len(transport.payloads), 1)
+        self.assertNotIn("reasoning_effort", transport.payloads[0])
+
+    def test_cost_ledger_run_is_not_changed(self):
+        # 비용 장부 실행은 출력 한도(max_tokens)가 작아 추론이 길어지면 답이 잘린다.
+        service = self._service(self._default_resolver(), None)
+        service._run_cost_sessions = type("Costs", (), {"applies": lambda *args, **kwargs: True})()
+        prepared = service.prepare_authorization(self.CONTEXT, source_id="source-cp3", source_version_id="source-version-cp3", question="What code?")
+        self.assertNotIn("reasoning_effort", json.loads(prepared.provider_payload))
+
     def test_selected_model_that_is_no_longer_available_fails_without_switching_models(self):
         resolver, transport = self.Resolver(unavailable=True), self.Transport()
         service = self._service(resolver, {"connection_id": "conn-x", "model_id": "gone", "reasoning_level": None}, transport)
