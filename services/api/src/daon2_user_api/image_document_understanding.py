@@ -45,12 +45,12 @@ def normalize_image(content: bytes, mime: str) -> NormalizedImage:
     try:
         if expected is None or not isinstance(content, bytes) or not 0 < len(content) <= MAX_IMAGE_BYTES:
             raise ValueError
-        with Image.open(io.BytesIO(content)) as probe:
+        with Image.open(io.BytesIO(content), formats=(expected,)) as probe:
             if probe.format != expected or probe.width * probe.height > MAX_IMAGE_PIXELS or getattr(probe, "n_frames", 1) != 1:
                 raise ValueError
-        with Image.open(io.BytesIO(content)) as probe:
+        with Image.open(io.BytesIO(content), formats=(expected,)) as probe:
             probe.verify()
-        with Image.open(io.BytesIO(content)) as source:
+        with Image.open(io.BytesIO(content), formats=(expected,)) as source:
             orientation = source.getexif().get(274, 1)
             if not isinstance(orientation, int) or orientation not in range(1, 9):
                 raise ValueError

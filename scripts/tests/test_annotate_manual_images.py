@@ -1,4 +1,4 @@
-"""annotate-manual-images.py 시험. 실행: uv run --no-project --with pillow==12.3.0 --with pytest==9.0.3 python -m pytest scripts/tests/test_annotate_manual_images.py"""
+"""annotate-manual-images.py 시험. 실행: uv run --no-project --with pillow==13.0.0 --with pytest==9.0.3 python -m pytest scripts/tests/test_annotate_manual_images.py"""
 from __future__ import annotations
 
 import importlib.util

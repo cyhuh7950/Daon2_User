@@ -56,13 +56,18 @@ test("provider credentials use one read-only secret reference in provider caller
   const source = await readFile(composeUrl, "utf8");
   const api = source.split("  api:", 2)[1]?.split("\n  object-storage:", 1)[0] ?? "";
   const worker = source.split("  document-worker:", 2)[1]?.split("\n  studio-worker:", 1)[0] ?? "";
-  const studioWorker = source.split("  studio-worker:", 2)[1]?.split("\n  web:", 1)[0] ?? "";
+  const studioWorker = source.split("  studio-worker:", 2)[1]?.split("\n  studio-v2-worker:", 1)[0] ?? "";
+  const studioV2Worker = source.split("  studio-v2-worker:", 2)[1]?.split("\n  web:", 1)[0] ?? "";
 
   assert.match(api, /DAON_PROVIDER_CREDENTIAL_KEY_FILE:\s*\/run\/secrets\/provider_credential_key/);
   assert.match(api, /\n\s+- provider_credential_key/);
   assert.match(worker, /DAON_PROVIDER_CREDENTIAL_KEY_FILE:\s*\/run\/secrets\/provider_credential_key/);
   assert.match(worker, /\n\s+- provider_credential_key/);
+  // 새 스튜디오 작업자는 LLM을 직접 부르므로 키가 필요하고, 옛 작업자는 부르지 않으므로 키를 받지 않는다.
+  assert.notEqual(studioWorker, "");
   assert.doesNotMatch(studioWorker, /provider_credential_key/);
+  assert.match(studioV2Worker, /DAON_PROVIDER_CREDENTIAL_KEY_FILE:\s*\/run\/secrets\/provider_credential_key/);
+  assert.match(studioV2Worker, /\n\s+- provider_credential_key/);
   assert.match(
     source,
     /provider_credential_key:\s*\n\s+file:\s*\$\{DAON_PROVIDER_CREDENTIAL_KEY_FILE:\?provider credential key reference required\}/,

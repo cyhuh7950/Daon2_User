@@ -2,7 +2,7 @@
 
 images/raw/<이름>.png(촬영 원본) + images/annotations.json(번호 좌표) → images/<이름>.png(매뉴얼에 넣는 그림).
 번호: {"n": 1, "x": 120, "y": 64}  가리기(키·개인정보): {"mask": [x, y, 너비, 높이]}
-실행: uv run --no-project --with pillow==12.3.0 python scripts/annotate-manual-images.py [images 폴더]
+실행: uv run --no-project --with pillow==13.0.0 python scripts/annotate-manual-images.py [images 폴더]
 """
 from __future__ import annotations
 
