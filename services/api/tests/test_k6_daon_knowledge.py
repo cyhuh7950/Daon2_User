@@ -661,6 +661,39 @@ class OntologyWithDocumentsTests(unittest.TestCase):
         found = self.run_plan((("P1", "흐름", "graphrag"), ("P1", "청약철회", "ontology")), graphrag_query=McpError("UPSTREAM_UNAVAILABLE", retryable=True))
         self.assertEqual(len(found), 5)
 
+    def test_a_failed_document_search_keeps_the_summary(self):
+        found = self.run_plan((("P1", "청약철회", "ontology"),), search_document_evidence=McpError("UPSTREAM_UNAVAILABLE", retryable=True))
+        self.assertEqual(self.titles(found), ["온톨로지 · 보험금 지급"])
+
+    def test_a_rejected_connection_is_still_reported(self):
+        from daon2_user_api.question_external_evidence import ExternalEvidenceError
+        with self.assertRaises(ExternalEvidenceError) as caught:
+            self.run_plan((("P1", "청약철회", "ontology"),), search_document_evidence=McpError("MCP_UNAUTHENTICATED"))
+        self.assertEqual(caught.exception.code, "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED")
+
+    def test_summaries_do_not_use_up_the_planned_document_search(self):
+        self.run_plan((("P1", "철회", "ontology"), ("P1", "취소", "ontology"), ("P1", "철회 기간")), concepts=2)
+        self.assertEqual(self.searched(), ["철회 기간"])
+
+    def test_planned_documents_that_find_nothing_are_searched_with_the_question(self):
+        self.run_plan((("P1", "철회", "ontology"), ("P1", "철회 기간")), rows=[])
+        self.assertEqual(self.searched(), ["철회 기간", "청약철회와 계약취소의 차이", "철회"])
+
+    def test_follow_up_question_is_also_searched_with_the_planned_terms(self):
+        self.run_plan((("P1", "청약철회", "ontology"), ("P1", "계약취소", "ontology")), (("P1", "그건 언제까지?"),), concepts=2)
+        self.assertEqual(self.searched(), ["그건 언제까지?", "청약철회", "계약취소"])
+
+    def test_documents_are_not_outnumbered_by_summaries(self):
+        found = self.run_plan((("P1", "청약철회", "ontology"),), concepts=3)
+        self.assertEqual(sum(item.text.startswith("원문") for item in found), 3)
+
+    def test_reserved_calls_do_not_drop_other_approved_knowledge(self):
+        asset = {"asset_id": "a1", "version_id": "v1", "provenance": APPROVED}
+        found = self.run_plan((("P1", "철회", "ontology"), ("P1", "안내", "approved")), tuple((f"P{i}", "질문") for i in (1, 2, 3, 4)), ("A", "B", "C", "D"), concepts=2,
+                              approved_knowledge_search={"assets": [asset], "provenance": APPROVED},
+                              approved_knowledge_read={"content": {"title": "안내", "body": "본문"}, "provenance": APPROVED})
+        self.assertIn("승인 자산 · 안내", self.titles(found))
+
     def test_callers_that_do_not_ask_keep_the_old_search(self):
         self.run_plan((("P1", "청약철회", "ontology"),), documents=False)
         self.assertEqual(self.searched(), [])
