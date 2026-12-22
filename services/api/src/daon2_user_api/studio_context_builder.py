@@ -12,6 +12,13 @@ from .studio_source_reader import SourceText, locator_label
 
 DEFAULT_CONTEXT_CHARS = 24_000
 _TOKEN = re.compile(r"[0-9A-Za-z가-힣]{2,}")
+_SOURCE_TAG = re.compile(r"<(?=\s*/?\s*source\b)", re.IGNORECASE)
+
+
+def seal_source_tags(text: str) -> str:
+    """원문에 적힌 <source>·</source> 글이 근거 구간의 경계로 읽히지 않게 앞 꺾쇠만 바꾼다(프롬프트용, F4-03).
+    다른 꺾쇠(부등호·HTML 등)는 그대로 둔다."""
+    return _SOURCE_TAG.sub("&lt;", text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +55,7 @@ class ContextPack:
         for p in self.passages:
             # 속성 값은 따옴표·꺾쇠를 이스케이프해 요소 모양이 깨지지 않게 한다.
             where = escape(locator_label(p.locator_kind, p.locator_value), quote=True)
-            lines.append(f'<source id="{p.ref}" file="{escape(p.filename, quote=True)}" locator="{where}">\n{p.text}\n</source>')
+            lines.append(f'<source id="{p.ref}" file="{escape(p.filename, quote=True)}" locator="{where}">\n{seal_source_tags(p.text)}\n</source>')
         return "\n".join(lines)
 
     def evidence_rows(self, refs: Sequence[str]) -> list[dict[str, object]]:

@@ -256,7 +256,8 @@ class Store:
 class SlideLlm:
     """기획은 [장수]만큼 유형을 돌려 가며, 작성은 받은 기획대로 근거 S1 항목을 쓴다."""
 
-    def __init__(self, bad_storyline=False, fail_write_calls=(), pause_store=None):
+    def __init__(self, bad_storyline=False, fail_write_calls=(), pause_store=None, fail_code="STUDIO_PROVIDER_UNAVAILABLE"):
+        self.fail_code = fail_code
         self.prompts, self.bad_storyline, self.fail_write_calls = [], bad_storyline, set(fail_write_calls)
         self.writes = 0
 
@@ -273,7 +274,7 @@ class SlideLlm:
         elif name == "authoring_slide_write":
             self.writes += 1
             if self.writes in self.fail_write_calls:
-                raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
+                raise StudioError(self.fail_code, 503)
             rows = json.loads(re.search(r"<storyline>\n(.+?)\n</storyline>", prompt.user, re.S).group(1))
             slides = [{"slide_no": r["slide_no"], "visual": r["type"], "headline": r["headline"], "refs": ["S1"],
                        "items": [item(f"항목{'가나다라'[k]}", "보안 대책") for k in range(ITEMS[r["type"]])], "table": None, "chart": None,
@@ -334,6 +335,26 @@ def test_outline_pptx_generation_saves_each_batch():
     assert store.session["glossary"] == [{"term": "Ⅰ-1 시스템 구성 용어", "value": "값"}, {"term": "Ⅰ-2 보안 대책 용어", "value": "값"}]
     assert "가번 결론" in storylines[1].user  # 덱 안 헤드라인 중복 금지용 앞 헤드라인
     assert store.result.content["state"] == "generating"  # _finish_units를 바꿔 끼웠다
+
+
+def test_quota_saves_written_slides_and_lets_the_worker_retry():
+    """F1-15: 목차 문서의 한도 초과는 다음 묶음을 부르지 않고 작업자의 재시도(20·40초)에 맡긴다. 쓴 장표·기획은 남는다."""
+    llm, store = SlideLlm(fail_write_calls={2}, fail_code="STUDIO_QUOTA_EXCEEDED"), Store(ppt_session())
+    with pytest.raises(StudioError, match="STUDIO_QUOTA_EXCEEDED"):
+        run(store.session, llm, store)
+    assert llm.writes == 2
+    assert [s["status"] for s in store.session["units"][0]["slides"]] == ["done"] * 3 + ["pending"] * 4
+    run(store.session, llm, store)  # 재시도는 남은 장표부터
+    assert [u["status"] for u in store.session["units"]] == ["done", "done"]
+    assert len([p for p in llm.prompts if p.schema_name == "authoring_storyline"]) == 2
+
+
+def test_policy_block_pauses_the_deck_without_more_calls():
+    llm = SlideLlm(fail_write_calls={2}, fail_code="STUDIO_EGRESS_BLOCKED")
+    store = run(ppt_session(), llm)
+    content = store.result.content
+    assert llm.writes == 2 and (content["state"], content["pause_reason"]) == ("paused", "egress_blocked")
+    assert [s["status"] for s in content["units"][0]["slides"]] == ["done"] * 3 + ["pending"] * 4
 
 
 def test_failed_batch_marks_slides_failed_and_pauses_after():
@@ -601,6 +622,16 @@ def test_source_text_cannot_close_prompt_blocks():
     assert evidence.count("</source>") == evidence.count("<source ")  # 원문 속 "</source>"는 이스케이프되어 태그는 짝이 맞는다
     assert "&lt;/source&gt;" in evidence and "&lt;storyline&gt;" in evidence and "R&amp;D" in evidence
     assert write.user.count("</storyline>") == 1
+
+
+def test_knowledge_heading_is_escaped_once_in_slide_prompts():
+    llm, store = SlideLlm(), Store(ppt_session())
+    pipeline = AuthoringPipeline(REGISTRY, Reader(), llm, None, lambda *_: {}, checkpoint=store.merge)
+    pipeline._gather_unit = lambda *_: [{"ref": "K1", "heading": 'R&D "기준"', "page": 1, "text": "보안 대책"}]
+    pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
+    pipeline.generate_units(ctx(), store.session)
+    write = [p for p in llm.prompts if p.schema_name == "authoring_slide_write"][0]
+    assert 'heading="R&amp;D &quot;기준&quot;"' in write.user
 
 
 # ---------------------------------------------------------------- 큰 잎: 장표 기획을 묶음으로(최종 검토 I2)

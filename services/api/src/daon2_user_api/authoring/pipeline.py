@@ -18,7 +18,7 @@ from pptx import Presentation
 
 from ..knowledge_connector_service import ConnectorContext, ConnectorError, KnowledgeConnectorService
 from ..mcp_client import McpError
-from ..studio_context_builder import ContextPack, Passage, build_pack
+from ..studio_context_builder import ContextPack, Passage, build_pack, seal_source_tags
 from ..studio_source_reader import SourceText, StudioSourceReader
 from ..studio_text_generation import StudioPrompt, StudioTextGenerator
 from ..studio_v2_generation import GenerationContext, GenerationResult, StudioCancelled
@@ -232,7 +232,7 @@ class KnowledgeCollector:
 
 def render_knowledge(passages: Sequence[Mapping[str, Any]], refs: Sequence[str] | None = None) -> str:
     chosen = [p for p in passages if refs is None or p["ref"] in refs] or list(passages)
-    return "\n".join(f'<source id="{p["ref"]}" heading="{p["heading"]}">\n{p["text"]}\n</source>' for p in chosen)
+    return "\n".join(f'<source id="{p["ref"]}" heading="{html.escape(str(p["heading"]), quote=True)}">\n{seal_source_tags(p["text"])}\n</source>' for p in chosen)
 
 
 def evidence_for(used: Sequence[str], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -325,6 +325,18 @@ def _bounded_knowledge(units: Sequence[Mapping[str, Any]], knowledge: Sequence[M
         seen.add(ref)
         out.append({**row, "text": str(row.get("text") or "")[:KNOWLEDGE_TEXT_CHARS]} if is_k else dict(row))
     return out
+
+
+# 다음 단위도 같은 이유로 실패하므로 남은 단위를 부르지 않고 멈추는 오류 → 멈춤 사유(F1-14·F1-15)
+_STOP_REASONS = {"STUDIO_QUOTA_EXCEEDED": "quota", "STUDIO_EGRESS_BLOCKED": "egress_blocked"}
+
+
+class _PolicyStopped(Exception):
+    """장표를 쓰다가 외부 전송 정책에 막혔다. session은 마지막으로 저장된 세션."""
+
+    def __init__(self, session: Mapping[str, Any]) -> None:
+        super().__init__("STUDIO_EGRESS_BLOCKED")
+        self.session = session
 
 
 class _RevisionFull(Exception):
@@ -1015,6 +1027,8 @@ class AuthoringPipeline:
         except _RevisionFull as full:
             _LOG.warning("AUTHORING_REVISION_SIZE_LIMIT checkpoint=1")
             return self._size_paused(full.session)
+        except _PolicyStopped as stopped:
+            return self._paused(stopped.session, _STOP_REASONS["STUDIO_EGRESS_BLOCKED"])
         finally:
             for name in [name for name in self._book_cache if name[0] == str(ctx.output_id)]:  # 큰 템플릿을 작업이 끝난 뒤까지 붙들지 않는다
                 self._book_cache.pop(name, None)
@@ -1098,6 +1112,10 @@ class AuthoringPipeline:
                     result = self._write_unit(ctx, current, template, unit, pack, knowledge, reference_pack)
                     provider = result.pop("provider")
             except (ExternalEvidenceError, StudioError) as error:
+                if error.code in _STOP_REASONS:
+                    if outlined and error.code == "STUDIO_QUOTA_EXCEEDED":
+                        raise  # 작업자가 간격을 두고 다시 부른다. 다 써도 안 되면 세션은 멈춤으로 남는다
+                    return self._paused(current, _STOP_REASONS[error.code])
                 result = {"status": "failed", "error_code": getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")}
             progress = None
             if outlined:  # 목차 워드 세션: 단위 하나 = 남은 시간 표본 하나, 진행은 체크포인트와 함께 저장
@@ -1247,6 +1265,11 @@ class AuthoringPipeline:
                         error_code = error_code or "AUTHORING_SLIDE_MISSING"
                 glossary = merge_glossary(glossary, terms)
             except (ExternalEvidenceError, StudioError) as error:
+                if error.code in _STOP_REASONS:  # 기획과 앞 묶음은 남기고 멈춘다(이 묶음부터 대기)
+                    current = self._save_slides(ctx, current, key, rows, glossary, knowledge, error_code)
+                    if error.code == "STUDIO_QUOTA_EXCEEDED":
+                        raise  # 작업자가 간격을 두고 다시 부른다
+                    raise _PolicyStopped(current) from None
                 for row in batch:
                     row.update({"slide": None, "status": "failed"})
                 error_code = error_code or getattr(error, "code", "STUDIO_JOB_PROCESSING_FAILED")
@@ -1353,7 +1376,7 @@ class AuthoringPipeline:
         evidence_pack = ContextPack(passages, pack.truncated, pack.total_sections)
         # 원문 안의 "</source>" 같은 글이 블록을 닫지 못하게 프롬프트용 글만 이스케이프한다(근거 대조용 글은 원문 그대로)
         shown = ContextPack(tuple(replace(p, text=html.escape(p.text, quote=False)) for p in evidence_pack.passages), pack.truncated, pack.total_sections)
-        shown_material = [{**row, "heading": html.escape(str(row.get("heading") or ""), quote=True), "text": html.escape(str(row.get("text") or ""), quote=False)}
+        shown_material = [{**row, "heading": str(row.get("heading") or ""), "text": html.escape(str(row.get("text") or ""), quote=False)}
                           for row in material]
         evidence_block = "\n".join(part for part in (shown.render(), render_knowledge(shown_material) if shown_material else "") if part)
         evidence_texts = {p.ref: p.text for p in evidence_pack.passages}

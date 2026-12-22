@@ -8,11 +8,13 @@ import os
 import re
 import secrets
 import socket
+import time
 import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import date
+from email.utils import parsedate_to_datetime
 from typing import Callable, Mapping, Protocol, cast
 from urllib.parse import urlsplit
 
@@ -146,7 +148,8 @@ class DocumentFailureEvidence:
 
 class DocumentUnderstandingError(RuntimeError):
     def __init__(self, code: str, *, status: int = 400, retryable: bool = False,
-                 failure_evidence: DocumentFailureEvidence | None = None, timed_out: bool = False) -> None:
+                 failure_evidence: DocumentFailureEvidence | None = None, timed_out: bool = False,
+                 rate_limited: bool = False, retry_after: float | None = None) -> None:
         if failure_evidence is not None and type(failure_evidence) is not DocumentFailureEvidence:
             raise ValueError("DOCUMENT_FAILURE_EVIDENCE_INVALID")
         self.code = code
@@ -154,7 +157,21 @@ class DocumentUnderstandingError(RuntimeError):
         self.retryable = retryable
         self.failure_evidence = failure_evidence
         self.timed_out = timed_out  # 제한 시간 안에 응답이 끝나지 않았다(중계 서버의 시간 초과 응답 포함)
+        self.rate_limited = rate_limited  # Provider가 사용 한도 초과(429)로 거절했다
+        self.retry_after = retry_after  # Provider가 알려 준 재시도까지 남은 초(없거나 못 읽으면 None)
         super().__init__(code)
+
+
+def _retry_after_seconds(headers: object) -> float | None:
+    """Retry-After 헤더(초 또는 HTTP 날짜)를 남은 초로 읽는다. 없거나 읽을 수 없으면 None."""
+    raw = str((headers.get("Retry-After") if headers is not None else None) or "").strip()  # type: ignore[attr-defined]
+    if raw.isascii() and raw.isdigit() and len(raw) <= 9:
+        return float(raw)
+    try:
+        when = parsedate_to_datetime(raw)
+        return max(0.0, when.timestamp() - time.time())
+    except (ValueError, TypeError, IndexError, OverflowError):
+        return None
 
 
 def _failure_call(capability, connection_id, call, *, default_kind="unknown"):
@@ -337,7 +354,8 @@ class UrlLibDocumentUnderstandingTransport:
             code = "UNDERSTANDING_PROVIDER_UNAVAILABLE" if retryable else "UNDERSTANDING_PROVIDER_REJECTED"
             kind = _transport_failure_kind(error, response_started=response_started)
             raise DocumentUnderstandingError(code, status=503 if retryable else 502, retryable=retryable,
-                failure_evidence=DocumentFailureEvidence(None, None, kind), timed_out=error.code in {408, 504, 524}) from None
+                failure_evidence=DocumentFailureEvidence(None, None, kind), timed_out=error.code in {408, 504, 524},
+                rate_limited=error.code == 429, retry_after=_retry_after_seconds(error.headers) if error.code == 429 else None) from None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise DocumentUnderstandingError(
                 "UNDERSTANDING_PROVIDER_UNAVAILABLE", status=503, retryable=True,

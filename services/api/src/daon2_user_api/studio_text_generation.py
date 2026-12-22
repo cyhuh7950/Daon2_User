@@ -113,12 +113,30 @@ def _json_from_text(raw: object) -> Mapping[str, object]:
     return value
 
 
+class StudioQuotaExceeded(StudioError):
+    """Provider 사용 한도 초과(429). retry_after는 Provider가 알려 준 재시도까지 남은 초(없으면 None)."""
+
+    def __init__(self, retry_after: float | None) -> None:
+        super().__init__("STUDIO_QUOTA_EXCEEDED", 429)
+        self.retry_after = retry_after
+
+
+QUOTA_FIRST_DELAY = 20.0      # 한도 초과 재시도 간격의 시작값(초). 시도마다 두 배
+QUOTA_MAX_WAIT = 120.0        # Provider가 이보다 오래 기다리라고 하면 다시 부르지 않고 바로 알린다
+
+
+def quota_delay(attempt: int, error: StudioError) -> float | None:
+    """한도 초과 뒤 다시 부를 때까지 기다릴 초(F1-15). Provider가 알려 준 시간이 너무 길면 None(재시도하지 않음)."""
+    asked = getattr(error, "retry_after", None) or 0.0
+    return None if asked > QUOTA_MAX_WAIT else max(QUOTA_FIRST_DELAY * (2 ** max(attempt - 1, 0)), asked)
+
+
 class _EgressDenied(StudioError):
     """외부 전송 판정에서 막힌 후보(코드는 기존과 같은 PROVIDER_UNAVAILABLE). 모델 호출 전에만 생긴다."""
 
 
-# 모든 후보가 실패했을 때 남길 오류의 우선순위: 모델이 답했지만 형식이 틀림 > 시간 초과 > 연결 없음.
-_FAILURE_RANK = {"PROVIDER_UNAVAILABLE": 0, "PROVIDER_TIMEOUT": 1, "STUDIO_VALIDATION_FAILED": 2}
+# 모든 후보가 실패했을 때 남길 오류의 우선순위: 모델이 답했지만 형식이 틀림 > 한도 초과 > 시간 초과 > 연결 없음.
+_FAILURE_RANK = {"PROVIDER_UNAVAILABLE": 0, "PROVIDER_TIMEOUT": 1, "STUDIO_QUOTA_EXCEEDED": 2, "STUDIO_VALIDATION_FAILED": 3}
 
 
 class StudioTextGenerator:
@@ -130,16 +148,15 @@ class StudioTextGenerator:
         self._transport = transport or UrlLibDocumentUnderstandingTransport()
         self._validate = schema_validator
 
-    def generate(self, context: StudioContext, prompt: StudioPrompt, *, cancel_check: Callable[[], None] | None = None,
-                 report_egress_block: bool = False) -> StudioGeneration:
-        """report_egress_block=True(노트북 개요 NB2-F2)면 모든 후보가 외부 전송 판정에서 막혔을 때 모델을 부르지 않고
-        STUDIO_EGRESS_BLOCKED로 끝낸다. 기본값은 지금까지와 같이 PROVIDER_UNAVAILABLE이다."""
+    def generate(self, context: StudioContext, prompt: StudioPrompt, *, cancel_check: Callable[[], None] | None = None) -> StudioGeneration:
+        """후보를 차례로 부른다. 외부 전송 정책에 막힌 후보가 있고 나머지는 다시 해도 쓸 수 없는 연결(키 없음 등)뿐이면
+        STUDIO_EGRESS_BLOCKED로 끝낸다(F1-14). 한 후보라도 실제로 불러 실패했으면 그 실패를 알린다."""
         candidates = self._catalog.candidates(context)
         if not candidates:
             raise StudioError("PROVIDER_UNAVAILABLE", 503)
         model_context = WorkspaceModelContext(context.tenant_id, context.workspace_id, context.actor_id, "system")
         last: StudioError | None = None
-        denied = 0
+        denied, unusable, waits = 0, 0, []
         for connection_id, model_id, short_code in candidates:
             if cancel_check is not None:
                 cancel_check()
@@ -149,18 +166,23 @@ class StudioTextGenerator:
                     result = self._call(model, short_code, prompt_to_send)
                     return result if not masked else StudioGeneration(result.data, {**result.usage, "masked": 1}, result.model_id,
                                                                     result.provider_code, result.connection_short_code)
-            except WorkspaceModelUnavailable:
+            except WorkspaceModelUnavailable as error:
+                unusable += not error.retryable
                 if last is None:  # 키 없음(개인 Provider)·비활성 등은 다음 후보로. 앞 후보의 실패는 그대로 둔다
                     last = StudioError("PROVIDER_UNAVAILABLE", 503)
             except StudioError as error:
-                if error.code not in {"PROVIDER_UNAVAILABLE", "PROVIDER_TIMEOUT", "STUDIO_VALIDATION_FAILED"}:
+                if error.code not in _FAILURE_RANK:
                     raise
                 denied += isinstance(error, _EgressDenied)
+                if isinstance(error, StudioQuotaExceeded):
+                    waits.append(error.retry_after)
                 # 앞 후보의 더 구체적인 실패(형식 오류 > 시간 초과)를 뒤 후보의 '연결 없음'이 덮지 않게 한다(F8-08).
                 if last is None or _FAILURE_RANK[error.code] >= _FAILURE_RANK[last.code]:
                     last = error
-        if report_egress_block and denied == len(candidates):
+        if denied and denied + unusable == len(candidates):
             raise StudioError("STUDIO_EGRESS_BLOCKED", 403)
+        if isinstance(last, StudioQuotaExceeded):  # 여러 곳이 한도 초과면 가장 먼저 풀리는 곳에 맞춘다
+            raise StudioQuotaExceeded(None if None in waits else min(waits))
         raise last or StudioError("PROVIDER_UNAVAILABLE", 503)
 
     def _authorize(self, context: StudioContext, model, prompt: StudioPrompt) -> tuple[StudioPrompt, bool]:  # type: ignore[no-untyped-def]
@@ -174,7 +196,7 @@ class StudioTextGenerator:
         size = len((prompt.system + prompt.user).encode("utf-8"))
         decision = self._egress.authorize(context, model, size)
         if not decision.allowed:
-            raise _EgressDenied("PROVIDER_UNAVAILABLE", 503)
+            raise (StudioError if decision.transient else _EgressDenied)("PROVIDER_UNAVAILABLE", 503)
         if decision.masked:
             from dataclasses import replace
             masked_prompt = replace(prompt, user=mask_text(prompt.user))
@@ -221,6 +243,8 @@ class StudioTextGenerator:
                 return self._transport.post_json(url=url, api_key=key, payload=payload, timeout_seconds=timeout)
             return self._transport.post_json_no_auth(url=url, payload=payload, timeout_seconds=timeout)
         except DocumentUnderstandingError as error:
+            if error.rate_limited:
+                raise StudioQuotaExceeded(error.retry_after) from None
             if error.retryable:
                 raise StudioError("PROVIDER_UNAVAILABLE", 503) from None
             raise StudioError("PROVIDER_UNAVAILABLE", 502) from None

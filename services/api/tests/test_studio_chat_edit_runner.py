@@ -398,6 +398,13 @@ class WorkerTests(unittest.TestCase):
         process(FakeEditor(StudioError("PROVIDER_TIMEOUT", 504)), queue, repo)
         self.assertEqual((repo.failed, queue.finished), ([], []))
 
+    def test_quota_failure_keeps_its_code(self):
+        queue, repo = FakeQueue(), WorkerRepo()
+        error = StudioError("STUDIO_QUOTA_EXCEEDED", 429)
+        error.retry_after = 3600.0
+        process(FakeEditor(error), queue, repo)
+        self.assertEqual((repo.failed, queue.finished), (["STUDIO_QUOTA_EXCEEDED"], [("failed", "STUDIO_QUOTA_EXCEEDED")]))
+
     def test_retries_exhausted_fail_turn(self):
         queue, repo = FakeQueue(retries=False), WorkerRepo()
         process(FakeEditor(StudioError("PROVIDER_TIMEOUT", 504)), queue, repo)

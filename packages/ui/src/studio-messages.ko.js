@@ -243,6 +243,8 @@ export const STUDIO_ERRORS = Object.freeze({
   RESOURCE_UNAVAILABLE: "찾을 수 없는 항목입니다.",
   IDEMPOTENCY_CONFLICT: "같은 요청이 이미 처리되었습니다.",
   PROVIDER_UNAVAILABLE: "모델에 연결하지 못했습니다. 잠시 후 다시 시도하세요.",
+  STUDIO_EGRESS_BLOCKED: "조직의 외부 전송 정책이 막아 만들지 못했습니다. 관리자에게 설정 > 조직의 외부 전송 정책 확인을 요청하세요.",
+  STUDIO_QUOTA_EXCEEDED: "모델 사용 한도를 넘어 만들지 못했습니다. 잠시 후 다시 시도하고, 계속되면 관리자에게 알려 주세요.",
   STUDIO_JOB_CANCELLED: "수정 요청이 취소되었습니다.",
   STUDIO_DEAD_LETTER: "여러 번 시도했지만 생성하지 못했습니다.",
   // 심층 조사 실패(WO-N1 NB4-F2 산출물 error_code)

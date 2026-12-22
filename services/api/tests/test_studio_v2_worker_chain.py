@@ -242,6 +242,46 @@ class SweepCloud:
 class FinalFailureTests(unittest.TestCase):
     """최종 검토 I1: 작업이 끝내 실패하거나 sweep이 정리하면 목차 세션을 같은 거래에서 paused로 둔다."""
 
+    def quota(self, retry_after=None, *, attempt=1, retry_result=True):
+        """한도 초과로 실패하는 작업을 한 번 처리하고 (예약한 대기 시간, 끝낸 상태)를 돌려준다."""
+        delays = []
+
+        class Queue(ChainQueue):
+            def retry(self, job, worker, *, error_code, delay_seconds=None):
+                delays.append((error_code, delay_seconds))
+                return self.retry_result
+        error = StudioError("STUDIO_QUOTA_EXCEEDED", 429)
+        error.retry_after = retry_after
+
+        class Limited:
+            type_id = "authored_document"
+
+            def generate(self, ctx):
+                raise error
+        queue, registry = Queue(retry_result=retry_result), GeneratorRegistry()
+        registry.register(Limited())
+        job = StudioV2Job("tenant-1", "workspace-1", "svj-1", "sv2-1", "actor-1", attempt, 3, 1, REQUEST)
+        StudioV2Worker(queue, Repo(), registry, _Cloud(), worker_id="w")._process(job)  # noqa: SLF001
+        return delays, queue.finished
+
+    def test_quota_waits_longer_before_retry(self):
+        """F1-15: 한도 초과는 5초 뒤 바로 다시 부르지 않고 20초·40초, 또는 Provider가 알려 준 시간만큼 기다린다."""
+        self.assertEqual(self.quota(), ([("STUDIO_QUOTA_EXCEEDED", 20.0)], []))
+        self.assertEqual(self.quota(attempt=2), ([("STUDIO_QUOTA_EXCEEDED", 40.0)], []))
+        self.assertEqual(self.quota(60.0), ([("STUDIO_QUOTA_EXCEEDED", 60.0)], []))
+        self.assertEqual(self.quota(0.0), ([("STUDIO_QUOTA_EXCEEDED", 20.0)], []))
+
+    def test_quota_failure_keeps_its_own_code(self):
+        failed = [("failed", "STUDIO_QUOTA_EXCEEDED")]
+        self.assertEqual(self.quota(attempt=3, retry_result=False)[1], failed)
+        self.assertEqual(self.quota(3600.0), ([], failed))  # 오래 기다려야 하면 다시 부르지 않고 바로 알린다
+
+    def test_policy_block_is_not_retried(self):
+        """F1-14: 정책 차단은 다시 해도 같으므로 재시도 없이 그 코드로 끝낸다."""
+        queue = ChainQueue()
+        worker(queue, Repo(), Failing("STUDIO_EGRESS_BLOCKED"))
+        self.assertEqual((queue.retried, queue.finished), ([], [("failed", "STUDIO_EGRESS_BLOCKED")]))
+
     def test_final_failure_pauses_outline_session_in_finish_transaction(self):
         queue, repo = ChainQueue(retry_result=False), Repo()
         worker(queue, repo, Failing("PROVIDER_UNAVAILABLE"))  # 재시도를 다 썼다

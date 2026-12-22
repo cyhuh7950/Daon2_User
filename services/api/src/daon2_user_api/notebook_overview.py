@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 
 from .cloud_storage import CloudAccessContext, CloudDatabaseError
 from .studio_context_builder import ContextPack, build_pack
-from .studio_text_generation import StudioPrompt
+from .studio_text_generation import StudioPrompt, quota_delay
 from .studio_v2_postgres import READY_SOURCE_VERSIONS_SQL
 from .template_source import is_template_filename
 from .studio_workspace import StudioContext, StudioError
@@ -197,10 +197,11 @@ class NotebookOverviewService:
 # -- 생성 ---------------------------------------------------------------------
 
 class OverviewFailure(RuntimeError):
-    """state: failed|blocked. final=False면 시도 횟수 안에서 다시 한다."""
+    """state: failed|blocked. final=False면 시도 횟수 안에서 다시 한다. quota는 모델 사용 한도 초과(대기 시간이 다름)."""
 
-    def __init__(self, code: str, *, final: bool, state: str = "failed") -> None:
+    def __init__(self, code: str, *, final: bool, state: str = "failed", quota: StudioError | None = None) -> None:
         super().__init__(code)
+        self.quota = quota
         self.code, self.final, self.state = code, final, state
 
 
@@ -263,10 +264,12 @@ class NotebookOverviewGenerator:
         prompt = StudioPrompt(system=_SYSTEM, user=f"{_TASK}\n\n{pack.render()}", json_schema=_SCHEMA, max_output_tokens=1500,
                               prompt_version="notebook-overview-v1", schema_name="notebook_overview")
         try:
-            generation = self._llm.generate(context, prompt, cancel_check=cancel_check, report_egress_block=True)
+            generation = self._llm.generate(context, prompt, cancel_check=cancel_check)
         except StudioError as error:
             if error.code == "STUDIO_EGRESS_BLOCKED":
                 raise OverviewFailure("OVERVIEW_BLOCKED", final=True, state="blocked") from None
+            if error.code == "STUDIO_QUOTA_EXCEEDED":
+                raise OverviewFailure("OVERVIEW_PROVIDER_UNAVAILABLE", final=False, quota=error) from None
             if error.code in _RETRYABLE_PROVIDER:
                 raise OverviewFailure("OVERVIEW_PROVIDER_UNAVAILABLE", final=False) from None
             raise OverviewFailure("OVERVIEW_GENERATION_FAILED", final=False) from None
@@ -386,8 +389,8 @@ class NotebookOverviewWorker:
                      model_ref=draft.model_ref)
 
     def _fail(self, job: OverviewJob, versions: Sequence[str], failure: OverviewFailure) -> None:
-        if not failure.final and job.attempt < MAX_ATTEMPTS:
-            delay = self._retry_base * (2 ** max(job.attempt - 1, 0))
+        delay = self._retry_base * (2 ** max(job.attempt - 1, 0)) if failure.quota is None else quota_delay(job.attempt, failure.quota)
+        if not failure.final and job.attempt < MAX_ATTEMPTS and delay is not None:
             with self._store._transaction(self._scope(job, "notebook_overview.write")) as connection:  # noqa: SLF001
                 if connection.execute(_RETRY_SQL, (failure.code, float(delay), *self._key(job), job.attempt)).fetchone() is None:
                     raise _LeaseLost()

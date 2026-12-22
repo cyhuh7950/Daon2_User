@@ -28,7 +28,7 @@ const currentSlideCheck = (check) => {
     items: check.items.map((item) => (old(item) ? { ...item, code: "slide_shortened" } : item)) };
 };
 const flagLabel = (code) => msg(`authoring.flag_code.${FLAG_CODES.has(code) ? code : "other"}`);
-const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"), size_limit: msg("authoring.reason.size_limit"),
+const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"), quota: msg("authoring.reason.quota"), egress_blocked: msg("authoring.reason.egress_blocked"), size_limit: msg("authoring.reason.size_limit"),
   material_review: msg("authoring.reason.material_review"), terms_review: msg("authoring.reason.terms_review"),
   terms_review_unavailable: msg("authoring.reason.terms_review_unavailable") };
 const GROUNDING_WARNINGS = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM"]);
@@ -55,8 +55,11 @@ function StepBar({ state }) {
 const MAX_SOURCE_FILES = 10;
 const FAILED_SOURCE_STATES = new Set(["failed", "waiting_model", "needs_review", "partial_understanding"]);
 
-function noReadySourceMessage(sources) {
-  if (sources.length === 0) return "authoring.no_ready_source";
+// 소스가 하나도 없을 때 무엇을 추가할지 문서 이름으로 알리는 질문. 나머지 질문은 일반 문구를 쓴다.
+const NAMED_SOURCE_KEYS = new Set(["rfp_document", "base_terms", "reference_proposals"]);
+
+function noReadySourceMessage(sources, questionKey) {
+  if (sources.length === 0) return NAMED_SOURCE_KEYS.has(questionKey) ? `authoring.no_ready_source.${questionKey}` : "authoring.no_ready_source";
   if (sources.some((s) => FAILED_SOURCE_STATES.has(s.sourceState))) return "authoring.source_failed";
   // 처리 중인 소스가 없는데도 고를 것이 없으면 준비된 소스가 템플릿 파일(.potx·.dotx)뿐이다.
   return sources.every((s) => s.ready) ? "authoring.source_templates_only" : "authoring.source_processing";
@@ -133,7 +136,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
           return { ...v, [q.key]: list.includes(s.sourceVersionId) ? list.filter((id) => id !== s.sourceVersionId) : [...list, s.sourceVersionId].slice(0, MAX_SOURCE_FILES) };
         })} /> {s.filename ?? s.sourceId}</label>)}
         {q.key === TEMPLATE_KEY ? !sources.some((s) => s.ready && isTemplateFile(s)) && <p>{msg("authoring.template.none")}</p>
-          : !sources.some((s) => s.ready && !isTemplateOnlyFile(s)) && <p>{msg(noReadySourceMessage(sources))}</p>}</div>}
+          : !sources.some((s) => s.ready && !isTemplateOnlyFile(s)) && <p>{msg(noReadySourceMessage(sources, q.key))}</p>}</div>}
       {q.kind === "knowledge_ref" && <div>
         {connectors === null ? <p role="status">…</p> : connectors.length === 0 ? <p>{msg("authoring.no_connectors")}</p> : <>
           <label>{msg("authoring.connector")} <select value={connectorId} onChange={(event) => { setConnectorId(event.target.value); setScopeIndex(0); setPicked([]); }}>
