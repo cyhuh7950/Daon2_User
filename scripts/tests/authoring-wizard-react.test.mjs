@@ -371,6 +371,40 @@ test("계약서 결과: 법령 대조 탭이 면책 문구와 충돌 가능 표�
   } finally { await view.close(); }
 });
 
+test("일반 문서는 요구사항이 0건이어도 확정할 수 있고, 분석 중에 RFP 문구를 쓰지 않는다", async () => {
+  const general = { ...base, template_id: "general_document", analysis: "free_outline", pending_questions: [], requests: [] };
+  const waiting = await mount(fakeStudio([{ ...general, state: "analyzing" }]), { outputId: OID });
+  try {
+    await waiting.flush();
+    assert.ok(text(waiting).includes("문서 목차를 만드는 중입니다…"), text(waiting));
+    assert.ok(!text(waiting).includes("RFP를 분석"));
+  } finally { await waiting.close(); }
+  const studio = fakeStudio([{ ...general, state: "review", revision_no: 3, requirements: [],
+    plan: { sections: [{ key: "a", title: "개요", purpose: "", knowledge_refs: [], requirement_ids: [] }] } }]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    assert.equal(buttonByText(view.container, "확정하고 초안 만들기").disabled, false);
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    const [, input] = studio.calls.find((c) => c[0] === "review");
+    assert.deepEqual([input.confirm, input.requirements], [true, []]);
+  } finally { await view.close(); }
+});
+
+test("RFP 제안서는 요구사항이 0건이면 확정을 막고 이유를 보인다", async () => {
+  const view = await mount(fakeStudio([{ ...base, analysis: "rfp_requirements", state: "review", pending_questions: [], requests: [], revision_no: 3, requirements: [],
+    plan: { sections: [{ key: "a", title: "사업의 이해", purpose: "", knowledge_refs: [], requirement_ids: [] }] } }]), { outputId: OID });
+  try {
+    await view.flush();
+    const reason = "요구사항이 없어 확정할 수 없습니다. 요구사항을 한 건 이상 추가하세요.";
+    assert.equal(buttonByText(view.container, "확정하고 초안 만들기").disabled, true);
+    assert.ok(text(view).includes(reason), text(view));
+    await view.click(buttonByText(view.container, "요구사항 추가"));
+    assert.equal(buttonByText(view.container, "확정하고 초안 만들기").disabled, false);
+    assert.ok(!text(view).includes(reason));
+  } finally { await view.close(); }
+});
+
 test("기준 문서 템플릿의 확인 단계는 요구사항 없이 계획만 보이고, 확정하면 DOCX로 review를 호출한다", async () => {
   const review = { ...BASE_ONLY, state: "review", pending_questions: [], requests: [], revision_no: 3,
     plan: { sections: [{ key: "a", title: "제1장 총칙", purpose: "", knowledge_refs: ["K1"], requirement_ids: [] }, { key: "b", title: "제2장 보장내용", purpose: "", knowledge_refs: [], requirement_ids: [] }] } };

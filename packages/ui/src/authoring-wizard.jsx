@@ -200,6 +200,8 @@ function Review({ session, sources = [], onConfirm, busy }) {
   const [format, setFormat] = useState(asking ? null : (session.output_formats?.[0] ?? "docx"));
   const [styleSource, setStyleSource] = useState(session.style_source_version_id ?? null);
   const baseOnly = session.analysis === "base_document";
+  // 요구사항이 꼭 있어야 하는 것은 RFP 제안서뿐이다. 일반 문서는 0건이 정상이고 서버도 받는다.
+  const requirementsMissing = !baseOnly && session.analysis !== "free_outline" && requirements.length === 0;
   const choices = (session.output_choices ?? ["docx", "pptx"]).filter((f) => OFFICE_FORMATS.has(f));
   const shape = decision && format ? formatShape(session, sources, format) : null;
   const style = shape && !shape.template && shape.candidates.length
@@ -272,8 +274,9 @@ function Review({ session, sources = [], onConfirm, busy }) {
           {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>
         : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
+    {requirementsMissing && <p role="status">{msg("authoring.review.requirements_missing")}</p>}
     <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary"
-      disabled={busy || (!baseOnly && requirements.length === 0) || !format || targetValue === undefined || (outlineMeta !== null && (pagesInvalid || outline.some((row) => !row.title.trim())))}
+      disabled={busy || requirementsMissing || !format || targetValue === undefined || (outlineMeta !== null && (pagesInvalid || outline.some((row) => !row.title.trim())))}
       onClick={() => onConfirm({ requirements, ...(outlineMeta ? { outline: withoutRowIds(outlineForFormat(outline, format)) } : { planSections: sections }), outputFormats: [format],
         ...(targetValue ? { targetPages: targetValue } : {}), ...(style ? { styleSourceVersionId: style } : {}), ...(changedTemplate ? { templateId: changedTemplate } : {}) })}>{msg("authoring.review.confirm")}</button></div>
   </div>;
@@ -686,7 +689,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
       {session && <>
         <StepBar state={session.state} />
         {session.state === "collecting" && <Questions session={session} sources={sources} adapter={authoring} busy={busy} onSubmit={submit} />}
-        {session.job_status !== "failed" && (session.state === "analyzing" || session.state === "generating") && <p role="status"><StudioIcon name="spinner" size={18} /> {session.state === "analyzing" ? (session.analysis === "base_document" ? msg("authoring.wait.base") : msg("authoring.wait.rfp")) : msg("authoring.wait.generating")}</p>}
+        {session.job_status !== "failed" && (session.state === "analyzing" || session.state === "generating") && <p role="status"><StudioIcon name="spinner" size={18} /> {session.state === "analyzing" ? msg({ base_document: "authoring.wait.base", free_outline: "authoring.wait.free" }[session.analysis] ?? "authoring.wait.rfp") : msg("authoring.wait.generating")}</p>}
         {session.mode === "agent" && (session.state === "generating" || session.state === "paused") && session.units?.length > 0 && (isOutlineSession(session)
           ? <OutlineProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutlineTree} onRedo={redoUnit} onRedoSlide={redoSlide} onReplan={replanLeaf} />
           : <UnitProgress session={session} busy={busy} onPause={pause} onResume={resume} onEdit={editUnit} onOutline={changeOutline} onRedo={redoUnit} onMaterial={applyMaterial} />)}

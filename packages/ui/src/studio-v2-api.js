@@ -303,14 +303,19 @@ export async function getStudioAudio(workspaceId, outputId, { notebookId, signal
   return { bytes, contentType, durationMs: Number(response.headers.get("x-media-duration-ms")) || 0 };
 }
 
-export async function getStudioSlidesPreview(workspaceId, outputId, { notebookId, signal, fetchImpl } = {}) {
-  const response = await request("GET", `${outputPath(workspaceId, notebookId, outputId)}/slides-preview`, { signal, fetchImpl });
+// 화면 표시용 파일(그림·자막). 내려받기 주소(exports)는 조직이 추가 인증을 켜면 막히므로 보기에는 쓰지 않는다.
+async function viewFile(suffix, expected, workspaceId, outputId, { notebookId, signal, fetchImpl } = {}) {
+  const response = await request("GET", `${outputPath(workspaceId, notebookId, outputId)}/${suffix}`, { signal, fetchImpl });
   if (!response.ok) throw await failure(response);
   const bytes = new Uint8Array(await response.arrayBuffer());
   const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXPORT_BYTES || contentType !== "image/png") throw new StudioV2Error("STUDIO_RESPONSE_INVALID", response.status);
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_EXPORT_BYTES || contentType !== expected) throw new StudioV2Error("STUDIO_RESPONSE_INVALID", response.status);
   return { bytes, contentType };
 }
+
+export const getStudioSlidesPreview = (workspaceId, outputId, options) => viewFile("slides-preview", "image/png", workspaceId, outputId, options);
+export const getStudioImage = (workspaceId, outputId, options) => viewFile("image", "image/png", workspaceId, outputId, options);
+export const getStudioCaptions = (workspaceId, outputId, options) => viewFile("captions", "text/vtt", workspaceId, outputId, options);
 
 export async function getStudioVideo(workspaceId, outputId, { notebookId, signal, fetchImpl } = {}) {
   const response = await request("GET", `${outputPath(workspaceId, notebookId, outputId)}/video`, { signal, fetchImpl });

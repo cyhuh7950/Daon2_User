@@ -116,7 +116,8 @@ export function CopyDialog({ studio, title = "", counts = {}, onClose, onCopied 
     </fieldset>
     <p><small>{msg("notebook.copy.note")}</small></p>
     {state.error ? <div role="alert">{tooLarge ? msg("notebook.copy.too_large") : msg("notebook.copy.failed", { code: state.error })}</div> : null}
-    {state.result ? <div role="status">{msg("notebook.copy.skipped", { count: Object.values(state.result.skipped).reduce((a, b) => a + b, 0) })}
+    {state.result ? <div role="status">{msg("notebook.copy.skipped", { items: ["sources", "memos", "outputs"].filter((key) => state.result.skipped[key] > 0)
+      .map((key) => msg(`notebook.copy.skipped.${key}`, { count: state.result.skipped[key] })).join(", ") })}
       <button type="button" onClick={() => onCopied(state.result.notebook_id)}>{msg("notebook.copy.open")}</button></div> : null}
     {!state.result ? <button type="button" disabled={state.busy || !Object.values(include).some(Boolean)} onClick={submit}>{msg("notebook.copy.submit")}</button> : null}
   </ModalFrame>;

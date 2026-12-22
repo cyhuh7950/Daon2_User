@@ -84,6 +84,28 @@ def test_그림_조회는_완료된_슬라이드만():
         assert caught.value.code == "RESOURCE_UNAVAILABLE"
 
 
+def test_인포그래픽_그림은_완료된_본문을_PNG로_그린다():
+    body = {"title": "보험금 안내", "sections": [{"headline": "지급 기한", "value": "3일", "refs": ["S1"]}, {"headline": "지급 한도", "refs": ["S1"]}]}
+    output = {"type_id": "infographic", "status": "completed", "title": "그림", "revision": {"revision_no": 1, "content": {"body": body}}, "evidence": []}
+    image = _service(output).get_infographic_image(None, "sv2-x")
+    assert image["content"][:8] == b"\x89PNG\r\n\x1a\n" and len(image["sha256"]) == 64
+    for other in ({**output, "type_id": "report"}, {**output, "status": "running"}, {**output, "revision": None}):
+        with pytest.raises(StudioError) as caught:
+            _service(other).get_infographic_image(None, "sv2-x")
+        assert caught.value.code == "RESOURCE_UNAVAILABLE"
+
+
+def test_동영상_자막은_완료된_동영상만():
+    body = {"scenes": [{"cues": [{"start_ms": 0, "end_ms": 1000, "text": "안내"}]}]}
+    output = {"type_id": "video_overview", "status": "completed", "revision": {"revision_no": 1, "content": {"body": body}}}
+    captions = _service(output).get_video_captions(None, "sv2-x")
+    assert captions["content"].startswith(b"WEBVTT") and len(captions["sha256"]) == 64
+    for other in ({**output, "type_id": "slides"}, {**output, "status": "running"}, {**output, "revision": None}):
+        with pytest.raises(StudioError) as caught:
+            _service(other).get_video_captions(None, "sv2-x")
+        assert caught.value.code == "RESOURCE_UNAVAILABLE"
+
+
 def test_편집_규칙은_본문이_아니라_저장된_형식을_따른다():
     with pytest.raises(StudioError):  # v2 결과물에 v1 모양 본문
         validate_user_edit("slides", V1_BODY, {"S1"}, V2_BODY, schema="studio.slides.v2")

@@ -192,7 +192,9 @@ test("인포그래픽 상세는 서버가 그린 PNG를 이미지로 보이고 �
   studio.getOutput = async (id) => ({ ...info, output_id: id, settings: {}, assets: [], evidence: [{ ref_id: "S1", source_version_id: "sv-1", locator_kind: "page", locator_value: "1", origin: "notebook_source", has_snapshot: false }],
     revision: { content: { body: { title: "보험금 안내", sections: [{ headline: "지급 기한", value: "3일", refs: ["S1"] }, { headline: "지급 한도", refs: ["S1"] }] }, warnings: [] } } });
   const downloads = [];
-  studio.downloadExport = async (id, format) => { downloads.push([id, format]); return { bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png", disposition: "" }; };
+  // 조직이 내보내기 추가 인증을 켜면 내보내기 주소는 403이다. 화면 그림은 그 주소를 쓰지 않는다(2026-12-22 화면 검수).
+  studio.downloadExport = async () => { throw Object.assign(new Error("x"), { code: "STEP_UP_REQUIRED" }); };
+  studio.getImage = async (id) => { downloads.push(id); return { bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }; };
   const urls = [];
   const priorCreate = globalThis.URL.createObjectURL; const priorRevoke = globalThis.URL.revokeObjectURL;
   globalThis.URL.createObjectURL = (blob) => { urls.push(blob.type); return "blob:fake-infographic"; };
@@ -201,7 +203,7 @@ test("인포그래픽 상세는 서버가 그린 PNG를 이미지로 보이고 �
   try {
     await view.click(byLabel(view.container, "열기: 인포그래픽 1"));
     await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    assert.deepEqual(downloads[0], [OID("d"), "png"]);
+    assert.deepEqual(downloads, [OID("d")]);
     assert.deepEqual(urls, ["image/png"]);
     const image = findElements(view.container, (n) => n.tagName === "IMG")[0];
     assert.equal(image.getAttribute("src"), "blob:fake-infographic");
@@ -264,7 +266,8 @@ test("동영상 개요 상세는 mp4와 자막을 불러 재생기·자막 트�
       { title: "보험금 지급 안내", refs: [], start_ms: 0, end_ms: 4000, cues: [] }, { title: "지급 기한", refs: ["S1"], start_ms: 4000, end_ms: 9000, cues: [] }] }, warnings: [] } } });
   const loads = [];
   studio.getVideo = async (id) => { loads.push(["video", id]); return { bytes: new Uint8Array([0, 0, 0, 24]), contentType: "video/mp4", durationMs: 125000 }; };
-  studio.downloadExport = async (id, format) => { loads.push(["export", id, format]); return { bytes: new TextEncoder().encode("WEBVTT"), contentType: "text/vtt", disposition: "" }; };
+  studio.downloadExport = async () => { throw Object.assign(new Error("x"), { code: "STEP_UP_REQUIRED" }); };
+  studio.getCaptions = async (id) => { loads.push(["captions", id]); return { bytes: new TextEncoder().encode("WEBVTT"), contentType: "text/vtt" }; };
   const types = [];
   const priorCreate = globalThis.URL.createObjectURL; const priorRevoke = globalThis.URL.revokeObjectURL;
   globalThis.URL.createObjectURL = (blob) => { types.push(blob.type); return `blob:fake-${types.length}`; };
@@ -273,7 +276,7 @@ test("동영상 개요 상세는 mp4와 자막을 불러 재생기·자막 트�
   try {
     await view.click(byLabel(view.container, "열기: 동영상 1"));
     await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    assert.deepEqual(loads.sort(), [["export", OID("f"), "vtt"], ["video", OID("f")]].sort());
+    assert.deepEqual(loads.sort(), [["captions", OID("f")], ["video", OID("f")]].sort());
     assert.deepEqual(types.sort(), ["text/vtt", "video/mp4"]);
     const player = findElements(view.container, (n) => n.tagName === "VIDEO")[0];
     assert.equal(player.getAttribute("aria-label"), "동영상 개요 재생기");
@@ -1113,7 +1116,7 @@ for (const [name, video, expectDefault] of [["v2 자막을 영상에 넣었으�
     const body = { title: "보험금", duration_ms: 4000, scenes: [{ title: "안내", refs: [], start_ms: 0, end_ms: 4000, cues: [] }], ...(video ? { video } : {}) };
     studio.getOutput = async (id) => ({ ...videoItem, output_id: id, settings: {}, assets: [], evidence: [], revision: { content: { ...(video ? { schema: "studio.video.v2" } : {}), body, warnings: [] } } });
     studio.getVideo = async () => ({ bytes: new Uint8Array([0]), contentType: "video/mp4" });
-    studio.downloadExport = async () => ({ bytes: new TextEncoder().encode("WEBVTT"), contentType: "text/vtt", disposition: "" });
+    studio.getCaptions = async () => ({ bytes: new TextEncoder().encode("WEBVTT"), contentType: "text/vtt" });
     const priorCreate = globalThis.URL.createObjectURL; const priorRevoke = globalThis.URL.revokeObjectURL;
     let n = 0;
     globalThis.URL.createObjectURL = () => `blob:fake-${(n += 1)}`;

@@ -194,6 +194,26 @@ class StudioV2Service(PostgresStudioV2Repository):
             raise StudioError("RESOURCE_UNAVAILABLE", 404)
         return self.get_asset(context, output_id, "png")
 
+    def _view_body(self, context: StudioContext, output_id: str, type_id: str) -> tuple[dict[str, object], dict[str, object]]:
+        output = self.get_output(context, output_id, None)
+        body = ((output.get("revision") or {}).get("content") or {}).get("body")  # type: ignore[union-attr]
+        if str(output["type_id"]) != type_id or output.get("status") != "completed" or not isinstance(body, dict):
+            raise StudioError("RESOURCE_UNAVAILABLE", 404)
+        return output, body
+
+    def get_infographic_image(self, context: StudioContext, output_id: str) -> dict[str, object]:
+        """인포그래픽의 화면 그림(PNG). 보기이므로 내보내기 추가 인증을 받지 않는다(slides-preview와 같음)."""
+        output, _ = self._view_body(context, output_id, "infographic")
+        rendered = export_v2("png", output)
+        return {"content": rendered.content, "sha256": rendered.sha256}
+
+    def get_video_captions(self, context: StudioContext, output_id: str) -> dict[str, object]:
+        """동영상 재생기가 쓰는 자막(WebVTT). 영상 재생과 같은 보기 권한만 본다."""
+        from .studio_video import render_vtt
+        _, body = self._view_body(context, output_id, "video_overview")
+        rendered = export_asset("captions", "vtt", render_vtt(body))
+        return {"content": rendered.content, "sha256": rendered.sha256}
+
     def get_audio(self, context: StudioContext, output_id: str) -> dict[str, object]:
         return self.get_media(context, output_id, "audio_overview")
 
