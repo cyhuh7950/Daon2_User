@@ -5379,6 +5379,20 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             target_id=context.notebook_id, outcome=AuditOutcome.SUCCEEDED, trace_id=context.trace_id, policy_version=context.policy_version,
             metadata={"provider_kind": selection.provider_kind}))
 
+    if question_answering_service is not None and hasattr(question_answering_service, "set_timing_audit"):
+        from .question_timing import BackgroundRecorder
+
+        def _answer_timing_audit(occurred_at, context, record):  # type: ignore[no-untyped-def]
+            # 검색·첫 답변·재작성 시간과 처음 난 오류 코드만 남긴다. 질문·답·오류 글은 남기지 않는다.
+            dependencies.audit_store.append(AuditEventDraft(
+                event_id="at-" + secrets.token_hex(16), occurred_at=occurred_at, actor_id=context.actor_id, actor_type=ActorType.USER,
+                tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.answer_timing", target_type="run",
+                target_id=record["run_id"], outcome=AuditOutcome.SUCCEEDED if record["result"] == "completed" else AuditOutcome.FAILED,
+                trace_id=context.trace_id, policy_version=context.policy_version, metadata=record))
+
+        _save_answer_timing = BackgroundRecorder(_answer_timing_audit)
+        question_answering_service.set_timing_audit(lambda context, record: _save_answer_timing(datetime.now(timezone.utc), context, record))
+
     if mcp_connection_service is not None and question_answering_service is not None and hasattr(question_answering_service, "set_mcp"):
         from .question_mcp import QuestionMcp
 
