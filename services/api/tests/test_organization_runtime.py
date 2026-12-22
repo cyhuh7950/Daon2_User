@@ -154,3 +154,50 @@ def test_l3_runtime_organization_validation_422_is_limited_to_headers_and_revoke
                 assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     finally:
         dependencies.close()
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_approved_organization_is_ready_for_notebooks_in_cloud_store(tmp_path, monkeypatch, approved):
+    """승인된 조직은 이름·Workspace 기본 정보까지 있어야 목록과 노트북 만들기가 열린다. 거절은 아무것도 만들지 않는다."""
+    from dataclasses import replace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from daon2_user_api.cloud_storage import CloudAccessContext
+    from daon2_user_api.identity import IdentityPrincipal
+
+    class RecordingCloudStore:
+        def __init__(self):
+            self.scopes = []
+
+        def seed_scope(self, context):
+            # 권한 쪽 Workspace가 먼저 있어야 한다.
+            assert base.authorization_repository.primary_workspace_id("tenant-new-org") == "workspace-new-org"
+            self.scopes.append(context)
+
+    base = runtime.build_dependencies(runtime.RuntimeSettings.for_test(database_path=tmp_path / "approval.sqlite", policy_version="approval-test-policy"))
+    try:
+        store = RecordingCloudStore()
+        # 신청자 계정 자체는 이 시험의 대상이 아니다.
+        monkeypatch.setattr(base.identity_repository, "add_tenant_membership", lambda **_: None)
+        provision = runtime._organization_provisioner(replace(base, cloud_store=store))
+        current = {"principal": IdentityPrincipal("applicant", "session", "device", "tenant-personal")}
+        app = FastAPI()
+        runtime.OrganizationApi(
+            base.organization_repository, base.authorization_repository,
+            system_admin_checker=lambda value: value.user_id == "configured-admin",
+            organization_provisioner=provision, policy_version="approval-test-policy",
+        ).mount(app, lambda _request: current["principal"])
+        with TestClient(app) as client:
+            created = client.post("/api/v1/organization/creation-requests",
+                json={"organization_name": "New Org", "organization_identifier": "new-org"},
+                headers={"Idempotency-Key": "approval-ready-0001"})
+            assert created.status_code == 202
+            current["principal"] = IdentityPrincipal("configured-admin", "session", "device", "tenant-system")
+            decided = client.post(
+                f"/api/v1/organization/creation-requests/{created.json()['data']['request_id']}/decision",
+                json={"approved": approved, "expected_version": 1}, headers={"Idempotency-Key": "approval-ready-0002"})
+            assert decided.status_code == 200
+        assert store.scopes == ([CloudAccessContext(
+            "tenant-new-org", "workspace-new-org", "applicant", "workspace.bootstrap")] if approved else [])
+    finally:
+        base.close()

@@ -2450,6 +2450,13 @@ def _organization_provisioner(dependencies: RuntimeDependencies) -> Any:
             data_area="cloud_sync", cost_limit_cents=1000,
             now=datetime.now(timezone.utc),
         )
+        # 개인 Workspace와 같은 기본 정보. 없으면 조직 목록과 노트북 만들기가 막힌다.
+        if dependencies.cloud_store is not None:
+            dependencies.cloud_store.seed_scope(
+                CloudAccessContext(
+                    tenant_id, f"workspace-{identifier}", str(request.applicant_user_id), "workspace.bootstrap",
+                )
+            )
     return provision
 
 
