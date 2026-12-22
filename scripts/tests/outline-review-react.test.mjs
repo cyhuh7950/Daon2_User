@@ -349,7 +349,7 @@ test("확정한 구성으로 만든 동영상은 장면별 근거가 없어도 �
   const done = item({ output_id: OID("v"), type_id: "video_overview", title: "동영상 개요", settings: { confirm_outline: "no", confirmed_outline: "{\"title\":\"t\",\"scenes\":[{\"title\":\"소개\",\"narration_summary\":\"말\"}]}" } });
   const studio = fakeStudio({ outputs: [done], bodies: { video_overview: { title: "t", scenes: [{ layout: "title", title: "소개", bullets: [], refs: [], narration: "말", start_ms: 0 }], duration_ms: 1000 } } });
   studio.getVideo = async () => ({ bytes: new Uint8Array([0]), contentType: "video/mp4" });
-  studio.downloadExport = async () => ({ bytes: new Uint8Array([0]), contentType: "text/vtt", disposition: "" });
+  studio.getCaptions = async () => ({ bytes: new Uint8Array([0]), contentType: "text/vtt" });
   globalThis.URL.createObjectURL ??= () => "blob:x";
   globalThis.URL.revokeObjectURL ??= () => {};
   const view = await mount(studio);
