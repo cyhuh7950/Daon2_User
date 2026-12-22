@@ -113,8 +113,9 @@
 .model-selection-bar select:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* 입력창 안쪽 아래줄 오른쪽: 모델·추론 수준 선택 + 전송 (질문 입력은 위, 선택·전송은 아래) */
-.conversation-composer .model-selection-bar { order: 2; flex: 1 1 0; justify-content: flex-end; gap: 4px; margin: 0; }
-.conversation-composer .composer-submit { order: 3; }
+/* 고르기 칸과 전송은 한 묶음: 함께 줄을 바꾸고 오른쪽에 붙는다. 좁으면 모델 이름이 줄어든다 */
+.conversation-composer .composer-actions { order: 2; display: flex; flex: 0 1 auto; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; margin-left: auto; }
+.conversation-composer .model-selection-bar { justify-content: flex-end; gap: 4px; margin: 0; }
 .conversation-composer .model-selection-bar select { border-color: transparent; background-color: transparent; font-size: 12px; max-width: 220px; text-overflow: ellipsis; }
 .conversation-composer .model-selection-bar select:hover:not(:disabled), .conversation-composer .model-selection-bar select:focus-visible { border-color: var(--daon-border, #c9cfdd); }
 
@@ -122,7 +123,7 @@
 .adaptive-workspace .conversation-composer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 8px; }
 .adaptive-workspace .conversation-composer textarea { min-height: 0; height: auto; padding: 8px 12px; border-radius: 16px; font-size: var(--daon-font-body); field-sizing: content; max-height: 9em; }
 .adaptive-workspace .conversation-composer > label:not(.model-selection-bar *) { order: 1; flex: 1 1 200px; min-width: 0; }
-.adaptive-workspace .conversation-composer .model-selection-bar { flex: 0 1 auto; flex-wrap: nowrap; }
+.adaptive-workspace .conversation-composer .model-selection-bar { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; }
 .adaptive-workspace .composer-submit { width: 40px; height: 40px; border-radius: 50%; flex: none; font-size: 15px; }
 .assistant-message ul.answer-list { margin: 3px 0; padding-left: 18px; }
 .assistant-message ul.answer-list li { margin: 2px 0; }
