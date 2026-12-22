@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+import logging
 import re
+from threading import BoundedSemaphore
 from typing import TypeVar
 
 SEARCH, FIRST_ANSWER, REWRITE = "search", "first_answer", "rewrite"
@@ -16,6 +19,36 @@ def error_code(error: BaseException) -> str:
         if isinstance(value, str) and _CODE.fullmatch(value):
             return value
     return type(error).__name__
+
+
+class BackgroundRecorder:
+    """기록을 뒤에서 차례로 저장한다. 저장소가 느리거나 멈춰도 이미 만든 답은 바로 나간다."""
+
+    def __init__(self, store: Callable[..., object], limit: int = 100) -> None:
+        self._store = store
+        self._room = BoundedSemaphore(limit)  # 저장소가 멈췄을 때 끝없이 쌓지 않는다
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="answer-timing")
+
+    def __call__(self, *record: object) -> None:
+        if not self._room.acquire(blocking=False):
+            logging.getLogger(__name__).warning("answer_timing_dropped")
+            return
+        try:
+            self._worker.submit(self._save, record)
+        except BaseException:
+            self._room.release()
+            raise
+
+    def _save(self, record: tuple[object, ...]) -> None:
+        try:
+            self._store(*record)
+        except Exception as error:  # noqa: BLE001 — 진단 기록이라 실패해도 질문에는 영향을 주지 않는다
+            logging.getLogger(__name__).warning("answer_timing_failed error=%s", type(error).__name__)
+        finally:
+            self._room.release()
+
+    def close(self) -> None:
+        self._worker.shutdown(wait=True)
 
 
 class AnswerTiming:

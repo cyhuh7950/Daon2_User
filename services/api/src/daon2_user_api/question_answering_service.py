@@ -1518,6 +1518,11 @@ class QuestionAnsweringService:
             self._request_started[key] = timing
         return timing
 
+    def _drop_request_start(self, timing: AnswerTiming) -> None:
+        """자기 것만 지운다. 같은 실행 번호로 겹친 다른 요청의 시작 시각은 남긴다."""
+        with self._external_lock:
+            self._request_started = {k: v for k, v in self._request_started.items() if v is not timing}
+
     def _take_request_start(self, context: QuestionContext, run_id: str) -> AnswerTiming:
         with self._external_lock:
             timing = self._request_started.pop((context.tenant_id, context.workspace_id, context.actor_id, run_id), None)
@@ -1536,7 +1541,8 @@ class QuestionAnsweringService:
                                                context_sources=context_sources, run_id=run_id)
         except Exception as error:
             if run_id is not None:  # 여기서 끝나면 ask까지 가지 않으므로 지금 남긴다
-                self._record_timing(context, run_id, self._take_request_start(context, run_id), error)
+                self._drop_request_start(timing)
+                self._record_timing(context, run_id, timing, error)
             raise
 
     def _prepare_authorization(
