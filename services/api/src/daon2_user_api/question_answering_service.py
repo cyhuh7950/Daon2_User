@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 import json
 import logging
 import hashlib
@@ -140,6 +141,23 @@ class QuestionEgressPort(Protocol):
     def authorize(self, context: QuestionContext, **kwargs): ...  # type: ignore[no-untyped-def]
 
 
+# 추론 수준이 높은 답은 1분을 넘기도 한다. 모델 앞단 중계 서버(115초)가 먼저 끊도록 그보다 길게 둔다.
+ANSWER_TIMEOUT_SECONDS = 120.0
+# 다시 쓰기까지 합친 시간. 화면 앞단의 제한(300초) 안에 검색 시간까지 들어가게 한다.
+ANSWER_TOTAL_SECONDS = 180.0
+_answer_clock = time.monotonic
+
+
+def _within_answer_time(prepared, started: float):  # type: ignore[no-untyped-def]
+    """두 번째 호출은 전체 시간에서 남은 만큼만 기다린다. 제한 시간이 없는 로컬 모델은 그대로 둔다."""
+    limit = getattr(prepared.adapter, "_timeout_seconds", None)
+    if limit is None:
+        return prepared
+    adapter = copy.copy(prepared.adapter)
+    adapter._timeout_seconds = max(1.0, min(limit, ANSWER_TOTAL_SECONDS - (_answer_clock() - started)))
+    return replace(prepared, adapter=adapter)
+
+
 class _PlanCallRecorder:
     """Run 생성 전의 자료 계획 호출을 나중에 비용 장부에 올리려고 URL·요청·응답만 잠시 들고 있는다. 자격은 보관하지 않는다."""
 
@@ -212,7 +230,7 @@ class QuestionAdapterRegistry:
             else OpenAICompatibleTextGenerationAdapter
         )
         external_adapter = adapter_type(
-            transport=transport, api_key=api_key
+            transport=transport, api_key=api_key, timeout_seconds=ANSWER_TIMEOUT_SECONDS,
         )
         return self.Prepared(
             request,
@@ -845,6 +863,7 @@ class QuestionAnsweringService:
 
     def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None, verdict=None, recheck=None):  # type: ignore[no-untyped-def]
         """승인 지식 답변이 검증에 걸리면 같은 근거로 1회만 다시 요청한다. 검증 기준은 바꾸지 않는다."""
+        started = _answer_clock()
         try:
             generated = self._generate_with_run_cost(prepared, general=False, session=cost_session)
         except ValueError as error:
@@ -857,10 +876,10 @@ class QuestionAnsweringService:
                 raise
             if trace is not None:
                 trace["retried"] = True
-            return self._generate_with_run_cost(retry, general=False, session=None)
-        return generated if cost_session is not None else self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck)
+            return self._generate_with_run_cost(_within_answer_time(retry, started), general=False, session=None)
+        return generated if cost_session is not None else self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck, started=started)
 
-    def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None):  # type: ignore[no-untyped-def]
+    def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None, *, started: float):  # type: ignore[no-untyped-def]
         """깨진 낱말이 있는 답은 같은 근거로 1회만 다시 받는다. 새 답이 더 낫지 않거나 받지 못하면 이미 검증된 첫 답을 쓴다."""
         known = "\n".join([prepared.request.question, *(item.text for item in prepared.request.evidence), system_text(prepared.provider_payload)])
         if not has_broken_word(generated.answer, known):
@@ -875,7 +894,7 @@ class QuestionAnsweringService:
                 if trace is not None:
                     trace["retried"] = True
                 generated = replace(first, reported_cost=None)  # 두 번째 호출이 실패하면 전체 비용을 알 수 없다
-                again = self._generate_with_run_cost(retry, general=False, session=None)
+                again = self._generate_with_run_cost(_within_answer_time(retry, started), general=False, session=None)
                 better = (not has_broken_word(again.answer, known)
                           and len(again.answer) * 2 >= len(first.answer)  # 내용이 크게 줄어든 답은 쓰지 않는다
                           # 뒤에서 안전장치에 걸려 버려질 답으로 바꾸지 않는다
@@ -1649,6 +1668,11 @@ class QuestionAnsweringService:
                             )
                     except WorkspaceModelUnavailable:
                         raise error
+                    except QuestionAnsweringError as second:
+                        # 첫 시도가 이 실행의 전송 권한을 이미 써서 다시 보내지 못했다. 원래 실패 이유를 알린다.
+                        if second.code == "QUESTION_NEW_RUN_REQUIRED":
+                            raise error from None
+                        raise
         except WorkspaceModelUnavailable as error:
             raise QuestionAnsweringError(error.code, status=503, retryable=error.retryable) from None
         except QuestionAnsweringError as error:
@@ -1806,6 +1830,8 @@ class QuestionAnsweringService:
                 self._charge_plan_call(context, selection, run_id, question)
                 generated = self._generate_with_run_cost(prepared,general=True,session=cost_session)
             except (ValueError, DocumentUnderstandingError) as error:
+                if getattr(error, "timed_out", False):
+                    raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
                 raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
                 if (failure_capture is not None and egress_authorization.get("provider_owner") is True
                     and source_id is None and source_version_id is None and not sources
@@ -1953,6 +1979,8 @@ class QuestionAnsweringService:
             generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace,
                                               getattr(external, "verdict", None), recheck)
         except (ValueError, DocumentUnderstandingError) as error:
+            if getattr(error, "timed_out", False):
+                raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
             code = (
                 "TEXT_PROVIDER_UNAVAILABLE"

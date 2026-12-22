@@ -471,6 +471,24 @@ test("대화창은 질문·답변·실패를 시간순으로 쌓고 새 질문�
   } finally { await workspace.cleanup(); }
 });
 
+test("답변이 제한 시간을 넘기면 코드 대신 이유와 할 일을 알리고 같은 질문을 다시 보낼 수 있다", async () => {
+  const calls = [];
+  const workspace = await mountS17ReconnectWorkspace(s18Adapter({ askQuestion: async (input) => {
+    calls.push(input.question);
+    if (calls.length === 1) throw new Error("TEXT_GENERATION_TIMEOUT");
+    return s18Answer();
+  } }));
+  try {
+    const textarea = await s18Type(workspace, "긴 비교 질문");
+    await workspace.act(async () => { await s18Submit(workspace); });
+    assert.match(workspace.container.textContent, /답변이 제한 시간 안에 끝나지 않았습니다/u);
+    assert.doesNotMatch(workspace.container.textContent, /TEXT_GENERATION_TIMEOUT|입력을 확인/u);
+    assert.equal(textarea.value, "긴 비교 질문");
+    await workspace.act(async () => { await s18Submit(workspace); });
+    assert.deepEqual(calls, ["긴 비교 질문", "긴 비교 질문"]);
+  } finally { await workspace.cleanup(); }
+});
+
 test("저장된 대화는 새로 고침·재로그인 뒤 질문과 답변으로 복원된다", async () => {
   const workspace = await mountS17ReconnectWorkspace(s18Adapter({
     loadChatTurns: async () => [

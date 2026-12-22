@@ -146,13 +146,14 @@ class DocumentFailureEvidence:
 
 class DocumentUnderstandingError(RuntimeError):
     def __init__(self, code: str, *, status: int = 400, retryable: bool = False,
-                 failure_evidence: DocumentFailureEvidence | None = None) -> None:
+                 failure_evidence: DocumentFailureEvidence | None = None, timed_out: bool = False) -> None:
         if failure_evidence is not None and type(failure_evidence) is not DocumentFailureEvidence:
             raise ValueError("DOCUMENT_FAILURE_EVIDENCE_INVALID")
         self.code = code
         self.status = status
         self.retryable = retryable
         self.failure_evidence = failure_evidence
+        self.timed_out = timed_out  # 제한 시간 안에 응답이 끝나지 않았다(중계 서버의 504 포함)
         super().__init__(code)
 
 
@@ -336,11 +337,12 @@ class UrlLibDocumentUnderstandingTransport:
             code = "UNDERSTANDING_PROVIDER_UNAVAILABLE" if retryable else "UNDERSTANDING_PROVIDER_REJECTED"
             kind = _transport_failure_kind(error, response_started=response_started)
             raise DocumentUnderstandingError(code, status=503 if retryable else 502, retryable=retryable,
-                failure_evidence=DocumentFailureEvidence(None, None, kind)) from None
+                failure_evidence=DocumentFailureEvidence(None, None, kind), timed_out=error.code == 504) from None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise DocumentUnderstandingError(
                 "UNDERSTANDING_PROVIDER_UNAVAILABLE", status=503, retryable=True,
                 failure_evidence=DocumentFailureEvidence(None, None, _transport_failure_kind(error, response_started=response_started)),
+                timed_out=isinstance(error.reason if isinstance(error, urllib.error.URLError) else error, TimeoutError),
             ) from None
         if len(raw) > _MAX_RESPONSE_BYTES:
             raise DocumentUnderstandingError("UNDERSTANDING_PROVIDER_RESPONSE_TOO_LARGE", status=502,
