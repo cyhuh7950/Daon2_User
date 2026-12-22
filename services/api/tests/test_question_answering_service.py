@@ -199,7 +199,7 @@ class S18MediaCapDiagnosticTests(unittest.TestCase):
         self.assertEqual(wire, authorization.provider_payload)
         self.assertEqual(hashlib.sha256(wire).digest(), hashlib.sha256(authorization.provider_payload).digest())
         self.assertEqual(transport.calls[0]["payload"]["max_tokens"], 512)
-        self.assertEqual(transport.calls[0]["timeout_seconds"], 60.0)
+        self.assertEqual(transport.calls[0]["timeout_seconds"], 120.0)
         self.assertIsNotNone(repository.persisted)
         logs = " ".join(captured.output)
         self.assertIn("cap=512", logs)
@@ -368,7 +368,7 @@ class S18MediaCapDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.citations, ())
         self.assertEqual(authorization.provider_payload, egress.wire)
         self.assertEqual(authorization.provider_payload, canonical_json_bytes(transport.calls[0]["payload"]))
-        self.assertEqual(transport.calls[0]["timeout_seconds"], 60.0)
+        self.assertEqual(transport.calls[0]["timeout_seconds"], 120.0)
         self.assertEqual(transport.calls[0]["payload"]["max_tokens"], 512)
 
     def test_s18_media_normal_and_insufficient_diagnostics_preserve_model_answer_and_replay(self):
@@ -464,7 +464,7 @@ class S18MediaCapDiagnosticTests(unittest.TestCase):
 
         def open_boundary(_opener, request, *, timeout):
             captured.append(request.data)
-            self.assertEqual(timeout, 60.0)
+            self.assertEqual(timeout, 120.0)
             return Response()
 
         with self.assertLogs("daon2_user_api.question_answering_service", level="INFO") as diagnostics:
