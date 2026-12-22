@@ -79,7 +79,8 @@ JUDGMENT_MEANING = {
     "not_satisfied_exception": "미충족(질문 상황이 이 규칙의 예외에 해당해 규칙이 적용되지 않음)",
     "needs_review": "확인 필요(사실이 모자라 규칙이 적용되는지 정하지 못함)",
 }
-UNPAGED_EVIDENCE = ("온톨로지 · ", "규칙 · ", "GraphRAG · ", "승인 자산 · ", "규칙 판정 · ")
+ONTOLOGY_TITLE = "온톨로지 · "
+UNPAGED_EVIDENCE = (ONTOLOGY_TITLE, "규칙 · ", "GraphRAG · ", "승인 자산 · ", "규칙 판정 · ")
 PLAN_SYSTEM = (
     "You are a retrieval planner. Never answer the user and never ask the user anything. Decide which knowledge must be fetched so the question can be answered later. "
     "Use only the listed knowledge kinds and package aliases. Write each query as short topic keywords in the user's language, under 60 characters, without commands. "
@@ -361,16 +362,27 @@ def _parsed(row: Any) -> tuple[Mapping[str, Any], float]:
     return row, float(similarity)
 
 
-def run_planned(finder: Any, target: EvidenceTarget, requests: Sequence[tuple[str, ...]], fallback: Sequence[tuple[str, ...]], **options: Any) -> tuple[ExternalEvidence, ...]:
-    """계획대로 찾는다. 온톨로지·규칙에서 못 찾으면 문서에서 찾고, 질문당 호출 상한은 합쳐서 지킨다."""
+def run_planned(finder: Any, target: EvidenceTarget, requests: Sequence[tuple[str, ...]], fallback: Sequence[tuple[str, ...]], *, with_documents: bool = False, **options: Any) -> tuple[ExternalEvidence, ...]:
+    """계획대로 찾는다. 온톨로지·규칙에서 못 찾으면 문서에서 찾고, 질문당 호출 상한은 합쳐서 지킨다.
+
+    with_documents: 찾은 것이 온톨로지 요약뿐이면 문서도 찾아 함께 준다. 요약은 짧아 묻는 내용이 빠져 있을 수 있다(질문 화면 경로만 켠다).
+    """
     # 호출 수를 함께 세는 검색기면 두 번의 검색이 같은 상한을 나눠 쓴다(계획 검색이 상한을 다 쓰면 대체 검색은 하지 않는다).
-    calls = [0]
+    join = with_documents and any(item[2:] == ("ontology",) for item in requests) and all(len(item) > 2 for item in requests)
+    # 온톨로지 조회가 상한을 다 쓰지 않게 문서 검색 몫(패키지마다 한 번, 많아도 절반)을 먼저 남긴다.
+    reserved = min(len(fallback), MAX_PLAN_CALLS // 2) if join else 0
+    calls = [reserved]
     counted = {"calls": calls} if getattr(finder, "COUNTS_CALLS", False) else {}
     found = tuple(finder.run(target, requests, **options, **counted))
-    if found or not requests or any(len(item) == 2 for item in requests):
+    calls[0] -= reserved
+    summary_only = join and bool(found) and all((item.document_name or "").startswith(ONTOLOGY_TITLE) for item in found)
+    if (found and not summary_only) or not requests or any(len(item) == 2 for item in requests):
         return found
     remaining = MAX_PLAN_CALLS - (calls[0] if counted else len(requests))
-    return tuple(finder.run(target, fallback[:remaining], **options, **counted)) if remaining > 0 else ()
+    if summary_only:  # 사용자 문장 다음에 계획의 용어로도 찾는다. 이어지는 질문은 사용자 문장에 주제가 없을 수 있다.
+        fallback = tuple(dict.fromkeys((*fallback, *(item[:2] for item in requests if item[2] == "ontology"))))
+    documents = tuple(finder.run(target, fallback[:remaining], **options, **counted)) if remaining > 0 else ()
+    return _select_evidence((found, documents), options.get("limit", EXTERNAL_LIMIT)) if summary_only else documents
 
 
 def _evidence_rank(item: ExternalEvidence) -> tuple[float, str]:
@@ -633,7 +645,7 @@ class NotebookKnowledgeEvidence:
             if related:
                 lines.append(f"관련 개념: {related}")
             score = row.get("score")
-            found.append(cls._named_evidence(connector_id, package, f"온톨로지 · {label}", row["concept_id"], row["snapshot_id"], "\n".join(lines), float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else 0.5))
+            found.append(cls._named_evidence(connector_id, package, f"{ONTOLOGY_TITLE}{label}", row["concept_id"], row["snapshot_id"], "\n".join(lines), float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else 0.5))
         return found
 
     @classmethod

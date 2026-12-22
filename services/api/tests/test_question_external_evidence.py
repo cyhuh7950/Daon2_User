@@ -5,6 +5,7 @@ import json
 import unittest
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from dataclasses import replace
 from types import SimpleNamespace
 
 from daon2_user_api.document_index_postgres import IndexedEvidenceChunk
@@ -664,6 +665,21 @@ class PlannedServiceTests(unittest.TestCase):
         service._external_planner = self.planner = Planner()  # noqa: SLF001
         self.assertEqual(len(service._external_evidence(CTX, QUESTION)), 1)  # noqa: SLF001
         self.assertEqual(self.planner.runs, [(("P1", "용어", "ontology"),), (("P1", QUESTION),)])
+
+    def test_a_summary_alone_is_answered_together_with_documents(self):
+        class Planner(_Planner):
+            def prepare(self, context):
+                return daon2_target("제안서 작업")
+
+            def run(self, tgt, requests):
+                self.runs.append(tuple(requests))
+                return (replace(external(), block_id="c1", document_name="온톨로지 · 용어"),) if any(len(item) > 2 for item in requests) else (external(),)
+
+        plan = json.dumps({"requests": [{"knowledge": "ontology", "package": "P1", "query": "용어"}]}, ensure_ascii=False)
+        service = self.service(plan)
+        service._external_planner = self.planner = Planner()  # noqa: SLF001
+        self.assertEqual({item.block_id for item in service._external_evidence(CTX, QUESTION)}, {"c1", "b1"})  # noqa: SLF001
+        self.assertEqual(self.planner.runs, [(("P1", "용어", "ontology"),), (("P1", QUESTION), ("P1", "용어"))])
 
     def test_plan_call_needs_its_own_egress_approval(self):
         self.ask(self.service(None, allowed=False))
