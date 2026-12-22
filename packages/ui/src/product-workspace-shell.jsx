@@ -2717,9 +2717,11 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
             </div>}
           </section> : null}</div><form className="conversation-composer" onSubmit={askQuestion}>
             <QuestionToolsMenu studio={adapter?.studioV2} disabled={questionPending} revision={questionToolsRevision} />
-            <ModelSelectionBar studio={adapter?.studioV2} disabled={questionPending} />
             <label><span className="sr-only">질문</span><textarea rows="1" ref={questionInputRef} disabled={questionPending} placeholder={viewState.selectedSource || selectedKnowledgeId ? "선택한 지식과 작업에 대해 질문하세요" : "작업 내용이나 궁금한 점을 질문하세요"} value={question} onChange={(event) => setQuestion(event.currentTarget.value)} onKeyDown={(event) => { if (!shouldSubmitOnEnter(event)) return; refocusQuestionRef.current = true; void askQuestion(event); }} /></label>
-            <button className="composer-submit" type="submit" aria-label="질문 실행" disabled={questionPending || !question.trim()}>↑</button>
+            <div className="composer-actions">
+              <ModelSelectionBar studio={adapter?.studioV2} disabled={questionPending} />
+              <button className="composer-submit" type="submit" aria-label="질문 실행" disabled={questionPending || !question.trim()}>↑</button>
+            </div>
           </form></div>}
         </SafePane>
         <SafePane id="product-pane-studio" title={adapter?.studioV2 && !desktopStudio ? "스튜디오" : "업무 Studio"} description="근거가 확인된 답변으로 보고서를 생성하고 저장 결과를 확인합니다.">
