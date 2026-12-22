@@ -212,6 +212,11 @@ daon-user의 `deploy/daon-user/compose.yaml`, `compose.wsl-postgres.yaml` 패턴
 ### 7.1 QA 계정과 데이터
 
 - QA 전용 계정은 `qa-` 접두어를 쓰고 정식 Identity 흐름으로 만든다. 실제 사용자 계정의 비밀번호·세션·권한은 변경하지 않는다.
+- **화면 시험은 격리 환경의 역할별 계정으로 어울이 직접 로그인해 한다.** 신산님께 로그인을 부탁하지 않는다(2026-12-22 지시).
+  - 환경: WSL-server Compose 프로젝트 `daon2_user_qa`, 폴더 `~/deploy/daon2-user-qa`, 주소 `https://localhost:3341`(127.0.0.1만 공개). 켜기 `bash ~/deploy/daon2-user-qa/qa.sh up`, 끄기 `bash ~/deploy/daon2-user-qa/qa.sh stop`.
+  - 계정: `admin`(시스템 관리자), `qa-viewer`, `qa-editor`, `qa-reviewer`, `qa-approver`(조직 `tenant-qa-local`). 만들기·점검은 `node secrets/qa-local/seed.mjs`이며 여러 번 실행해도 된다.
+  - 브라우저: 계정마다 전용 Chrome 프로필 `secrets/qa-local/profiles/<계정>`을 계속 쓴다. `secrets/qa-local/browser.mjs`의 `open`·`login`으로 연다. ego-browser와 신산님이 쓰는 브라우저 프로필은 쓰지 않는다.
+  - 비밀번호는 무작위로 만들어 Git에서 제외된 `secrets/qa-local/accounts.json`에만 둔다. 이 환경에는 외부 모델 키와 실제 지식을 넣지 않는다.
 - QA용 Source·지식 컬렉션은 합성 데이터를 우선한다. 실제 업무 문서를 쓰려면 사용 범위를 별도 확인한다.
 - 외부 유료 Provider(LLM·TTS 등) 호출은 **비용 승인 후**에만 한다. 기본은 로컬 모델(Ollama) 또는 모의(mock) Provider.
 
