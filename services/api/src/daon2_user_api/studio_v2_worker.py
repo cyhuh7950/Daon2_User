@@ -15,11 +15,13 @@ from .studio_v2_generation import GenerationContext, GeneratorRegistry, StudioCa
 from .studio_v2_postgres import PostgresStudioV2Repository
 from .studio_v2_queue import CHAT_EDIT_MODE, PostgresStudioV2Queue, StudioV2Job, StudioV2QueueError
 from .studio_title import derive_title
+from .studio_text_generation import quota_delay
 from .studio_workspace import StudioContext, StudioError
 
 _LOGGER = logging.getLogger(__name__)
 RETRYABLE = frozenset({"STUDIO_DATABASE_UNAVAILABLE", "OBJECT_STORAGE_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "TTS_TIMEOUT", "TTS_ENGINE_UNREACHABLE", "TTS_ENGINE_UNAVAILABLE"})
 _SWEEP_SECONDS = 60.0
+QUOTA_CODE = "STUDIO_QUOTA_EXCEEDED"
 SIZE_LIMIT_CODE = "STUDIO_REVISION_TOO_LARGE"  # 리비전 크기 상한(studio_v2_postgres.MAX_REVISION_BYTES)
 
 
@@ -179,7 +181,7 @@ class StudioV2Worker:
         except StudioV2QueueError:
             raise
         except StudioError as error:
-            self._fail(job, error.code, retryable=error.code in RETRYABLE)
+            self._fail(job, error.code, retryable=self._retryable(job, error), delay=self._delay(job, error))
         except Exception:
             self._fail(job, "STUDIO_JOB_PROCESSING_FAILED", retryable=True)
 
@@ -224,24 +226,42 @@ class StudioV2Worker:
         except StudioV2QueueError:
             raise
         except StudioError as error:
-            self._fail_chat_edit(job, context, turn_id, error.code, retryable=error.code in RETRYABLE)
+            self._fail_chat_edit(job, context, turn_id, error.code, retryable=self._retryable(job, error), delay=self._delay(job, error))
         except Exception:
             self._fail_chat_edit(job, context, turn_id, "STUDIO_JOB_PROCESSING_FAILED", retryable=True)
 
-    def _fail_chat_edit(self, job: StudioV2Job, context: StudioContext, turn_id: str, code: str, *, retryable: bool) -> None:
-        if retryable and self._queue.retry(job, self._worker_id, error_code=code):
+    @staticmethod
+    def _delay(job: StudioV2Job, error: StudioError) -> float | None:
+        return quota_delay(job.attempt, error) if error.code == QUOTA_CODE else None
+
+    @classmethod
+    def _retryable(cls, job: StudioV2Job, error: StudioError) -> bool:
+        return error.code in RETRYABLE or cls._delay(job, error) is not None
+
+    def _retry(self, job: StudioV2Job, code: str, delay: float | None) -> bool:
+        options = {} if delay is None else {"delay_seconds": delay}  # 없으면 큐의 기본 간격
+        return self._queue.retry(job, self._worker_id, error_code=code, **options)
+
+    @staticmethod
+    def _final_code(code: str, retryable: bool) -> str:
+        """재시도를 다 쓴 실패의 코드. 한도 초과는 사유를 알려야 하므로 그대로 둔다."""
+        return "STUDIO_DEAD_LETTER" if retryable and code != QUOTA_CODE else code
+
+    def _fail_chat_edit(self, job: StudioV2Job, context: StudioContext, turn_id: str, code: str, *, retryable: bool,
+                        delay: float | None = None) -> None:
+        if retryable and self._retry(job, code, delay):
             return
-        final = "STUDIO_DEAD_LETTER" if retryable else code
+        final = self._final_code(code, retryable)
         self._queue.finish(job, self._worker_id, state="failed", error_code=final)
         self._repository.fail_edit_turn(context, turn_id, final)
 
-    def _fail(self, job: StudioV2Job, code: str, *, retryable: bool) -> None:
+    def _fail(self, job: StudioV2Job, code: str, *, retryable: bool, delay: float | None = None) -> None:
         """재시도할 수 없으면 실패로 끝내고, 목차 세션이면 같은 거래에서 paused로 둔다(이어 쓰기 가능, 최종 검토 I1).
         리비전 크기 상한(STUDIO_REVISION_TOO_LARGE)은 사유 size_limit, 그 밖은 unit_failed."""
-        if retryable and self._queue.retry(job, self._worker_id, error_code=code):
+        if retryable and self._retry(job, code, delay):
             return
         reason = "size_limit" if code == SIZE_LIMIT_CODE else "unit_failed"
-        self._queue.finish(job, self._worker_id, state="failed", error_code="STUDIO_DEAD_LETTER" if retryable else code,
+        self._queue.finish(job, self._worker_id, state="failed", error_code=self._final_code(code, retryable),
                            after=self._pause_in(job, reason))
 
     def run_forever(self, stop: threading.Event, *, poll_seconds: float = 0.5) -> None:

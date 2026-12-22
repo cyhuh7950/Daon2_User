@@ -37,3 +37,10 @@ test("문서 템플릿을 쓰지 못함(TEMPLATE_UNAVAILABLE)에 한국어 문�
   assert.equal(studioErrorMessage("TEMPLATE_UNAVAILABLE"), STUDIO_ERRORS.TEMPLATE_UNAVAILABLE);
   assert.equal(STUDIO_ERRORS.TEMPLATE_UNAVAILABLE, "문서 템플릿을 지금 쓸 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
 });
+
+test("정책 차단과 모델 한도 초과는 사유를 알리는 문구가 따로 있다(F1-14·F1-15)", async () => {
+  const { studioErrorMessage } = await import("../../packages/ui/src/studio-messages.ko.js");
+  assert.match(studioErrorMessage("STUDIO_EGRESS_BLOCKED"), /외부 전송 정책/u);
+  assert.match(studioErrorMessage("STUDIO_EGRESS_BLOCKED"), /관리자/u);
+  assert.match(studioErrorMessage("STUDIO_QUOTA_EXCEEDED"), /한도/u);
+});

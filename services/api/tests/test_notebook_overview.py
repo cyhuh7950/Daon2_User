@@ -186,11 +186,9 @@ class ScriptedLLM:
     def __init__(self, *responses):
         self.responses = list(responses)
         self.prompts = []
-        self.flags = []
 
-    def generate(self, context, prompt, cancel_check=None, report_egress_block=False):
+    def generate(self, context, prompt, cancel_check=None):
         self.prompts.append(prompt)
-        self.flags.append(report_egress_block)
         if cancel_check is not None:
             cancel_check()
         item = self.responses.pop(0)
@@ -357,7 +355,6 @@ class GeneratorTests(unittest.TestCase):
                                            {"label": "2", "source_title": "약관.pdf", "page": 2}])
         self.assertEqual(draft.questions, QUESTIONS)
         self.assertEqual(draft.model_ref, "MS:m-1")
-        self.assertEqual(llm.flags, [True])  # 외부 전송 차단을 따로 알려 달라고 한다
         self.assertIn('<source id="S1"', llm.prompts[0].user)
         self.assertIn("구간에 없는 사실은 쓰지 않습니다", llm.prompts[0].system)
 
@@ -398,6 +395,9 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual((caught.exception.code, caught.exception.final, caught.exception.state), ("OVERVIEW_BLOCKED", True, "blocked"))
         with self.assertRaises(OverviewFailure) as caught:
             self.run_gen(StudioError("PROVIDER_UNAVAILABLE", 503))
+        self.assertEqual((caught.exception.code, caught.exception.final), ("OVERVIEW_PROVIDER_UNAVAILABLE", False))
+        with self.assertRaises(OverviewFailure) as caught:
+            self.run_gen(StudioError("STUDIO_QUOTA_EXCEEDED", 429))
         self.assertEqual((caught.exception.code, caught.exception.final), ("OVERVIEW_PROVIDER_UNAVAILABLE", False))
         with self.assertRaises(OverviewFailure) as caught:
             self.run_gen(GOOD, reader=FakeReader(error=StudioError("STUDIO_NO_READY_SOURCE", 409)))
@@ -486,6 +486,22 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(self.llm.prompts), 3)
         self.assertEqual([json.loads(a[-1])["state"] for a in self.db.audit], ["failed"])
 
+    def test_quota_waits_like_the_studio_and_gives_up_on_long_waits(self):
+        """F1-15: 한도 초과는 20초·40초(또는 Provider가 알려 준 시간) 뒤에 다시 하고, 너무 길면 바로 끝낸다."""
+        from daon2_user_api.studio_text_generation import StudioQuotaExceeded
+        worker = self.worker(StudioQuotaExceeded(None), StudioQuotaExceeded(None), StudioQuotaExceeded(3600.0))
+        for wait in (20, 40):
+            self.assertTrue(worker.run_once())
+            self.db.now += wait - 1
+            self.assertFalse(worker.run_once())
+            self.db.now += 2
+        self.assertTrue(worker.run_once())
+        self.assertEqual(self.db.rows[self.KEY]["state"], "failed")
+        self.setUp()
+        worker = self.worker(StudioQuotaExceeded(3600.0))
+        worker.run_once()
+        self.assertEqual((self.db.rows[self.KEY]["state"], self.db.rows[self.KEY]["attempt"]), ("failed", 1))
+
     def test_retry_then_success(self):
         worker = self.worker(StudioError("PROVIDER_TIMEOUT", 503), GOOD)
         worker.run_once()
@@ -509,9 +525,9 @@ class WorkerTests(unittest.TestCase):
         key = self.KEY
 
         class Stealing(ScriptedLLM):
-            def generate(self, context, prompt, cancel_check=None, report_egress_block=False):
+            def generate(self, context, prompt, cancel_check=None):
                 db.rows[key]["attempt"] += 1  # 다른 워커가 lease 만료 뒤 다시 잡았다
-                return super().generate(context, prompt, None, report_egress_block)
+                return super().generate(context, prompt, None)
 
         worker = NotebookOverviewWorker(db, NotebookOverviewGenerator(FakeReader(), Stealing(GOOD)), worker_id="w-1")
         self.assertTrue(worker.run_once())

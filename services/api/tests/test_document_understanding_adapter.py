@@ -83,6 +83,25 @@ class FailureEvidenceTransportTests(unittest.TestCase):
                 UrlLibDocumentUnderstandingTransport().post_json_no_auth(url="https://models.example/api/chat", payload={}, timeout_seconds=1)
         return caught.exception
 
+    def test_rate_limit_is_marked_with_retry_after(self):
+        def upstream(status, headers):
+            class Opener:
+                def open(inner, request, timeout):
+                    raise urllib.error.HTTPError(request.full_url, status, "private response", headers, io.BytesIO(b"CANARY_PRIVATE"))
+            with patch("daon2_user_api.document_understanding_adapter.urllib.request.build_opener", return_value=Opener()):
+                with self.assertRaises(DocumentUnderstandingError) as caught:
+                    UrlLibDocumentUnderstandingTransport().post_json_no_auth(url="https://models.example/api/chat", payload={}, timeout_seconds=1)
+            return caught.exception.rate_limited, caught.exception.retry_after
+        self.assertEqual(upstream(429, {"Retry-After": "30"}), (True, 30.0))
+        self.assertEqual(upstream(429, {}), (True, None))
+        self.assertEqual(upstream(429, None), (True, None))
+        for unusable in ("-5", "soon", "nan", ""):
+            self.assertEqual(upstream(429, {"Retry-After": unusable}), (True, None))
+        limited, seconds = upstream(429, {"Retry-After": "Fri, 31 Dec 2099 23:59:59 GMT"})
+        self.assertTrue(limited and seconds > 86400)
+        self.assertEqual(upstream(429, {"Retry-After": "Wed, 01 Jan 2020 00:00:00 GMT"}), (True, 0.0))
+        self.assertEqual(upstream(503, {"Retry-After": "30"}), (False, None))
+
     def test_actual_http_transport_classification_is_separate_from_legacy_error_and_retryable(self):
         for status, kind, code, public_status, retryable in (
             (408, "role_runtime", "UNDERSTANDING_PROVIDER_UNAVAILABLE", 503, True),

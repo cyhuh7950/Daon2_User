@@ -589,6 +589,18 @@ test("고를 소스가 없을 때 처리 상태에 맞는 안내를 보인다", 
   }
 });
 
+test("고를 소스가 없을 때 문서 종류에 맞는 자료를 추가하라고 한다(S4-03)", async () => {
+  for (const [key, expected] of [["rfp_document", "먼저 제안요청서를"], ["base_terms", "먼저 기준 약관을"], ["reference_proposals", "먼저 기존 제안서를"], ["style_references", "먼저 필요한 문서를"]]) {
+    const pending = [{ key, question: "소스를 선택해 주세요.", kind: "source_ref", required: true, choices: [] }];
+    const view = await mount(fakeStudio([{ ...base, state: "collecting", pending_questions: pending, requests: [] }]), { outputId: OID, sources: [] });
+    try {
+      await view.flush();
+      assert.ok(text(view).includes(expected), `${key}: ${expected}`);
+      if (key !== "rfp_document") assert.ok(!text(view).includes("제안요청서"), key);
+    } finally { await view.close(); }
+  }
+});
+
 const RULE_CHECK = { id: "terms_rule_consistency", title: "승인 규칙 사례 대조", status: "done",
   notice: "참고 점검입니다. 규칙 판정은 Daon2 승인 규칙의 시뮬레이션이고, 초안 해석은 모델이 읽은 결과입니다. 최종 판단은 담당자가 합니다.",
   summary: { match: 1, mismatch: 1, no_clause: 1, undetermined: 1 }, packages: [],
@@ -1262,7 +1274,7 @@ test("잎 다시 기획", async () => {
 });
 
 test("크기 상한·최종 실패로 멈춘 목차 세션은 이어 쓰기 안내", async () => {
-  for (const [reason, phrase] of [["size_limit", "문서가 너무 커져"], ["unit_failed", "일부 소목차를 쓰지 못했습니다"]]) {
+  for (const [reason, phrase] of [["size_limit", "문서가 너무 커져"], ["unit_failed", "일부 소목차를 쓰지 못했습니다"], ["quota", "모델 사용 한도를 넘어"], ["egress_blocked", "외부 전송 정책이 막아"]]) {
     const view = await mount(withControls(fakeStudio([treeSession("paused", { pause_reason: reason, revision_no: 9 })])), { outputId: OID });
     try {
       await view.flush();

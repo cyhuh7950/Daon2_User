@@ -49,7 +49,7 @@ OUTLINE = {"sections": [{"key": "s1", "title": "1. 개요", "purpose": "배경",
 
 class LLM:
     def __init__(self, paragraphs=None, plan=None):
-        self.prompts, self.paragraphs, self.fail_titles = [], paragraphs, set()
+        self.prompts, self.paragraphs, self.fail_titles, self.fail_code = [], paragraphs, set(), "STUDIO_VALIDATION_FAILED"
         self.plan = {"needs": "기준", "requests": [{"knowledge": "rag", "package": "P1", "query": "평가 기준"}]} if plan is None else plan
 
     def generate(self, context, prompt, cancel_check=None):
@@ -63,7 +63,7 @@ class LLM:
             title = prompt.user.split("\n", 1)[0]
             if any(item in title for item in self.fail_titles):
                 from daon2_user_api.studio_workspace import StudioError
-                raise StudioError("STUDIO_VALIDATION_FAILED", 502)
+                raise StudioError(self.fail_code, 502)
             data = {"paragraphs": self.paragraphs if self.paragraphs is not None else [{"text": "평가 기준은 기술 90점이다.", "refs": ["K1"]}],
                     "open_items": [], "summary": f"요약-{title}", "terms": ["평가 기준"]}
         elif name == "authoring_docx_plan":  # WO-N11 ④ 작업 6 문서 구성(DOCX 출력): 빈 구성 → 서버 요약
@@ -366,6 +366,20 @@ class InterventionTests(Base):
         self.llm.fail_titles = set()
         self.store.session = S.resume(self.store.session)
         self.assertEqual(self.run_job().content["state"], "completed")
+
+    def test_quota_or_policy_block_stops_instead_of_calling_for_every_remaining_unit(self):
+        """F1-14·F1-15: 한도 초과·정책 차단은 다음 소목차도 같으므로 남은 단위를 부르지 않고 사유와 함께 멈춘다."""
+        for code, reason in (("STUDIO_QUOTA_EXCEEDED", "quota"), ("STUDIO_EGRESS_BLOCKED", "egress_blocked")):
+            with self.subTest(code):
+                self.setUp()
+                self.llm.fail_titles, self.llm.fail_code = {"1.2 목적"}, code
+                self.generating()
+                result = self.run_job()
+                self.assertEqual([u["status"] for u in result.content["units"]], ["done", "pending", "pending"])
+                self.assertEqual((result.content["state"], result.content["pause_reason"]), ("paused", reason))
+                self.llm.fail_titles = set()
+                self.store.session = S.resume(result.content)
+                self.assertEqual(self.run_job().content["state"], "completed")
 
     def test_knowledge_failure_only_fails_that_unit(self):
         self.finder.error = ExternalEvidenceError("KNOWLEDGE_EVIDENCE_UNAVAILABLE", 503, True)

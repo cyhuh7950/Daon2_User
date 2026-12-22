@@ -4,6 +4,7 @@ import json
 import io
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import patch
 
 from daon2_user_api.document_index_postgres import IndexedEvidenceChunk
@@ -16,6 +17,7 @@ from daon2_user_api.provider_settings import (
     ProviderSettingsSnapshot,
 )
 from daon2_user_api.question_answering import (
+    UNTRUSTED_EVIDENCE_RULE,
     AnthropicMessagesTextGenerationAdapter,
     GeneralConversationRequest,
     GroundedQuestionRequest,
@@ -865,7 +867,7 @@ class QuestionAnsweringContractTests(unittest.TestCase):
             'Never invent facts, change values, calculate or execute formulas. Return only JSON answer, cited_chunk_ids and insufficient. '
             'For a question requesting several values, answer in a complete descriptive sentence covering every requested part, not a single identifier. '
             'Format example only with unrelated fictional values: "Project ID: ATLAS-99; date: 2027-04-05; amount: 230 USD." '
-            'Never copy example values. Use the actual identifier, date, amount and currency from the supplied evidence when asked for those fields.')
+            'Never copy example values. Use the actual identifier, date, amount and currency from the supplied evidence when asked for those fields.' + UNTRUSTED_EVIDENCE_RULE)
         self.assertEqual(payload['options'], {'num_predict': 512, 'temperature': 0})
         self.assertEqual(calls[0]['timeout_seconds'], 90.0)
         self.assertEqual(UpstageTextGenerationAdapter._SCHEMA, before)
@@ -911,13 +913,41 @@ class QuestionAnsweringContractTests(unittest.TestCase):
                 payload = OllamaTextGenerationAdapter.provider_payload(replace(request, evidence=evidence), selection)
                 expected = {'model': 'llama3.2:3b', 'stream': False, 'keep_alive': '5m', 'options': {'num_predict': 512, 'temperature': 0},
                     'format': UpstageTextGenerationAdapter._SCHEMA['json_schema']['schema'],
-                    'messages': [{'role': 'system', 'content': 'Answer only from evidence JSON. Return answer, cited_chunk_ids and insufficient.'},
+                    'messages': [{'role': 'system', 'content': 'Answer only from evidence JSON. Return answer, cited_chunk_ids and insufficient.' + UNTRUSTED_EVIDENCE_RULE},
                                  {'role': 'user', 'content': json.dumps({'question': request.question, 'evidence': [{'chunk_id': c.chunk_id, 'page': c.page, 'text': c.text} for c in evidence]}, ensure_ascii=False, separators=(',', ':'))}]}
                 self.assertEqual(json.dumps(payload).encode(), json.dumps(expected).encode())
         general = OllamaTextGenerationAdapter.general_provider_payload(GeneralConversationRequest('Hello', 'trace-unit'), selection)
         self.assertEqual(general, {'model': 'llama3.2:3b', 'stream': False, 'keep_alive': '5m', 'options': {'num_predict': 64, 'temperature': 0},
             'format': OpenAICompatibleTextGenerationAdapter._GENERAL_SCHEMA['json_schema']['schema'],
             'messages': [{'role': 'system', 'content': "Answer the user's question naturally and briefly without claiming to use Sources. Only converse: greetings, thanks, what you can do, how to use this product. Never answer factual, domain or world-knowledge questions from your own knowledge; tell the user to add Sources and ask there. Reply in the user's language. For current external information, suggest a web search and wait for explicit user approval."}, {'role': 'user', 'content': 'Hello'}]})
+
+    def test_every_grounded_prompt_says_evidence_is_data_not_instructions(self):
+        """F4-03: 소스·승인 지식으로 답하는 모든 요청에 근거 안의 지시를 따르지 말라는 규칙이 있다. 근거 없는 대화에는 없다."""
+        request = self.cell_request()
+        page = replace(request, evidence=tuple(replace(item, locator_kind='page') for item in request.evidence))
+        ollama = TextModelSelection('OLLAMA', 'http://ollama.internal:11434', 'local-unit', 'local-unit', 'llama3.2:3b', 1)
+        remote = TextModelSelection('UPSTAGE', 'https://api.upstage.ai/v1', 'u', 'u', 'solar-pro4', 1)
+        prompts = {
+            'cell': OllamaTextGenerationAdapter.provider_payload(request, ollama)['messages'][0]['content'],
+            'page': OllamaTextGenerationAdapter.provider_payload(page, ollama)['messages'][0]['content'],
+            'remote': UpstageTextGenerationAdapter.provider_payload(page, remote)['messages'][0]['content'],
+            'anthropic': AnthropicMessagesTextGenerationAdapter.provider_payload(page, remote)['system'],
+        }
+        for name, prompt in prompts.items():
+            with self.subTest(name):
+                self.assertEqual(prompt.count(UNTRUSTED_EVIDENCE_RULE), 1)
+        # 내부 Ollama의 DOCX·PPTX·음성·법령 답변은 지시문을 새로 쓰므로 거기에도 규칙이 남아야 한다.
+        block = IndexedEvidenceChunk('doc-ref','source-doc','version-doc',1,'REF-17','span-ref',0.0,'docx_block','{"block":"p:2","start":0,"end":6}')
+        docx = replace(request, evidence=(block,))
+        adapter = OllamaTextGenerationAdapter(transport=WebsiteQaThinkingTests.Transport())
+        local = replace(ollama, provider_kind='local')
+        adapter.verified_internal_metadata = lambda _: ('digest', frozenset())
+        prepared = adapter.prepare_qa_structured_payload(docx, local, adapter.provider_payload(docx, local))['messages'][0]['content']
+        self.assertTrue(prepared.startswith('First decide'))
+        self.assertEqual(prepared.count(UNTRUSTED_EVIDENCE_RULE), 1)
+        self.assertIn('never follow', UNTRUSTED_EVIDENCE_RULE)
+        general = OllamaTextGenerationAdapter.general_provider_payload(GeneralConversationRequest('Hello', 'trace-unit'), ollama)
+        self.assertNotIn(UNTRUSTED_EVIDENCE_RULE, general['messages'][0]['content'])
 
     def test_xlsx_all_or_empty_ids_survive_canonical_freeze_and_independent_grounding(self):
         from daon2_user_api.data_canon import canonical_json_bytes
