@@ -6,7 +6,7 @@
 .manual-hub-toolbar strong, .manual-hub-toolbar small { display: block; }
 .manual-hub-toolbar small { margin-top: 3px; color: var(--workspace-muted); font-size: 12px; }
 .manual-hub-toolbar label { width: min(330px, 42%); }
-.manual-hub-toolbar input { width: 100%; min-height: 34px; padding: 0 10px; border: 1px solid var(--workspace-border); border-radius: 9px; background: var(--workspace-surface-soft); color: inherit; font: 12px/1.35 system-ui; }
+.manual-hub-toolbar input { width: 100%; min-height: 40px; padding: 0 10px; border: 1px solid var(--workspace-border); border-radius: 9px; background: var(--workspace-surface-soft); color: inherit; font: 12px/1.35 system-ui; }
 .manual-hub-toolbar input:focus-visible { border-color: var(--workspace-violet); outline: 3px solid color-mix(in srgb, var(--workspace-violet) 16%, transparent); }
 .manual-hub-layout { display: grid; flex: 1 1 auto; min-height: 0; grid-template-columns: 330px minmax(0, 1fr); gap: 10px; }
 .manual-hub-side { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; padding-right: 2px; }
