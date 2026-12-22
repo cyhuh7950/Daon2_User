@@ -46,6 +46,7 @@ from .question_answering_postgres import (
     PostgresQuestionAnsweringRepository, QuestionContext, QuestionRepositoryError,
     StoredQuestionAnswer, OpenLawQuestionAccessError,
 )
+from .question_timing import FIRST_ANSWER, REWRITE, SEARCH, AnswerTiming, error_code
 from .workspace_model_defaults import (
     ResolvedModel, WorkspaceModelContext, WorkspaceModelUnavailable,
 )
@@ -642,8 +643,9 @@ class QuestionAnsweringService:
         self._followup_turns: dict[tuple[str, ...], tuple[float, tuple[tuple[str, str], ...]]] = {}
         self._related_cache: dict[tuple[str, ...], tuple[float, frozenset[str], bool]] = {}
         self._external_lock = threading.Lock()
-        self._request_started: dict[tuple[str, str, str, str], float] = {}  # 승인 확인을 시작한 때. 답 쓸 시간을 정하는 데만 쓴다
+        self._request_started: dict[tuple[str, str, str, str], AnswerTiming] = {}  # 승인 확인부터 잰 시간. 답 쓸 시간을 정하고 단계별로 남긴다
 
+    _timing_audit = None
     _mcp = None
     _external_search = None
     _external_planner = None
@@ -669,6 +671,31 @@ class QuestionAnsweringService:
         self._answerability_audit = answerability_audit
         self._answer_guard_audit = answer_guard_audit  # 안전장치가 걸렸을 때만 부른다(종류·실행 번호·바꾼 답 종류)
         self._external_plan_calls = {}
+
+    def set_timing_audit(self, audit) -> None:  # type: ignore[no-untyped-def]
+        """audit(context, record): 질문마다 검색·첫 답변·재작성 시간과 처음 난 오류를 남긴다."""
+        self._timing_audit = audit
+
+    def _record_timing(self, context: QuestionContext, run_id: str, timing: AnswerTiming, error: Exception | None = None) -> None:
+        if self._timing_audit is None or not timing.stages:  # 저장된 답을 다시 주는 등 찾거나 쓰지 않은 질문
+            return
+        try:
+            self._timing_audit(context, timing.record(run_id, "completed" if error is None else error_code(error)))
+        except Exception:  # noqa: BLE001 — 진단 기록이라 저장이 실패해도 답과 원래 오류는 그대로 둔다
+            logging.getLogger(__name__).warning("answer_timing_audit_failed run_id=%s", run_id)
+
+    def _searching(self, timing: AnswerTiming, work):  # type: ignore[no-untyped-def]
+        """검색 단계. 안에서 부른 모델이 실패하면 다른 방법으로 이어 가므로 그 이유를 따로 적어 둔다."""
+        self._pre_calls.timing = timing
+        try:
+            return timing.run(SEARCH, work)
+        finally:
+            self._pre_calls.timing = None
+
+    def _note_search_error(self, error: Exception) -> None:
+        timing = getattr(self._pre_calls, "timing", None)
+        if timing is not None:
+            timing.note_error(SEARCH, error)
 
     def _keep_history(self, history) -> None:  # type: ignore[no-untyped-def]
         """history(context) -> 시간순 (질문, 답). 계획과 판정은 바로 앞 세 개만 보고, 이어 묻기는 처음 질문까지 거슬러 간다."""
@@ -863,12 +890,12 @@ class QuestionAnsweringService:
             earlier = self._external_plan_calls[key][1] if key in self._external_plan_calls else ()
             self._external_plan_calls[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, (*earlier, call))
 
-    def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None, verdict=None, recheck=None, request_started: float | None = None):  # type: ignore[no-untyped-def]
+    def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None, verdict=None, recheck=None, timing: AnswerTiming | None = None):  # type: ignore[no-untyped-def]
         """승인 지식 답변이 검증에 걸리면 같은 근거로 1회만 다시 요청한다. 검증 기준은 바꾸지 않는다."""
-        now = _answer_clock()
-        deadline = min(now + ANSWER_TOTAL_SECONDS, (now if request_started is None else request_started) + REQUEST_TOTAL_SECONDS)
+        timing = timing or AnswerTiming(_answer_clock)
+        deadline = min(_answer_clock() + ANSWER_TOTAL_SECONDS, timing.started + REQUEST_TOTAL_SECONDS)
         try:
-            generated = self._generate_with_run_cost(_within_answer_time(prepared, deadline), general=False, session=cost_session)
+            generated = timing.run(FIRST_ANSWER, lambda: self._generate_with_run_cost(_within_answer_time(prepared, deadline), general=False, session=cost_session))
         except ValueError as error:
             if (not uses_knowledge or cost_session is not None
                     or str(error) not in {"TEXT_GENERATION_GROUNDING_INVALID", "TEXT_GENERATION_RESPONSE_INVALID"}):
@@ -879,10 +906,10 @@ class QuestionAnsweringService:
                 raise
             if trace is not None:
                 trace["retried"] = True
-            return self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None)
-        return generated if cost_session is not None else self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck, deadline=deadline)
+            return timing.run(REWRITE, lambda: self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None))
+        return generated if cost_session is not None else self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck, deadline=deadline, timing=timing)
 
-    def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None, *, deadline: float):  # type: ignore[no-untyped-def]
+    def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None, *, deadline: float, timing: AnswerTiming):  # type: ignore[no-untyped-def]
         """깨진 낱말이 있는 답은 같은 근거로 1회만 다시 받는다. 새 답이 더 낫지 않거나 받지 못하면 이미 검증된 첫 답을 쓴다."""
         known = "\n".join([prepared.request.question, *(item.text for item in prepared.request.evidence), system_text(prepared.provider_payload)])
         if not has_broken_word(generated.answer, known):
@@ -897,7 +924,7 @@ class QuestionAnsweringService:
                 if trace is not None:
                     trace["retried"] = True
                 generated = replace(first, reported_cost=None)  # 두 번째 호출이 실패하면 전체 비용을 알 수 없다
-                again = self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None)
+                again = timing.run(REWRITE, lambda: self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None))
                 better = (not has_broken_word(again.answer, known)
                           and len(again.answer) * 2 >= len(first.answer)  # 내용이 크게 줄어든 답은 쓰지 않는다
                           # 뒤에서 안전장치에 걸려 버려질 답으로 바꾸지 않는다
@@ -1002,7 +1029,8 @@ class QuestionAnsweringService:
                 finally:
                     if recorder is not None and recorder.call is not None:
                         self._record_plan_call(context, question, recorder.call)
-        except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError):
+        except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError) as error:
+            self._note_search_error(error)
             return None
 
     def _extract_terms(self, context: QuestionContext, question: str) -> tuple[Extraction | None, str]:
@@ -1079,7 +1107,8 @@ class QuestionAnsweringService:
                     if self._external_plan_audit is not None:
                         self._external_plan_audit(context, selection)
                     return parse_facts(self._adapter_registry.generate_general(prepared).answer, conditions)
-            except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError):
+            except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError) as error:
+                self._note_search_error(error)
                 return {}
         return read
 
@@ -1111,7 +1140,8 @@ class QuestionAnsweringService:
                 requests = parse_plan(generated.answer, target, dropped)
                 if dropped and self._external_plan_dropped_audit is not None:
                     self._external_plan_dropped_audit(context, selection, dropped)
-        except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError):
+        except (ValueError, DocumentUnderstandingError, WorkspaceModelUnavailable, QuestionAnsweringError) as error:
+            self._note_search_error(error)
             return None
         return requests
 
@@ -1477,16 +1507,21 @@ class QuestionAnsweringService:
             raise QuestionAnsweringError("SOURCE_AGGREGATION_ONLY", status=409)
         return tuple(ready)
 
-    def _note_request_start(self, context: QuestionContext, run_id: str) -> None:
-        now = _answer_clock()
+    def _note_request_start(self, context: QuestionContext, run_id: str) -> AnswerTiming:
+        key, now = (context.tenant_id, context.workspace_id, context.actor_id, run_id), _answer_clock()
         with self._external_lock:
             # 승인 확인에서 끝난 요청의 기록은 시간이 지나면 지운다.
-            self._request_started = {k: v for k, v in self._request_started.items() if now - v < REQUEST_TOTAL_SECONDS}
-            self._request_started[(context.tenant_id, context.workspace_id, context.actor_id, run_id)] = now
+            self._request_started = {k: v for k, v in self._request_started.items() if now - v.started < REQUEST_TOTAL_SECONDS}
+            earlier = self._request_started.get(key)
+            # 비밀번호 확인 때 이미 찾아 둔 근거를 다시 쓰므로, 그때 걸린 검색 시간을 따로 남긴다.
+            timing = AnswerTiming(_answer_clock, None if earlier is None else earlier.seconds(SEARCH))
+            self._request_started[key] = timing
+        return timing
 
-    def _take_request_start(self, context: QuestionContext, run_id: str) -> float:
+    def _take_request_start(self, context: QuestionContext, run_id: str) -> AnswerTiming:
         with self._external_lock:
-            return self._request_started.pop((context.tenant_id, context.workspace_id, context.actor_id, run_id), _answer_clock())
+            timing = self._request_started.pop((context.tenant_id, context.workspace_id, context.actor_id, run_id), None)
+        return timing or AnswerTiming(_answer_clock)
 
     def prepare_authorization(
         self, context: QuestionContext, *, source_id: str | None,
@@ -1495,8 +1530,20 @@ class QuestionAnsweringService:
         context_sources: tuple[QuestionInputSource, ...] | None = None,
         run_id: str | None = None,
     ) -> PreparedQuestionAuthorization:
-        if run_id is not None:
-            self._note_request_start(context, run_id)
+        timing = AnswerTiming(_answer_clock) if run_id is None else self._note_request_start(context, run_id)
+        try:
+            return self._prepare_authorization(context, timing, source_id=source_id, source_version_id=source_version_id, question=question,
+                                               context_sources=context_sources, run_id=run_id)
+        except Exception as error:
+            if run_id is not None:  # 여기서 끝나면 ask까지 가지 않으므로 지금 남긴다
+                self._record_timing(context, run_id, self._take_request_start(context, run_id), error)
+            raise
+
+    def _prepare_authorization(
+        self, context: QuestionContext, timing: AnswerTiming, *, source_id: str | None,
+        source_version_id: str | None, question: str,
+        context_sources: tuple[QuestionInputSource, ...] | None, run_id: str | None,
+    ) -> PreparedQuestionAuthorization:
         guide = is_proposal_request(question)  # 문서 작성 안내만 하므로 자료를 찾지도 모델에 보내지도 않는다
         general = guide or is_general_conversation_intent(question) or (source_id is None and source_version_id is None)
         if (source_id is None) != (source_version_id is None):
@@ -1516,14 +1563,14 @@ class QuestionAnsweringService:
             # Freeze authorization against the same evidence that `ask` will
             # use.  Otherwise the later grounded payload changes its digest
             # and the egress authorizer rejects an otherwise valid approval.
-            evidence = self._search_context(context, sources, question, search_trace, question_for_search(question, turns))
+            evidence = self._searching(timing, lambda: self._search_context(context, sources, question, search_trace, question_for_search(question, turns)))
             if not evidence:
                 general = True
         # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
-        external = () if guide else self._external_evidence(context, question, tools, answer_run_id=run_id)
+        external = () if guide else self._searching(timing, lambda: self._external_evidence(context, question, tools, answer_run_id=run_id))
         if self._blocking_verdict(external) is None:
             search_trace["external"] = len(external)  # 관계없어 뺀 것도 찾은 수에는 넣는다
-            external = self._related_evidence(context, question, question_for_search(question, turns), evidence, external)
+            external = self._searching(timing, lambda: self._related_evidence(context, question, question_for_search(question, turns), evidence, external))
         mixed = bool(evidence) and bool(external)
         evidence = merge_evidence(evidence, external)
         use_general = general and not external
@@ -1560,8 +1607,19 @@ class QuestionAnsweringService:
         except WorkspaceModelUnavailable as error:
             raise QuestionAnsweringError(error.code, status=503, retryable=error.retryable) from None
 
-    def ask(
-        self, context: QuestionContext, *, source_id: str | None,
+    def ask(self, context: QuestionContext, *, run_id: str, **options) -> StoredQuestionAnswer:  # type: ignore[no-untyped-def]
+        """질문에 답하고, 성공하든 실패하든 단계별 시간을 남긴다."""
+        timing = self._take_request_start(context, run_id)
+        try:
+            stored = self._ask(context, timing=timing, run_id=run_id, **options)
+        except Exception as error:
+            self._record_timing(context, run_id, timing, error)
+            raise
+        self._record_timing(context, run_id, timing)
+        return stored
+
+    def _ask(
+        self, context: QuestionContext, *, timing: AnswerTiming, source_id: str | None,
         source_version_id: str | None, question: str, run_id: str,
         approved_authorization: Mapping[str, str] | None = None,
         context_mode: str = "raw_only",
@@ -1571,7 +1629,6 @@ class QuestionAnsweringService:
         request_payload: Mapping[str, object] | None = None,
         idempotency_key: str | None = None,
     ) -> StoredQuestionAnswer:
-        request_started = self._take_request_start(context, run_id)
         if (request_payload is None) != (idempotency_key is None):
             raise QuestionAnsweringError("QUESTION_CONTEXT_INVALID")
         logical_payload = dict(request_payload) if request_payload is not None else None
@@ -1612,7 +1669,7 @@ class QuestionAnsweringService:
             else:
                 source_id = sources[0].source_id
                 source_version_id = sources[0].source_version_id
-        external = () if guide else self._external_evidence(context, question, tools, answer_run_id=run_id)
+        external = () if guide else self._searching(timing, lambda: self._external_evidence(context, question, tools, answer_run_id=run_id))
         model_context = WorkspaceModelContext(
             context.tenant_id, context.workspace_id, context.actor_id,
         )
@@ -1658,7 +1715,7 @@ class QuestionAnsweringService:
                         question=question, run_id=run_id,
                         approved_authorization=approved_authorization,
                         context_mode=context_mode, request_fingerprint=request_fingerprint,
-                        failure_capture=capture, external=external, tools=tools, request_started=request_started,
+                        failure_capture=capture, external=external, tools=tools, timing=timing,
                     )
                 except QuestionAnsweringError as error:
                     if self._run_cost_sessions is not None and self._run_cost_sessions.applies(
@@ -1681,7 +1738,7 @@ class QuestionAnsweringService:
                                 question=question, run_id=run_id,
                                 approved_authorization=approved_authorization,
                                 context_mode=context_mode, request_fingerprint=request_fingerprint,
-                                failure_capture=capture, external=external, tools=tools, request_started=request_started,
+                                failure_capture=capture, external=external, tools=tools, timing=timing,
                             )
                     except WorkspaceModelUnavailable:
                         raise error
@@ -1756,8 +1813,9 @@ class QuestionAnsweringService:
         failure_capture: list[_FinalQuestionFailure] | None = None,
         external: tuple[ExternalEvidence, ...] = (),
         tools=None,  # type: ignore[no-untyped-def]
-        request_started: float | None = None,
+        timing: AnswerTiming | None = None,
     ) -> StoredQuestionAnswer:
+        timing = timing or AnswerTiming(_answer_clock)
         cost_session=None if self._run_cost_sessions is None else self._run_cost_sessions.for_call(
             context,selection,run_kind='question',run_id=run_id,
             attempt_key=PostgresQuestionAnsweringRepository._opaque_id('attempt',run_id,selection.deployment_id),
@@ -1846,7 +1904,7 @@ class QuestionAnsweringService:
             recheck()
             try:
                 self._charge_plan_call(context, selection, run_id, question)
-                generated = self._generate_with_run_cost(prepared,general=True,session=cost_session)
+                generated = timing.run(FIRST_ANSWER, lambda: self._generate_with_run_cost(prepared,general=True,session=cost_session))
             except (ValueError, DocumentUnderstandingError) as error:
                 if getattr(error, "timed_out", False):
                     raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
@@ -1883,9 +1941,9 @@ class QuestionAnsweringService:
             )
         turns = self._turns_pointed_to(context, question, run_id)
         search_trace: dict[str, object] = {}
-        local_evidence = () if general else self._search_context(context, sources, question, search_trace, question_for_search(question, turns))
+        local_evidence = () if general else self._searching(timing, lambda: self._search_context(context, sources, question, search_trace, question_for_search(question, turns)))
         search_trace["external"] = len(external)
-        external = self._related_evidence(context, question, question_for_search(question, turns), local_evidence, external)
+        external = self._searching(timing, lambda: self._related_evidence(context, question, question_for_search(question, turns), local_evidence, external))
         evidence = merge_evidence(local_evidence, external)
         if general:  # 소스 없이 선택한 승인 지식만으로 답한다. 실행 기록은 소스 없는 질문으로 남긴다.
             context_mode, sources, source_id, source_version_id = "general_ungrounded", (), None, None
@@ -1995,7 +2053,7 @@ class QuestionAnsweringService:
             self._charge_plan_call(context, selection, run_id, question)
             generate_trace: dict[str, object] = {}
             generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace,
-                                              getattr(external, "verdict", None), recheck, request_started)
+                                              getattr(external, "verdict", None), recheck, timing)
         except (ValueError, DocumentUnderstandingError) as error:
             if getattr(error, "timed_out", False):
                 raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
