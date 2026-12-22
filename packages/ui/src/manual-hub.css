@@ -14,7 +14,7 @@
 .manual-toc ol { display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; }
 .manual-toc li[data-level="2"] { margin-top: 6px; }
 .manual-toc li[data-level="2"]:first-child { margin-top: 0; }
-.manual-toc button { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: 7px; background: transparent; color: inherit; font: 12px/1.4 system-ui; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.manual-toc button { display: block; width: 100%; min-height: 36px; padding: 8px; border: 0; border-radius: 7px; background: transparent; color: inherit; font: 12px/1.4 system-ui; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .manual-toc li[data-level="2"] button { font-weight: 800; }
 .manual-toc li[data-level="3"] button { padding-left: 18px; color: var(--workspace-muted); }
 .manual-toc button:hover, .manual-toc button:focus-visible { background: var(--workspace-surface); outline: 2px solid color-mix(in srgb, var(--workspace-violet) 16%, transparent); }
@@ -28,7 +28,7 @@
 .manual-document-list strong { font-size: 12px; }
 .manual-document-list small { color: var(--workspace-muted); font-size: 12px; line-height: 1.45; }
 .manual-document-list article > div { grid-column: 1 / -1; display: flex; gap: 5px; }
-.manual-document-list article > div button, .manual-reader header button { min-height: 27px; padding: 0 9px; border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-surface); color: inherit; font: 700 9px/1 system-ui; cursor: pointer; }
+.manual-document-list article > div button, .manual-reader header button { min-height: 36px; padding: 0 12px; border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-surface); color: inherit; font: 700 12px/1 system-ui; cursor: pointer; }
 .manual-document-list button:hover:not(:disabled), .manual-document-list button:focus-visible, .manual-reader header button:hover, .manual-reader header button:focus-visible { border-color: var(--workspace-violet); outline: 2px solid color-mix(in srgb, var(--workspace-violet) 16%, transparent); }
 .manual-reader { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--workspace-border); border-radius: 12px; background: var(--workspace-surface-soft); }
 .manual-reader > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 8px 10px; border-bottom: 1px solid var(--workspace-border); background: var(--workspace-surface); }
