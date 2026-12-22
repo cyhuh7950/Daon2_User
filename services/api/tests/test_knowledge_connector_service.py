@@ -191,8 +191,8 @@ class EndpointValidationTests(unittest.TestCase):
     def test_private_document_oauth_is_bound_to_the_exact_tls_issuer_resource_and_scope(self):
         from unittest import mock
 
-        endpoint = "https://daon2-rag-tls.internal:8671/rag/mcp"
-        oauth = {"token_url": "https://daon2-rag-tls.internal:8671/oauth/token", "resource": endpoint,
+        endpoint = "https://rag-tls.internal:8671/rag/mcp"
+        oauth = {"token_url": "https://rag-tls.internal:8671/oauth/token", "resource": endpoint,
                  "scope": "rag.mcp.evidence.read", "client_id": "client-test", "client_secret": "secret-test"}
 
         class ApprovedRegistrationReached(Exception):
@@ -215,7 +215,7 @@ class EndpointValidationTests(unittest.TestCase):
                 service.register(context, spec)
             for override in (
                 {"token_url": "https://other.internal:8671/oauth/token"},
-                {"resource": "https://daon2-rag-tls.internal:8671/other"},
+                {"resource": "https://rag-tls.internal:8671/other"},
                 {"scope": "knowledge.read"},
             ):
                 with self.subTest(override=override), self.assertRaisesRegex(ConnectorError, "CONNECTOR_ENDPOINT_PRIVATE_DENIED"):
@@ -262,7 +262,7 @@ class EndpointValidationTests(unittest.TestCase):
     def test_private_document_http_setting_rejects_anything_but_a_private_ipv4_rag_address(self):
         for configured in (
             "http://8.8.8.8:8670/rag/mcp", "http://127.0.0.1:8670/rag/mcp", "http://169.254.1.1:8670/rag/mcp",
-            "http://0.0.0.0:8670/rag/mcp", "http://daon2.internal:8670/rag/mcp", "http://192.168.40.84/rag/mcp",
+            "http://0.0.0.0:8670/rag/mcp", "http://rag.internal:8670/rag/mcp", "http://192.168.40.84/rag/mcp",
             "http://192.168.40.84:8670/mcp", "http://192.168.40.84:8670/rag/mcp/", "http://192.168.40.84:08670/rag/mcp",
             "https://192.168.40.84:8670/rag/mcp",
         ):
