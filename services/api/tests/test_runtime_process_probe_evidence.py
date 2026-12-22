@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from runtime_process_probe import process_evidence
+import httpx
+
+from runtime_process_probe import process_evidence, response_framing_is_valid
 
 
 class RuntimeProcessProbeEvidenceTests(unittest.TestCase):
@@ -28,6 +30,19 @@ class RuntimeProcessProbeEvidenceTests(unittest.TestCase):
             (evidence / "runtime-process-summary.json").write_text('{"runtime":"changed"}\n', encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "EVIDENCE_MISMATCH:runtime-process-summary.json"):
                 process_evidence(runtime, bff, write=False, check_only=False, evidence_dir=evidence)
+
+    def test_framing_accepts_exactly_one_of_matching_length_or_chunked(self) -> None:
+        cases = (
+            ({"content-length": "2"}, True),
+            ({"transfer-encoding": "chunked"}, True),
+            ({"content-length": "3"}, False),
+            ({"content-length": "2", "transfer-encoding": "chunked"}, False),
+            ({"transfer-encoding": "gzip"}, False),
+            ({}, False),
+        )
+        for headers, expected in cases:
+            with self.subTest(headers=headers):
+                self.assertIs(response_framing_is_valid(httpx.Headers(headers), b"{}"), expected)
 
 
 if __name__ == "__main__":

@@ -66,6 +66,19 @@ def process_evidence(
                 raise RuntimeError(f"EVIDENCE_MISMATCH:{name}")
 
 
+FRAMING_BACKUPS_BODY = json.dumps({"data": "x" * 200_000, "meta": {}}).encode()
+FRAMING_PDF_BODY = b"%PDF-1.4\n% runtime framing probe\n"
+
+
+def response_framing_is_valid(headers: httpx.Headers, content: bytes) -> bool:
+    """Next 16.4.5부터 route 응답의 Content-Length를 빼고 chunked로 보낸다. 둘 중 정확히 하나만 허용한다."""
+    length = headers.get("content-length")
+    transfer = headers.get("transfer-encoding")
+    if length is not None:
+        return transfer is None and length == str(len(content))
+    return transfer is not None and transfer.strip().lower() == "chunked"
+
+
 class NativeFramingUpstream(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -81,11 +94,9 @@ class NativeFramingUpstream(BaseHTTPRequestHandler):
         if not authorization.startswith("Bearer ") or len(authorization) <= len("Bearer "):
             self._respond(401, b'{"error":{"code":"AUTHENTICATION_REQUIRED"}}')
         elif self.path == "/api/v1/backups?workspace_id=workspace-probe":
-            body = json.dumps({"data": "x" * 200_000, "meta": {}}).encode()
-            self._respond(200, body, "application/json; charset=utf-8")
+            self._respond(200, FRAMING_BACKUPS_BODY, "application/json; charset=utf-8")
         elif self.path == "/api/v1/workspaces/workspace-probe/citations/citation-probe/content?notebook_id=notebook-probe":
-            body = b"%PDF-1.4\n% runtime framing probe\n"
-            self._respond(200, body, "application/pdf; version=1.4")
+            self._respond(200, FRAMING_PDF_BODY, "application/pdf; version=1.4")
         else:
             self._respond(404, b'{"error":{"code":"RESOURCE_UNAVAILABLE"}}')
 
@@ -471,8 +482,7 @@ def main() -> None:
                     media_type = response_with_framing.headers.get("content-type", "").split(";", 1)[0].lower()
                     if (
                         media_type != "application/json"
-                        or response_with_framing.headers.get("content-length") != str(len(response_with_framing.content))
-                        or "transfer-encoding" in response_with_framing.headers
+                        or not response_framing_is_valid(response_with_framing.headers, response_with_framing.content)
                     ):
                         raise RuntimeError("NEXT_NATIVE_JSON_FRAMING_FAILED")
                 if (
@@ -600,11 +610,10 @@ def main() -> None:
                     if (
                         framed.status_code != 200
                         or framed.headers.get("content-type", "").split(";", 1)[0].lower() != expected_type
-                        or framed.headers.get("content-length") != str(len(framed.content))
-                        or "transfer-encoding" in framed.headers
+                        or not response_framing_is_valid(framed.headers, framed.content)
                     ):
                         raise RuntimeError("NEXT_NATIVE_FAKE_UPSTREAM_FRAMING_FAILED")
-                if len(framing_recovery.content) <= 128 * 1024 or not framing_pdf.content.startswith(b"%PDF-"):
+                if framing_recovery.content != FRAMING_BACKUPS_BODY or framing_pdf.content != FRAMING_PDF_BODY:
                     raise RuntimeError("NEXT_NATIVE_FAKE_UPSTREAM_BODY_FAILED")
                 framing_next_exit, framing_next_log = stop_process(framing_next_process)
                 framing_next_process = None
