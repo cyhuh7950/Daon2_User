@@ -135,10 +135,6 @@ class _EgressDenied(StudioError):
     """외부 전송 판정에서 막힌 후보(코드는 기존과 같은 PROVIDER_UNAVAILABLE). 모델 호출 전에만 생긴다."""
 
 
-# 정책을 읽지 못해 보내지 않은 것(일시 장애). 정책이 막은 것과 달리 다시 하면 될 수 있다.
-_POLICY_UNREADABLE = frozenset({"EGRESS_POLICY_UNAVAILABLE", "EGRESS_POLICY_STALE"})
-
-
 # 모든 후보가 실패했을 때 남길 오류의 우선순위: 모델이 답했지만 형식이 틀림 > 한도 초과 > 시간 초과 > 연결 없음.
 _FAILURE_RANK = {"PROVIDER_UNAVAILABLE": 0, "PROVIDER_TIMEOUT": 1, "STUDIO_QUOTA_EXCEEDED": 2, "STUDIO_VALIDATION_FAILED": 3}
 
@@ -200,7 +196,7 @@ class StudioTextGenerator:
         size = len((prompt.system + prompt.user).encode("utf-8"))
         decision = self._egress.authorize(context, model, size)
         if not decision.allowed:
-            raise (StudioError if decision.reason in _POLICY_UNREADABLE else _EgressDenied)("PROVIDER_UNAVAILABLE", 503)
+            raise (StudioError if decision.transient else _EgressDenied)("PROVIDER_UNAVAILABLE", 503)
         if decision.masked:
             from dataclasses import replace
             masked_prompt = replace(prompt, user=mask_text(prompt.user))

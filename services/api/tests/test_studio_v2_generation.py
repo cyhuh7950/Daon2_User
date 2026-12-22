@@ -495,11 +495,15 @@ class TextGenerationTests(unittest.TestCase):
 
     def test_unreadable_policy_is_not_reported_as_a_policy_block(self):
         """정책을 읽지 못한 것(DB 지연 등)은 보내지는 않되 차단이 아니라 일시 장애로 알려 다시 시도하게 한다."""
-        from daon2_user_api.studio_egress import EgressDecision
-        for reason in ("EGRESS_POLICY_UNAVAILABLE", "EGRESS_POLICY_STALE"):
-            gate = SimpleNamespace(authorize=lambda *_, reason=reason: EgressDecision(False, reason))
+        from daon2_user_api.egress_policy import EgressPolicyError
+        from daon2_user_api.studio_egress import StudioEgressGate
+        for failure, code in ((RuntimeError("db"), "PROVIDER_UNAVAILABLE"),
+                              (EgressPolicyError("EGRESS_POLICY_UNAVAILABLE", 503), "STUDIO_EGRESS_BLOCKED")):  # 정책이 아예 없음 = 차단
+            def get_effective(_context, failure=failure):
+                raise failure
+            gate = StudioEgressGate(SimpleNamespace(get_effective=get_effective))
             transport = FakeTransport([])
-            with self.subTest(reason), self.assertRaisesRegex(StudioError, "PROVIDER_UNAVAILABLE"):
+            with self.subTest(code), self.assertRaisesRegex(StudioError, code):
                 StudioTextGenerator(FakeResolver({"a": model("CUSTOM", "https://a.example/v1", kind="external_api")}),
                                     FakeCatalog([("a", "m", "MS")]), transport=transport, egress_gate=gate).generate(CTX, PROMPT)
             self.assertEqual(transport.calls, [])

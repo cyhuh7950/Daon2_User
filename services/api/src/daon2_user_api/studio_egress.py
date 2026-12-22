@@ -36,6 +36,7 @@ class EgressDecision:
     allowed: bool
     reason: str
     masked: bool = False
+    transient: bool = False  # 정책을 읽다가 장애가 났다(정책이 막은 것이 아니라 다시 하면 될 수 있음)
 
 
 class StudioEgressGate:
@@ -54,7 +55,7 @@ class StudioEgressGate:
         except EgressPolicyError as error:
             return EgressDecision(False, error.code)
         except Exception:
-            return EgressDecision(False, "EGRESS_POLICY_UNAVAILABLE")
+            return EgressDecision(False, "EGRESS_POLICY_UNAVAILABLE", transient=True)
         host = (urlsplit(model.base_url).hostname or "").lower()
         if effective.mode != "allow_approved_external":
             return EgressDecision(False, "EGRESS_POLICY_DENIED")

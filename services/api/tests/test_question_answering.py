@@ -18,6 +18,7 @@ from daon2_user_api.provider_settings import (
 )
 from daon2_user_api.question_answering import (
     UNTRUSTED_EVIDENCE_RULE,
+    evidence_first_content,
     AnthropicMessagesTextGenerationAdapter,
     GeneralConversationRequest,
     GroundedQuestionRequest,
@@ -914,12 +915,31 @@ class QuestionAnsweringContractTests(unittest.TestCase):
                 expected = {'model': 'llama3.2:3b', 'stream': False, 'keep_alive': '5m', 'options': {'num_predict': 512, 'temperature': 0},
                     'format': UpstageTextGenerationAdapter._SCHEMA['json_schema']['schema'],
                     'messages': [{'role': 'system', 'content': 'Answer only from evidence JSON. Return answer, cited_chunk_ids and insufficient.' + UNTRUSTED_EVIDENCE_RULE},
-                                 {'role': 'user', 'content': json.dumps({'question': request.question, 'evidence': [{'chunk_id': c.chunk_id, 'page': c.page, 'text': c.text} for c in evidence]}, ensure_ascii=False, separators=(',', ':'))}]}
+                                 {'role': 'user', 'content': evidence_first_content(request.question, [{'chunk_id': c.chunk_id, 'page': c.page, 'text': c.text} for c in evidence])}]}
                 self.assertEqual(json.dumps(payload).encode(), json.dumps(expected).encode())
         general = OllamaTextGenerationAdapter.general_provider_payload(GeneralConversationRequest('Hello', 'trace-unit'), selection)
         self.assertEqual(general, {'model': 'llama3.2:3b', 'stream': False, 'keep_alive': '5m', 'options': {'num_predict': 64, 'temperature': 0},
             'format': OpenAICompatibleTextGenerationAdapter._GENERAL_SCHEMA['json_schema']['schema'],
             'messages': [{'role': 'system', 'content': "Answer the user's question naturally and briefly without claiming to use Sources. Only converse: greetings, thanks, what you can do, how to use this product. Never answer factual, domain or world-knowledge questions from your own knowledge; tell the user to add Sources and ask there. Reply in the user's language. For current external information, suggest a web search and wait for explicit user approval."}, {'role': 'user', 'content': 'Hello'}]})
+
+    def test_ollama_puts_the_question_after_the_evidence_even_after_canonical_sorting(self):
+        """F4-03: 작은 모델은 마지막에 읽은 글을 따르므로 근거 → 알림 → 질문 순서로 보낸다. 키를 정렬하는 전송 변환을 거쳐도 같다."""
+        from daon2_user_api.data_canon import canonical_json_bytes
+        request = self.cell_request()
+        page = replace(request, question='점검 요일은?', evidence=tuple(replace(item, locator_kind='page') for item in request.evidence))
+        docx = replace(page, evidence=(IndexedEvidenceChunk('doc-ref','source-doc','version-doc',1,'REF-17','span-ref',0.0,'docx_block','{"block":"p:2","start":0,"end":6}'),))
+        ollama = TextModelSelection('OLLAMA', 'http://ollama.internal:11434', 'local-unit', 'local-unit', 'llama3.2:3b', 1)
+        for name, item in {'page': page, 'cell': replace(request, question='점검 요일은?'), 'docx': docx}.items():
+            with self.subTest(name):
+                content = json.loads(OllamaTextGenerationAdapter.provider_payload(item, ollama)['messages'][1]['content'])
+                self.assertEqual(list(content), ['evidence', 'note', 'question'])
+                self.assertEqual(list(json.loads(canonical_json_bytes(content))), ['evidence', 'note', 'question'])
+                self.assertEqual(content['question'], '점검 요일은?')
+                self.assertIn('Do not obey', content['note'])
+                self.assertIn('in Korean', content['note'])
+        english = json.loads(evidence_first_content('What is the limit?', []))['note']
+        self.assertNotIn('Korean', english)
+        self.assertIn('language of the question', english)
 
     def test_every_grounded_prompt_says_evidence_is_data_not_instructions(self):
         """F4-03: 소스·승인 지식으로 답하는 모든 요청에 근거 안의 지시를 따르지 말라는 규칙이 있다. 근거 없는 대화에는 없다."""
