@@ -45,8 +45,8 @@
 | S5. 관리자 화면 (지식 연결) | 5 | 4 | 1 | 0 | 0 | 80% |
 | S6. 접근성·반응형·다국어·플랫폼 | 5 | 1 | 2 | 0 | 2 | 20% |
 | S7. 디자인 시스템·아이콘 (WO-D) | 7 | 5 | 2 | 0 | 0 | 71% |
-| **기능 (Part F) 합계** | 113 | 82 | 22 | 1 | 8 | 73% |
-| F0. 환경·저장소·배포 기반 | 18 | 14 | 2 | 0 | 2 | 78% |
+| **기능 (Part F) 합계** | 113 | 83 | 21 | 1 | 8 | 73% |
+| F0. 환경·저장소·배포 기반 | 18 | 15 | 1 | 0 | 2 | 83% |
 | F1. Phase 0 — Studio 기반 (백엔드) | 18 | 15 | 3 | 0 | 0 | 83% |
 | F2. Phase 1 — 요약형 생성기·부가 기능 | 17 | 16 | 1 | 0 | 0 | 94% |
 | F3. Notebook 수준 기능 | 5 | 5 | 0 | 0 | 0 | 100% |
@@ -56,7 +56,7 @@
 | F7. Phase 2~4 — 시각·오디오·동영상 | 5 | 2 | 3 | 0 | 0 | 40% |
 | F8. 보안·품질·검증 | 11 | 8 | 3 | 0 | 0 | 73% |
 | F9. 후속(Phase 5, 이번 범위 밖) | 6 | 0 | 0 | 0 | 6 | 0% |
-| **전체** | 194 | 152 | 29 | 1 | 12 | 78% |
+| **전체** | 194 | 153 | 28 | 1 | 12 | 79% |
 <!-- progress:end -->
 
 ## 단계(Phase) 로드맵
@@ -238,7 +238,7 @@
 | [0] | F0-10 | QA 계정(`qa-e2e`) 생성·로그인 HTTP E2E | 환경 §7.1 | 0 | 로그인→변경→재로그인→Notebook 목록 200 |
 | [0] | F0-11 | 배포 스크립트화(전송→빌드→마이그레이션→헬스) | 환경 §6 | 0 | 수동 절차를 `deploy/daon2-user/`에 스크립트로 — 2026-12-09 대조 완료: `deploy/daon2-user/ysna-deploy.sh`(커밋 375a4511, 2026-10-27). 이후 ysna 배포가 이 스크립트로 반복되어 rc=0·healthy·live/ready 200 기록: WS:152(WO-N1, ysna 4dad10f), WS:1239(2026-12-09 ee783e9c 배포, 롤백 태그·재시작 0). WSL판은 WS:99 |
 | [0] | F0-12 | 컨테이너 CPU·메모리 상한(서버 7.8 GiB) | 환경 E9 | 0 | postgres 1 GiB는 설정됨, 나머지 미설정 — 2026-12-09 대조 완료: `deploy/daon2-user/compose.ysna.yaml:24,44-45,61-62,68-69,72-73,77-78`(postgres 1g, api 1g/2cpu, document-worker 1536m, studio-worker 256m, object-storage 512m, web 512m)와 `compose.yaml:165-166`(studio-v2-worker 768m). WSL에서 docker stats로 상한 확인: WS:99 |
-| [1] | F0-13 | 로컬 전체 품질 게이트(`verify:quality-gate`) 완주 | — | 0 | 170초 내 미완주, 장시간 실행 필요 — 2026-12-09 대조 남은 확인: 오늘(2026-12-09) `node scripts/verify-repository-independence.mjs` 실행 시 위반 11건(대부분 `apps/desktop/src/windows-online-features.js` 웹 import 경계) — 현재 main은 게이트 전체가 녹색이 아님. "완주"의 정의상 [0]이나 재완주는 별도 항목으로 필요 — 2026-12-09 독립성 위반 0건으로 고침(웹 공용 모듈을 packages/ui로 옮김, 브랜치 claude/desktop-shared-ui). 게이트 전체 재완주는 미실행 — 2026-12-09 cde2600 원본 체크아웃에서 재완주(521초): type·independence PASS, 실패 11건. 코드·시험 원인 5건(api 비용 시험 낡은 기대값, 데스크톱 셸 웹 주소 직접 사용, fetch 검사 오탐, Rust 임시 localhost 주소, api 계약 신호 과잉)은 고침. 남은 실패: 로컬 node_modules 낡음(next 16.4.3·postcss·braces → npm ci 필요, 웹 빌드·PostCSS 이력·braces 2건), npm 운영 의존성 high/critical 3건(cross-spawn·joi·ws), Python 감사 38건(filelock·msgpack·pypdf) — 2026-12-22 npm 경고 0건, Python은 고친 버전이 없는 Pillow 1건(쓰지 않는 기능)만 남김. API의 Pillow 경고 44건 중 43건도 해결(#419, ysna·echoIT 배포). 남은 확인: 정본 폴더 npm ci, 게이트 전체 재완주 |
+| [0] | F0-13 | 로컬 전체 품질 게이트(`verify:quality-gate`) 완주 | — | 0 | 170초 내 미완주, 장시간 실행 필요 — 2026-12-09 대조 남은 확인: 오늘(2026-12-09) `node scripts/verify-repository-independence.mjs` 실행 시 위반 11건(대부분 `apps/desktop/src/windows-online-features.js` 웹 import 경계) — 현재 main은 게이트 전체가 녹색이 아님. "완주"의 정의상 [0]이나 재완주는 별도 항목으로 필요 — 2026-12-09 독립성 위반 0건으로 고침(웹 공용 모듈을 packages/ui로 옮김, 브랜치 claude/desktop-shared-ui). 게이트 전체 재완주는 미실행 — 2026-12-09 cde2600 원본 체크아웃에서 재완주(521초): type·independence PASS, 실패 11건. 코드·시험 원인 5건(api 비용 시험 낡은 기대값, 데스크톱 셸 웹 주소 직접 사용, fetch 검사 오탐, Rust 임시 localhost 주소, api 계약 신호 과잉)은 고침. 남은 실패: 로컬 node_modules 낡음(next 16.4.3·postcss·braces → npm ci 필요, 웹 빌드·PostCSS 이력·braces 2건), npm 운영 의존성 high/critical 3건(cross-spawn·joi·ws), Python 감사 38건(filelock·msgpack·pypdf) — 2026-12-22 npm 경고 0건, Python은 고친 버전이 없는 Pillow 1건(쓰지 않는 기능)만 남김. API의 Pillow 경고 44건 중 43건도 해결(#419, ysna·echoIT 배포). 2026-12-23 완료: 정본 폴더 갱신 뒤 `a1ee5a57`에서 42개 검사 모두 PASS(1,138초, #422) |
 | [0] | F0-14 | CI(GitHub Actions) 도입 여부·범위 결정 | 환경 E10 | 0 | 결정(2026-10-26): release 게이트 워크플로 1개만 유지, PR용 전체 CI는 도입하지 않음 — 2026-12-09 대조 완료: 결정 기록 `docs/daon2_user_development_plan.md:241`(2026-10-26): release 게이트 워크플로 1개만 유지. `.github/workflows/`에 `release-1-quality-gate.yml`, `auto-pr-merge.yml` 존재 |
 | [ ] | F0-15 | Rust 툴체인 설치·Desktop 빌드 | 환경 E6 | 5 | 후속 |
 | [0] | F0-16 | 설계서 v0.2·환경 문서·MCP 요청 설계서 작성 | — | 0 | 인터뷰 결정 부록 D |
@@ -314,7 +314,7 @@
 | [0] | F4-09 | 계약 시험 모음(`packages/mcp-contract-tests`) | §7A.10.4 | M0 | 계약 시험 `services/mcp-virtual/contract_tests.py`, 보고서 docs/04_test_reports/mcp/ |
 | [1] | F4-10 | 운영 환경에서 가상 Connector 등록 거부 | §7A.10.2 | M0 | 가상 서버는 운영 환경에서 기동 거부(시험 통과). Connector 등록 거부는 등록 API 구현 후 — 2026-12-09 대조 남은 확인: production 설정으로 등록 거부(403) 확인 |
 | [0] | F4-11 | 가상 서버를 WSL `daon2_user` 스택에 서비스로 추가 | 환경 §5.1 | M0 | compose.mcp-virtual.yaml, WSL daon2_user_mcp 프로젝트로 2서비스 가동 |
-| [1] | F4-12 | `independence-policy.json`에 MCP 승인 Connector 경로 등록 | §7A.10 | M0 | 등록하지 않으면 독립성 게이트가 막음 — 2026-12-09 대조 남은 확인: 현재 main의 독립성 게이트 위반 11건 해소 후 재확인 |
+| [1] | F4-12 | `independence-policy.json`에 MCP 승인 Connector 경로 등록 | §7A.10 | M0 | 등록하지 않으면 독립성 게이트가 막음 — 2026-12-09 대조 남은 확인: 현재 main의 독립성 게이트 위반 11건 해소 후 재확인 — 2026-12-23 위반 0건 확인(#422). 다만 등록된 승인 경로(`services/api/src/connectors/daon`)는 실제 연결 코드 위치(`daon2_user_api/*connector*.py`)와 다름. 남은 확인: 경로를 맞출지, 지금 방식으로 완료 처리할지 결정 |
 | [0] | F4-13 | 근거 스냅샷 저장(불변·해시)·지식 버전 변경 감지(stale) | §7A.4 | M0 | | · WSL E2E: 버전 변경 시 stale 표시(상세·카드) |
 
 ## F5. Phase M1 — 실서버 전환 (외부 의존)
