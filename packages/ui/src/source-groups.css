@@ -23,7 +23,7 @@
 .source-bundle__editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 8px 8px; padding: 8px; border: 1px dashed var(--daon-color-border); border-radius: 8px; }
 .source-bundles > .source-bundle__editor { margin: 0; }
 .source-bundle__editor p { flex: 0 0 100%; margin: 0; font-size: 12px; }
-.source-bundle__editor input { flex: 1 1 140px; min-width: 0; min-height: 32px; padding: 0 8px; border: 1px solid var(--daon-color-border); border-radius: 8px; background: var(--daon-color-surface); color: inherit; font: inherit; font-size: 12px; }
+.source-bundle__editor input { flex: 1 1 140px; min-width: 0; min-height: 40px; padding: 0 8px; border: 1px solid var(--daon-color-border); border-radius: 8px; background: var(--daon-color-surface); color: inherit; font: inherit; font-size: 12px; }
 .source-bundle__editor input:focus { border-color: var(--daon-color-accent); outline: 2px solid color-mix(in srgb, var(--daon-color-accent) 20%, transparent); }
 .source-bundle__editor .source-bundles__notice { flex: 0 0 100%; }
 .source-bundle__editor .is-danger { border-color: var(--daon-color-danger); background: var(--daon-color-danger); }

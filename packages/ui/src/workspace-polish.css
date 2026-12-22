@@ -62,7 +62,8 @@
 .adaptive-workspace .styled-check,
 .adaptive-workspace .provider-status { font-size: var(--daon-font-description); }
 .adaptive-workspace .inline-alert { border-radius: var(--daon-radius-2); padding: 10px 14px; }
-.adaptive-workspace button, .adaptive-workspace select { min-height: 36px; }
+.adaptive-workspace button { min-height: 36px; }
+.adaptive-workspace select { min-height: 40px; }
 
 /* 모달 */
 .workspace-modal { border-radius: var(--daon-radius-4); }
@@ -108,7 +109,7 @@
 
 /* 입력창 위 모델·추론 수준 선택 */
 .model-selection-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
-.model-selection-bar select { min-height: 32px; max-width: 100%; min-width: 0; padding: 0 8px; border: 1px solid var(--daon-border, #c9cfdd); border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 12px; }
+.model-selection-bar select { min-height: 40px; max-width: 100%; min-width: 0; padding: 0 8px; border: 1px solid var(--daon-border, #c9cfdd); border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 12px; }
 .model-selection-bar select:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* 입력창 안쪽 아래줄 오른쪽: 모델·추론 수준 선택 + 전송 (질문 입력은 위, 선택·전송은 아래) */
@@ -122,7 +123,7 @@
 .adaptive-workspace .conversation-composer textarea { min-height: 0; height: auto; padding: 8px 12px; border-radius: 16px; font-size: var(--daon-font-body); field-sizing: content; max-height: 9em; }
 .adaptive-workspace .conversation-composer > label:not(.model-selection-bar *) { order: 1; flex: 1 1 200px; min-width: 0; }
 .adaptive-workspace .conversation-composer .model-selection-bar { flex: 0 1 auto; flex-wrap: nowrap; }
-.adaptive-workspace .composer-submit { width: 34px; height: 34px; border-radius: 50%; flex: none; font-size: 15px; }
+.adaptive-workspace .composer-submit { width: 40px; height: 40px; border-radius: 50%; flex: none; font-size: 15px; }
 .assistant-message ul.answer-list { margin: 3px 0; padding-left: 18px; }
 .assistant-message ul.answer-list li { margin: 2px 0; }
 .citation-row a { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
