@@ -112,11 +112,11 @@ function Detail({ studio, outputId, canEdit = true, onBack, onOpenEvidence, onAs
     studio.getOutput(outputId).then((data) => { if (alive) setOutput(data); }).catch((e) => { if (alive) setError(e?.code ?? "STUDIO_REQUEST_FAILED"); });
     return () => { alive = false; };
   }, [studio, outputId]);
-  const loadImage = useCallback(() => studio.downloadExport(outputId, "png"), [studio, outputId]);
+  const loadImage = useCallback(() => studio.getImage(outputId), [studio, outputId]);
   const loadAudio = useCallback(() => studio.getAudio(outputId), [studio, outputId]);
   const loadVideo = useCallback(() => studio.getVideo(outputId), [studio, outputId]);
   const loadSlidesPreview = useCallback(() => studio.getSlidesPreview?.(outputId), [studio, outputId]);
-  const loadCaptions = useCallback(() => studio.downloadExport(outputId, "vtt"), [studio, outputId]);
+  const loadCaptions = useCallback(() => studio.getCaptions(outputId), [studio, outputId]);
   const [stepUp, setStepUp] = useState(null); // { format, pending, error } — 조직이 내보내기 추가 인증을 켠 경우
   const download = async (format, grant) => {
     try {

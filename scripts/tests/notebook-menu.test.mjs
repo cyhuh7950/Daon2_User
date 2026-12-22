@@ -118,7 +118,7 @@ test("맞춤설정 저장 충돌이면 안내하고 저장을 막는다", async 
 test("노트북 복사 대화상자는 범위를 골라 같은 멱등 키로 복사하고, 건너뛴 항목이 있으면 알린 뒤 이동한다(ST-T20)", async () => {
   const calls = [];
   const moved = [];
-  let skipped = { sources: 1, memos: 0, outputs: 0 };
+  let skipped = { sources: 10, memos: 0, outputs: 6 };
   const studio = { copyNotebook: async (input) => { calls.push(input); return { notebook_id: "notebook-new", title: "사본", copied: { sources: 2 }, skipped }; },
     clearChatHistory: async () => {}, getCustomization: async () => ({ instruction: "", version: 0, etag: null }), saveCustomization: async () => ({}) };
   const view = await mount({ studio, title: "원본", counts: { sources: 3 }, onNotebookCopied: (id) => moved.push(id) });
@@ -127,12 +127,14 @@ test("노트북 복사 대화상자는 범위를 골라 같은 멱등 키로 복
     await view.click(findElements(view.container, (n) => n.getAttribute?.("role") === "menuitem")[2]);
     assert.equal(byLabel(view.container, "새 노트북 이름").value, "원본 사본");
     assert.ok(view.container.textContent.includes("소스 (3)"));
+    assert.ok(view.container.textContent.includes("소스로 만든 메모·산출물은 복사하지 않습니다"), "복사하기 전에 미리 알린다");
     await view.click(findElements(view.container, (n) => n.tagName === "INPUT" && (n.type === "checkbox" || n.getAttribute?.("type") === "checkbox"))[1]);  // 메모 제외
     await view.click(buttonByText(view.container, "복사"));
     assert.deepEqual(calls[0].include, { sources: false, memos: false, outputs: true, customization: true });
     assert.match(calls[0].idempotencyKey, /^studio-v2-/u);
     assert.deepEqual(moved, []);
-    assert.ok(view.container.textContent.includes("권한이 없어 1개는 복사하지 않았습니다."));
+    assert.ok(view.container.textContent.includes("소스 10개, 소스로 만든 산출물 6개는 복사하지 않았습니다."), view.container.textContent);
+    assert.ok(!view.container.textContent.includes("권한"));
     await view.click(buttonByText(view.container, "새 노트북 열기"));
     assert.deepEqual(moved, ["notebook-new"]);
   } finally { await view.close(); }

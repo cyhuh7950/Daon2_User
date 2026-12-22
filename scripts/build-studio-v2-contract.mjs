@@ -138,10 +138,11 @@ const schemas = {
   StudioV2Provenance: exact({
     output_id: id, revision_no: { type: "integer" }, type_id: { type: "string" }, format_id: nullable({ type: "string" }),
     instruction: exact({ focus: { type: ["string", "null"] }, customization_applied: { type: "boolean" } }),
+    illustration: { type: "object", additionalProperties: false, properties: { provider: { type: "string" }, model: { type: "string" }, style: { type: "string" } } },
     settings: { type: "object" },
     sources: { type: "array", items: exact({ source_version_id: id, source_id: nullable(id), name: nullable({ type: "string" }), changed: { type: "boolean" } }) },
     evidence: { type: "array", items: ref("StudioV2Evidence") },
-  }),
+  }, ["output_id", "revision_no", "type_id", "format_id", "instruction", "settings", "sources", "evidence"]),
   StudioV2Sharing: exact({ scope: { type: "string", enum: ["notebook"] }, public_link: { type: "boolean", const: false }, notebook_id: id }),
   StudioV2LearningRequest: exact({ revision_no: { type: "integer", minimum: 1 }, kind: { type: "string", enum: ["flashcard", "quiz"] }, payload: { type: "object" } }),
   StudioV2LearningReceipt: exact({ attempt_id: id }),
@@ -248,6 +249,8 @@ const op = (operationId, parameters, responses, requestBody) => ({
 const S = "/api/v1/workspaces/{id}/notebooks/{notebook_id}/studio";
 const binary = (description) => ({ description, headers: { ETag: { schema: { type: "string" } }, "Content-Disposition": { schema: { type: "string" } } },
   content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } });
+// 화면 표시용 파일(내려받기가 아니라 내보내기 추가 인증을 받지 않는다)
+const viewFile = (description, type) => ({ description, headers: { ETag: { schema: { type: "string" } } }, content: { [type]: { schema: { type: "string", format: "binary" } } } });
 
 const paths = {
   [`${S}/types`]: { get: op("listStudioV2Types", base, { "200": okJson("StudioV2TypesEnvelope") }) },
@@ -278,6 +281,9 @@ const paths = {
   [`${S}/outputs/{output_id}/exports/{format_name}`]: { get: op("exportStudioV2Output", [...out, P("FormatName"), P("Revision")], { "200": binary("Attachment") }) },
   [`${S}/outputs/{output_id}/audio`]: { get: op("getStudioV2Audio", out, { "200": binary("Audio overview mp3 (supports single Range)"), "206": binary("Partial audio") }) },
   [`${S}/outputs/{output_id}/video`]: { get: op("getStudioV2Video", out, { "200": binary("Video overview mp4 (supports single Range)"), "206": binary("Partial video") }) },
+  [`${S}/outputs/{output_id}/slides-preview`]: { get: op("getStudioV2SlidesPreview", out, { "200": viewFile("Slides preview PNG (all slides stacked vertically, current revision)", "image/png") }) },
+  [`${S}/outputs/{output_id}/image`]: { get: op("getStudioV2Image", out, { "200": viewFile("Infographic PNG for on-screen viewing", "image/png") }) },
+  [`${S}/outputs/{output_id}/captions`]: { get: op("getStudioV2Captions", out, { "200": viewFile("Video captions (WebVTT) for the player", "text/vtt") }) },
   [`${S}/outputs/{output_id}/sharing`]: { get: op("getStudioV2Sharing", out, { "200": okJson("StudioV2SharingEnvelope") }) },
   [`${S}/outputs/{output_id}/learning-attempts`]: {
     get: op("listStudioV2LearningAttempts", out, { "200": okJson("StudioV2LearningAttemptsEnvelope") }),

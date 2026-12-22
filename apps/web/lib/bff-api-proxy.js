@@ -218,8 +218,9 @@ function studioV2Route(method, segments) {
   if (rest.length === 3 && rest[2] === "audio") {
     return make(`/outputs/${id}/audio`, ["GET"], { timeoutMs: 60_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });
   }
-  if (rest.length === 3 && rest[2] === "slides-preview") {
-    return make(`/outputs/${id}/slides-preview`, ["GET"], { timeoutMs: 30_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });
+  // 화면 표시용 그림·자막. 내려받기(exports)와 달리 추가 인증을 받지 않는다.
+  if (rest.length === 3 && ["slides-preview", "image", "captions"].includes(rest[2])) {
+    return make(`/outputs/${id}/${rest[2]}`, ["GET"], { timeoutMs: 30_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });
   }
   if (rest.length === 3 && rest[2] === "video") {
     return make(`/outputs/${id}/video`, ["GET"], { timeoutMs: 60_000, maxResponseBytes: STUDIO_V2_EXPORT_BYTES });

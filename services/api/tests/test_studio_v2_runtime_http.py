@@ -46,6 +46,14 @@ class FakeV2:
         self._record("slides_preview", ctx, output_id)
         return {"content": b"PNG0" + bytes(60), "content_type": "image/png", "duration_ms": None, "sha256": "ef" * 32, "revision_no": 2}
 
+    def get_infographic_image(self, ctx, output_id):
+        self._record("infographic_image", ctx, output_id)
+        return {"content": b"PNG1" + bytes(60), "sha256": "ab" * 32}
+
+    def get_video_captions(self, ctx, output_id):
+        self._record("video_captions", ctx, output_id)
+        return {"content": b"WEBVTT", "sha256": "cd" * 32}
+
     def get_audio(self, ctx, output_id):
         self._record("audio", ctx, output_id)
         return {"content": bytes(range(200)), "content_type": "audio/mpeg", "duration_ms": 1234, "sha256": "ab" * 32, "revision_no": 1}
@@ -281,6 +289,21 @@ class StudioV2RuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((ok.status_code, ok.headers["content-type"], len(ok.content)), (200, "image/png", 64))
         self.assertIn("no-store", ok.headers["cache-control"])
         self.assertEqual((missing.status_code, missing.json()["error"]["code"]), (404, "RESOURCE_UNAVAILABLE"))
+
+    async def test_view_image_and_captions_do_not_need_export_step_up(self):
+        self.dependencies.identity_repository.add_step_up_action("tenant-001", "studio_export_download")
+        from daon2_user_api.identity import IdentityError
+        with self.authenticated(), patch.object(self.identity, "consume_step_up", side_effect=IdentityError("STEP_UP_REQUIRED", 403)):
+            image = await self.client.get(BASE + "/outputs/" + OID + "/image", cookies=self.cookies)
+            captions = await self.client.get(BASE + "/outputs/" + OID + "/captions", cookies=self.cookies)
+            export = await self.client.get(BASE + "/outputs/" + OID + "/exports/png", cookies=self.cookies)
+            with_query = await self.client.get(BASE + "/outputs/" + OID + "/image?revision=1", cookies=self.cookies)
+        self.assertEqual((image.status_code, image.headers["content-type"], len(image.content)), (200, "image/png", 64))
+        self.assertIn("no-store", image.headers["cache-control"])
+        self.assertNotIn("content-disposition", image.headers)
+        self.assertEqual((captions.status_code, captions.headers["content-type"].split(";")[0], captions.content), (200, "text/vtt", b"WEBVTT"))
+        self.assertEqual(export.status_code, 403)   # 내려받기는 그대로 추가 인증을 요구한다
+        self.assertEqual(with_query.status_code, 400)
 
     async def test_video_route_serves_mp4_and_vtt_is_an_allowed_export_format(self):
         with self.authenticated():

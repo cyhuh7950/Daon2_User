@@ -279,6 +279,19 @@ test("슬라이드 화면 그림은 GET으로 받고 PNG만 받아들인다", as
   await assert.rejects(getStudioSlidesPreview("ws-1", OID, { notebookId: "nb-1", fetchImpl: wrong.fetchImpl }), { code: "STUDIO_RESPONSE_INVALID" });
 });
 
+for (const [name, fn, suffix, type] of [["인포그래픽 화면 그림", "getStudioImage", "image", "image/png"], ["동영상 자막", "getStudioCaptions", "captions", "text/vtt"]]) {
+  test(`${name}은 내보내기가 아닌 조회 주소로 받고 정한 형식만 받아들인다`, async () => {
+    const api = await import("../../packages/ui/src/studio-v2-api.js");
+    const ok = recorder(() => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": `${type}; charset=utf-8` } }));
+    const result = await api[fn]("ws-1", OID, { notebookId: "nb-1", fetchImpl: ok.fetchImpl });
+    assert.equal(ok.calls[0].url, `${BASE}/outputs/${OID}/${suffix}`);
+    assert.equal(ok.calls[0].init.method, "GET");
+    assert.deepEqual([[...result.bytes], result.contentType], [[1, 2, 3], type]);
+    const wrong = recorder(() => new Response("x", { status: 200, headers: { "Content-Type": "text/html" } }));
+    await assert.rejects(api[fn]("ws-1", OID, { notebookId: "nb-1", fetchImpl: wrong.fetchImpl }), { code: "STUDIO_RESPONSE_INVALID" });
+  });
+}
+
 test("유형 조회는 삽화 정보(illustration)를 받고, 없으면 쓸 수 없음 기본값을 붙인다", async () => {
   const types = [{ type_id: "slides", available: true, export_formats: ["pptx"], presets: [] }];
   const withInfo = recorder(() => reply({ types, limits: { user_concurrency: 2 }, illustration: { available: true, inspect_available: false, max_images: 6, expression: "editable" } }));
