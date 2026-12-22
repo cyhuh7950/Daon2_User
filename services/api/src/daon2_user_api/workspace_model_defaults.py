@@ -369,6 +369,7 @@ class ResolvedModel:
     _released: bool = field(default=False, repr=False, compare=False)
     adapter_type: str = ""
     reasoning_level: str | None = None
+    grounded_reasoning_level: str | None = None  # 근거로 답할 때만 쓰는 기본 추론 수준. 사용자가 고른 reasoning_level이 먼저다
     connection_name: str | None = None  # 관리자가 정한 연결 이름(답변 과정 표시용, 비밀값 아님)
 
     @property

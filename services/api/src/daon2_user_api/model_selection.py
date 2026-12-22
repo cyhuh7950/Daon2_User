@@ -42,6 +42,17 @@ def is_reasoning_router(provider_code: str, base_url: str) -> bool:
     return provider_code == "CUSTOM" and "media-bridge-gateway" in (base_url or "").casefold()
 
 
+def default_grounded_reasoning_level(base_url: str, provider_code: str, model_id: str) -> str | None:
+    """사용자가 모델을 고르지 않았을 때 근거로 답하는 추론 수준.
+
+    Media Bridge의 solar-pro4는 기본 수준에서 낱말을 틀리는 답이 잦아 「높음」을 쓴다(같은 질문: 기본 16건 중 3건, 높음 12건 중 0건).
+    확인한 모델만 넣는다. 다른 모델은 그대로 둔다.
+    """
+    if provider_code == "CUSTOM" and is_reasoning_router(provider_code, base_url) and model_id.rsplit("/", 1)[-1] == "solar-pro4":
+        return "high"
+    return None
+
+
 _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 
 
