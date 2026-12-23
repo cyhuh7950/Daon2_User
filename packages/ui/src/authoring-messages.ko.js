@@ -267,6 +267,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.flag_code.slide_overflow": "글자가 많아 줄임(장수 유지)",
   "authoring.flag_code.slide_cut": "글이 문장 중간에서 잘림",
   "authoring.flag_code.NOTES_WITHHELD": "발표자 메모 비움(작성 지시가 섞임)",
+  "authoring.flag_code.SLIDE_EMPTY": "본문을 쓰지 못함(확인 필요)",
   "authoring.flag_code.NUMBER_WITHHELD": "근거에 없는 숫자(확인 필요)",
   "authoring.flag_code.slide_shortened": "글자가 많아 줄임(장수 유지)",
   "authoring.flag_code.STORYLINE_FALLBACK": "장표 기획을 기본 모양으로 대신함",

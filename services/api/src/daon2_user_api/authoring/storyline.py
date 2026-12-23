@@ -25,7 +25,7 @@ from .prompt_echo import PromptGuard
 from .slide_plan import (BODY_ISSUE, BUDGET_TEXT, FIELD_TEXT, HEADLINE_MAX, MAX_RUN, NOTES_ISSUE, PENDING_NOTE, SLIDE_TYPES,
                          _ITEM_SCHEMA, _TABLE_SCHEMA, _CHART_SCHEMA, _as,
                          _budget_issues, _business_name, _chart_cards, _clip, _coerce, _drop_pending, _is_meta_headline, _merged,
-                         _numbers, _parts, _profile_block, _s, _unescaped, _unsupported_numbers, authoring_schema, cell_limit, item_limit,
+                         _numbers, _parts, _profile_block, _s, _unescaped, _unmark, _unsupported_numbers, authoring_schema, cell_limit, item_limit,
                          shown_fields, slide_shape)
 from .slide_capacity import headline_lines, item_limits
 from .style_profile import _clean
@@ -38,6 +38,7 @@ FALLBACK_FLAG = "STORYLINE_FALLBACK"
 SHORTENED_FLAG = "slide_shortened"  # 작성 때 글자 예산을 넘어 줄인 장표(참고). 배포 전 리비전은 같은 뜻으로 "slide_overflow"
 LEGACY_SHORTENED_FLAG = "slide_overflow"
 NOTES_FLAG = "NOTES_WITHHELD"  # 발표자 메모에 작성 지시가 섞여 다시 써도 남아 메모를 비운 장표
+EMPTY_FLAG = "SLIDE_EMPTY"  # 모델이 본문을 비워 보내, 다시 물어도 비어 메모로 채웠거나 빈 채로 둔 장표
 CUT_FLAG = "slide_cut"  # 줄이다가 문장이 끝나지 않은 채 잘린 장표(문제로 센다)
 FIELD_CHARS = 200  # 기획 purpose·needs 글자 상한
 GLOSSARY_BYTES = 2048  # 용어집 JSON(UTF-8) 상한
@@ -64,7 +65,9 @@ STORYLINE_SCHEMA = {"type": "object", "properties": {"slides": {"type": "array",
 _WRITE_SCHEMA = {"type": "object", "properties": {
     "slides": {"type": "array", "items": {"type": "object", "properties": {
         "slide_no": {"type": "integer"}, "visual": {"type": "string", "enum": list(STORYLINE_TYPES)}, "headline": {"type": "string"},
-        "items": {"type": "array", "items": _ITEM_SCHEMA}, "table": _TABLE_SCHEMA, "chart": _CHART_SCHEMA,
+        "items": {"type": "array", "items": _ITEM_SCHEMA,
+                  "description": "이 유형의 항목, 비우지 말 것(table은 table, chart는 chart에 내용). 대본(notes)에만 쓰지 않는다"},
+        "table": _TABLE_SCHEMA, "chart": _CHART_SCHEMA,
         "notes": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}},
         "required": ["slide_no", "visual", "headline", "items", "table", "chart", "notes", "refs"]}},
     "terms": {"type": "array", "items": {"type": "object", "properties": {"term": {"type": "string"}, "value": {"type": "string"}},
@@ -562,7 +565,23 @@ def _headline_numbers_missing(slide: Mapping[str, Any], evidence_texts: Mapping[
 
 
 def has_content(slide: Mapping[str, Any] | None) -> bool:
-    return slide is not None and bool(slide["items"] or slide["table"] or slide["chart"])
+    """본문(항목·표·차트)에 보일 글이 있는가. 빈 항목이나 빈칸뿐인 표는 내용이 아니다."""
+    return slide is not None and bool(slide["chart"] or any(_merged(item).strip() for item in slide["items"])
+                                      or slide["table"] and any(str(cell).strip() for row in slide["table"]["rows"] for cell in row))
+
+
+EMPTY_ISSUE = "본문이 비었습니다. 발표 대본(notes)에만 쓰지 말고, 화면에 보일 내용을 이 유형의 칸(items·table·chart)에 쓰세요."
+
+
+def fill_empty(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]]) -> None:
+    """다시 물어도 본문이 빈 장표(slides·flags를 바꾼다): 모델이 메모에 쓴 말을 핵심 문장으로 올리고, 메모도 없으면 빈 채로 둔다. 둘 다 `EMPTY_FLAG`로 알린다."""
+    for number, slide in slides.items():
+        if has_content(slide):
+            continue
+        script = " ".join(_unmark(_note_parts(slide["notes"])[0])[0].split())
+        text = _shorten(script, SLIDE_TYPES["text"]["text"])[0] if script else ""
+        slides[number] = {**slide, "visual": "text", "items": [{"title": "", "text": text, "value": None}] if text else [], "table": None, "chart": None}
+        flags[number] = [*flags[number], EMPTY_FLAG]
 
 
 def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_texts: Mapping[str, str],
