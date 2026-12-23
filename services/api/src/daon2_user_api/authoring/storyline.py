@@ -10,9 +10,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import unicodedata
 from typing import Any, Callable, Mapping, Sequence
 
+from ..document_understanding_adapter import _evidence_anchors, source_anchors
 from ..studio_context_builder import ContextPack, Passage
 from ..studio_text_generation import StudioPrompt
 from ..studio_validation import Warnings, check_anchors
@@ -27,6 +30,8 @@ from .slide_plan import (BODY_ISSUE, BUDGET_TEXT, FIELD_TEXT, HEADLINE_MAX, MAX_
                          shown_fields, slide_shape)
 from .slide_capacity import headline_lines, item_limits
 from .style_profile import _clean
+
+_LOG = logging.getLogger(__name__)
 
 STORYLINE_TYPES = tuple(visual for visual in VISUALS if visual not in ("cover", "agenda", "section", "requirements"))
 FALLBACK_TYPES = ("cards", "steps", "compare", "grid")
@@ -670,6 +675,35 @@ def separate_notes(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]
 
 def _glossary_bytes(glossary: Sequence[Mapping[str, Any]]) -> int:
     return len(json.dumps(list(glossary), ensure_ascii=False).encode("utf-8"))
+
+
+_COUNTED = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)([천백십만억조]*)([가-힣A-Za-z%]?)")  # 숫자, 큰 수, 바로 붙은 단위 첫 글자
+
+
+def _counted(text: str) -> set[tuple[str, str, str]]:
+    found = _COUNTED.findall(re.sub(r"(?<=\d),(?=\d{3})", "", unicodedata.normalize("NFKC", text)))
+    return {row for row in found if row[1] or row[2]}
+
+
+def grounded_terms(terms: Any, evidence: Sequence[str]) -> list[Any]:
+    """모델이 새로 정한 용어(글 또는 {term, value}) 중 숫자·날짜·식별자가 모두 근거에 있는 것만. 용어는 뒤 장표·소목차의 기획과 본문에
+    "정해진 값"으로 넘어가므로, 근거에 없는 숫자 하나가 문서 전체로 퍼진다. 단위까지 같아야 한다(근거의 "2단계"는 "2곳"의 근거가 아니다)."""
+    source = "\n".join(evidence)
+    anchors = source_anchors(source)
+    counted = _counted(source) | _counted(re.sub(r"(?<=[\d천백십만억조])[ \t]+(?=[가-힣A-Za-z%])", "", source))
+    counted |= {(number, big, "") for number, big, _ in counted if big}  # "3억"의 근거는 "3억원"
+    out = []
+    for item in terms if isinstance(terms, list) else []:
+        text = f"{item.get('term') or ''} {item.get('value') or ''}" if isinstance(item, Mapping) else item
+        if not isinstance(text, str):
+            continue
+        found = _evidence_anchors(text)
+        bare = any(anchor.startswith("number:") for anchor in found)  # 대조 함수가 단위를 모르는 숫자는 붙은 글자로 대조
+        if found <= anchors and not (bare and _counted(text) - counted):
+            out.append(item)
+    if isinstance(terms, list) and len(out) < len(terms):
+        _LOG.warning("AUTHORING_TERMS_WITHHELD count=%d", len(terms) - len(out))
+    return out
 
 
 def merge_glossary(glossary: Sequence[Mapping[str, Any]], terms: Any) -> list[dict[str, str]]:

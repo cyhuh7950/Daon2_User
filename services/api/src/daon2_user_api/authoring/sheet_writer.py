@@ -17,7 +17,7 @@ from .sheet_evidence import BUSINESS, COMMON, Evidence, content_kind, is_past_pr
 from .sheet_story import (SAMPLE_FLAG, Written, answer_cells, body_text, check_sheets, cut_cells, given_answers, long_cells, mark_pending, nameless, official, sheet_answer_prompt,
                           sheet_plan_prompt, sheet_rows_prompt, sheet_tighten_prompt, sheet_write_prompt, short_prompt, short_texts, shorter_cells, smaller_sheet, tightened,
                           validate_sheet_plan, with_answers, with_cells, with_tables)
-from .storyline import storyline_chunks
+from .storyline import grounded_terms, storyline_chunks
 from .style_profile import _REFERENCE_PARTY
 
 REWRITES = 2
@@ -247,7 +247,8 @@ class SheetWriter:
             if number in done:
                 done[number] = self._tighten(done[number], row, evidence, kind, used, needs)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
-        return done, terms, provider
+        # 옛 제안서 구간은 넣지 않는다: 그 사업의 금액·기간·건수가 용어집으로 이번 제안서에 퍼진다
+        return done, grounded_terms(terms, [label, str(unit.get("purpose") or ""), overview, *evidence.allowed]), provider
 
     def _tighten(self, found: Written, row: Mapping[str, Any], evidence: Evidence, kind: str, used: Mapping[int, Any],
                  needs: Mapping[str, str]) -> Written:
