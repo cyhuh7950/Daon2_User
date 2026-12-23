@@ -61,6 +61,10 @@ export function reduce(state, action) {
   }
 }
 
+/** 진행 상태 조회가 이어서 실패할 때: 간격을 두 배씩(최대 10배) 늘려 이 횟수까지만 다시 묻는다(3초 주기면 약 3분). */
+export const POLL_RETRY_LIMIT = 10;
+export const retryDelay = (interval, failures) => interval * Math.min(2 ** Math.max(0, failures - 1), 10);
+
 export function hasActiveJob(outputs) {
   return outputs.some((o) => ACTIVE.has(o.status));
 }

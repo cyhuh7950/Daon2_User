@@ -111,6 +111,23 @@ test("타일 클릭은 선택한 소스로 createOutput을 호출하고 생성 �
   } finally { await view.close(); }
 });
 
+test("목록 조회가 한 번 실패해도 다시 물어 생성 완료를 보여 준다", async () => {
+  const studio = fakeStudio([item({ title: "만드는 중인 보고서", status: "generating", current_revision: 0 })]);
+  const list = studio.listOutputs;
+  const view = await mount(studio);
+  try {
+    let polls = 0;
+    studio.listOutputs = async (...args) => {
+      polls += 1;
+      if (polls === 1) throw new Error("network");
+      studio.outputs[0] = item({ title: "다 만든 보고서" });
+      return list(...args);
+    };
+    for (let i = 0; i < 100 && !text(view.container).includes("다 만든 보고서"); i += 1) await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    assert.ok(text(view.container).includes("다 만든 보고서"));
+  } finally { await view.close(); }
+});
+
 test("생성 오류는 안전한 문구의 경고 배너로 표시한다", async () => {
   const studio = fakeStudio([]);
   studio.createOutput = async () => { const error = new Error("x"); error.code = "STUDIO_NO_READY_SOURCE"; throw error; };

@@ -331,6 +331,93 @@ test("분석 중에는 진행 안내를, 오류는 안전한 문구를 보인다
   } finally { await failing.close(); }
 });
 
+const generatingSession = { ...base, state: "generating", job_status: "generating", pending_questions: [], requests: [] };
+const wait = (view, ms) => view.act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+const until = async (view, done) => { for (let i = 0; i < 200 && !done(); i += 1) await wait(view, 10); assert.ok(done(), "기다린 상태가 되지 않았다"); };
+const alerts = (view) => findElements(view.container, (n) => n.getAttribute?.("role") === "alert");
+
+/** 몇 번째 조회인지에 따라 답하는 studio. answers의 함수는 던지고, 값은 돌려준다. 마지막 값은 되풀이한다. */
+function answering(answers) {
+  const studio = fakeStudio([generatingSession]);
+  studio.loads = 0;
+  studio.asked = new Set();
+  studio.authoring.getSession = async (id) => {
+    studio.asked.add(id);
+    const answer = answers[Math.min(studio.loads, answers.length - 1)];
+    studio.loads += 1;
+    if (typeof answer === "function") throw answer();
+    return answer;
+  };
+  return studio;
+}
+const httpError = (code, status) => () => Object.assign(new Error(code), { code, status });
+
+test("작성 중에 상태 조회가 한 번 실패해도 다시 물어 완료를 보여 준다", async () => {
+  const done = { ...base, state: "completed", pending_questions: [], requests: [], document: DOCUMENT };
+  for (const broken of [httpError("STUDIO_REQUEST_FAILED", 502), () => new TypeError("Failed to fetch")]) {
+    const studio = answering([generatingSession, broken, done]);
+    const view = await mount(studio, { outputId: OID, pollMs: 20 });
+    try {
+      await until(view, () => text(view).includes("근거 있는 문장."));
+      assert.equal(alerts(view).length, 0);
+      assert.deepEqual([...studio.asked], [OID]); // 같은 작업만 다시 묻는다
+      assert.deepEqual(studio.calls, []); // 새 생성·작성 요청은 보내지 않는다
+    } finally { await view.close(); }
+  }
+});
+
+test("재조회는 정한 횟수에서 멈추고, 다시 확인을 누르면 서버에서 끝난 문서를 보여 준다", async () => {
+  const down = httpError("STUDIO_REQUEST_FAILED", 502);
+  const done = { ...base, state: "completed", pending_questions: [], requests: [], document: DOCUMENT };
+  const studio = answering([generatingSession, ...Array(10).fill(down), done]);
+  const view = await mount(studio, { outputId: OID, pollMs: 2 });
+  try {
+    await until(view, () => text(view).includes("다시 확인하고") || studio.loads >= 11);
+    await until(view, () => Boolean(buttonByText(view.container, "다시 확인")));
+    for (let i = 0; i < 10; i += 1) await wait(view, 10);
+    assert.equal(studio.loads, 11, "첫 조회 1번 + 재조회 10번");
+    assert.equal(alerts(view).length, 1);
+    await view.click(buttonByText(view.container, "다시 확인"));
+    await until(view, () => text(view).includes("근거 있는 문장."));
+    assert.equal(alerts(view).length, 0);
+    assert.deepEqual([[...studio.asked], studio.calls], [[OID], []]);
+  } finally { await view.close(); }
+});
+
+test("상태 조회가 계속 실패하면 알리고, 이어지면 알림을 지운다", async () => {
+  const down = httpError("STUDIO_REQUEST_FAILED", 502);
+  const studio = answering([generatingSession, down, down, down, down, down, down, generatingSession]);
+  const view = await mount(studio, { outputId: OID, pollMs: 20 });
+  try {
+    await until(view, () => alerts(view).length === 1);
+    assert.ok(studio.loads >= 4, "한두 번 실패로는 알리지 않는다");
+    assert.ok(alerts(view)[0].textContent.includes("다시 확인"));
+    await until(view, () => alerts(view).length === 0);
+  } finally { await view.close(); }
+});
+
+test("없어졌거나 로그인이 끝난 문서는 되풀이해 묻지 않는다", async () => {
+  for (const [code, status] of [["RESOURCE_UNAVAILABLE", 404], ["AUTHENTICATION_REQUIRED", 401]]) {
+    const studio = answering([generatingSession, httpError(code, status)]);
+    const view = await mount(studio, { outputId: OID, pollMs: 20 });
+    try {
+      await until(view, () => alerts(view).length === 1);
+      for (let i = 0; i < 15; i += 1) await wait(view, 10); // 다시 물을 시간(20ms)을 넉넉히 준다
+      assert.equal(studio.loads, 2);
+      assert.equal(alerts(view).length, 1);
+    } finally { await view.close(); }
+  }
+});
+
+test("처음 여는 조회가 실패해도 다시 물어 연다", async () => {
+  const studio = answering([httpError("STUDIO_REQUEST_FAILED", 502), { ...base, state: "completed", pending_questions: [], requests: [], document: DOCUMENT }]);
+  const view = await mount(studio, { outputId: OID, pollMs: 20 });
+  try {
+    await until(view, () => text(view).includes("근거 있는 문장."));
+    assert.equal(alerts(view).length, 0);
+  } finally { await view.close(); }
+});
+
 // ---- 약관·계약서 템플릿(WO-A1 A2) ----
 const TERMS_DOC = { notice: "AI 작성 초안, 전문가 검토 필요", style: "terms", coverage: [], requirements: [], assumptions: [], open_items: [],
   sections: [{ key: "premium", title: "제5장 보험료", delete_suggested: ["기준에만 있던 문장입니다."], paragraphs: [

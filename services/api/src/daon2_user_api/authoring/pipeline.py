@@ -54,7 +54,7 @@ from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labe
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
-    slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
+    separate_notes, has_content, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -1466,9 +1466,21 @@ class AuthoringPipeline:
                 again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
                 second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label, size=size)
                 if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
-                    generation, result, data = again, second, again.data
+                    generation, result, second, data = again, second, result, again.data
+                for number, slide in second[0].items():  # 고른 답에 없거나 빈 장표는 다른 답에서 채운다(장수와 본문을 지킨다)
+                    if has_content(slide) and not has_content(result[0].get(number)):
+                        result[0][number], result[1][number] = slide, second[1][number]
             except StudioError:
                 pass  # 처음 답을 쓴다
+
+        def rewrite(leaked: list[Mapping[str, Any]], issues: list[str]) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]]] | None:
+            ctx.cancel_check()
+            try:
+                fresh = self._llm.generate(ctx.context, slide_write_prompt(leaked, **options, violations=issues), cancel_check=ctx.cancel_check)
+            except StudioError:
+                return None
+            return validate_written(fresh.data, leaked, evidence_texts, body_numbers, overview, label=label, size=size)[:2]
+        separate_notes(result[0], result[1], batch, slide_guard(batch, evidence_texts, overview=overview, label=label, size=size), rewrite)
         terms = data.get("terms") if isinstance(data, Mapping) else None
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return result[0], result[1], terms, provider
