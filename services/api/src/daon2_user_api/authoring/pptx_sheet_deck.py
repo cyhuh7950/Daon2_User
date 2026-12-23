@@ -19,12 +19,13 @@ from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 
 from .pptx_clone import clone_slide
 from .pptx_render import FIXED_TIME, _delete_slide, _normalize_zip, _write_notes
-from .pptx_sheet_fill import FillResult, _put_lines, _set_size, fill_sheet
+from .pptx_sheet_fill import FillResult, _put_lines, _set_size, fill_sheet, group_names
 from .pptx_sheets import Cell, Sheet, bodies_of, read_sheets, text_height
 
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _EMU_PT = 12700
 _BLANK_MAX = 0.25
+_SMALL_TITLE = 20  # 이 글자 수 이하인 맨 위 칸은 쪽의 작은 제목으로 본다
 _ROMAN = ((10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
 
 
@@ -111,6 +112,12 @@ def _split_page(maker: _Maker, index: int, page: dict, sheet: Sheet) -> tuple[di
     """(이 장에 들어가는 만큼, 다음 장에 이을 나머지). 실제로 넣어 보고 나눈다."""
     values = page.get("values") or {}
     tables = values.get("tables") or {}
+    if any(table.groups for table in sheet.tables):  # 묶음 이름은 다음 장 첫 행에도 있어야 한다
+        shapes = {table.id: table for table in sheet.tables}
+        tables = {name: {**table, "rows": group_names(shapes[name], [[str(cell or "") for cell in row] for row in table.get("rows") or []])}
+                  if name in shapes else table for name, table in tables.items()}
+        values = {**values, "tables": tables}
+        page = {**page, "values": values}
     if not any(len(table.get("rows") or []) > 1 for table in tables.values()):
         return page, None
 
@@ -138,6 +145,10 @@ def _split_page(maker: _Maker, index: int, page: dict, sheet: Sheet) -> tuple[di
         if at < len(rows):
             later[name] = {**{key: value for key, value in table.items() if key != "full"}, "rows": rows[at:], "bars": bars[at:]}
     kept = {cell.id for cell in sheet.all_cells() if cell.role in ("heading", "key_message")}  # 핵심 메시지를 빼면 그 자리가 휑하게 빈다
+    plain = [cell for cell in sheet.cells if cell.role == "text" and cell.shapes]
+    first = min(plain, key=lambda cell: cell.y, default=None)
+    if first is not None and first.limit <= _SMALL_TITLE:  # 맨 위 작은 제목은 이어지는 쪽에도 있어야 어느 쪽의 표인지 안다
+        kept.add(first.id)
     headline = str(page.get("headline") or "")
     more = {**page, "headline": headline if headline.endswith(CONTINUED) or not headline else headline + CONTINUED, "notes": "",
             "values": {**values, "cells": {name: text for name, text in (values.get("cells") or {}).items() if name in kept}, "tables": later}}

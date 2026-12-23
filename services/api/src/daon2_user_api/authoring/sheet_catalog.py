@@ -117,15 +117,15 @@ class SheetBook:
 
             def put(rows: list[list[str]]) -> FillResult:
                 return self.probe(index, {"cells": cells, "tables": {table.id: {"columns": [], "rows": rows, "full": True}}})
-            fixed = len(table.limits) if table.merged or table.period else 0
+            fixed = len(table.limits) if table.period else 0
             base = 0 if fixed else len(put([["가"] * len(table.limits)] * count).dropped)  # 이 표와 상관없이 빠지는 글
             share = ROW_SHARES[-1]
-            for share in () if table.merged or table.period else ROW_SHARES:
+            for share in () if table.period else ROW_SHARES:
                 found = put([[(_FILL * (size // len(_FILL) + 1))[:max(1, size)].strip() for size in sizes(share)]] * count)
                 if table.id not in found.shown and table.id not in found.overflow and len(found.dropped) <= base:
                     break
             else:
-                share = 1.0 if table.merged or table.period else ROW_SHARES[-1]
+                share = 1.0 if table.period else ROW_SHARES[-1]
             self._limits[key] = [min(shown_limit(limit), max(min(limit, NARROW), int(limit * share * ROW_MARGIN))) if limit else 0 for limit in table.limits]
         return self._limits[key]
 
@@ -327,13 +327,13 @@ def _spec(sheet: Sheet, months: int | None = None, plain: bool = False) -> str:
         names = ", ".join(json.dumps("(값)" if index in form else " ".join(table.columns[index].split()) or f"열 {index + 1}", ensure_ascii=False)
                           for index in text)
         limits = "·".join(str(shown_limit(table.limits[index])) for index in text)
-        rows = f"행은 꼭 {table.rows}개" if table.merged else f"행 {min(3, table.max_rows)}~{table.max_rows}개"
+        rows = f"행 {min(3, table.max_rows)}~{table.max_rows}개"
         out.append(f"- 표 {table.id}: 열 {len(text)}개, 칸 글자 수 {limits}자 이하, {rows}"
-                   + (f"({table.rows}개보다 많이 쓰면 칸 글을 그만큼 더 짧게)" if not table.merged and table.max_rows > table.rows else ""))
+                   + (f"({table.rows}개보다 많이 쓰면 칸 글을 그만큼 더 짧게)" if table.max_rows > table.rows else ""))
         out.append(f"  머리 글(columns): [{names}]")
-        if table.hidden:
-            spots = [f"{at}행 {text.index(index) + 1}열" for at, index in sorted(table.hidden) if at and index in text]
-            out.append("  위나 왼쪽 칸에 합쳐져 보이지 않는 칸(빈 글로 둡니다): " + ", ".join(spots[:30]))
+        groups = [f"{text.index(index) + 1}열" for index in table.groups if index in text]
+        if groups:
+            out.append(f"  {'·'.join(groups)}은 묶음 이름입니다. 이어지는 행에 같은 이름을 쓰면 한 칸으로 합쳐 보입니다")
         if form:
             out.append("  이름과 값이 번갈아 놓인 표입니다. columns의 (값) 자리에도 실제 값을 쓰고, rows에는 그다음 줄부터 씁니다")
         if table.period:

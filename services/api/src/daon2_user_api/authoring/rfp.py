@@ -364,6 +364,23 @@ def _with_spaces(rows: list[dict[str, Any]], llm, context) -> None:  # type: ign
             row["text"] = new + row["text"][len(old):]
 
 
+_OBLIGATION = re.compile(r"(?:하여야|해야|되어야|이어야)\s*(?:한다|함|하며|하고|합니다)")
+_TO_DO = re.compile(r"[가-힣]\s?것(?=\s*(?:[.。)\n]|$))")  # 「…제공할 것」 문체의 과업내용서
+_REQUEST = re.compile(r"제안\s*요청")
+_PROPOSAL = re.compile(r"제\s*안\s*서")
+PROPOSAL_LEAST = 3000  # 이보다 짧은 글은 판정하지 않는다
+
+
+def looks_like_proposal(source: SourceText) -> bool:
+    """제안요청서 자리에 고른 파일이 완성된 제안서로 보이는가. 제안요청서·과업내용서는 의무 표현이 많고(실제 문서 1만 자당 38회),
+    제안서에는 거의 없다(0.2회). 이름이나 첫머리에 「제안서」가 있을 때만 본다."""
+    text = "\n".join(section.text for section in source.sections).replace("\uf000", " ")
+    if len(text) < PROPOSAL_LEAST or _REQUEST.search(source.filename) or not _PROPOSAL.search(f"{source.filename}\n{text[:2000]}"):
+        return False
+    per = len(text) / 10_000
+    return len(_OBLIGATION.findall(text)) + len(_TO_DO.findall(text)) < 2 * per and len(_REQUEST.findall(text)) < max(2.0, per)
+
+
 def scan_requirements(sources: Sequence[SourceText], llm, context, *, budget_chars: int,  # type: ignore[no-untyped-def]
                       progress: Callable[[int, str], None] | None = None,
                       cancel_check: Callable[[], None] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
@@ -371,6 +388,7 @@ def scan_requirements(sources: Sequence[SourceText], llm, context, *, budget_cha
     official = {at: rows for at, source in enumerate(sources) for rows in [official_requirements(source)] if rows}
     pieces = [(source, window) for at, source in enumerate(sources) if at not in official for window in _windows(source, budget_chars)]
     warnings = [f"REQUIREMENTS_SOURCE_TRUNCATED:{source.filename}" for source in sources if source.truncated]
+    warnings += [f"REQUIREMENTS_SOURCE_IS_PROPOSAL:{source.filename}" for at, source in enumerate(sources) if at not in official and looks_like_proposal(source)]
     if len(pieces) > MAX_WINDOWS:
         warnings.append(f"REQUIREMENTS_WINDOW_LIMIT:{MAX_WINDOWS}")
         pieces = pieces[:MAX_WINDOWS]

@@ -163,6 +163,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.review.col.source": "출처 파일",
   "authoring.review.col.mandatory": "필수",
   "authoring.review.warning.REQUIREMENTS_MODEL_PARTIAL": "구간 {detail}개는 모델 분석에 실패해 규칙으로만 찾았습니다. 빠진 요구사항이 있는지 확인해 주세요.",
+  "authoring.review.warning.REQUIREMENTS_SOURCE_IS_PROPOSAL": "{detail}은(는) 제안요청서가 아니라 제안서로 보입니다. 제안요청서를 골랐는지 확인하고, 잘못 골랐으면 새로 시작해 주세요.",
   "authoring.review.warning.REQUIREMENTS_SOURCE_TRUNCATED": "{detail} 파일이 너무 길어 앞부분까지만 읽었습니다.",
   "authoring.review.warning.REQUIREMENTS_WINDOW_LIMIT": "분량이 많아 {detail}개 구간까지만 읽었습니다.",
   "authoring.review.warning.REQUIREMENTS_LIMIT": "요구사항이 많아 앞의 {detail}건만 표시합니다.",

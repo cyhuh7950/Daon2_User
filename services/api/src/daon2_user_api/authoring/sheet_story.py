@@ -311,7 +311,7 @@ def sheet_write_prompt(rows: Sequence[Mapping[str, Any]], book: SheetBook, *, un
         index = int(row["sheet"])
         plan.append("spec:\n" + _lined(book.spec(index, months, plain=not book.themed(index, _topic(unit, label)))))
         plan += [_fitting(book, index, table, len(official(row.get("requirements")))) for table in book.sheets[index].tables
-                 if not table.merged and not table.period]
+                 if not table.period]
         before = list(dict.fromkeys(name for names in (used or {}).get(int(row["sheet"]), {}).values() for name in sorted(names)))
         if before:
             plan.append("앞 장표에서 쓴 이름: " + ", ".join(_clean(name.replace("\n", " ")) for name in before[:USED_NAMES]))
@@ -458,7 +458,7 @@ def answer_cells(found: Written, book: SheetBook) -> dict[str, tuple[str, int]]:
            if not sheet.tables and cell.role == "text" and cell.limit >= ANSWER_LEAST and cell.id not in taken}
     for table in sheet.tables:
         rows = (found.values["tables"].get(table.id) or {}).get("rows") or []
-        if not rows or table.merged:
+        if not rows:
             continue
         limits = book.row_limits(found.sheet, table, len(rows))
         column = max(range(len(limits)), key=lambda at: (limits[at], at))

@@ -141,6 +141,18 @@ class ScanRequirementsTests(unittest.TestCase):
         self.assertEqual(len(requirements), 1)
         self.assertEqual(warnings, ["REQUIREMENTS_MODEL_PARTIAL:1"])
 
+    def test_a_finished_proposal_in_the_rfp_slot_is_reported(self):
+        proposal = "당사는 검증된 방법으로 사업을 수행합니다. 제안서의 품질 관리 체계를 제공합니다. " * 120
+        _, warnings = scan([source("v1", "통합 구축 제안서.pdf", *[proposal[i:i + 900] for i in range(0, len(proposal), 900)])])
+        self.assertIn("REQUIREMENTS_SOURCE_IS_PROPOSAL:통합 구축 제안서.pdf", warnings)
+
+    def test_real_request_documents_are_not_taken_for_a_proposal(self):
+        rfp = "제안요청 내용에 따라 제안사는 보안 대책을 수립하여야 한다. 시험 결과를 제출하여야 한다. " * 120
+        long = "사업 개요와 현황을 설명한다. 대상 업무의 범위와 기간을 적는다. " * 150
+        for name, text in (("제안서 작성요령.pdf", rfp), ("제안요청서.pdf", long), ("과업내용서.pdf", long), ("짧은 제안서.pdf", "제안서를 제공합니다.")):
+            _, warnings = scan([source("v1", name, *[text[i:i + 900] for i in range(0, len(text), 900)])])
+            self.assertFalse([w for w in warnings if w.startswith("REQUIREMENTS_SOURCE_IS_PROPOSAL")], name)
+
     def test_truncated_file_and_window_limit_are_reported(self):
         texts = ["가" * 900 for _ in range(MAX_WINDOWS + 3)]
         llm = Llm()

@@ -89,9 +89,8 @@ class SheetTable:
     rows: int  # 머리 행을 뺀 행 수
     max_rows: int
     period: list[int]  # 일정 막대 열
-    merged: bool
     period_names: list[str] = field(default_factory=list)  # 일정 열의 원래 머리 글
-    hidden: frozenset[tuple[int, int]] = frozenset()  # 다른 칸에 합쳐져 보이지 않는 칸(머리 행 0부터의 행, 열)
+    groups: list[int] = field(default_factory=list)  # 원래 칸이 합쳐져 있던 본문 열. 같은 값이 이어지면 쓴 글에 맞춰 다시 합친다
 
 
 @dataclass
@@ -627,8 +626,7 @@ def _table(box: _Box, guide: bool) -> SheetTable:
     table = box.shape.table
     rows = list(table.rows)
     size = next((int(node.get("sz")) / 100 for node in box.shape._element.iter(f"{{{_A}}}rPr") if node.get("sz")), 10.0)
-    merged = any(tc.get(name) not in (None, "0", "1", "false") or (name.endswith("Merge") and tc.get(name) in ("1", "true"))
-                 for tc in box.shape._element.iter(f"{{{_A}}}tc") for name in ("gridSpan", "rowSpan", "hMerge", "vMerge"))
+    groups = sorted({index for tr in table._tbl.tr_lst[1:] for index, tc in enumerate(tr.tc_lst) if tc.get("vMerge") in ("1", "true")})
     columns = [cell.text.strip() for cell in rows[0].cells]
     grid = [list(row.cells) for row in rows[1:]]
     period = [index for index, name in enumerate(columns)
@@ -640,10 +638,8 @@ def _table(box: _Box, guide: bool) -> SheetTable:
               for index, column in enumerate(table.columns)]
     most = max(len(grid), int(height / (size * _LINE * line * _EMU_PT * 2 + 60000)) - 1)
     return SheetTable(f"t{box.index}", box.index, columns if guide else [""] * len(columns), limits, len(grid),
-                      len(grid) if merged else most, period if len(period) >= 3 else [], merged,
-                      [columns[index] for index in period] if len(period) >= 3 else [],
-                      frozenset((at, index) for at, tr in enumerate(table._tbl.tr_lst) for index, tc in enumerate(tr.tc_lst)
-                                if tc.get("hMerge") in ("1", "true") or tc.get("vMerge") in ("1", "true")))
+                      most, period if len(period) >= 3 else [],
+                      [columns[index] for index in period] if len(period) >= 3 else [], groups)
 
 
 def _sections(page: _Page, sheet: Sheet, free: list[_Box], pictures: list[PictureSlot]) -> list[Section]:
