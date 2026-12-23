@@ -52,6 +52,9 @@ _BUDGET = re.compile(rf"(?:사업비|예산|계약\s?금액|사업\s?금액|추�
 _PAYMENT = re.compile(rf"(선금|선급금|착수금|중도금|잔금|기성금)[^\n\d%]{{0,15}}({_NUM})\s?%")
 _UNIT = "|".join(f"(?P<u{at}>{shape})" for at, (shape, _, _) in enumerate(_UNITS))
 _START = r"(?<![A-Za-z0-9_.])(?<![A-Za-z]-)(?<!\d,)(?<!제)(?<!제\s)"  # 「제3회」는 차례를 부르는 이름
+# 「3억 6,000만원」을 줄여 쓴 「3억6천」「3억 6,000」. 억 뒤의 수는 만 단위로 읽는다. 뒤에 단위가 오면(「3억 6천 건」) 적힌 대로 읽는다
+_BRIEF = (rf"(?P<brief>\d{{1,4}}\s?억\s?(?:\d[천백]|\d,\d{{3}}|\d{{3,4}}))(?![\d,.])(?:{_TAIL})"
+          rf"(?!\s?(?:여\s?)?(?:[십백천]?만|{'|'.join(shape for shape, _, _ in _UNITS)}))")
 _FACT = re.compile(
     rf"{_START}(?P<y>(?:19|20)\d\d)\s?(?:년\s?|[.\-/]\s?)(?P<m>\d{{1,2}})(?:\s?월|(?=\s?[.\-/]))(?:(?:\s?[.\-/])?\s?(?P<d>\d{{1,2}})(?:\s?일|(?!\d)))?"
     rf"|{_START}(?P<m2>\d{{1,2}})\s?월\s?(?P<d2>\d{{1,2}})\s?일"
@@ -60,6 +63,7 @@ _FACT = re.compile(
     rf"|{_START}(?P<m3>1[0-2]|0?[1-9])(?:\s?[~∼〜～-]\s?(?P<m4>1[0-2]|0?[1-9]))?\s?월(?:{_TAIL})"
     rf"|[₩￦]\s?(?P<won>{_AMOUNT})|\$\s?(?P<usd>{_AMOUNT})"
     rf"|(?<=['‘’])(?P<short>\d\d)\s?년"
+    rf"|{_START}{_BRIEF}"
     rf"|{_START}(?P<a>{_AMOUNT})(?:\s?[~∼〜～-]\s?(?P<b>{_AMOUNT}))?\s?(?:여\s?)?(?:{_UNIT})", re.I)
 _SECOND_DAY = re.compile(r"(?:19|20)\d\d\s?[.\-/]\s?\d{1,2}\s?[.\-/]\s?\d{1,2}\s?\.?\s?[~∼〜～]\s?(\d{1,2})\s?[.\-/]\s?(\d{1,2})(?!\d)")
 _LOOSE = re.compile(rf"(?:(?<=\|)|(?<=\t)|^)\s*({_NUM})\s*(?=\||\t|$)|{_START}({_NUM})\s(?=[A-Za-z]{{2}})", re.M)  # 표의 숫자만 있는 칸, 영어 낱말 앞
@@ -123,6 +127,8 @@ def _figures(match: re.Match[str]) -> list[_Figure]:
         return [_Figure(("달", int(month))) for month in (match["m3"], match["m4"]) if month]
     if match["won"] or match["usd"]:
         return [_figure("원" if match["won"] else "달러", match["won"] or match["usd"])]
+    if match["brief"]:
+        return [_figure("원", f"{match['brief']}만")]
     if match["short"]:
         return [_Figure(("해", 2000 + int(match["short"])))]
     at = next(at for at in range(len(_UNITS)) if match[f"u{at}"] is not None)
@@ -388,7 +394,7 @@ class NumberCheck:
     def masked(self, text: str, around: str = "", near: Sequence[str] = ()) -> str:
         """자료에 없는 숫자의 숫자 부분만 가린 글. 단위와 나머지 글은 그대로 둔다."""
         for match in reversed(self._missing(text, around, near)):
-            names = ("b", "a") if match["a"] else ("d", "m", "y", "d2", "m2", "year2", "year", "year4", "year3", "m4", "m3", "won", "usd", "short")
+            names = ("b", "a") if match["a"] else ("d", "m", "y", "d2", "m2", "year2", "year", "year4", "year3", "m4", "m3", "won", "usd", "short", "brief")
             for name in names:
                 if match[name]:
                     text = text[:match.start(name)] + MASK + text[match.end(name):]

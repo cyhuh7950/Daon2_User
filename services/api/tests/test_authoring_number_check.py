@@ -183,3 +183,18 @@ def test_a_number_with_a_comma_is_read_whole_under_a_column_with_another_unit(va
     check = NumberCheck(["월 평균 검색 요청은 1,200건, 내보내기 요청은 800건이다."])
     table = {"columns": ["단계", "검색 요청(월)", "내보내기 요청(월)"], "rows": [["사전검토", value, "800건"]]}
     assert ground_table(table, check)["rows"] == [["사전검토", shown, "800건"]]
+
+
+@pytest.mark.parametrize("text, invented", [
+    ("3억6천", []), ("3억 6천", []), ("3억 6,000", []), ("3억 6000 규모", []), ("총 3억 6천으로 추진", []), ("3억6천만원", []), ("3.6억", []),
+    ("3억", ["3억"]), ("3억 7천", ["3억 7천"]), ("3억6백", ["3억6백"]), ("4억 6,000", ["4억 6,000"]), ("3억 6천 건", ["3억 6천 건"])])
+def test_an_amount_written_short_is_read_as_ten_thousands(text, invented):
+    """「3억 6,000만원」을 줄여 쓴 「3억6천」은 앞의 「3억」만 떼어 읽지 않는다. 다른 금액은 통째로 가린다."""
+    check = NumberCheck(["사업비는 3억 6,000만원이다."])
+    assert check.invented(text) == invented
+    assert check.masked(text) == (text if not invented else "○○ 건" if "건" in text else "○○")
+
+
+def test_a_short_amount_in_the_sources_supports_the_full_one():
+    check = NumberCheck(["사업비는 3억 6천으로 한다."])
+    assert check.invented("사업비 3억 6,000만원") == [] and check.invented("사업비 3억원") == ["3억원"]
