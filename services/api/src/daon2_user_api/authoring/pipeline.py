@@ -55,7 +55,7 @@ from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
 from .number_check import MARK, NUMBERS_FLAG, NumberCheck, differs, flag_earlier_units, ground_numbers, ground_plan, ground_slides, ground_unit, mask_plan
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, grounded_terms, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
-    separate_notes, has_content, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
+    separate_notes, has_content, fill_empty, EMPTY_ISSUE, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -1586,8 +1586,15 @@ class AuthoringPipeline:
             except StudioError:
                 return None
             return validated(fresh.data, leaked)[:2]
+        for row in batch:  # 묶어 물으면 옆 표 장표를 따라 항목을 또 비우므로(실측) 빈 장표는 그 장표만 따로 묻는다
+            number = int(row["slide_no"])
+            if number in result[0] and not has_content(result[0][number]):
+                fresh = rewrite([row], [f"{number}번 장표: {EMPTY_ISSUE}"])
+                if fresh is not None and has_content(fresh[0].get(number)):
+                    result[0][number], result[1][number] = fresh[0][number], fresh[1][number]
         guard = slide_guard(batch, evidence_texts, overview=overview, label=label, size=size)
         separate_notes(result[0], result[1], batch, guard, rewrite)
+        fill_empty(result[0], result[1])
 
         def rewrite_clean(asked: list[Mapping[str, Any]], issues: list[str]) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]]] | None:
             fresh = rewrite(asked, issues)  # 숫자를 고치려다 작성 지시가 섞인 장표는 쓰지 않는다
