@@ -16,9 +16,8 @@ import unicodedata
 from typing import Any, Callable, Mapping, Sequence
 
 from ..document_understanding_adapter import _evidence_anchors, source_anchors
-from ..studio_context_builder import ContextPack, Passage
 from ..studio_text_generation import StudioPrompt
-from ..studio_validation import Warnings, check_anchors
+from .number_check import NumberCheck, differs
 from .outline import outline_labels
 from .outline_pages import AGENDA_PER_SLIDE
 from .pptx_layouts import VISUALS
@@ -464,11 +463,6 @@ def slide_write_prompt(rows: Sequence[Mapping[str, Any]], *, unit: Mapping[str, 
                         prompt_version="authoring-slide-write-v2", schema_name="authoring_slide_write")
 
 
-def _evidence_pack(refs: Sequence[str], evidence_texts: Mapping[str, str]) -> ContextPack:
-    return ContextPack(tuple(Passage(ref, "", "", "", None, "page", "", None, evidence_texts[ref]) for ref in refs if ref in evidence_texts),
-                       False, 0)
-
-
 def _slide_text(slide: Mapping[str, Any]) -> str:
     parts = [_merged(item) for item in slide["items"]]  # 항목 글(헤드라인은 기획 문장이라 대조하지 않는다)
     if slide["table"]:
@@ -559,6 +553,8 @@ def _headline_numbers_missing(slide: Mapping[str, Any], evidence_texts: Mapping[
     wanted = _numbers(str(slide.get("headline") or ""))
     if not wanted:
         return False
+    evidence = [overview, *(evidence_texts.get(ref, "") for ref in slide.get("refs") or [])]
+    wanted = _numbers(NumberCheck(evidence).unproven(str(slide["headline"])))
     known = set(body_numbers) | _numbers(overview) | _numbers(_slide_text(slide)) | _numbers(label)
     for ref in slide.get("refs") or []:
         known |= _numbers(evidence_texts.get(ref, ""))
@@ -609,10 +605,8 @@ def validate_written(data: Any, rows: Sequence[Mapping[str, Any]], evidence_text
             violations.append(f"{number}번 장표: {slide['visual']} 내용(항목·표·차트)이 비어 있습니다")
         slide, overflow, cut = _fit(slide, size)
         if slide["refs"]:
-            warnings = Warnings()
-            known = [*slide["refs"], "overview"]  # 사업 개요(사용자가 적은 내용 포함)도 이번 사업의 근거다
-            check_anchors(_slide_text(slide), known, _evidence_pack(known, {**evidence_texts, "overview": overview}), warnings, f"slides.{number}")
-            if warnings.items:
+            # 사업 개요(사용자가 적은 내용 포함)도 이번 사업의 근거다
+            if differs(_slide_text(slide), [overview, *(evidence_texts[ref] for ref in slide["refs"])]):
                 flags.append("ANCHOR_MISMATCH")
         checked = slide
         if FALLBACK_FLAG in (row.get("flags") or []):  # 서버가 붙인 번호("2/3"·"(2)")만 빼고 대조

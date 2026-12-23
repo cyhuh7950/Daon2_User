@@ -53,7 +53,7 @@ from .sheet_outline import add_matrix, promised, template_books
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
-from .number_check import MARK, NUMBERS_FLAG, NumberCheck, flag_earlier_units, ground_numbers, ground_plan, ground_slides, ground_unit, mask_plan
+from .number_check import MARK, NUMBERS_FLAG, NumberCheck, differs, flag_earlier_units, ground_numbers, ground_plan, ground_slides, ground_unit, mask_plan
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, grounded_terms, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
     separate_notes, has_content, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
@@ -1113,8 +1113,9 @@ class AuthoringPipeline:
                     Passage(row["ref"], "", "", "", None, "page", str(row["page"]), None, row["text"]) for row in material if row["ref"] in refs), False, 0)
                 # 근거로 산출한 값(합계·비율 등)은 근거 글자에 그대로 없어도 어긋난 숫자가 아니다
                 derived = numbers.derived(text) if numbers is not None else ""
-                check_anchors(text, refs, ContextPack(tuple(replace(p, text=f"{p.text}\n{derived}") for p in evidence_pack.passages), False, 0), warnings, path)
                 evidence_texts.extend(p.text for p in evidence_pack.passages)
+                if differs(text, [*evidence_texts, derived]):  # 사용자가 적은 입력도 이번 사업의 근거다
+                    warnings.add("ANCHOR_MISMATCH", path)
             if template.style == "proposal":
                 _check_current_facts(text, evidence_texts, warnings, path)
                 if (rfp_passages and not any(_WEEKLY_DEMO.search(p.text) for p in rfp_passages if p.ref in refs)
