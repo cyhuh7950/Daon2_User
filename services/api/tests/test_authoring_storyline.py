@@ -15,7 +15,7 @@ from daon2_user_api.authoring.outline_pages import allocate, outline_units
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.service import AuthoringService
 from daon2_user_api.authoring.storyline import (GLOSSARY_BYTES, OVERVIEW_CHARS, STORYLINE_TYPES, business_overview, fallback_storyline,
-                                                 merge_glossary, slide_paragraphs, slide_write_prompt, storyline_prompt, unit_paragraphs,
+                                                 grounded_terms, merge_glossary, slide_paragraphs, slide_write_prompt, storyline_prompt, unit_paragraphs,
                                                  validate_storyline, validate_written)
 from daon2_user_api.authoring.templates import AuthoringError
 from daon2_user_api.studio_source_reader import SourceSection, SourceText
@@ -226,6 +226,24 @@ def test_glossary_first_wins_and_2kb_limit():
     big = merge_glossary(glossary, [{"term": f"용어{i}", "value": "값" * 60} for i in range(100)])
     assert len(json.dumps(big, ensure_ascii=False).encode("utf-8")) <= GLOSSARY_BYTES == 2048
     assert big[:2] == glossary and 2 < len(big) < 102
+
+
+@pytest.mark.parametrize("value, kept", [
+    ("10만명", False), ("3억달러", False), ("10만원", True), ("3억", True), ("3억 원", True),  # 큰 수는 뒤의 단위까지
+    ("40%", False), ("2시간", False), ("2곳", False), ("140건", False),  # 근거에 없거나 다른 단위로만 있는 숫자
+    ("24시간", True), ("24 시간 상시", True), ("1200명", True), ("3단계", True), ("99.90%", True), ("5일부터", True),
+    ("ISO 27001 인증", True), ("상시 관제", True), ("", True)])
+def test_terms_keep_only_numbers_found_in_the_evidence(value, kept):
+    """모델이 정한 용어의 숫자는 근거에 같은 단위로 있어야 뒤 장표로 넘긴다(근거에 없는 「40%」가 덱 전체로 퍼졌다)."""
+    evidence = ["2. 현황\n24시간 관제, 운영자 1,200명, 40건 접수, 2단계와 3 단계", "가용성 99.9%, 5일 이내, ISO 27001 기준, 10만 원, 3억원"]
+    row = {"term": "관제 기준", "value": value}
+    assert grounded_terms([row], evidence) == ([row] if kept else [])
+    assert grounded_terms([f"관제 기준 {value}"], evidence) == ([f"관제 기준 {value}"] if kept else [])
+
+
+def test_terms_check_the_name_too_and_ignore_broken_rows():
+    assert grounded_terms([{"term": "처리 2시간", "value": ""}, None, {"term": "보안"}, 3], ["보안 대책"]) == [{"term": "보안"}]
+    assert grounded_terms(None, []) == grounded_terms("40%", ["40%"]) == []
 
 
 def test_business_overview_limit():
@@ -1177,3 +1195,26 @@ def test_dates_numbers_and_list_marks_are_not_sentence_ends(text):
 def test_real_sentence_end_is_kept(first):
     from daon2_user_api.authoring.storyline import _shorten
     assert _shorten(first + " 뒤 문장은 길어서 들어가지 않습니다", len(first) + 8) == (first, True)
+
+
+class InventingLlm(SlideLlm):
+    """근거에 없는 숫자를 용어로 정하고, 용어집에 있으면 기획에 그대로 옮기는 모델(ysna 시험 덱에서 본 동작)."""
+
+    def generate(self, context, prompt, cancel_check=None):
+        found = super().generate(context, prompt, cancel_check)
+        if prompt.schema_name == "authoring_slide_write":
+            found.data["terms"] = [{"term": "반복 작업 비중", "value": "40%"}, {"term": "보안 대책", "value": "대응"}, {"term": "운영", "value": "24시간"}]
+        if prompt.schema_name == "authoring_storyline" and "40%" in prompt.user:
+            for slide in found.data["slides"]:
+                slide["needs"] = "반복 작업 비중 40%"
+        return found
+
+
+def test_an_invented_number_does_not_spread_through_the_glossary():
+    session = ppt_session()
+    session["request_text"] = "24시간 운영 제안"  # 사용자가 준 숫자는 근거다
+    llm = InventingLlm()
+    store = run(session, llm)
+    assert store.session["glossary"] == [{"term": "보안 대책", "value": "대응"}, {"term": "운영", "value": "24시간"}]
+    assert not any("40%" in prompt.user for prompt in llm.prompts)
+    assert "40%" not in json.dumps(store.session["units"], ensure_ascii=False)

@@ -215,3 +215,14 @@ def test_one_name_that_stays_does_not_keep_the_others():
 def test_a_company_nobody_mentioned_is_not_called_the_proposer():
     result, _ = write(with_last("㈜한결은 화면 개발"), {}, evidence())
     assert result.values["cells"][LAST] == "전문 업체는 화면 개발" and PENDING_FLAG in result.flags
+
+
+def test_terms_from_a_sheet_carry_only_numbers_of_this_project():
+    """용어집은 다음 장표로 넘어가므로 근거에 없는 숫자와 옛 제안서에만 있는 숫자는 넣지 않는다."""
+    rows = [{"term": "처리 시간", "value": "2시간"}, {"term": "옛 사업 규모", "value": "35억"}, {"term": "기간", "value": "5개월"}, {"term": "관제", "value": "상시"}]
+    writer = SheetWriter(SimpleNamespace(context=None, cancel_check=lambda: None), Llm({**filled(RESPONSE), "terms": rows}, {}), BOOK, [], [], 0, 9000,
+                         lambda passage: passage, {})
+    writer.evidence = lambda *_, **__: evidence(past=[("P1", "사업 규모 35억")])
+    _, terms, _ = writer.write({"units": [], "outline": []}, {**UNIT, "key": "u"}, [row_of(RESPONSE)], label="1. 구성", overview="", glossary=[],
+                               gather=lambda _: [])
+    assert {row["term"] for row in terms} == {"기간", "관제"}

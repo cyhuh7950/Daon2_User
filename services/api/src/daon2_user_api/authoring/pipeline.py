@@ -53,7 +53,7 @@ from .sheet_outline import add_matrix, promised, template_books
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
-from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
+from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, grounded_terms, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
     separate_notes, has_content, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
@@ -872,11 +872,14 @@ class AuthoringPipeline:
         # F8-06: 다시 써도 빠진 필수 요구는 미결 목록에 남긴다(대응표의 missing과 함께 사람이 확인)
         required = [text_field(f"필수 요구 미반영: {text}", 300) for text in
                     self._missing_requirement_numbers(session, unit, section_ids, requirements, {"paragraphs": paragraphs})]
+        known = [unit["title"], section_label, purpose, outline_block, f"{stages}단계" if stages else "", str(session.get("request_text") or ""), *inputs.values(), *(str(row.get("text") or "") for row in session["requirements"]),
+                 *(f"{p.heading}\n{p.text}" for p in pack.passages), *(f"{row.get('heading') or ''}\n{row.get('text') or ''}" for row in material or [])]
+        kept = grounded_terms([text_field(t, 60) for t in result_data.get("terms") or [] if isinstance(t, str) and t.strip()], known)[:20]
         # 자료가 없거나 근거가 맞지 않을 때: 사용자 설정이 「계속」(기본, 값이 없던 예전 세션 포함)이면 [자료 없음]을 남기고 flagged로 표시한 채
         # 다음 단위로 넘어가고(완료 뒤 "확인 필요" 점검에서 모아 고침), 「멈춤」이면 needs_review로 그 자리에서 멈춘다. 모든 문서 종류에 같다.
         stop_here = session.get("on_missing_evidence") == "stop"
         return {"status": ("needs_review" if stop_here else "flagged") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
-                "terms": [text_field(t, 60) for t in result_data.get("terms", []) if isinstance(t, str) and t.strip()][:20],
+                "terms": kept,
                 "open_items": list(dict.fromkeys([*required, *pending, *open_items]))[:10],
                 "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
                 "provider": (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))}
@@ -1481,7 +1484,10 @@ class AuthoringPipeline:
                 return None
             return validate_written(fresh.data, leaked, evidence_texts, body_numbers, overview, label=label, size=size)[:2]
         separate_notes(result[0], result[1], batch, slide_guard(batch, evidence_texts, overview=overview, label=label, size=size), rewrite)
-        terms = data.get("terms") if isinstance(data, Mapping) else None
+        terms = grounded_terms(data.get("terms") if isinstance(data, Mapping) else None, [
+            label, str(unit.get("purpose") or ""), overview, str(current.get("request_text") or ""), *(v for v in (current.get("inputs") or {}).values() if isinstance(v, str)),
+            *(str(row.get("text") or "") for row in current.get("requirements") or []), *evidence_texts.values(),
+            *(str(p.heading) for p in evidence_pack.passages), *(str(row.get("heading") or "") for row in material)])
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return result[0], result[1], terms, provider
 

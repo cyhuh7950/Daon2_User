@@ -264,6 +264,24 @@ class WritingTests(Base):
             AuthoringGenerator(self.pipeline()).generate(replace(job("generate"), cancel_check=cancel))
 
 
+class CarriedTermsTests(Base):
+    def test_numbers_missing_from_the_evidence_are_not_carried_to_the_next_unit(self):
+        self.generating()
+        answer = self.llm.generate
+
+        def generate(context, prompt, cancel_check=None):
+            found = answer(context, prompt, cancel_check)
+            if prompt.schema_name == "authoring_unit":
+                found.data["terms"] = ["평가 기준", "반복 작업 40%", "기술 90점", "가" * 59 + "90점"]
+            return found
+        self.llm.generate = generate
+        self.run_job()
+        while self.store.session["state"] == "generating" and any(u["status"] == "pending" for u in self.store.session["units"]):
+            self.run_job()
+        self.assertEqual({tuple(u["terms"]) for u in self.store.session["units"]}, {("평가 기준", "기술 90점")})
+        self.assertFalse(any("40%" in p.user for p in self.llm.prompts))
+
+
 class InterventionTests(Base):
     def test_pause_stops_after_the_current_unit_and_resume_continues(self):
         self.generating()
