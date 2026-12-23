@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from daon2_user_api.authoring.number_check import NUMBERS_FLAG, NumberCheck, ground_numbers, mask_plan
+from daon2_user_api.authoring.number_check import NUMBERS_FLAG, NumberCheck, ground_numbers, ground_table, mask_plan
 from test_authoring_storyline import SlideLlm, ppt_session, run
 
 SOURCE = ["2026년 3월 1일 착수, 사업비 1,500,000,000원, 이용자 10,000명, 가용성 99.9% 이상, 24 시간 관제, 3~5건, 창고 2곳. "
@@ -175,3 +175,11 @@ def test_the_saved_deck_has_no_invented_numbers_and_keeps_its_shape(stubborn):
     assert all(row["headline"] == row["slide"]["headline"] for row in rows)
     writes = [p for p in llm.prompts if p.schema_name == "authoring_slide_write"]
     assert "절감률 35%" not in "".join(p.user for p in writes)
+
+
+@pytest.mark.parametrize("value, shown", [("1,200건", "1,200건"), ("1,200.5건", "○○건"), ("9,900건", "○○건")])
+def test_a_number_with_a_comma_is_read_whole_under_a_column_with_another_unit(value, shown):
+    """열 이름의 「(월)」을 「1,200건」의 앞 숫자에만 붙여 「1월」로 읽으면 맞는 값이 「○○,200건」이 된다."""
+    check = NumberCheck(["월 평균 검색 요청은 1,200건, 내보내기 요청은 800건이다."])
+    table = {"columns": ["단계", "검색 요청(월)", "내보내기 요청(월)"], "rows": [["사전검토", value, "800건"]]}
+    assert ground_table(table, check)["rows"] == [["사전검토", shown, "800건"]]

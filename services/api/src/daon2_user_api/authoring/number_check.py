@@ -468,7 +468,7 @@ def ground_table(table: Mapping[str, Any], check: NumberCheck, around: str = "",
                 if found is not None:
                     found.append(name)
                 return MARK if mark else MASK
-            return re.sub(rf"{_START}({_NUM})(?!\d)(?!\s?(?:{_UNIT}))", part, text)
+            return re.sub(rf"{_START}({_NUM})(?![,.]?\d)(?!\s?(?:{_UNIT}))", part, text)
         value = _value(number)
         if line[x] != text:
             wrong = bool(check.invented(line[x], body, near))
