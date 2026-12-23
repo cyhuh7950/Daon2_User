@@ -5,7 +5,7 @@ import html
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Sequence
+from typing import Any, Sequence
 
 COMMON, BUSINESS = "common", "business"
 
@@ -33,8 +33,8 @@ def with_kinds(outline: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def is_past_proposal(title: str) -> bool:
-    """승인 지식 문서 중 제안서를 제목으로 가른다. 「제안요청서」·「과업」·「RFP」가 있으면 제안서로 보지 않는다."""
-    return "제안서" in title.replace(" ", "") and not _RFP_NAME.search(title)
+    """승인 지식 문서 중 제안서를 제목으로 가른다. 「제안요청서」·「과업」·「RFP」가 있으면 제안서로 보지 않는다(「RFP 대응」은 제안서)."""
+    return re.search(r"제안서|제안\s*(?:발표|최종|PT|본문)", title.replace(" ", "")) is not None and not _RFP_NAME.search(re.sub(r"RFP\s*대응", "", title, flags=re.I))
 
 
 @dataclass
@@ -47,6 +47,7 @@ class Evidence:
     company_known: bool = True  # 작성자가 제안사 정보를 주었는가
     request: list[str] = field(default_factory=list)  # 이 사업의 자료만(제안요청서 전체, 요청 글, 작성자 입력). 지식 문서는 뺀다
     own: list[str] = field(default_factory=list)  # 작성자가 준 글(입력 칸, 요청 글). 제안사 값은 여기 있는 것만 쓴다
+    numbers: Any = None  # 이 사업 자료의 숫자(`number_check.NumberCheck`). 있으면 장표의 숫자를 값으로 대조한다
     old: list[str] = field(default_factory=list)  # 옛 고객 정보를 가리는 글(이름을 지우지 않은 기존 제안서·템플릿 원문)
 
     def texts(self) -> dict[str, str]:

@@ -41,18 +41,19 @@ from .pptx_template_source import load_sheets, load_template, points_to_template
 from .repeats import STAGE_TITLE, repeated_sentences, split_notes
 from .stages import reference_stage_count, stage_conflicts
 from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
-from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
+from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_input_key, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
 from .outline_pages import PROMPT_CHARS_RATIO, RECENT_UNITS, SLIDE_BATCH, eta_minutes, fixed_pages, outline_units, progress_text, session_allocate
 from .slide_capacity import WIDE
 from .sheet_catalog import SheetBook, read_book
-from .sheet_evidence import with_kinds
+from .sheet_evidence import is_past_proposal, with_kinds
 from .sheet_outline import add_matrix, promised, template_books
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
+from .number_check import MARK, NUMBERS_FLAG, NumberCheck, flag_earlier_units, ground_numbers, ground_plan, ground_slides, ground_unit, mask_plan
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, grounded_terms, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
     separate_notes, has_content, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
@@ -141,6 +142,41 @@ def _reference_proposal_passage(passage: Passage) -> Passage:
     text = _REFERENCE_FIXTURE_NOTICE.sub("", text)
     text = _REFERENCE_PARTY.sub(lambda m: f"{m['role']}: 이전 이름 제외", text)
     return replace(passage, filename="참고 제안서", heading=None, text=text.strip())
+
+
+def _json_texts(value: Any) -> list[str]:
+    """모델 응답 안의 모든 글."""
+    if isinstance(value, Mapping):
+        return [text for part in value.values() for text in _json_texts(part)]
+    if isinstance(value, list):
+        return [text for part in value for text in _json_texts(part)]
+    return [value] if isinstance(value, str) else []
+
+
+def _old_proposals(template: AuthoringTemplate) -> bool:
+    """참고 자료가 지난 사업의 제안서인가(기준 약관·계약서, 일반 문서의 자료는 아니다). 그 수치는 이번 사업의 근거가 아니다."""
+    return template.style == "proposal" and (template.analysis == "rfp_requirements" or reference_input_key(template) == "reference_proposals")
+
+
+def _current_rows(template: AuthoringTemplate, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """지식 근거 중 이번 사업의 숫자 근거로 칠 것(지난 제안서는 뺀다)."""
+    return [row for row in rows if not (_old_proposals(template) and is_past_proposal(str(row.get("heading") or "")))]
+
+
+def _current_texts(session: Mapping[str, Any], template: AuthoringTemplate, passages: Sequence[Passage], rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """숫자를 대조할 이번 사업의 자료: 사용자의 요청·입력·직접 고친 글, 요구사항, 확정한 목차 이름, 제안요청서 구간, 지식 근거.
+    모델이 쓴 소목차 목적·앞 본문과 참고 제안서는 넣지 않는다."""
+    return [str(session.get("request_text") or ""), *(v for v in (session.get("inputs") or {}).values() if isinstance(v, str)),
+            *(str(row.get("text") or "") for row in session.get("requirements") or []), *(str(row.get("title") or "") for row in session.get("outline") or []),
+            *map(str, outline_labels(session.get("outline") or []).values()),
+            *(str(p.get("text") or "") for unit in session.get("units") or [] for p in unit.get("paragraphs") or [] if p.get("origin") == "user"),
+            *(f"{p.heading or ''}\n{p.text}" for p in passages), *(f"{row.get('heading') or ''}\n{row.get('text') or ''}" for row in _current_rows(template, rows))]
+
+
+def _without_old_numbers(template: AuthoringTemplate, check: NumberCheck, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """지난 제안서 지식은 문체·방법만 참고하도록 이번 사업에 없는 수치를 뺀 사본."""
+    current = [id(row) for row in _current_rows(template, rows)]
+    return [dict(row) if id(row) in current else {**row, "text": check.old_text(str(row.get("text") or ""))} for row in rows]
 
 
 _LOG = logging.getLogger(__name__)
@@ -644,6 +680,8 @@ class AuthoringPipeline:
             material = [row for row in knowledge if row["ref"] in kept]
         else:
             material = self._gather_unit(ctx, unit, knowledge)
+        numbers = NumberCheck([unit["title"], unit["section_title"], *_current_texts(session, template, pack.passages, material)])
+        material = _without_old_numbers(template, numbers, material)
         reference_role = ""
         reference_refs: list[str] = []
         stages: int | None = None
@@ -654,11 +692,16 @@ class AuthoringPipeline:
                 refs = tuple(p for p in refs if p.ref in kept)
             reference_refs = [p.ref for p in refs]
             if template.style == "terms":
+                numbers = NumberCheck([unit["title"], unit["section_title"], *_current_texts(session, template, pack.passages + refs, material)])
                 reference_role = "\n[기준 약관 구간] 사용자 변경 요청을 반영하고 새 조건이나 수치를 임의로 정하지 마세요. 근거 라벨: "
             else:
                 reference_role = "\n[기존 제안서 구간] 참고 자료입니다. 지난 고객명·가격·실적·일정을 이번 사업의 사실이나 RFP 요구로 옮기지 마세요. 근거 라벨: "
                 if template.style == "proposal":
                     refs = tuple(_reference_proposal_passage(p) for p in refs)
+                if _old_proposals(template):
+                    refs = tuple(replace(p, text=numbers.old_text(p.text)) for p in refs)
+                else:  # 일반 문서에서 고른 자료는 이 문서의 근거다
+                    numbers = NumberCheck([unit["title"], unit["section_title"], *_current_texts(session, template, pack.passages + refs, material)])
             reference_role += ", ".join(reference_refs) or "없음"
             meta = session.get("outline_meta")
             if isinstance(meta, Mapping) and template.template_id in OUTLINE_TEMPLATES and template.style == "proposal":
@@ -677,8 +720,12 @@ class AuthoringPipeline:
         else:
             section_ids = next((s["requirement_ids"] for s in session["plan"]["sections"] if s["key"] == unit["section_key"]), [])
         requirement_lines = "\n".join(f"- {requirements[r]['text']}" for r in section_ids if r in requirements)[:UNIT_REQUIREMENT_CHARS]
-        earlier = "\n".join(f"- {other['title']}: {other.get('summary') or ' '.join(p['text'] for p in other['paragraphs'])[:200]}" for other in done[-6:]) or "없음"
-        terms = ", ".join(dict.fromkeys(term for other in done for term in other.get("terms", []))) or "없음"
+        # 앞 소목차의 요약·용어는 예전에 저장된 것일 수 있어 이번 사업 근거로 다시 대조해 넘긴다
+        earlier = "\n".join("- " + other["title"] + ": " + numbers.without(
+            other.get("summary") or " ".join(p["text"] for p in other["paragraphs"])[:200], "\n".join(p["text"] for p in other["paragraphs"])).replace(MARK, "")
+            for other in done[-6:]) or "없음"
+        sources = _current_texts(session, template, pack.passages if not _old_proposals(template) else rfp_passages, [*knowledge, *material])
+        terms = ", ".join(grounded_terms(list(dict.fromkeys(term for other in done for term in other.get("terms", []))), sources)) or "없음"
         system = f"{UNIT_SYSTEM}\n{TERMS_BODY_RULES}" if template.style == "terms" else UNIT_SYSTEM
         if template.style == "proposal":
             system += ("\n현재 운영 상태, 문제점, 발주 동기는 원문에 명시돼 있을 때만 원문 그대로 인용합니다. "
@@ -722,6 +769,7 @@ class AuthoringPipeline:
             section_label, purpose = _outline_unit_heading(session.get("outline") or [], unit)
             token_cap = OUTLINE_UNIT_OUTPUT_TOKENS
             prompt_chars = round(prompt_chars * PROMPT_CHARS_RATIO)
+        purpose = numbers.without(purpose)
         prompt = StudioPrompt(system=system, user=(
             f"[작성할 소목차] {unit['title']}\n[절] {section_label}\n[목적] {purpose}\n[목표 글자 수] 약 {prompt_chars}자\n"
             f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{outline_block}{reference_role}{correction}\n\n"
@@ -786,7 +834,7 @@ class AuthoringPipeline:
                 pass
         result_data = generation.data
         paragraphs, warnings, pending = self._checked_unit_paragraphs(
-            result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages)
+            result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages, numbers=numbers)
         if template.style == "proposal" and (warnings.items or any(NO_MATERIAL in p["text"] for p in paragraphs)):
             repair = (
                 "[근거 검사 후 수정]\n"
@@ -834,7 +882,7 @@ class AuthoringPipeline:
                                 raise
                             corrected, corrected_data = self._compose_proposal_from_excerpts(ctx, unit, selected, concise=True)
                     corrected_paragraphs, corrected_warnings, corrected_pending = self._checked_unit_paragraphs(
-                        corrected_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages)
+                        corrected_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages, numbers=numbers)
                 except StudioError:
                     continue
                 if not corrected_warnings.items and not any(NO_MATERIAL in p["text"] for p in corrected_paragraphs):
@@ -854,7 +902,7 @@ class AuthoringPipeline:
                     fallback.append({"text": "추진 상황을 점검하기 위해 참고 제안서의 주간 시연 방식을 적용한다.", "refs": [demo.ref]})
                 result_data = {"paragraphs": fallback, "summary": text}
                 paragraphs, warnings, pending = self._checked_unit_paragraphs(
-                    result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages)
+                    result_data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages, numbers=numbers)
                 lacking = bool(warnings.items)
                 break
         if (lacking and template.template_id in {"rfp_response_proposal", "reference_proposal_draft"}
@@ -867,22 +915,57 @@ class AuthoringPipeline:
             pending = []
             warnings = Warnings()
             lacking = False
+        paragraphs, summary, withheld, generation, result_data, pending = self._ground_unit_numbers(
+            ctx, prompt, numbers, generation, result_data, paragraphs, pending, warnings,
+            lambda data: self._checked_unit_paragraphs(data, template, unit, pack, material, inputs, rfp_passages=rfp_passages, stages=stages, numbers=numbers),
+            lambda data: len(self._missing_requirement_numbers(session, unit, section_ids, requirements, data)))
+        lacking = bool(lacking or warnings.items)
         compared = reference_refs if any(set(p["refs"]).intersection(reference_refs) for p in paragraphs) else []
         open_items = [text_field(item, 300) for item in result_data.get("open_items", []) if isinstance(item, str) and item.strip()]
         # F8-06: 다시 써도 빠진 필수 요구는 미결 목록에 남긴다(대응표의 missing과 함께 사람이 확인)
         required = [text_field(f"필수 요구 미반영: {text}", 300) for text in
                     self._missing_requirement_numbers(session, unit, section_ids, requirements, {"paragraphs": paragraphs})]
-        known = [unit["title"], section_label, purpose, outline_block, f"{stages}단계" if stages else "", str(session.get("request_text") or ""), *inputs.values(), *(str(row.get("text") or "") for row in session["requirements"]),
-                 *(f"{p.heading}\n{p.text}" for p in pack.passages), *(f"{row.get('heading') or ''}\n{row.get('text') or ''}" for row in material or [])]
-        kept = grounded_terms([text_field(t, 60) for t in result_data.get("terms") or [] if isinstance(t, str) and t.strip()], known)[:20]
+        kept = grounded_terms([text_field(t, 60) for t in result_data.get("terms") or [] if isinstance(t, str) and t.strip()],
+                              [unit["title"], unit["section_title"], f"{stages}단계" if stages else "", *sources])[:20]
         # 자료가 없거나 근거가 맞지 않을 때: 사용자 설정이 「계속」(기본, 값이 없던 예전 세션 포함)이면 [자료 없음]을 남기고 flagged로 표시한 채
         # 다음 단위로 넘어가고(완료 뒤 "확인 필요" 점검에서 모아 고침), 「멈춤」이면 needs_review로 그 자리에서 멈춘다. 모든 문서 종류에 같다.
         stop_here = session.get("on_missing_evidence") == "stop"
-        return {"status": ("needs_review" if stop_here else "flagged") if lacking else "done", "paragraphs": paragraphs, "summary": text_field(result_data.get("summary"), 300) or "",
+        return {"status": ("needs_review" if stop_here else "flagged") if lacking else "done", "paragraphs": paragraphs, "summary": summary,
                 "terms": kept,
-                "open_items": list(dict.fromkeys([*required, *pending, *open_items]))[:10],
-                "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
+                "open_items": list(dict.fromkeys([*withheld, *required, *pending, *(numbers.marked(text) for text in open_items)]))[:10],
+                "warnings": list(warnings.items), "error_code": None, "numbers_checked": True, **({"reference_refs": compared} if reference_pack is not None else {}),
                 "provider": (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))}
+
+    def _ground_unit_numbers(self, ctx: GenerationContext, prompt: StudioPrompt, numbers: NumberCheck, generation: Any, data: Mapping[str, Any],
+                             paragraphs: list[dict[str, Any]], pending: list[str], warnings: Warnings,
+                             check: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], Warnings, list[str]]],
+                             unanswered: Callable[[Mapping[str, Any]], int]) -> tuple[list[dict[str, Any]], str, list[str], Any, Mapping[str, Any], list[str]]:
+        """워드 소목차의 숫자를 이번 사업 근거와 대조한다. 근거 없는 숫자가 있으면 1회만 알려 다시 쓰고(줄었고 다른 문제가 늘지 않을 때만 채택),
+        남은 값은 「[확인 필요]」로 바꿔 warnings와 미결 목록에 남긴다. (문단, 요약, 미결 글, 쓴 응답, 응답 자료, 앞 미결 글)."""
+        def invented(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+            whole = "\n".join(row["text"] for row in rows)
+            return list(dict.fromkeys(number for row in rows for number in numbers.invented(row["text"], whole)))
+        found = invented(paragraphs)
+        if found:
+            previous = json.dumps({"paragraphs": [{"text": row["text"], "refs": row["refs"]} for row in paragraphs]}, ensure_ascii=False)
+            fixed = replace(prompt, user=(f"{prompt.user}\n\n[근거에 없는 숫자] 앞 답변의 {', '.join(found[:20])}은(는) 이번 사업 자료에 없는 값입니다. 자료에 있는 값으로 바꾸거나 "
+                                          f"숫자 없이 고치고, 나머지 내용과 분량은 그대로 둔 전체 JSON을 다시 쓰세요. 다른 숫자를 새로 지어내지 마세요.\n[앞 답변]\n{previous}"))
+            ctx.cancel_check()
+            try:
+                again = self._llm.generate(ctx.context, fixed, cancel_check=ctx.cancel_check)
+                rows, issues, notes = check(again.data)
+                if (rows and len(invented(rows)) < len(found) and len(issues.items) <= len(warnings.items) and unanswered({"paragraphs": rows}) <= unanswered({"paragraphs": paragraphs})
+                        and sum(len(row["text"]) for row in rows) >= 0.7 * sum(len(row["text"]) for row in paragraphs)):
+                    generation, data, paragraphs, pending = again, again.data, rows, notes
+                    warnings.items[:] = issues.items
+            except (StudioError, ValueError, KeyError, TypeError):
+                pass
+        rows, withheld = ground_unit(paragraphs, numbers)
+        if any(MARK in row["text"] for row in rows):
+            warnings.add(NUMBERS_FLAG, "paragraphs")
+            _LOG.warning("AUTHORING_NUMBERS_WITHHELD count=%d", len(withheld))
+        body = "\n".join(row["text"] for row in rows)
+        return rows, numbers.also([body]).marked(text_field(data.get("summary"), 300) or "", body), withheld, generation, data, pending
 
     @staticmethod
     def _written_text(data: Mapping[str, Any]) -> str:
@@ -983,7 +1066,7 @@ class AuthoringPipeline:
                                  pack: ContextPack, material: Sequence[Mapping[str, Any]],
                                  inputs: Mapping[str, str], *,
                                  rfp_passages: Sequence[Passage] = (),
-                                 stages: int | None = None) -> tuple[list[dict[str, Any]], Warnings, list[str]]:
+                                 stages: int | None = None, numbers: NumberCheck | None = None) -> tuple[list[dict[str, Any]], Warnings, list[str]]:
         known_refs = {p.ref for p in pack.passages} | {row["ref"] for row in material}
         warnings = Warnings()
         paragraphs: list[dict[str, Any]] = []
@@ -1028,7 +1111,9 @@ class AuthoringPipeline:
             if refs:
                 evidence_pack = ContextPack(tuple(p for p in pack.passages if p.ref in refs) + tuple(
                     Passage(row["ref"], "", "", "", None, "page", str(row["page"]), None, row["text"]) for row in material if row["ref"] in refs), False, 0)
-                check_anchors(text, refs, evidence_pack, warnings, path)
+                # 근거로 산출한 값(합계·비율 등)은 근거 글자에 그대로 없어도 어긋난 숫자가 아니다
+                derived = numbers.derived(text) if numbers is not None else ""
+                check_anchors(text, refs, ContextPack(tuple(replace(p, text=f"{p.text}\n{derived}") for p in evidence_pack.passages), False, 0), warnings, path)
                 evidence_texts.extend(p.text for p in evidence_pack.passages)
             if template.style == "proposal":
                 _check_current_facts(text, evidence_texts, warnings, path)
@@ -1282,7 +1367,8 @@ class AuthoringPipeline:
         inputs = [v for v in (current.get("inputs") or {}).values() if isinstance(v, str)]
         body_numbers = set().union(*(_numbers(text) for text in [str(current.get("request_text") or ""), *inputs]))
         knowledge = copy.deepcopy(current.get("knowledge") or [])
-        glossary = list(current.get("glossary") or [])
+        # 예전에 저장된 용어집에는 근거 없는 값이나 참고 제안서의 옛 값이 있을 수 있어, 쓰기 전에 이번 사업 근거로 다시 거른다
+        glossary = grounded_terms(list(current.get("glossary") or []), [label, overview, *_current_texts(current, template, pack.passages, knowledge)])
         rows = copy.deepcopy(unit.get("slides") or [])
         if is_matrix(current.get("outline") or [], unit):
             return self._save_slides(ctx, current, key, matrix_rows(current, n), glossary, knowledge, None,
@@ -1318,7 +1404,7 @@ class AuthoringPipeline:
                         row.pop("sheet", None)
                     if number in written:
                         marks = list(dict.fromkeys([*row.get("flags", []), *flags[number]]))
-                        row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done"})
+                        row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done", "numbers_checked": True})
                     else:
                         row.update({"slide": None, "status": "failed"})
                         error_code = error_code or "AUTHORING_SLIDE_MISSING"
@@ -1415,7 +1501,7 @@ class AuthoringPipeline:
         return apply_headlines(rows, data, numbers, used)
 
     def _write_slide_batch(self, ctx: GenerationContext, current: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any],
-                           batch: Sequence[Mapping[str, Any]], pack: ContextPack, knowledge: list[dict[str, Any]],
+                           batch: Sequence[dict[str, Any]], pack: ContextPack, knowledge: list[dict[str, Any]],
                            reference_sources: Sequence[SourceText], ref_offset: int, *, label: str, overview: str,
                            glossary: Sequence[Mapping[str, Any]], body_numbers: set[str]
                            ) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], Any, tuple[str, str, str]]:
@@ -1425,12 +1511,20 @@ class AuthoringPipeline:
         question = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
         material = self._gather_unit(ctx, {**unit, "purpose": question}, knowledge)
         passages = pack.passages
+        current_texts = [label, overview, *_current_texts(current, template, passages, material)]
+        numbers = NumberCheck([*current_texts, *(f"{row.get('term') or ''} {row.get('value') or ''}" for row in glossary)])  # 용어집은 쓰기 전에 대조했다
+        material = _without_old_numbers(template, numbers, material)
         if reference_sources:
             reference_pack = build_pack(reference_sources, budget_chars=self._context_chars // 2, focus=f"{unit['title']} {question}",
                                         stable_ref_offset=ref_offset)
             refs = reference_pack.passages
             if template.style == "proposal":
                 refs = tuple(_reference_proposal_passage(p) for p in refs)
+            if _old_proposals(template):
+                refs = tuple(replace(p, text=numbers.old_text(p.text)) for p in refs)
+            else:  # 일반 문서에서 고른 자료는 이 문서의 근거다
+                current_texts += [f"{p.heading or ''}\n{p.text}" for p in refs]
+                numbers = NumberCheck(current_texts)
             passages = passages + refs
         evidence_pack = ContextPack(passages, pack.truncated, pack.total_sections)
         # 원문 안의 "</source>" 같은 글이 블록을 닫지 못하게 프롬프트용 글만 이스케이프한다(근거 대조용 글은 원문 그대로)
@@ -1440,13 +1534,20 @@ class AuthoringPipeline:
         evidence_block = "\n".join(part for part in (shown.render(), render_knowledge(shown_material) if shown_material else "") if part)
         evidence_texts = {p.ref: p.text for p in evidence_pack.passages}
         evidence_texts.update({str(row["ref"]): str(row.get("text") or "") for row in material})
+        unit = {**unit, "purpose": numbers.without(str(unit.get("purpose") or ""))}
+        mask_plan(batch, numbers)
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence_block": evidence_block,
                    "size": self._slide_size(ctx, current) or WIDE}  # 내장 틀 칸 크기로 잰 글자 예산(틀 없으면 고정 테마 16:9)
         size = options["size"]
         ctx.cancel_check()
         generation = self._llm.generate(ctx.context, slide_write_prompt(batch, **options), cancel_check=ctx.cancel_check)
         data = generation.data
-        result = validate_written(data, batch, evidence_texts, body_numbers, overview, label=label, size=size)
+
+        def validated(answer: Any, rows: Sequence[Mapping[str, Any]]) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]], list[str]]:
+            slides = answer.get("slides") if isinstance(answer, Mapping) else None
+            derived = [numbers.derived("\n".join(_json_texts(slide))) for slide in (slides if isinstance(slides, list) else [])]
+            return validate_written(answer, rows, evidence_texts, body_numbers.union(*map(_numbers, derived)), overview, label=label, size=size)
+        result = validated(data, batch)
         over = over_budget(data, batch, size)
         budget_issues = list(dict.fromkeys(issue for number in sorted(over) for issue in over[number]))
         if over and result[2] and all(issue in budget_issues for issue in result[2]):
@@ -1458,7 +1559,7 @@ class AuthoringPipeline:
                 again = self._llm.generate(ctx.context, slide_write_prompt(asked, **options, violations=notes), cancel_check=ctx.cancel_check)
                 merged = merge_shortened(data, again.data, over, asked, size)
                 if merged is not None:
-                    second = validate_written(merged, batch, evidence_texts, body_numbers, overview, label=label, size=size)
+                    second = validated(merged, batch)
                     if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):
                         data, result = merged, second
             except StudioError:
@@ -1467,7 +1568,7 @@ class AuthoringPipeline:
             ctx.cancel_check()
             try:
                 again = self._llm.generate(ctx.context, slide_write_prompt(batch, **options, violations=result[2]), cancel_check=ctx.cancel_check)
-                second = validate_written(again.data, batch, evidence_texts, body_numbers, overview, label=label, size=size)
+                second = validated(again.data, batch)
                 if len(second[2]) < len(result[2]) and len(second[0]) >= len(result[0]):  # 위반이 줄었을 때만
                     generation, result, second, data = again, second, result, again.data
                 for number, slide in second[0].items():  # 고른 답에 없거나 빈 장표는 다른 답에서 채운다(장수와 본문을 지킨다)
@@ -1482,12 +1583,15 @@ class AuthoringPipeline:
                 fresh = self._llm.generate(ctx.context, slide_write_prompt(leaked, **options, violations=issues), cancel_check=ctx.cancel_check)
             except StudioError:
                 return None
-            return validate_written(fresh.data, leaked, evidence_texts, body_numbers, overview, label=label, size=size)[:2]
-        separate_notes(result[0], result[1], batch, slide_guard(batch, evidence_texts, overview=overview, label=label, size=size), rewrite)
-        terms = grounded_terms(data.get("terms") if isinstance(data, Mapping) else None, [
-            label, str(unit.get("purpose") or ""), overview, str(current.get("request_text") or ""), *(v for v in (current.get("inputs") or {}).values() if isinstance(v, str)),
-            *(str(row.get("text") or "") for row in current.get("requirements") or []), *evidence_texts.values(),
-            *(str(p.heading) for p in evidence_pack.passages), *(str(row.get("heading") or "") for row in material)])
+            return validated(fresh.data, leaked)[:2]
+        guard = slide_guard(batch, evidence_texts, overview=overview, label=label, size=size)
+        separate_notes(result[0], result[1], batch, guard, rewrite)
+
+        def rewrite_clean(asked: list[Mapping[str, Any]], issues: list[str]) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]]] | None:
+            fresh = rewrite(asked, issues)  # 숫자를 고치려다 작성 지시가 섞인 장표는 쓰지 않는다
+            return fresh and ({no: slide for no, slide in fresh[0].items() if not guard.copied_body(slide) and not guard.copied(slide["notes"])}, fresh[1])
+        ground_numbers(result[0], result[1], batch, numbers, rewrite_clean)
+        terms = grounded_terms(data.get("terms") if isinstance(data, Mapping) else None, current_texts)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         return result[0], result[1], terms, provider
 
@@ -1712,6 +1816,8 @@ class AuthoringPipeline:
                       references: ContextPack | None = None, reference_sources: Sequence[SourceText] = ()) -> GenerationResult:
         ctx.progress(92, "점검")
         knowledge = session.get("knowledge") or []
+        numbers = NumberCheck(_current_texts(session, template, pack.passages if references is None or _old_proposals(template) else pack.passages + references.passages, knowledge))
+        flag_earlier_units(session, numbers)
         document_sections = [{"key": u["key"], "title": u["title"], "paragraphs": unit_paragraphs(u), "open_items": u["open_items"]} for u in session["units"]]
         outline_meta = session.get("outline_meta")
         if outline_meta:  # 목차 세션: 섹션이 어느 잎의 몇째 부분인지(④ 렌더러 제목 2·3, 쪽수 점검)
@@ -1723,6 +1829,8 @@ class AuthoringPipeline:
                 section["flagged_paragraphs"] = flagged_paragraph_indexes(unit)
 
         answers = [s for s, u in zip(document_sections, session["units"]) if not is_matrix(session.get("outline") or [], u)]  # 대응표는 답이 아니다
+        current_pack = pack  # 문서 구성(장 요약·슬라이드)이 볼 근거. 지난 제안서의 수치는 뺀다
+        numbers = numbers.also("\n".join(p["text"] for p in section["paragraphs"]) for section in document_sections)
         coverage = self._check_rfp_coverage(ctx, session, answers) if template.analysis == "rfp_requirements" else []
         checks: list[dict[str, Any]] = []
         if references is not None:
@@ -1730,6 +1838,8 @@ class AuthoringPipeline:
                 checks.append(self._compare_terms(session, document_sections, references))
             pack = ContextPack(pack.passages + references.passages, pack.truncated or references.truncated,
                                pack.total_sections + references.total_sections)
+            shown = tuple(replace(p, text=numbers.old_text(p.text)) for p in references.passages) if _old_proposals(template) else references.passages
+            current_pack = ContextPack(current_pack.passages + shown, pack.truncated, pack.total_sections)
         if coverage:
             checks.append({"id": "rfp_requirement_coverage", "title": "요구사항 대응표", "status": "done", "summary": {s: sum(1 for c in coverage if c["status"] == s) for s in ("covered", "partial", "missing")}})
         if outline_meta and template.analysis == "rfp_requirements":
@@ -1766,7 +1876,7 @@ class AuthoringPipeline:
             if made is not None:
                 slides, slide_checks, slide_warnings, document["sheet_deck"] = made
             else:
-                slides, slide_checks, slide_warnings = compose(ctx, session, template, document, pack, knowledge, reference_sources)
+                slides, slide_checks, slide_warnings = compose(ctx, session, template, document, current_pack, knowledge, reference_sources, *(() if outline_meta else (numbers,)))
                 if has_sheets(session["units"]) or promised(session):
                     slide_warnings = [*slide_warnings, SHEET_FALLBACK_WARNING]
             if slides is not None:
@@ -1776,8 +1886,8 @@ class AuthoringPipeline:
         if references is not None and template.style == "terms":
             used.extend(ref for unit in session["units"] for ref in unit.get("reference_refs", []))
         if session.get("output_formats") == ["docx"]:
-            stored, docx_checks, docx_warnings = self._compose_docx(ctx, session, template, document, pack, knowledge,
-                                                                    reference_sources, evidence_for(used, pack, knowledge))
+            stored, docx_checks, docx_warnings = self._compose_docx(ctx, session, template, document, current_pack, knowledge,
+                                                                    reference_sources, evidence_for(used, pack, knowledge), numbers)
             document.update(stored)
             checks.extend(docx_checks)
             slide_warnings.extend(docx_warnings)
@@ -1797,7 +1907,8 @@ class AuthoringPipeline:
 
     def _compose_slides(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, document: Mapping[str, Any],
                         pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
-                        reference_sources: Sequence[SourceText]) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], list[str]]:
+                        reference_sources: Sequence[SourceText],
+                        numbers: NumberCheck | None = None) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], list[str]]:
         """슬라이드 구성(§5.3-A·D·E): 모델 구성 → 서버 검사 → 넘침 맞추기 → 렌더·자동 점검. (document.slides, 점검 항목들).
         틀로 그리지 못하면 고정 Daon2 테마로, 그것도 못하면 서버 구성(fallback_slides)을 고정 테마로 다시 그리고, 그래도
         못하면 (None, [])(slides 없이 저장 → 예전 내보내기 경로, 세션 경고 SLIDE_COMPOSE_UNAVAILABLE). 취소는 그대로 올린다."""
@@ -1833,6 +1944,8 @@ class AuthoringPipeline:
         if slides is None:
             fell_back(reason or "unusable")
             slides = server_slides()
+        elif numbers is not None:
+            slides = ground_slides(slides, numbers)
         if over_target(slides, target):  # 다시 물은 뒤의 구성 기준
             slide_warnings.append(SLIDE_COUNT_WARNING)
 
@@ -2051,7 +2164,7 @@ class AuthoringPipeline:
     def _compose_docx(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate,
                       document: Mapping[str, Any], pack: ContextPack, knowledge: Sequence[Mapping[str, Any]],
                       reference_sources: Sequence[SourceText],
-                      evidence_rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+                      evidence_rows: Sequence[Mapping[str, Any]], numbers: NumberCheck | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
         """문서 구성(§5.4-A·D·E): 모델 구성 → 서버 검사 → `render_document` → `check_docx`. (문서에 더할 값, 점검 항목, 세션 경고).
         더할 값: `docx_plan`(약관·계약서는 없음), `docx_cover`(표지 제목·부제·작성 주체·날짜, `cover_values`, 내보내기가 같은 값으로 다시 그린다),
         `docx_render` = 1, 정한 틀 대신 고정 서식으로 점검했으면 `docx_fixed_format` = True(내보내기도 같은 고정 서식).
@@ -2082,6 +2195,8 @@ class AuthoringPipeline:
                     warnings.append(DOCX_PARTIAL_WARNING)
                 plan = complete_plan(plan, chapters)
                 author = plan_author(data, proposer)
+            if numbers is not None:
+                plan = ground_plan(plan, numbers)
         today = _today()
         business = _business_name(str(session.get("request_text") or ""),
                                   self._name_sources(ctx, session, template, document, pack, knowledge))
