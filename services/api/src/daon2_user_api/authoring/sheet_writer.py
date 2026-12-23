@@ -10,9 +10,10 @@ from ..studio_context_builder import Passage, build_pack
 from ..studio_source_reader import SourceText
 from ..studio_v2_generation import GenerationContext
 from ..studio_workspace import StudioError
+from .number_check import MASK, NUMBERS_FLAG, NumberCheck, ground_table, mask_plan, note_masked
 from .outline import ancestors
 from .pptx_sheet_deck import named_requirements
-from .sheet_catalog import SheetBook
+from .sheet_catalog import SheetBook, view_of
 from .sheet_evidence import BUSINESS, COMMON, Evidence, content_kind, is_past_proposal
 from .sheet_story import (SAMPLE_FLAG, Written, answer_cells, body_text, check_sheets, cut_cells, given_answers, long_cells, mark_pending, nameless, official, sheet_answer_prompt,
                           sheet_plan_prompt, sheet_rows_prompt, sheet_tighten_prompt, sheet_write_prompt, short_prompt, short_texts, shorter_cells, smaller_sheet, tightened,
@@ -182,7 +183,7 @@ class SheetWriter:
     def _inputs(current: Mapping[str, Any]) -> dict[str, str]:
         return {str(name): value.strip() for name, value in (current.get("inputs") or {}).items() if isinstance(value, str) and value.strip()}
 
-    def write(self, current: Mapping[str, Any], unit: Mapping[str, Any], batch: Sequence[Mapping[str, Any]], *, label: str, overview: str,
+    def write(self, current: Mapping[str, Any], unit: Mapping[str, Any], batch: Sequence[dict[str, Any]], *, label: str, overview: str,
               glossary: Sequence[Mapping[str, Any]], gather: Callable[[str], list[dict[str, Any]]]
               ) -> tuple[dict[int, Written], list[Any], tuple[str, str, str]]:
         """장표 묶음 하나. 어긋난 장표만 다시 쓰고(비었거나 예시를 옮겼거나 넘친 장은 두 번까지), 덜 비고 고칠 점이 적은 쪽을 쓴다. 절반 이상 빈 장은 칸이 더 적은 장표로 바꿔 다시 쓴다.
@@ -192,6 +193,10 @@ class SheetWriter:
         topic = " / ".join(f"{row['headline']} {row.get('needs') or ''}".strip() for row in batch)
         asked = " ".join(needs.get(name, "") for row in batch for name in row.get("requirements") or [])
         evidence = self.evidence(current, unit, kind, f"{unit['title']} {topic} {asked}".strip(), gather(topic))
+        numbers = evidence.numbers = NumberCheck([label, overview, *evidence.allowed, *(str(row.get("title") or "") for row in current.get("outline") or [])])
+        evidence.past = [(ref, numbers.old_text(text)) for ref, text in evidence.past]  # 문체·방법만 참고하게 옛 수치를 뺀다
+        mask_plan(batch, numbers)
+        unit = {**unit, "purpose": numbers.without(str(unit.get("purpose") or ""))}
         options = {"unit": unit, "label": label, "overview": overview, "glossary": glossary, "evidence": evidence, "kind": kind,
                    "author_input": "\n".join(f"- {self.questions.get(name, name)}\n{value}" for name, value in self._inputs(current).items()),
                    "requirements": needs, "has_rfp": bool(self.rfp), "ending": sentence_end(current.get("style_profile"))}
@@ -246,9 +251,23 @@ class SheetWriter:
             number = int(row["slide_no"])
             if number in done:
                 done[number] = self._tighten(done[number], row, evidence, kind, used, needs)
+                self._ground(done[number], numbers)
         provider = (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))
         # 옛 제안서 구간은 넣지 않는다: 그 사업의 금액·기간·건수가 용어집으로 이번 제안서에 퍼진다
-        return done, grounded_terms(terms, [label, str(unit.get("purpose") or ""), overview, *evidence.allowed]), provider
+        return done, grounded_terms(terms, [label, overview, *evidence.allowed]), provider
+
+    def _ground(self, found: Written, numbers: NumberCheck) -> None:
+        """다시 써도 남은 근거 없는 숫자를 가리고 메모와 표시로 알린다(칸·표·대본)."""
+        whole = "\n".join([str(found.slide["headline"]), body_text(found.values), found.slide.get("notes") or ""])
+        values = {**found.values, "cells": {name: numbers.masked(text, whole) for name, text in found.values["cells"].items()},
+                  "tables": {name: ground_table(table, numbers, whole) for name, table in found.values["tables"].items()}}
+        notes = numbers.masked(found.slide.get("notes") or "", whole)
+        texts = [str(found.slide["headline"]), body_text(values), notes]
+        if not any(MASK in text for text in texts):
+            return
+        found.values = values
+        found.slide = view_of(self.book.sheets[found.sheet], str(found.slide["headline"]), values, found.slide["refs"], note_masked(notes, texts))
+        found.flags = list(dict.fromkeys([*found.flags, NUMBERS_FLAG]))
 
     def _tighten(self, found: Written, row: Mapping[str, Any], evidence: Evidence, kind: str, used: Mapping[int, Any],
                  needs: Mapping[str, str]) -> Written:

@@ -458,7 +458,7 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
             calls.append(prompt.user)
             if "[선택 가능한 근거 발췌]" in prompt.user:
                 result.data["excerpt_ids"] = []
-            elif len(calls) == 2 or "[근거 검사 후 수정]" in prompt.user:
+            elif len(calls) == 2 or "[근거 검사 후 수정]" in prompt.user or "[근거에 없는 숫자]" in prompt.user:
                 result.data["paragraphs"][0]["text"] = claim
         return result
 
@@ -486,14 +486,16 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
     assert current["units"][0]["status"] == "done"
     unit = current["units"][1]
     assert unit["status"] == "flagged"
-    assert [item["code"] for item in unit["warnings"]] == [warning]
+    # 근거에 없는 값은 본문에서도 확인 필요로 바꾸고 함께 알린다
+    assert [item["code"] for item in unit["warnings"]] == [warning, *(["NUMBER_WITHHELD"] if "999건" in claim else [])]
+    assert "999건" not in str(unit["paragraphs"])
     flagged = next(check for check in current["document"]["checks"] if check["id"] == "flagged_review")
     assert flagged["summary"] == {"items": 1} and flagged["items"][0]["unit_key"] == unit["key"]
     control = output + "/control"
     assert client.post(control, json={"action": "reopen", "expected_revision": current["revision_no"]}).status_code == 202
     current = client.get(output).json()["data"]
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
-                                                              "paragraphs": [claim, "다른 문장 추가"]}).status_code == 422
+                                                              "paragraphs": [unit["paragraphs"][0]["text"], "다른 문장 추가"]}).status_code == 422
     assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"],
                                                               "paragraphs": [PROPOSAL]}).status_code == 202
     edited = client.get(output).json()["data"]
@@ -504,7 +506,7 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
     assert final["units"][0] == current["units"][0]
     assert final["units"][1]["paragraphs"] == [{"text": PROPOSAL, "refs": [], "origin": "user"}]
     assert not final["units"][1]["warnings"]
-    assert len(calls) == 4
+    assert len(calls) == (5 if "999건" in claim else 4)  # 근거 없는 숫자는 한 번 더 고쳐 쓰게 한다
 
 
 @pytest.mark.parametrize("template", ["rfp_response_proposal", "reference_proposal_draft"])

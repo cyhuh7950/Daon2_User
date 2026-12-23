@@ -932,6 +932,9 @@ def _check_one(item: Mapping[str, Any], row: Mapping[str, Any], book: SheetBook,
         flags.append(NUMBER_FLAG)
         issue(f"목표치 {', '.join(goals[:6])}가 같은 지표의 기준과 다릅니다. 괄호 안의 값에 맞추거나 숫자를 빼세요")
     unknown = unknown_numbers(body, [*evidence.allowed, *texts.values()])
+    if evidence.numbers is not None:  # 옛 제안서의 값은 근거가 아니고, 근거로 산출되는 값은 어긋난 숫자가 아니다
+        derived = evidence.numbers.derived(body)
+        unknown = list(dict.fromkeys([*(name for name in unknown if name.replace(" ", "") not in derived.replace(" ", "")), *evidence.numbers.invented(body)]))
     if unknown:
         flags.append(NUMBER_FLAG)
         issue(f"숫자 {', '.join(unknown)}이(가) 근거에 없습니다. 근거의 값으로 바꾸거나 숫자를 빼세요")

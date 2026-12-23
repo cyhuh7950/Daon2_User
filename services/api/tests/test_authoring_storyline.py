@@ -520,10 +520,11 @@ def test_flagged_review_lists_written_slide_flags():
 
     store = run(ppt_session(), FlagLlm())
     unit = store.session["units"][0]
-    assert unit["status"] == "flagged" and unit["slides"][1]["flags"] == ["ANCHOR_MISMATCH"]
+    assert unit["status"] == "flagged" and unit["slides"][1]["flags"] == ["ANCHOR_MISMATCH", "NUMBER_WITHHELD"]
+    assert "처리 ○○건" in json.dumps(unit["slides"][1]["slide"], ensure_ascii=False)
     items = flagged_check(store.session)["items"]
     assert [(i["location"], i["slide_no"], i["codes"]) for i in items if i["unit_key"] == unit["key"]][:1] == \
-        [("Ⅰ-1 · 2/7", 2, ["ANCHOR_MISMATCH"])]
+        [("Ⅰ-1 · 2/7", 2, ["ANCHOR_MISMATCH", "NUMBER_WITHHELD"])]
 
 
 # ---------------------------------------------------------------- 제어
