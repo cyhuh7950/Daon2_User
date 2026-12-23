@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import math
 import logging
 import posixpath
 import re
@@ -175,7 +176,11 @@ def clean_sheets(content: bytes, *, pictures: bool) -> tuple[bytes, list[str], i
             _drop_graphics(slide._element)  # 예시 숫자가 든 차트를 새 제안서에 옮기지 않는다
             _remove_all(slide._element, {"timing", "custDataLst", "hlinkClick", "hlinkMouseOver", "hlinkHover"})
             continue
+        groups = [(group, _members(group)) for group in slide._element.iter(f"{{{_P}}}grpSp")]
         lost_pictures += _strip_slide(slide._element)[1]
+        for group, before in reversed(groups):  # 안쪽 묶음부터
+            if _members(group) != before:
+                _fit_group(group)
         for number, element in enumerate(slide._element.iter(f"{{{_P}}}cNvPr"), 1):
             element.set("name", f"도형 {number}")
             element.attrib.pop("descr", None)
@@ -188,6 +193,57 @@ def clean_sheets(content: bytes, *, pictures: bool) -> tuple[bytes, list[str], i
     buffer = io.BytesIO()
     prs.save(buffer)
     return _prune_package(buffer.getvalue()), removed.items, lost_pictures
+
+
+_SHAPE_TAGS = tuple(f"{{{_P}}}{name}" for name in ("sp", "pic", "graphicFrame", "cxnSp", "grpSp"))
+
+
+def _members(group: Any) -> int:
+    """묶음 안의 도형 수(안쪽 묶음 포함)."""
+    return sum(1 for node in group.iterdescendants(*_SHAPE_TAGS))
+
+
+def _fit_group(group: Any) -> None:
+    """그림을 뺀 묶음의 자리를 남은 도형에 맞춘다. 그대로 두면 그림이 있던 빈자리도 채워진 곳으로 보인다. 남은 것이 없으면 묶음도 뺀다."""
+    children = [node for node in group if node.tag in _SHAPE_TAGS]
+    if not children:
+        group.getparent().remove(group)
+        return
+
+    def numbers(xfrm: Any, name: str) -> tuple[int, int] | None:
+        node = xfrm.find(f"{{{_A}}}{name}")
+        return None if node is None else tuple(int(value) for value in (node.get("x", node.get("cx")), node.get("y", node.get("cy"))))
+    place = group.find(f"{{{_P}}}grpSpPr/{{{_A}}}xfrm")
+    parts = [numbers(place, name) for name in ("off", "ext", "chOff", "chExt")] if place is not None else [None]
+    frames = []
+    for child in children:
+        xfrm = next((node for node in (child.find(f"{{{_P}}}spPr/{{{_A}}}xfrm"), child.find(f"{{{_P}}}grpSpPr/{{{_A}}}xfrm"),
+                                       child.find(f"{{{_P}}}xfrm")) if node is not None), None)
+        off, ext = (numbers(xfrm, "off"), numbers(xfrm, "ext")) if xfrm is not None else (None, None)
+        if off is None or ext is None:
+            return
+        frames.append((off, ext))
+    if None in parts or not parts[3][0] or not parts[3][1]:
+        return
+    values: dict[str, list[int]] = {"off": [], "ext": [], "chOff": [], "chExt": []}
+    moved, sizes = [], []  # 묶음 중심에서 남은 도형의 중심까지, 남은 도형의 크기
+    for axis in (0, 1):
+        low = min(off[axis] for off, _ in frames)
+        size = max(off[axis] + ext[axis] for off, ext in frames) - low or 1
+        scale = parts[1][axis] / parts[3][axis]
+        moved.append((low + size / 2 - parts[2][axis]) * scale - parts[1][axis] / 2)
+        sizes.append(size * scale)
+        for name, value in (("ext", size * scale), ("chOff", low), ("chExt", size)):
+            values[name].append(round(value))
+    # 뒤집기와 회전은 묶음의 중심이 기준이라, 중심이 옮겨 간 만큼을 화면 좌표로 바꿔 놓는다
+    x, y = (-value if place.get(flip) in ("1", "true") else value for value, flip in zip(moved, ("flipH", "flipV")))
+    turn = math.radians(int(place.get("rot") or 0) / 60_000)
+    shift = (x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn))
+    values["off"] = [round(parts[0][axis] + parts[1][axis] / 2 + shift[axis] - sizes[axis] / 2) for axis in (0, 1)]
+    for name, (first, second) in values.items():
+        node = place.find(f"{{{_A}}}{name}")
+        for key, value in zip(("x", "y") if name.endswith("ff") else ("cx", "cy"), (first, second)):
+            node.set(key, str(value))
 
 
 def _drop_footers(root: Any, *, every: bool) -> None:

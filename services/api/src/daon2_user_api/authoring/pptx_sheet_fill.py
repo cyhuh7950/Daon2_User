@@ -114,8 +114,14 @@ def fill_sheet(slide: Any, sheet: Sheet, values: Mapping[str, Any], *, spill: bo
             canvas.drop([table.shape])
         elif table.shape not in canvas.gone:
             _resize_table(canvas, table, tables[table.id])
+    _drop_hollow(canvas, sheet, texts)
     _drop_sections(canvas, sheet, texts)
     result.blank_ratio = _reflow(canvas, sheet, body_shapes, area)
+    lowest = max(canvas.left(body_shapes), key=lambda index: canvas.new[index][1] + canvas.new[index][3], default=None)
+    for table in sheet.tables:  # 글이 긴 맨 아래 표는 남은 빈 높이까지 쓴다
+        if table.shape == lowest and tables[table.id].get("full"):
+            canvas.new[lowest][3] = max(canvas.new[lowest][3], area[1] - canvas.new[lowest][1])
+            result.blank_ratio = 0.0
 
     for cell in sheet.all_cells():
         body = bodies[cell.body]
@@ -175,6 +181,34 @@ def _message_box(canvas: _Canvas, sheet: Sheet, cell: Cell) -> list[int]:
 
 def _holds(place: Any, x: float, y: float) -> bool:
     return place[0] <= x <= place[0] + place[2] and place[1] <= y <= place[1] + place[3]
+
+
+def _inside(inner: Any, outer: Any) -> bool:
+    """inner가 outer 안에 다 들어 있는가(1pt 여유)."""
+    return all(inner[axis] >= outer[axis] - _EMU_PT and inner[axis] + inner[axis + 2] <= outer[axis] + outer[axis + 2] + _EMU_PT for axis in (0, 1))
+
+
+def _drop_hollow(canvas: _Canvas, sheet: Sheet, texts: Mapping[str, str]) -> None:
+    """글을 담던 묶음·밑판인데 그 안의 글이 하나도 없으면 뺀다(이어지는 쪽의 빈 띠·빈 상자). 남은 것이 든 밑판은 둔다."""
+    inside = {index for block in sheet.blocks for item in block.items for index in item.shapes}
+    cells = [cell for cell in sheet.cells if cell.role not in ("fixed", "old")]
+    hollow = []
+    for index in canvas.left(list(canvas.new)):
+        place = canvas.old[index]
+        if index in inside or index in sheet.frame_shapes or place[2] * place[3] >= 0.85 * canvas.width * canvas.height:
+            continue
+        held = [cell for cell in cells if index not in cell.shapes and _holds(place, cell.x + cell.w / 2, cell.y + cell.h / 2)]
+        if held and not any(cell.id in texts for cell in held):
+            hollow.append(index)
+    own = {index for cell in cells for index in cell.shapes}
+    for index in hollow:
+        within = [other for other, place in canvas.old.items() if other != index and other not in sheet.frame_shapes
+                  and _inside(place, canvas.old[index])]
+        kept = [other for other in canvas.left(within) if other not in hollow
+                and (other in own or other in inside or canvas.is_picture(other)
+                     or etree.QName(canvas.shapes[other]._element.tag).localname == "graphicFrame")]
+        if not kept:
+            canvas.drop([index, *within])
 
 
 def _drop_sections(canvas: _Canvas, sheet: Sheet, texts: Mapping[str, str]) -> None:
@@ -380,7 +414,7 @@ def _set_size(body: Any, pt: float) -> None:
 
 def _resize_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any]) -> None:
     count = min(len(_rows(value)), table.max_rows)
-    if count < table.rows and not table.merged and not value.get("full"):  # full: 글이 길어 행이 적어도 원래 높이를 다 쓴다
+    if count < table.rows and not value.get("full"):  # full: 글이 길어 행이 적어도 원래 높이를 다 쓴다
         rows = list(canvas.shapes[table.shape].table.rows)
         canvas.new[table.shape][3] = sum(int(row.height) for row in rows[:count + 1])
 
@@ -388,24 +422,23 @@ def _resize_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any]) 
 def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], result: FillResult, *,
                 guide: bool = True, spill: bool = False) -> None:
     grid = canvas.shapes[table.shape].table
-    rows = _rows(value)
+    rows = group_names(table, _rows(value))
     columns = [str(name or "").strip() for name in value.get("columns") or []]
-    if spill and len(rows) > table.max_rows and not table.merged:
+    if spill and len(rows) > table.max_rows:
         result.shown[table.id] = table.max_rows
     else:
         result.dropped.extend(" | ".join(cell for cell in row if cell) for row in rows[table.max_rows:])
     rows = rows[:table.max_rows]
     tbl = grid._tbl
+    joined = _split_cells(tbl)
     periods = [str(name) for name in value.get("periods") or []]
     if periods and can_refit(table):
+        joined = {moved for index in joined if (moved := _moved(table, index, len(periods))) is not None}
         table, (columns, *rows) = _fit_periods(tbl, table, periods, [columns, *rows])
-    if not table.merged:
-        for tr in list(tbl.tr_lst)[len(rows) + 1:]:
-            tbl.remove(tr)
-        while len(tbl.tr_lst) < len(rows) + 1:
-            tbl.tr_lst[-1].addnext(copy.deepcopy(tbl.tr_lst[-1]))
-    else:
-        rows = rows + [[]] * (table.rows - len(rows))
+    for tr in list(tbl.tr_lst)[len(rows) + 1:]:
+        tbl.remove(tr)
+    while len(tbl.tr_lst) < len(rows) + 1:
+        tbl.tr_lst[-1].addnext(copy.deepcopy(tbl.tr_lst[-1]))
     width = len(table.limits)
     head = [columns[index] if index < len(columns) and columns[index] else None for index in range(width)]
     bars = list(value.get("bars") or [])
@@ -415,7 +448,9 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
         for index, tc in enumerate(cells):
             if number == 0:
                 name = head[index]
-                if name is not None:  # 머리 글을 주지 않으면 원래 머리 글을 둔다
+                if index in joined and (name is None or _UNNAMED.match(name)):  # 왼쪽 칸에 합쳐져 있던 이름 없는 머리 칸
+                    _put_lines(tc.txBody, [""])
+                elif name is not None:  # 머리 글을 주지 않으면 원래 머리 글을 둔다
                     _put_lines(tc.txBody, [name])
                 elif GUIDE.search(_cell_text(tc)) or not (guide or index in table.period or common_label(_cell_text(tc))):
                     _put_lines(tc.txBody, [""])
@@ -423,22 +458,88 @@ def _fill_table(canvas: _Canvas, table: SheetTable, value: Mapping[str, Any], re
                 _put_lines(tc.txBody, [""])
             else:
                 text = row[index] if index < len(row) else ""
-                if (number, index) in table.hidden:  # 합쳐져 보이지 않는 칸에 쓴 글
-                    above = rows[number - 2][index] if number > 1 and index < len(rows[number - 2]) else ""
-                    if text.strip(" -") and text not in (above, row[index - 1] if index else ""):
-                        result.dropped.append(text)
-                    text = ""
-                _put_lines(tc.txBody, [line.strip() for line in text.split("\n") if line.strip()] or ["-" if row else ""])
+                again = number > 1 and _same_group(table, rows[number - 2], row, index)  # 앞 행과 합칠 칸
+                _put_lines(tc.txBody, [""] if again else [line.strip() for line in text.split("\n") if line.strip()] or ["-" if row else ""])
         if number and len(row) > width:
             result.dropped.append(" | ".join(row[width:]))
     if table.period:
         _paint_bars(list(tbl.tr_lst)[1:], table.period, bars)
-    _fit_rows(canvas, table, grid, result, spill and not table.merged)
+    _fit_rows(canvas, table, grid, result, spill)
+    _join_cells(grid, table, rows[:len(tbl.tr_lst) - 1], joined)
+
+
+_UNNAMED = re.compile(r"^(?:열\s*\d+)?$")
+
+
+def _split_cells(tbl: Any) -> set[int]:
+    """합친 칸을 모두 풀어 칸마다 원래 모양을 준다. 머리 행에서 왼쪽 칸에 합쳐져 있던 열을 돌려준다."""
+    lines = [list(tr.tc_lst) for tr in tbl.tr_lst]
+    joined = {index for index, tc in enumerate(lines[0]) if tc.get("hMerge") in ("1", "true")}
+    for at, cells in enumerate(lines):
+        for index, origin in enumerate(cells):
+            down, right = int(origin.get("rowSpan") or 1), int(origin.get("gridSpan") or 1)
+            if down * right == 1:
+                continue
+            for name in ("rowSpan", "gridSpan"):
+                origin.attrib.pop(name, None)
+            for row in range(at, min(at + down, len(lines))):
+                for column in range(index, min(index + right, len(cells))):
+                    if (row, column) != (at, index):
+                        old, new = lines[row][column], copy.deepcopy(origin)
+                        old.getparent().replace(old, new)
+                        lines[row][column] = new
+    return joined
+
+
+def group_names(table: SheetTable, rows: list[list[str]]) -> list[list[str]]:
+    """묶는 열에서 비운 칸은 바로 위 묶음의 이름이다. 다음 장으로 넘어가도 이름이 남게 적어 준다."""
+    out: list[list[str]] = []
+    for row in rows:
+        row = list(row)
+        for index in table.groups:
+            outer = [at for at in table.groups if at < index]  # 바깥 묶음이 다르면 위 이름은 이 행의 것이 아니다
+            if out and index < len(row) and index < len(out[-1]) and not row[index].strip() \
+                    and all(row[at].strip() == out[-1][at].strip() for at in outer):
+                row[index] = out[-1][index]
+        out.append(row)
+    return out
+
+
+def _same_group(table: SheetTable, above: list[str], row: list[str], index: int) -> bool:
+    """묶는 열의 칸이 앞 행과 한 묶음인가. 바깥(왼쪽) 묶음이 갈리면 안쪽 묶음도 갈린다."""
+    def name(line: list[str], at: int) -> str:
+        return line[at].strip() if at < len(line) else ""
+    return index in table.groups and name(row, index).strip(" -") != "" and all(name(above, at) == name(row, at) for at in table.groups if at <= index)
+
+
+def _join_cells(grid: Any, table: SheetTable, rows: list[list[str]], joined: set[int]) -> None:
+    """이름 없는 머리 칸과 같은 묶음의 칸을 합친다(가려질 칸의 글은 이미 비웠다)."""
+    for index in sorted(joined, reverse=True):
+        if index and not _cell_text(grid.cell(0, index)._tc) and not grid.cell(0, index).is_merge_origin:
+            first = index - 1
+            while first in joined and first and not _cell_text(grid.cell(0, first)._tc):
+                first -= 1
+            if not grid.cell(0, index).is_spanned:
+                grid.cell(0, first).merge(grid.cell(0, index))
+    for index in table.groups:
+        start = 0
+        for at in range(1, len(rows) + 1):
+            if at == len(rows) or not _same_group(table, rows[at - 1], rows[at], index):
+                if at - start > 1:
+                    grid.cell(start + 1, index).merge(grid.cell(at, index))
+                start = at
 
 
 def can_refit(table: SheetTable) -> bool:
-    """일정 열 수를 바꿀 수 있는 표: 합친 칸이 없고 일정 열이 이어져 있다."""
-    return bool(table.period) and not table.merged and table.period == list(range(table.period[0], table.period[-1] + 1))
+    """일정 열 수를 바꿀 수 있는 표: 일정 열이 이어져 있다."""
+    return bool(table.period) and table.period == list(range(table.period[0], table.period[-1] + 1))
+
+
+def _moved(table: SheetTable, index: int, count: int) -> int | None:
+    """일정 열을 count개로 바꾼 뒤의 열 번호. 일정 열이면 None(이름을 새로 쓴다)."""
+    if index in table.period:
+        return None
+    return index + count - len(table.period) if index > table.period[-1] else index
 
 
 def _fit_periods(tbl: Any, table: SheetTable, names: list[str], lines: list[list[str]]) -> tuple[SheetTable, list[list[str]]]:
@@ -472,7 +573,8 @@ def _fit_periods(tbl: Any, table: SheetTable, names: list[str], lines: list[list
                     node.set("sz", str(most * 100))
     period = list(range(first, first + count))
     lines = [[*line[:first], *[""] * count, *line[last + 1:]] if line else line for line in lines]
-    return replace(table, period=period, limits=[*table.limits[:first], *[0] * count, *table.limits[last + 1:]], period_names=names), lines
+    return replace(table, period=period, limits=[*table.limits[:first], *[0] * count, *table.limits[last + 1:]], period_names=names,
+                   groups=[moved for index in table.groups if (moved := _moved(table, index, count)) is not None]), lines
 
 
 def _paint_bars(rows: list[Any], period: list[int], bars: list[Any]) -> None:
@@ -545,7 +647,7 @@ def _fit_rows(canvas: _Canvas, table: SheetTable, grid: Any, result: FillResult,
         longest = max(zip(rows[number].tc_lst, widths), key=lambda pair: need(*pair))[0]
         paragraphs = longest.txBody.findall(f"{{{_A}}}p")
         if len(paragraphs) < 2:
-            if table.merged or len(rows) <= 2:
+            if len(rows) <= 2:
                 result.overflow.append(table.id)
                 break
             last = rows.pop()  # 줄을 더 뺄 수 없으면 마지막 행을 통째로 뺀다

@@ -38,6 +38,7 @@ from .docx_plan import FIXED_FORMAT_KEY, chapters_of, complete_plan, cover_value
 from . import docx_plan as docx_plan_module
 from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_sheets, load_template, points_to_template
+from .repeats import STAGE_TITLE, repeated_sentences, split_notes
 from .stages import reference_stage_count, stage_conflicts
 from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_versions, source_versions, transition, unresolved_inputs
@@ -284,6 +285,11 @@ def _outline_unit_heading(outline: Sequence[Mapping[str, Any]], unit: Mapping[st
                 else f"({part}/{parts}부분, 제목을 다시 쓰지 마세요)")
         purpose = f"{purpose} {note}".strip()
     return path or str(unit.get("section_title") or ""), purpose
+
+
+def _outline_lines(outline: Sequence[Mapping[str, Any]], current: str) -> str:
+    """프롬프트에 넣는 전체 목차. 지금 쓸 소목차를 표시한다."""
+    return "\n".join(f"{'  ' * (int(row['level']) - 1)}- {row['title']}{' ← 지금 쓸 소목차' if row['key'] == current else ''}" for row in outline)
 
 
 def _template_chapter(template: AuthoringTemplate, unit: Mapping[str, Any]) -> str:
@@ -685,10 +691,16 @@ class AuthoringPipeline:
                        "원문에 없는 세부 절차·양식 같은 공백은 문단을 추가하지 말고 open_items에만 적으세요.")
             if template.analysis != "rfp_requirements":
                 system += ("\n이 경로에는 제안요청서가 없습니다. 기존 제안서에서 순서만 확인되는 경우 예정된 순서를 설명하고, "
-                           "출처나 사용자 입력에 없는 전체 기간 및 착수일·완료일은 미결로 남기세요.")
+                           "출처나 사용자 입력에 없는 전체 기간 및 착수일·완료일은 본문에 쓰지 말고 open_items에 적으세요.")
             elif reference_refs:
                 system += ("\nRFP 요구사항은 RFP 구간에서 확인된 내용으로만 표현하세요. 참고 제안서의 운영 방법을 채택할 때는 "
                            "별도 문장에서 제안하는 방법임을 밝히고 참고 제안서 근거를 붙이세요.")
+        outline_block = ""
+        if template.style == "proposal" and session.get("outline_meta") and unit.get("outline_key"):
+            system += ("\n[전체 목차]에서 이 소목차의 제목이 묻는 것만 쓰세요. 다른 소목차에서 다룰 내용이나 앞 소목차에 이미 쓴 설명은 되풀이하지 마세요. "
+                       "사업 목표 소개와 수행 단계 전체의 나열은 그것을 다루는 소목차 한 곳에만 쓰고, 나머지 소목차는 그 단계에서 이 주제에 해당하는 부분만 구체적으로 쓰세요. "
+                       "근거가 적으면 짧게 쓰세요. '이 절은 …을 정리한다'처럼 문서를 소개하거나 '미결로 남긴다', '반영하지 않는다'처럼 작성 상황을 설명하는 문장, 이 지시나 문체 규칙을 옮긴 문장은 본문에 쓰지 마세요.")
+            outline_block = f"\n[전체 목차]\n{_outline_lines(session.get('outline') or [], str(unit['outline_key']))}"
         correction = ""
         if repair_issue is not None:
             correction = (
@@ -712,7 +724,7 @@ class AuthoringPipeline:
             prompt_chars = round(prompt_chars * PROMPT_CHARS_RATIO)
         prompt = StudioPrompt(system=system, user=(
             f"[작성할 소목차] {unit['title']}\n[절] {section_label}\n[목적] {purpose}\n[목표 글자 수] 약 {prompt_chars}자\n"
-            f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{reference_role}{correction}\n\n"
+            f"[사용자 입력] {inputs or '없음'}\n[요구사항]\n{requirement_lines or '없음'}\n[앞 소목차 요약]\n{earlier}\n[정해진 용어] {terms}{outline_block}{reference_role}{correction}\n\n"
             f"{style_block}{pack.render()}\n" + (render_knowledge(material) if material else "[자료 없음]")),
             json_schema=UNIT_SCHEMA, max_output_tokens=min(token_cap, max(400, prompt_chars * 2)), prompt_version="authoring-unit-v1", schema_name="authoring_unit")
         generation = self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check)
@@ -750,6 +762,25 @@ class AuthoringPipeline:
             try:
                 again = self._llm.generate(ctx.context, fill, cancel_check=ctx.cancel_check)
                 if len(self._missing_requirement_numbers(session, unit, section_ids, requirements, again.data)) < len(missing):
+                    generation = again
+            except (StudioError, ValueError, KeyError, TypeError):
+                pass
+        earlier_texts = self._earlier_texts(session, unit) if outline_block else []
+        repeated = repeated_sentences(self._written_text(generation.data), earlier_texts)
+        if repeated:
+            # F8-06: 앞 소목차 설명을 되풀이하면 1회만 그 문장을 알려 다시 쓴다. 덜 되풀이하고 요구 숫자가 더 빠지지 않으면 그 답을 쓴다.
+            # 남은 되풀이는 지우지 않는다: 문장을 골라 빼면 앞이 잘린 장이 된다(실제 모델 4건에서 5곳).
+            previous = json.dumps({"paragraphs": generation.data.get("paragraphs", [])}, ensure_ascii=False)
+            fresh = replace(prompt, user=(f"{prompt.user}\n\n[되풀이] 아래 문장은 앞 소목차에 이미 쓴 설명입니다. 이 문장들을 빼고 "
+                                          f"'{unit['title']}'에만 해당하는 내용으로 전체 JSON을 다시 쓰세요. 새로 쓸 근거가 적으면 짧게 쓰세요. "
+                                          "이 소목차만 따로 읽어도 뜻이 통해야 합니다. 앞에 없는 것을 '이 방법은', '이 순서는'으로 가리키거나 단계의 일부만 쓰지 마세요. "
+                                          "근거에 없는 내용을 지어내지 마세요.\n" + "\n".join(f"- {text}" for text in repeated) + f"\n[앞 답변]\n{previous}"))
+            try:
+                again = self._llm.generate(ctx.context, fresh, cancel_check=ctx.cancel_check)
+                left = repeated_sentences(self._written_text(again.data), earlier_texts)
+                if (self._written_chars(again.data) > 0 and len(left) < len(repeated)
+                        and len(self._missing_requirement_numbers(session, unit, section_ids, requirements, again.data))
+                        <= len(self._missing_requirement_numbers(session, unit, section_ids, requirements, generation.data))):
                     generation = again
             except (StudioError, ValueError, KeyError, TypeError):
                 pass
@@ -849,6 +880,26 @@ class AuthoringPipeline:
                 "open_items": list(dict.fromkeys([*required, *pending, *open_items]))[:10],
                 "warnings": list(warnings.items), "error_code": None, **({"reference_refs": compared} if reference_pack is not None else {}),
                 "provider": (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))}
+
+    @staticmethod
+    def _written_text(data: Mapping[str, Any]) -> str:
+        return "\n".join(str(p.get("text") or "") for p in data.get("paragraphs") or [] if isinstance(p, Mapping))
+
+    @staticmethod
+    def _earlier_texts(session: Mapping[str, Any], unit: Mapping[str, Any]) -> list[str]:
+        """되풀이를 견줄 앞 소목차 본문(소목차마다 하나). 단계·일정을 다루는 첫 소목차는 단계를 온전히 쓰는 곳이라 견주지 않는다."""
+        before: dict[str, list[str]] = {}
+        titles: list[str] = []
+        for other in session.get("units") or []:
+            if other["key"] == unit["key"]:
+                break
+            if other.get("outline_key") == unit.get("outline_key"):
+                continue
+            titles.append(str(other.get("title") or ""))
+            before.setdefault(str(other.get("outline_key")), []).extend(str(p.get("text") or "") for p in other.get("paragraphs") or [])
+        if STAGE_TITLE.search(str(unit.get("title") or "")) and not any(STAGE_TITLE.search(title) for title in titles):
+            return []
+        return [" ".join(texts) for texts in before.values() if any(texts)]
 
     @staticmethod
     def _missing_requirement_numbers(session: Mapping[str, Any], unit: Mapping[str, Any], section_ids: Sequence[str],
@@ -986,6 +1037,11 @@ class AuthoringPipeline:
                 text = f"{text} {NO_MATERIAL}"  # 근거 없는 문단은 제품이 표시한다(4.4).
             paragraphs.append({"text": text, "refs": refs, "origin": "sourced" if refs else "new"})
         pending: list[str] = []
+        if template.style == "proposal":  # F8-06: 문서를 소개하거나 작성 상황을 설명하는 문장은 본문에서 빼고, 비워 둔 것은 미결 목록으로
+            cleaned = [(p, *split_notes(p["text"])) for p in paragraphs]
+            if any(text for _, text, _ in cleaned):
+                paragraphs = [{**p, "text": text} for p, text, _ in cleaned if text]
+                pending += [text_field(note, 300) for _, _, notes in cleaned for note in notes]
         if explicit_gaps:
             if any(p["refs"] for p in paragraphs):
                 # 확인되지 않은 문장의 내용은 저장하지 않는다. 근거가 있는 본문과 확인할 항목만 보존한다.

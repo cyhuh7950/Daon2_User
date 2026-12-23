@@ -141,7 +141,7 @@ test("작성 결과의 근거를 현재 리비전으로 연다", async () => {
 
 test("검토 단계: 요구사항의 출처 파일과 분석 경고가 보인다", async () => {
   const review = { ...base, state: "review", pending_questions: [], requests: [], revision_no: 3,
-    analysis_warnings: ["REQUIREMENTS_MODEL_PARTIAL:2", "KNOWLEDGE_TRUNCATED"],
+    analysis_warnings: ["REQUIREMENTS_MODEL_PARTIAL:2", "REQUIREMENTS_SOURCE_IS_PROPOSAL:구축 제안서.pdf", "KNOWLEDGE_TRUNCATED"],
     requirements: [{ id: "REQ-001", text: "다중 인증", mandatory: true, category: "", refs: [], source_name: "공고서.pdf" }],
     plan: { sections: [{ key: "a", title: "1. 사업의 이해", purpose: "", knowledge_refs: [], requirement_ids: ["REQ-001"] }], assumptions: [] } };
   const view = await mount(fakeStudio([review]), { outputId: OID });
@@ -150,6 +150,7 @@ test("검토 단계: 요구사항의 출처 파일과 분석 경고가 보인다
     assert.ok(text(view).includes("출처 파일"));
     assert.ok(text(view).includes("공고서.pdf"));
     assert.ok(text(view).includes("구간 2개는 모델 분석에 실패"));
+    assert.ok(text(view).includes("구축 제안서.pdf은(는) 제안요청서가 아니라 제안서로 보입니다"));
     assert.ok(!text(view).includes("KNOWLEDGE_TRUNCATED"));
   } finally { await view.close(); }
 });

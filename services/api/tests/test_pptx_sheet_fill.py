@@ -233,17 +233,60 @@ def test_schedule_columns_can_be_fewer():
     assert [cell.text for cell in _table(slide).table.rows[0].cells][3:] == ["M", "M+1", "M+2"]
 
 
-def test_merged_table_keeps_its_rows():
+def _grouped(*spans: tuple[tuple[int, int], tuple[int, int]]):
+    """5번째 장 표의 칸을 합친 템플릿: (장표, 그 장표를 복제한 장)."""
     prs = opened()
     shape = next(item for item in prs.slides[4].shapes if item.has_table)
-    shape.table.cell(1, 0).merge(shape.table.cell(2, 0))
-    sheet = read_sheets(prs)[4]
-    slide = clone_slide(prs, prs.slides[4])
+    for first, last in spans:
+        shape.table.cell(*first).merge(shape.table.cell(*last))
+    return read_sheets(prs)[4], clone_slide(prs, prs.slides[4])
+
+
+def _shown(slide) -> list[list[str | None]]:
+    """보이는 글(합쳐져 가려진 칸은 None)."""
+    return [[None if cell.is_spanned else cell.text for cell in row.cells] for row in _table(slide).table.rows]
+
+
+def test_merged_table_shows_every_row_and_groups_by_what_was_written():
+    sheet, slide = _grouped(((1, 0), (3, 0)), ((4, 0), (5, 0)))
     values = _values(sheet)
-    values["tables"][sheet.tables[0].id] = {"rows": [["항목", "기준", "방안"]] * 7}
+    rows = [["설계", "기준1", "방안1"], ["설계", "기준2", "방안2"], ["구축", "기준3", "방안3"], ["", "기준4", "방안4"], ["검증", "기준5", "방안5"]]
+    values["tables"][sheet.tables[0].id] = {"columns": ["구분", "기준", "방안"], "rows": rows}
     result = fill_sheet(slide, sheet, values)
-    assert len(_table(slide).table.rows) == 6
-    assert len(result.dropped) == 2
+    assert result.dropped == []
+    assert _shown(slide) == [["구분", "기준", "방안"], ["설계", "기준1", "방안1"], [None, "기준2", "방안2"], ["구축", "기준3", "방안3"],
+                             [None, "기준4", "방안4"], ["검증", "기준5", "방안5"]]
+    table = _table(slide).table
+    assert table.cell(1, 0).span_height == 2 and not table.cell(5, 0).is_merge_origin
+
+
+def test_merged_table_can_have_fewer_rows():
+    sheet, slide = _grouped(((1, 0), (5, 0)))
+    values = _values(sheet)
+    values["tables"][sheet.tables[0].id] = {"rows": [["가", "나", "다"], ["라", "마", "바"]]}
+    assert fill_sheet(slide, sheet, values).dropped == []
+    assert [row for row in _shown(slide)[1:]] == [["가", "나", "다"], ["라", "마", "바"]]
+
+
+def test_group_of_an_inner_column_does_not_cross_the_outer_group():
+    sheet, slide = _grouped(((1, 0), (5, 0)), ((1, 1), (2, 1)))
+    values = _values(sheet)
+    values["tables"][sheet.tables[0].id] = {"rows": [["가", "공통", "1"], ["나", "공통", "2"], ["나", "공통", "3"]]}
+    fill_sheet(slide, sheet, values)
+    assert _shown(slide)[1:] == [["가", "공통", "1"], ["나", "공통", "2"], [None, None, "3"]]
+
+
+def test_sideways_merged_cells_open_when_both_have_text():
+    sheet, slide = _grouped(((0, 0), (0, 1)), ((1, 1), (1, 2)))
+    values = _values(sheet)
+    table = sheet.tables[0].id
+    values["tables"][table] = {"columns": ["구분", "", "방안"], "rows": [["가", "나", "다"], ["라", "마", "바"]]}
+    assert fill_sheet(slide, sheet, values).dropped == []
+    assert _shown(slide) == [["구분", None, "방안"], ["가", "나", "다"], ["라", "마", "바"]]
+    sheet, slide = _grouped(((0, 0), (0, 1)))
+    values["tables"][table] = {"columns": ["구분", "세부", "방안"], "rows": [["가", "나", "다"]]}
+    fill_sheet(slide, sheet, values)
+    assert _shown(slide)[0] == ["구분", "세부", "방안"]
 
 
 def test_missing_requirement_removes_the_pill():

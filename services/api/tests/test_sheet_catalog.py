@@ -220,17 +220,37 @@ def test_hidden_slides_are_shown_and_sample_charts_are_left_out():
         assert slide._element.get("show") is None and not any(shape.has_chart for shape in slide.shapes)
 
 
-def test_text_in_a_merged_away_cell_is_reported():
+def _merged_book():
     prs = Presentation(io.BytesIO(template()))
     shape = next(shape for shape in prs.slides[5].shapes if shape.has_table)
     shape.table.cell(1, 0).merge(shape.table.cell(2, 0))
-    book = read_book(saved(prs))
+    return read_book(saved(prs))
+
+
+def test_text_in_a_merged_away_cell_is_kept():
+    book = _merged_book()
     table = book.sheets[5].tables[0]
     rows = [[f"행{row}", "가", "나"] for row in range(table.rows)]
-    assert "행1" in book.probe(5, {"cells": {}, "tables": {table.id: {"rows": rows}}}).dropped
-    assert "2행 1열" in book.spec(5)
-    rows[1][0] = ""
-    assert "행1" not in book.probe(5, {"cells": {}, "tables": {table.id: {"rows": rows}}}).dropped
+    assert book.probe(5, {"cells": {}, "tables": {table.id: {"rows": rows}}}).dropped == []
+
+
+def test_merged_columns_are_explained_and_rows_are_free():
+    book = _merged_book()
+    spec = book.spec(5)
+    assert "꼭" not in spec and "합쳐져 보이지 않는 칸" not in spec
+    assert "1열" in next(line for line in spec.splitlines() if "합쳐 보입니다" in line)
+
+
+def test_long_merged_table_goes_on_to_the_next_page_with_its_group_name():
+    book = _merged_book()
+    table = book.sheets[5].tables[0]
+    rows = [["설계" if not at else "", f"기준{at} " + "길게 적은 확인 기준과 처리 방법 " * 3, f"방안{at}"] for at in range(table.max_rows + 6)]
+    page = {"kind": "body", "sheet": 5, "chapter": 1, "headline": "가", "values": {"cells": {}, "tables": {table.id: {"rows": rows}}}}
+    made = render_sheets(book.content, [page], title="", agency="", proposer="")
+    assert [issue for issue in made.issues if issue["kind"] == "dropped"] == []
+    tables = [next(shape.table for shape in slide.shapes if shape.has_table) for slide in Presentation(io.BytesIO(made.content)).slides]
+    assert len(tables) > 1 and all(one.cell(1, 0).text == "설계" for one in tables)
+    assert sum(len(one.rows) - 1 for one in tables) == len(rows)
 
 
 def test_control_characters_do_not_break_the_sheet():
@@ -295,3 +315,67 @@ def test_roadmap_sheet_stays_when_the_company_is_unknown():
         if cell.role in ("headline", "section_title"):
             cell.text = "단계별 로드맵"
     assert index in book.for_topic(["추진 전략"], company_known=False).choices
+
+
+def _picture_sections() -> bytes:
+    """소제목 띠와 그 아래 그림을 묶음 도형으로 만든 장이 있는 실제 제안서(그림을 지우면 거의 빈다)."""
+    prs = Presentation(io.BytesIO(filled_template()))
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    lead = slide.shapes.add_textbox(Pt(30), Pt(66), Pt(480), Pt(44))
+    lead.text_frame.text = "한빛병원의 운영 화면과 처리 절차를 정리하고 담당자가 확인할 항목을 설명합니다"
+    rows = slide.shapes.add_table(3, 3, Pt(30), Pt(720), Pt(480), Pt(75)).table
+    for row in rows.rows:
+        for cell in row.cells:
+            cell.text = "한빛병원"
+    for top in (120, 320, 520):
+        group = slide.shapes.add_group_shape()
+        bar = group.shapes.add_textbox(Pt(30), Pt(top), Pt(480), Pt(22))
+        bar.text_frame.text = "한빛병원 화면 구성"
+        group.shapes.add_picture(io.BytesIO(png()), Pt(30), Pt(top + 24), Pt(480), Pt(180))
+    only = slide.shapes.add_group_shape()
+    only.shapes.add_picture(io.BytesIO(png()), Pt(60), Pt(130), Pt(300), Pt(100))
+    return saved(prs)
+
+
+def test_group_keeps_only_the_place_of_what_is_left_after_its_picture_is_gone():
+    book = read_book(_picture_sections())
+    groups = [shape for shape in Presentation(io.BytesIO(book.content)).slides[5].shapes if shape.shape_type == 6]
+    assert [(round(g.left / 12700), round(g.top / 12700), round(g.width / 12700), round(g.height / 12700)) for g in groups] \
+        == [(30, 120, 480, 22), (30, 320, 480, 22), (30, 520, 480, 22)]
+    inner = groups[0].shapes[0]
+    assert (round(inner.left / 12700), round(inner.top / 12700)) == (30, 120)
+
+
+def test_sheet_left_mostly_empty_without_its_pictures_is_not_offered():
+    book = read_book(_picture_sections())
+    assert 5 not in book.choices and len(book.choices) >= 3
+
+
+@pytest.mark.parametrize("change", [{}, {"flipH": "1"}, {"flipV": "1"}, {"rot": "5400000"}, {"rot": "2700000", "flipH": "1"}])
+def test_turned_or_flipped_group_keeps_what_is_left_in_its_place(change):
+    import math
+
+    from daon2_user_api.authoring.template_maker import _fit_group
+    a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    prs = Presentation()
+    group = prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_group_shape()
+    gone = group.shapes.add_shape(1, Pt(100), Pt(100), Pt(200), Pt(100))
+    left = group.shapes.add_shape(1, Pt(320), Pt(120), Pt(80), Pt(50))
+    place = group._element.grpSpPr.find(f"{a}xfrm")
+    for name, value in change.items():
+        place.set(name, value)
+
+    def middle():
+        def number(tag, key):
+            return int(place.find(a + tag).get(key))
+        out = []
+        for axis, size, at, length in (("x", "cx", left.left, left.width), ("y", "cy", left.top, left.height)):
+            out.append((at + length / 2 - number("chOff", axis)) * number("ext", size) / number("chExt", size) - number("ext", size) / 2)
+        dx, dy = out[0] * (-1 if place.get("flipH") else 1), out[1] * (-1 if place.get("flipV") else 1)
+        turn = math.radians(int(place.get("rot", 0)) / 60000)
+        return (number("off", "x") + number("ext", "cx") / 2 + dx * math.cos(turn) - dy * math.sin(turn),
+                number("off", "y") + number("ext", "cy") / 2 + dx * math.sin(turn) + dy * math.cos(turn))
+    before = middle()
+    gone._element.getparent().remove(gone._element)
+    _fit_group(group._element)
+    assert middle() == pytest.approx(before, abs=3)
