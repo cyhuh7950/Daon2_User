@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { StudioIcon, STUDIO_TYPE_STYLE } from "./studio-icon.js";
 import {
-  TILE_ORDER, cardState, cardSubtitle, createStudioPanelState, latestOutputOfType, menuItems, optimisticOutput, pollInterval, progressPercent, reduce, researchProgress, tileState, waitingOutputIds, progressNoteKey, needsSettingsDialog, tableSources,
+  TILE_ORDER, cardState, cardSubtitle, createStudioPanelState, latestOutputOfType, menuItems, optimisticOutput, pollInterval, progressPercent, reduce, researchProgress, tileState, waitingOutputIds, progressNoteKey, needsSettingsDialog, tableSources, POLL_RETRY_LIMIT, retryDelay,
 } from "./studio-panel-model.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { AggregationSettingsDialog, ConfirmDeleteDialog, EvidenceDialog, ExportStepUpDialog, ProvenanceDialog, SettingsDialog, ShareDialog } from "./studio-dialogs.jsx";
@@ -309,15 +309,18 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
     dispatch({ type: "SELECT", outputId: null });
   };
 
-  // 활성 작업이 있을 때만 폴링한다(1.5초, 숨김 탭은 10초).
+  // 활성 작업이 있을 때만 폴링한다(1.5초, 숨김 탭은 10초). 실패하면 목록이 그대로라 pollRetry(이어진 실패 수)로 다음 조회를 건다.
+  // POLL_RETRY_LIMIT번 이어 실패하면 멈추고 알린다. 알림을 닫으면 다시 조회한다.
+  const [pollRetry, setPollRetry] = useState(0);
   useEffect(() => {
     const interval = pollInterval(state.outputs, globalThis.document?.hidden === true);
-    if (interval === null) return undefined;
+    if (interval === null || pollRetry >= POLL_RETRY_LIMIT) return undefined;
     const timer = setTimeout(async () => {
-      try { const page = await studio.listOutputs({ limit: 50 }); dispatch({ type: "POLL_RESULT", outputs: page.items }); } catch { /* 다음 주기에 다시 시도 */ }
-    }, interval);
+      try { const page = await studio.listOutputs({ limit: 50 }); dispatch({ type: "POLL_RESULT", outputs: page.items }); setPollRetry(0); }
+      catch (error) { setPollRetry(pollRetry + 1); if (pollRetry + 1 >= POLL_RETRY_LIMIT) dispatch({ type: "ERROR", code: error?.code ?? "STUDIO_REQUEST_FAILED" }); }
+    }, retryDelay(interval, pollRetry));
     return () => clearTimeout(timer);
-  }, [state.outputs, studio]);
+  }, [state.outputs, studio, pollRetry]);
 
   const stats = { sourceCount: 0, checkedCount: checkedSourceVersionIds.length, readySourceCount: 0, processingCount: 0, ...sourceStats };
   const typeById = new Map(state.types.map((t) => [t.type_id, t]));
@@ -438,7 +441,7 @@ export function StudioPanel({ studio, sourceStats = {}, sources = [], checkedSou
       {onToggleCollapse && <button type="button" className="studio-icon-button" aria-label={msg("studio.collapse")} onClick={onToggleCollapse}><StudioIcon name="panel_toggle" size={22} /></button>}
     </header>
     {notice && !state.error && <p className="studio-notice" role="status">{notice} <button type="button" className="studio-btn" onClick={() => setNotice(null)}>{msg("studio.dialog.close")}</button></p>}
-    {state.error && <p className="studio-alert" role="alert">{studioErrorMessage(state.error)} <button type="button" className="studio-btn" onClick={() => dispatch({ type: "ERROR_CLEARED" })}>{msg("studio.dialog.close")}</button></p>}
+    {state.error && <p className="studio-alert" role="alert">{studioErrorMessage(state.error)} <button type="button" className="studio-btn" onClick={() => { dispatch({ type: "ERROR_CLEARED" }); setPollRetry(0); }}>{msg("studio.dialog.close")}</button></p>}
     {authoringOpen ? <AuthoringWizard studio={studio} sources={sources} outputId={authoringOpen.outputId} onChanged={() => reload().catch(() => {})}
       onOpenEvidence={(outputId, revision, ref) => openEvidence({ output_id: outputId, current_revision: revision }, ref)}
       onClose={() => { setAuthoringOpen(null); reload().catch(() => {}); }} /> : selected ? <Detail key={selected} studio={studio} outputId={selected} canEdit={canEdit} onMemoSourceChanged={onMemoSourceChanged} onOutlineConfirmed={outlineConfirmed} onDiscoveryAdded={onDiscoveryAdded} onBack={() => { dispatch({ type: "SELECT", outputId: null }); reload().catch(() => {}); }}

@@ -8,6 +8,7 @@ import { ExportStepUpDialog } from "./studio-dialogs.jsx";
 import { OutlineEditor, parseTarget, withRowIds, withoutRowIds } from "./authoring-outline.jsx";
 import { mergeHiddenMatrix, outlineForFormat } from "./authoring-outline.js";
 import { FORMAT_UNIT, isLeafAt } from "./authoring-outline.js";
+import { POLL_RETRY_LIMIT, retryDelay } from "./studio-panel-model.js";
 import "./studio-icon.css";
 import "./studio-panel.css";
 
@@ -18,7 +19,7 @@ const STEPS = ["collecting", "analyzing", "review", "generating", "completed"];
 const UNIT_LABEL = { pending: msg("authoring.unit.pending"), done: msg("authoring.unit.done"), needs_review: msg("authoring.unit.needs_review"), failed: msg("authoring.unit.failed"), material_review: msg("authoring.unit.material_review"),
   flagged: msg("authoring.unit.flagged"), writing: msg("authoring.unit.writing") };
 // 목차 세션(WO-N12) 확인 필요 표시 코드(장표 flags·단위 warnings·점검 flagged_review). 모르는 코드는 "기타 확인 항목".
-const FLAG_CODES = new Set(["ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK", "NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT", "SHEET_PENDING", "SHEET_LONG", "SHEET_NUMBER", "SHEET_WORDING", "SHEET_SAMPLE"]);
+const FLAG_CODES = new Set(["NOTES_WITHHELD", "ANCHOR_MISMATCH", "UNSUPPORTED_SOURCE_CLAIM", "NO_MATERIAL", "NO_EVIDENCE", "UNKNOWN_REF", "UNSUPPORTED_NUMBER", "slide_overflow", "slide_shortened", "slide_cut", "STORYLINE_FALLBACK", "NO_PAST_PROPOSAL", "OLD_CUSTOMER_FACT", "SHEET_PENDING", "SHEET_LONG", "SHEET_NUMBER", "SHEET_WORDING", "SHEET_SAMPLE"]);
 // 예전에 완성된 덱은 작성 때 줄인 장표도 slide_overflow로 저장했다(이 설명 글로 구별) — 지금 코드(slide_shortened)와 셈에 맞춘다.
 const currentSlideCheck = (check) => {
   const old = (item) => item.code === "slide_overflow" && item.detail === msg("authoring.slide_code.legacy_shortened_detail");
@@ -39,6 +40,9 @@ const LEGACY_PAGE_MAX = 70;
 const OUTLINE_PAGE_MAX = 300;
 const STATUS_LABEL = { covered: msg("authoring.coverage.covered"), partial: msg("authoring.coverage.partial"), missing: msg("authoring.coverage.missing") };
 const POLL_MS = 3000;
+const LOAD_ALERT_AFTER = 3; // 상태 조회가 이만큼 이어서 실패해야 알린다(한두 번은 조용히 다시 묻는다)
+// 다시 물어도 같은 답인 실패: 요청 자체가 잘못됐거나(0) 4xx(없어짐·로그인 만료). 시간 초과(408)·요청 많음(429)은 다시 묻는다.
+const isFinalFailure = (e) => e?.status === 0 || (e?.status >= 400 && e?.status < 500 && e.status !== 408 && e.status !== 429);
 const DOCUMENT_GROUP_LABEL = { proposal: msg("authoring.group.proposal"), insurance_terms: msg("authoring.group.insurance_terms"), contract: msg("authoring.group.contract") };
 const DIFF_LABEL = { unchanged: msg("authoring.diff.unchanged"), modified: msg("authoring.diff.modified"), new: msg("authoring.diff.new") };
 const RELATION_LABEL = { related: msg("authoring.relation.related"), possible_conflict: msg("authoring.relation.possible_conflict") };
@@ -597,7 +601,7 @@ function OutlineProgress({ session, busy, onPause, onResume, onEdit, onOutline, 
 }
 
 /** 작성 마법사: 세션을 만들거나 이어서 열고, 상태에 맞는 화면을 보여 준다. authoring = adapter.studioV2.authoring */
-export function AuthoringWizard({ studio, sources = [], outputId = null, onClose, onChanged, onOpenEvidence }) {
+export function AuthoringWizard({ studio, sources = [], outputId = null, onClose, onChanged, onOpenEvidence, pollMs = POLL_MS }) {
   const authoring = studio.authoring;
   const [session, setSession] = useState(null);
   const [id, setId] = useState(outputId);
@@ -610,15 +614,27 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
 
   useEffect(() => { if (id) return undefined; let alive = true; authoring.listTemplates().then((t) => { if (alive) setTemplates(t); }).catch(fail); return () => { alive = false; }; }, [authoring, id, fail]);
 
-  const load = useCallback(async () => { if (!id) return; try { setSession(await authoring.getSession(id)); } catch (e) { fail(e); } }, [authoring, id, fail]);
+  // 상태 조회 실패: { code, final, count }. 이어지면(final이 아니면) 다음 주기에 다시 묻고, 성공하면 지운다.
+  const [loadFailure, setLoadFailure] = useState(null);
+  const load = useCallback(async () => {
+    if (!id) return;
+    try { setSession(await authoring.getSession(id)); setLoadFailure(null); }
+    catch (e) { setLoadFailure((before) => ({ code: e?.code ?? "STUDIO_REQUEST_FAILED", final: isFinalFailure(e), count: (before?.count ?? 0) + 1 })); }
+  }, [authoring, id]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    if (!session || session.job_status === "failed") return undefined;
-    const waiting = (session.state === "analyzing" || session.state === "generating") || session.job_status === "queued" || session.job_status === "generating";
-    if (!waiting) return undefined;
-    timer.current = setTimeout(load, POLL_MS);
+    if (loadFailure?.final || loadFailure?.count >= POLL_RETRY_LIMIT) return undefined;
+    const waiting = session && session.job_status !== "failed"
+      && (session.state === "analyzing" || session.state === "generating" || session.job_status === "queued" || session.job_status === "generating");
+    if (!waiting && !loadFailure) return undefined;
+    timer.current = setTimeout(load, retryDelay(pollMs, loadFailure?.count ?? 0));
     return () => clearTimeout(timer.current);
-  }, [session, load]);
+  }, [session, loadFailure, load, pollMs]);
+  const loadStopped = Boolean(loadFailure) && !loadFailure.final && loadFailure.count >= POLL_RETRY_LIMIT;
+  const loadAlert = !loadFailure ? null
+    : loadStopped ? msg("authoring.load.stopped")
+    : loadFailure.final || !session ? studioErrorMessage(loadFailure.code)
+    : loadFailure.count >= LOAD_ALERT_AFTER ? msg("authoring.load.retrying") : null;
 
   const start = async (templateId) => {
     setBusy(true);
@@ -683,12 +699,13 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
       <h2 className="studio-detail__title">{msg("authoring.title")}</h2>
     </div>
     {error && <p className="studio-alert" role="alert">{studioErrorMessage(error)}</p>}
+    {!error && loadAlert && <p className="studio-alert" role="alert">{loadAlert}{loadStopped && <> <button type="button" className="studio-btn" onClick={load}>{msg("authoring.load.again")}</button></>}</p>}
     <div className="studio-detail__body">
       {!id && <label><input type="checkbox" checked={confirmMaterial} onChange={(event) => setConfirmMaterial(event.target.checked)} /> {msg("authoring.material.confirm")}</label>}
       {!id && (templates === null ? <p role="status">…</p> : <div role="list" aria-label={msg("authoring.templates")}>{templates.map((t) => <div key={t.template_id} role="listitem" className="studio-card">
         <div className="studio-card__main"><span className="studio-card__text"><span className="studio-card__title">{t.title}</span><span className="studio-card__subtitle">{t.description}</span></span></div>
         <button type="button" className="studio-btn studio-btn--primary" disabled={busy} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
-      {id && !session && !error && <p role="status">…</p>}
+      {id && !session && !error && !loadAlert && <p role="status">…</p>}
       {session && <>
         <StepBar state={session.state} />
         {session.state === "collecting" && <Questions session={session} sources={sources} adapter={authoring} busy={busy} onSubmit={submit} />}

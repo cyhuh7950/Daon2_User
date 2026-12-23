@@ -162,7 +162,7 @@ def test_slide_write_keeps_planned_headline_and_type():
     assert flags == {1: [], 2: []} and violations == []
     prompt = slide_write_prompt(ROWS, unit={"title": "시스템 구성"}, label="Ⅰ-1 시스템 구성", overview="사업명: 관제 고도화 사업",
                                 glossary=[{"term": "관제", "value": "24시간"}], evidence_block='<source id="S1">x</source>')
-    assert (prompt.prompt_version, prompt.schema_name) == ("authoring-slide-write-v1", "authoring_slide_write")
+    assert (prompt.prompt_version, prompt.schema_name) == ("authoring-slide-write-v2", "authoring_slide_write")
     assert "compare 정확히 2개" in prompt.system and "이중화로 서비스 중단을 막습니다" in prompt.user
     assert "관제 고도화 사업" in prompt.user and "24시간" in prompt.user
 
@@ -309,6 +309,77 @@ def run(session, llm, store=None, reader=None):
     pipeline._finish_units = lambda ctx, current, *args, **kwargs: SimpleNamespace(content=current)
     store.result = pipeline.generate_units(ctx(), store.session)
     return store
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_slides_missing_from_the_first_answer_come_from_the_second(empty):
+    """첫 답에 한 장만 오거나 나머지가 빈 장이면 다시 물어 받은 장표로 채운다. 다시 받은 답에 고칠 점이 더 많아도 장표를 버리지 않는다(실제 모델에서 48장 중 2장 빠짐)."""
+    class Short(SlideLlm):
+        def generate(self, context, prompt, cancel_check=None):
+            found = super().generate(context, prompt, cancel_check)
+            if prompt.schema_name == "authoring_slide_write":
+                slides = found.data["slides"]
+                if "<violations>" not in prompt.user:
+                    slides[0]["items"][0]["text"] = "처음 답의 글"
+                    found.data["slides"] = [slides[0], *({**s, "items": []} for s in slides[1:] if empty)]
+                else:
+                    for slide in slides:
+                        slide.update({"refs": ["S99"], "visual": "cards"})
+                        slide["items"][0]["text"] = "설명을 정해진 글자 예산보다 훨씬 길게 늘여 적은 글이라 칸을 넘치게 되는 답입니다. " * 3
+            return found
+    unit = run(ppt_session(), Short()).session["units"][0]
+    assert [s["status"] for s in unit["slides"]].count("failed") == 0 and all(s["slide"]["items"] for s in unit["slides"])
+    assert unit["slides"][0]["slide"]["items"][0]["text"] == "처음 답의 글"  # 처음부터 온 장표는 그대로
+
+
+def test_a_better_second_answer_does_not_empty_a_slide_the_first_filled():
+    """다시 받은 답이 고칠 점은 적어 채택돼도, 그 답에서 빈 장표(확인 필요뿐)는 처음 답의 본문을 지킨다(실제 모델에서 발견)."""
+    class Emptied(SlideLlm):
+        def generate(self, context, prompt, cancel_check=None):
+            found = super().generate(context, prompt, cancel_check)
+            if prompt.schema_name == "authoring_slide_write":
+                slides = found.data["slides"]
+                if "<violations>" not in prompt.user:
+                    for slide in slides:
+                        slide["refs"] = ["S99"]
+                        slide["items"][0]["text"] = "설명을 정해진 글자 예산보다 훨씬 길게 늘여 적은 글이라 칸을 넘치게 되는 답입니다. " * 3
+                else:
+                    slides[0]["items"] = [{"title": "금액", "text": "[확인 필요]", "value": None}]
+            return found
+    unit = run(ppt_session(), Emptied()).session["units"][0]
+    assert all(s["slide"]["items"] for s in unit["slides"])
+    assert unit["slides"][1]["slide"]["refs"] != []  # 다른 장표는 다시 받은 답
+
+
+class LeakyLlm(SlideLlm):
+    """작성 지시를 값 칸과 발표 대본에 옮겨 적는 모델. stubborn이면 다시 물어도 그대로다."""
+
+    def __init__(self, stubborn=False):
+        super().__init__()
+        self.stubborn = stubborn
+
+    def generate(self, context, prompt, cancel_check=None):
+        found = super().generate(context, prompt, cancel_check)
+        if prompt.schema_name == "authoring_slide_write":
+            again = "<violations>" in prompt.user
+            for slide in found.data["slides"]:
+                slide["items"][0]["value"] = ': 3~6개 제목을 12자 이하로" "succeds'
+                slide["notes"] = "보안 대책을 설명합니다." if again and not self.stubborn else "각 설명을 30자 이하로 맞추었습니다."
+        return found
+
+
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_copied_instructions_are_not_saved_and_the_deck_keeps_its_shape(stubborn):
+    clean = run(ppt_session(), SlideLlm()).session["units"]
+    units = run(ppt_session(), LeakyLlm(stubborn)).session["units"]
+    assert "30자" not in json.dumps(units, ensure_ascii=False) and "succeds" not in json.dumps(units, ensure_ascii=False)
+
+    def shape(found):  # 장수·유형·헤드라인·본문
+        return [[(s["slide_no"], s["type"], s["headline"], s["slide"]["visual"], s["slide"]["items"]) for s in u["slides"]] for u in found]
+    assert shape(units) == shape(clean)
+    rows = [s for u in units for s in u["slides"]]
+    assert {s["slide"]["notes"] for s in rows} == ({""} if stubborn else {"보안 대책을 설명합니다."})
+    assert all(("NOTES_WITHHELD" in s["flags"]) is stubborn for s in rows)
 
 
 def test_outline_pptx_generation_saves_each_batch():

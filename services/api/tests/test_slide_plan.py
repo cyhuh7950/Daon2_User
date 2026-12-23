@@ -38,7 +38,7 @@ def test_slide_plan_prompt_shape() -> None:
     prompt = slide_plan_prompt(DOC, style_profile={"stats": {"bullets_per_slide": 3.5, "bullet_chars": 22.0},
                                                    "guide_lines": ["~다로 끝낸다"]},
                                pattern_types=["cards", "kpi"], pattern_counts={"cards": 5, "kpi": 2})
-    assert prompt.prompt_version == "authoring-slide-plan-v4" and prompt.schema_name == "authoring_slide_plan"
+    assert prompt.prompt_version == "authoring-slide-plan-v5" and prompt.schema_name == "authoring_slide_plan"
     assert prompt.max_output_tokens == 6000
     assert "3장 넘게" in prompt.system and "새 사실" in prompt.system and "헤드라인" in prompt.system
     assert "[S1] 민원 처리 시간을 30% 줄였다." in prompt.user and "<document>" in prompt.user and "cards 5장" in prompt.user and "3.5" in prompt.user
@@ -731,7 +731,7 @@ def test_slide_plan_prompt_says_items_must_not_be_empty() -> None:
     items = prompt.json_schema["properties"]["slides"]["items"]["properties"]["items"]
     assert "비우지 말 것" in items["description"]
     assert "cover·section 외에는" in prompt.system and "비우지" in prompt.system
-    assert prompt.prompt_version == "authoring-slide-plan-v4"
+    assert prompt.prompt_version == "authoring-slide-plan-v5"
 
 
 def _n113_doc() -> dict:

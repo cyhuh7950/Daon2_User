@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  TILE_ORDER, LENGTH_SLIDES, cardState, cardSubtitle, createStudioPanelState, formatRelativeTime, hasActiveJob, illustrationEstimate, latestOutputOfType, menuItems, optimisticOutput, pollInterval, reduce, tileState,
+  TILE_ORDER, LENGTH_SLIDES, cardState, cardSubtitle, createStudioPanelState, formatRelativeTime, hasActiveJob, illustrationEstimate, latestOutputOfType, menuItems, optimisticOutput, pollInterval, POLL_RETRY_LIMIT, reduce, retryDelay, tileState,
 } from "../../packages/ui/src/studio-panel-model.js";
 import { STUDIO_MESSAGES, msg, studioErrorMessage } from "../../packages/ui/src/studio-messages.ko.js";
 
@@ -162,4 +162,11 @@ test("같은 유형의 가장 최근 산출물을 고른다(낙관적 항목 제
     out({ output_id: "sv2-new", type_id: "slides", created_at: "2026-08-01T00:00:00Z" }), out({ output_id: "sv2-r", type_id: "report", created_at: "2026-09-02T00:00:00Z" })];
   assert.equal(latestOutputOfType(outputs, "slides").output_id, "sv2-new");
   assert.equal(latestOutputOfType(outputs, "quiz"), null);
+});
+
+test("진행 상태 재조회는 간격을 늘리며 정한 횟수까지만 한다", () => {
+  const delays = Array.from({ length: POLL_RETRY_LIMIT }, (_, failures) => retryDelay(3000, failures));
+  assert.deepEqual(delays.slice(0, 6), [3000, 3000, 6000, 12000, 24000, 30000]);
+  const total = delays.reduce((sum, delay) => sum + delay, 0);
+  assert.ok(total > 90_000 && total < 300_000); // 배포로 끊기는 시간은 견디고 끝없이 묻지는 않는다
 });
