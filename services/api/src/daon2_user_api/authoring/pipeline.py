@@ -1361,7 +1361,8 @@ class AuthoringPipeline:
         n = max(1, int(unit.get("target_slides") or 1))
         labels = outline_labels(current.get("outline") or [])
         label = f"{labels.get(str(unit.get('outline_key')), '')} {unit['title']}".strip()
-        overview = business_overview(current, sources=name_sources(template.draft_title, pack.passages))
+        overview = business_overview(current, sources=name_sources(template.draft_title, pack.passages),
+                                     names={item["key"]: item["question"] for item in template.inputs})
         requirements = {r["id"]: r for r in current.get("requirements") or []}
         requirement_texts = [str(requirements[i].get("text") or "") for i in unit.get("requirement_ids") or [] if i in requirements]
         inputs = [v for v in (current.get("inputs") or {}).values() if isinstance(v, str)]
