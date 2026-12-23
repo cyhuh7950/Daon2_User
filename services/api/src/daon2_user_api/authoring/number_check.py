@@ -15,6 +15,7 @@ from datetime import date
 from itertools import combinations, permutations
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
+from ..document_understanding_adapter import _evidence_anchors
 from .sheet_evidence import _ID_RUN
 
 _LOG = logging.getLogger(__name__)
@@ -153,6 +154,8 @@ def _plain(text: str) -> str:
 _SENTENCE = re.compile(r"(?<=[.!?。])\s+|\n")
 _ANY = re.compile(rf"{_START}(?<![A-Za-z]\s)({_NUM})(?![\d])(?:\s?(?:여\s?)?(?:개|종|석|만))?")  # 규격 이름(ISO 9001)은 남긴다
 _DATES = ("날", "해", "달")
+_DOT_MONTH = re.compile(r"(?<![\d.])((?:19|20)\d\d)\.\s?(0[1-9]|1[0-2])(?!\s?\.?\s?\d)")  # 「2027.03~2027.08」
+_ORDER = re.compile(r"(?<![\d.,])\d{1,2}\s?(?:단계|phase\b)|^\s*\(?\d{1,2}[.)](?=\s)", re.M | re.I)  # 「1단계」「1. 분석」
 _YEARLY = (("월", 12), ("분기", 4), ("주", 52), ("일", 365))
 NEAR, WIDE = 4, 3  # 한 문장·한 장표에서 짝지어 볼 같은 단위 값의 수. 많으면 아무 숫자나 우연히 맞는다
 
@@ -412,6 +415,17 @@ class NumberCheck:
         kept = {match.start() for match in self._missing(text)}
         return " ".join(match[0] for match in _FACT.finditer(plain) if match.start() not in kept and not all(self._grounded(fact) for fact in _facts(match)))
 
+    def unproven(self, text: str) -> str:
+        """근거와 글자로 견줄 것만 남긴 글: 근거가 있거나 산출되는 숫자(「8월 31일」「4월」「3억6천」), 차례를 매긴 번호, 단위 없이 근거의 값을 적은 수를 빈칸으로 바꾼다."""
+        text = _DOT_MONTH.sub(r"\1년 \2월", text)
+        missing = {match.start() for match in self._missing(text)}
+        plain = _plain(text)
+        for match in _FACT.finditer(plain):
+            if match.start() not in missing:
+                text = text[:match.start()] + " " * len(match[0]) + text[match.end():]
+        text = _ORDER.sub(lambda match: " " * len(match[0]), text)
+        return re.sub(rf"(?<![\w.,-])({_NUM})(?![\w,.-]*\w)", lambda match: " " * len(match[0]) if _value(match[1]) in self._raw else match[0], text)
+
     def without(self, text: str, around: str = "", derive: bool = True) -> str:
         """자료에 없는 숫자를 단위까지 뺀 글. 모델에게만 보이는 글용(가림표를 남기면 본문에 그대로 옮겨 쓴다)."""
         for match in reversed(self._missing(text, around, derive=derive)):
@@ -429,6 +443,12 @@ class NumberCheck:
 _BARE = re.compile(rf"\s*(?:약\s*)?({_NUM})\s*")
 _HEAD_UNIT = re.compile(r"[(\[]\s*(?:단위\s*[:：]\s*)?([^()\[\]\d]{1,6}?)\s*[)\]]")
 _COUNTER = re.compile(r"번호|순번|순서|순위|차수|회차|단계|버전|코드|\bNo\b|\bID\b|^#$|^(?:장|절|항|쪽|페이지)$", re.I)
+
+
+def differs(text: str, sources: Sequence[str]) -> bool:
+    """글에 근거와 다른 숫자·날짜·식별자가 있는가(「근거와 다름」 표시). 근거 없는 값을 가리는 `NumberCheck`와 같은 눈으로 본다."""
+    known = _evidence_anchors("\n".join(sources))
+    return not _evidence_anchors(text) <= known and not _evidence_anchors(NumberCheck(sources).unproven(text)) <= known
 
 
 def ground_table(table: Mapping[str, Any], check: NumberCheck, around: str = "", *, mark: bool = False, found: list[str] | None = None) -> dict[str, Any]:
