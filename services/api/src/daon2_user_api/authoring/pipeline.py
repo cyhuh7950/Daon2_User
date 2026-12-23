@@ -40,7 +40,7 @@ from .docx_render import FAITHFUL_STYLES, render_document
 from .pptx_template_source import load_sheets, load_template, points_to_template
 from .repeats import STAGE_TITLE, repeated_sentences, split_notes
 from .stages import reference_stage_count, stage_conflicts
-from .slide_plan import _business_name, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
+from .slide_plan import _business_name, shorten_prompt, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
 from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_input_key, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
@@ -55,7 +55,7 @@ from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
 from .number_check import MARK, NUMBERS_FLAG, NumberCheck, differs, flag_earlier_units, ground_numbers, ground_plan, ground_slides, ground_unit, mask_plan
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, grounded_terms, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
-    separate_notes, has_content, fill_empty, EMPTY_ISSUE, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
+    separate_notes, has_content, fill_empty, shorten_cut, _slide_text, EMPTY_ISSUE, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -1596,8 +1596,24 @@ class AuthoringPipeline:
         separate_notes(result[0], result[1], batch, guard, rewrite)
         fill_empty(result[0], result[1])
 
+        def ask_short(parts: list[dict[str, Any]]) -> dict[str, str]:
+            ctx.cancel_check()
+            try:
+                answer = self._llm.generate(ctx.context, shorten_prompt(parts), cancel_check=ctx.cancel_check).data
+            except StudioError:
+                return {}
+            rows = answer.get("items") if isinstance(answer, Mapping) else None
+            return {str(row.get("id")): str(row.get("text") or "") for row in (rows if isinstance(rows, list) else []) if isinstance(row, Mapping)}
+
+        def shorten(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]]) -> None:
+            shorten_cut(slides, flags, ask_short, lambda text: not guard.copied(text),
+                        lambda slide: bool(slide["refs"]) and differs(_slide_text(slide), [overview, *(evidence_texts[ref] for ref in slide["refs"])]))
+        shorten(result[0], result[1])
+
         def rewrite_clean(asked: list[Mapping[str, Any]], issues: list[str]) -> tuple[dict[int, dict[str, Any]], dict[int, list[str]]] | None:
             fresh = rewrite(asked, issues)  # 숫자를 고치려다 작성 지시가 섞인 장표는 쓰지 않는다
+            if fresh is not None:
+                shorten(*fresh)
             return fresh and ({no: slide for no, slide in fresh[0].items() if not guard.copied_body(slide) and not guard.copied(slide["notes"])}, fresh[1])
         ground_numbers(result[0], result[1], batch, numbers, rewrite_clean)
         terms = grounded_terms(data.get("terms") if isinstance(data, Mapping) else None, current_texts)

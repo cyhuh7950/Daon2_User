@@ -23,6 +23,7 @@ from .text_fit import measure_height
 
 WIDE = (12_192_000, 6_858_000)  # 16:9(EMU). 틀 없는 덱(고정 테마)의 크기
 FLOOR_PERCENT = 20  # 이 비율까지 줄여 본다
+ROOM_PERCENTS = (150, 140, 130, 120, 110)  # 모델이 예산을 넘겨 쓴 글을 자르지 않고 받아 줄 길이(예산의 %). 큰 것부터 그려 본다
 HEADROOM_PERCENT = 10  # 예산보다 이만큼 긴 예시 글이 들어가야 그 예산을 쓴다(실제 글의 줄바꿈 위치는 예시 글과 다르다)
 PHASES = (0, 7, 13)  # 예시 글을 이만큼 밀어 세 번 그려 모두 들어가야 들어간 것으로 본다
 SEARCH_STEP = 5  # 비율을 이 간격(%)으로 찾는다
@@ -130,6 +131,30 @@ def item_limits(kind: str, count: int, size: tuple[int, int], lines: int = 1) ->
     return dict(_limits(kind, count, int(size[0]), int(size[1]), lines))
 
 
+@lru_cache(maxsize=512)
+def _room(kind: str, count: int, width: int, height: int, lines: int) -> int:
+    from .slide_plan import SLIDE_TYPES
+
+    base = dict(_limits(kind, count, width, height, lines))
+    for percent in ROOM_PERCENTS:
+        longer = {key: math.ceil(limit * percent * (100 + HEADROOM_PERCENT) / 10_000) for key, limit in base.items()}
+        if _fits(kind, count, longer, bool(SLIDE_TYPES[kind].get("value")), (width, height), lines):
+            return percent
+    return 100
+
+
+def item_room(kind: str, count: int, size: tuple[int, int], lines: int = 1) -> dict[str, int]:
+    """`item_limits`보다 길어도 칸에 실제로 들어가는 제목·설명 글자 수. 예산은 짧게 쓰라는 목표이고, 이 값은 글을 잘라야 하는 선이다."""
+    limits = item_limits(kind, count, size, lines)
+    if not limits:
+        return {}
+    from .slide_plan import SLIDE_TYPES
+
+    low, high = SLIDE_TYPES[kind]["items"]
+    percent = _room(kind, min(max(int(count), max(low, 1)), high), int(size[0]), int(size[1]), min(max(int(lines), 1), TITLE_LINES_MAX))
+    return {key: math.floor(limit * percent / 100) for key, limit in limits.items()}
+
+
 # ---------------------------------------------------------------- 미리 계산
 
 COMMON_SIZES = (WIDE, (9_144_000, 6_858_000))  # 고정 테마 16:9와 흔한 4:3 틀. 다른 크기는 생성 때 잰다
@@ -155,6 +180,7 @@ def warm(sizes: tuple[tuple[int, int], ...] = COMMON_SIZES, kinds: tuple[str, ..
                         return done
                     try:
                         item_limits(kind, count, size, lines)
+                        _room(kind, count, int(size[0]), int(size[1]), lines)
                     except Exception:  # noqa: BLE001 — 미리 계산은 실패해도 생성 때 다시 잰다
                         failures += 1
                         _log.warning("slide capacity warm-up failed: %s %s %s %s", kind, count, size, lines,

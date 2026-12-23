@@ -885,10 +885,13 @@ def _compare(ctx: _Ctx, spec: dict, x: int, y: int, w: int, h: int) -> int:
 
 
 def _kpi_value_pt(ctx: _Ctx, items: list[dict], inner: int) -> int:
-    """숫자 카드 값 크기. 스튜디오(`ctx.figures`)는 「340가구」가 꺾이지 않게 모든 값이 한 줄에 드는 크기로 함께 줄인다.
-    가장 작은 크기(항목 제목 크기)로도 안 드는 긴 값은 빼고 나머지에 맞춘다. 문서 작성 PPT는 늘 기본 크기다."""
-    if not ctx.figures:
-        return ctx.kpi_pt
+    """숫자 카드 값 크기. 「340가구」가 꺾이지 않게 모든 값이 한 줄에 드는 크기로 함께 줄인다.
+    가장 작은 크기(항목 제목 크기)로도 안 드는 긴 값은 빼고 나머지에 맞춘다. 문서 작성 PPT는 기본 크기로
+    넘칠 때만 줄인다(`_kpi_cards`)."""
+    return _one_line_value_pt(ctx, items, inner) if ctx.figures else ctx.kpi_pt
+
+
+def _one_line_value_pt(ctx: _Ctx, items: list[dict], inner: int) -> int:
     from .pptx_figures import _one_line, _value_w
     sizes = range(ctx.kpi_pt, int(ctx.item) - 1, -2)
     fits = [next((pt for pt in sizes if _one_line(ctx, item["value"], pt, inner) and _value_w(item["value"], pt) <= inner), ctx.kpi_pt)
@@ -926,6 +929,9 @@ def _kpi_cards(ctx: _Ctx, items: list[dict], x: int, y: int, w: int, h: int, *,
     iw = cw - 2 * PAD
     value_pt = _kpi_value_pt(ctx, items, iw)
     ch = max((sum(_kpi_heights(ctx, item, iw, value_pt)) for item in items), default=0) + 4 * PAD
+    if not ctx.figures and rows * ch + (rows - 1) * GAP > h:  # 기본 크기로 넘칠 때만 "3억 6,000만원"이 한 줄에 들게 줄인다
+        value_pt = _one_line_value_pt(ctx, items, iw)
+        ch = max((sum(_kpi_heights(ctx, item, iw, value_pt)) for item in items), default=0) + 4 * PAD
     fill = ctx.surface
     for index, item in enumerate(items):
         cx, cy = _card_x(index, n, cols, x, cw), y + (index // cols) * (ch + GAP)
