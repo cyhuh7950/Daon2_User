@@ -25,7 +25,7 @@ from .prompt_echo import PromptGuard
 from .slide_plan import (BODY_ISSUE, BUDGET_TEXT, FIELD_TEXT, HEADLINE_MAX, MAX_RUN, NOTES_ISSUE, PENDING_NOTE, SLIDE_TYPES,
                          _ITEM_SCHEMA, _TABLE_SCHEMA, _CHART_SCHEMA, _as,
                          _budget_issues, _business_name, _chart_cards, _clip, _coerce, _drop_pending, _is_meta_headline, _merged,
-                         _numbers, _parts, _profile_block, _s, _unescaped, _unmark, _unsupported_numbers, authoring_schema, cell_limit, item_limit,
+                         _numbers, _parts, _profile_block, _s, _unescaped, _unmark, _unsupported_numbers, authoring_schema, cell_limit, item_cut_limit, item_limit,
                          shown_fields, slide_shape)
 from .slide_capacity import headline_lines, item_limits
 from .style_profile import _clean
@@ -39,6 +39,7 @@ SHORTENED_FLAG = "slide_shortened"  # 작성 때 글자 예산을 넘어 줄인 
 LEGACY_SHORTENED_FLAG = "slide_overflow"
 NOTES_FLAG = "NOTES_WITHHELD"  # 발표자 메모에 작성 지시가 섞여 다시 써도 남아 메모를 비운 장표
 EMPTY_FLAG = "SLIDE_EMPTY"  # 모델이 본문을 비워 보내, 다시 물어도 비어 메모로 채웠거나 빈 채로 둔 장표
+VALUE_MAX = 14  # 숫자 카드에 한 줄로 보여 줄 값 글자 수. 더 길면 카드 설명으로 옮긴다
 CUT_FLAG = "slide_cut"  # 줄이다가 문장이 끝나지 않은 채 잘린 장표(문제로 센다)
 FIELD_CHARS = 200  # 기획 purpose·needs 글자 상한
 GLOSSARY_BYTES = 2048  # 용어집 JSON(UTF-8) 상한
@@ -477,6 +478,10 @@ def _slide_text(slide: Mapping[str, Any]) -> str:
 _SENTENCE_END = re.compile(r"(?:(?<=[가-힣]{2})[.。]|[!?])(?=\s|$)")
 
 
+# 띄어 쓴 금액("3억 6,000만원")과 기간·변화("2027년 3월 1일~8월 31일", "40분 → 10분"). 숫자끼리 이어지는 동안 한 덩어리로 본다.
+_AMOUNT = re.compile(r"\d[\d,.]*[가-힣%]{0,3}(?:\s*[~→\-/]\s*\d[\d,.]*[가-힣%]{0,3}|\s+\d[\d,.]*[가-힣%]{0,3})+")
+
+
 def _shorten(text: str, limit: int) -> tuple[str, bool]:
     """(limit자 이하로 줄인 글, 문장이 끝났는가). 마지막 문장 끝 → 어절 경계 순으로 자르고, 어절 하나가 limit보다 길 때만 글자에서 자른다."""
     text = _s(text)
@@ -486,9 +491,10 @@ def _shorten(text: str, limit: int) -> tuple[str, bool]:
     ends = [m.end() for m in _SENTENCE_END.finditer(text) if m.end() <= limit]
     if ends:
         return head[:ends[-1]], True
-    if text[limit].isspace():
-        return head.rstrip(), False
-    space = head.rfind(" ")
+    space = limit if text[limit].isspace() else head.rfind(" ")
+    amount = next((m for m in _AMOUNT.finditer(text) if m.start() < (space if space > 0 else limit) < m.end()), None)
+    if amount:  # 금액·기간을 가운데서 자르면 틀린 값이 된다
+        return text[:amount.start()].rstrip(), False
     return (head[:space].rstrip() if space > 0 else head), False
 
 
@@ -504,14 +510,18 @@ def _fit(slide: dict[str, Any], size: tuple[int, int] | None = None) -> tuple[di
         slide = {**slide, "items": slide["items"][:hi],
                  "notes": "\n".join(part for part in (slide["notes"], "남은 항목: " + " / ".join(rest)) if part)}
         overflow = True
-    items = []
+    items: list[dict[str, Any]] = []
+    long: list[dict[str, Any]] = []  # 문장 중간에서 잘린 글의 자리·원문·상한(`shorten_cut`이 짧게 다시 받는다)
     for item in slide["items"]:
         fitted = dict(item)
-        for key in ("title", "text", "value"):
-            limit = item_limit(slide, key, size)  # 항목 수는 앞 항목만 둔 뒤의 수
+        for key in ("title", "text"):  # 값은 자르지 않는다(`_shape_chart_kpi`가 긴 값을 설명으로 옮긴다)
+            limit = item_cut_limit(slide, key, size)  # 항목 수는 앞 항목만 둔 뒤의 수
             if limit and fitted.get(key) and len(fitted[key]) > limit:
-                fitted[key], complete = _shorten(fitted[key], limit)
+                whole = fitted[key]
+                fitted[key], complete = _shorten(whole, limit)
                 overflow, cut = True, cut or not complete
+                if not complete:
+                    long.append({"at": ("items", len(items), key), "text": whole, "limit": limit, "ask": min(item_limit(slide, key, size) or limit, limit)})
         items.append(fitted)
     slide = {**slide, "items": items}
     table = slide["table"]
@@ -522,10 +532,45 @@ def _fit(slide: dict[str, Any], size: tuple[int, int] | None = None) -> tuple[di
         done_rows = [[_shorten(text, cell) for text in row[:limit["columns"]]] for row in table["rows"][:limit["rows"]]]
         columns, rows = [text for text, _ in done_columns], [[text for text, _ in row] for row in done_rows]
         cut = cut or not all(complete for row in [done_columns, *done_rows] for _, complete in row)
+        for r, (before, done) in enumerate(zip([table["columns"], *table["rows"]], [done_columns, *done_rows]), -1):
+            long += [{"at": ("table", r, c), "text": text, "limit": cell, "ask": cell * 4 // 5}
+                     for c, (text, (_, complete)) in enumerate(zip(before, done)) if not complete]
         if columns != table["columns"] or rows != table["rows"]:
             overflow = True
         slide = {**slide, "table": {"columns": columns, "rows": rows}}
-    return slide, overflow, cut
+    return ({**slide, _LONG: long} if long else slide), overflow, cut
+
+
+_LONG = "_long"  # 저장하지 않는 작업용 칸
+
+
+def _put(slide: dict[str, Any], at: tuple[str, int, Any], text: str) -> dict[str, Any]:
+    where, index, key = at
+    if where == "items":
+        return {**slide, "items": [{**item, key: text} if i == index else item for i, item in enumerate(slide["items"])]}
+    grid = [list(slide["table"]["columns"]), *(list(row) for row in slide["table"]["rows"])]
+    grid[index + 1][key] = text
+    return {**slide, "table": {"columns": grid[0], "rows": grid[1:]}}
+
+
+def shorten_cut(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]], ask: Callable[[list[dict[str, Any]]], Mapping[str, str]],
+                usable: Callable[[str], bool], differ: Callable[[dict[str, Any]], bool]) -> None:
+    """문장 중간에서 잘린 글만 모아 한 번 짧게 다시 받는다(slides·flags를 바꾼다). 빈 답, 여전히 긴 답, 원문에 없는 숫자가 든 답은 쓰지 않고 자른 글을 둔다."""
+    parts = {f"{number}.{index}": (number, part) for number, slide in slides.items() for index, part in enumerate(slide.get(_LONG) or [])}
+    answers = ask([{"id": key, "text": part["text"], "max_chars": part["ask"]} for key, (_, part) in parts.items()]) if parts else {}
+    left = set()
+    for key, (number, part) in parts.items():
+        text = _s(answers.get(key))
+        if text and len(text) <= part["limit"] and not NumberCheck([part["text"]]).invented(text) and usable(text):
+            slides[number] = _put(slides[number], part["at"], text)
+        else:
+            left.add(number)
+    for number in {number for number, _ in parts.values()}:
+        slides[number] = {key: value for key, value in slides[number].items() if key != _LONG}
+        if number not in left:
+            flags[number] = [SHORTENED_FLAG if flag == CUT_FLAG else flag for flag in flags[number]]
+        if "ANCHOR_MISMATCH" not in flags[number] and differ(slides[number]):
+            flags[number] = [*flags[number], "ANCHOR_MISMATCH"]
 
 
 def _shape_chart_kpi(slide: dict[str, Any], number: int, evidence_texts: Mapping[str, str], body: set[str],
@@ -541,6 +586,8 @@ def _shape_chart_kpi(slide: dict[str, Any], number: int, evidence_texts: Mapping
     if slide["visual"] == "kpi" and any(not item["value"] for item in slide["items"]):
         violations.append(f"{number}번 장표: kpi 항목에 값이 없습니다")
         slide = _as(slide, "cards", keep_value=True)
+    if slide["visual"] == "kpi" and any(len(item["value"]) > VALUE_MAX for item in slide["items"]):
+        slide = _as(slide, "cards", keep_value=True)  # "3억 6,000만원"을 "3억"으로 자르면 틀린 값이 된다 — 긴 값은 설명으로 온전히 옮긴다
     missing = _unsupported_numbers(slide, evidence_texts, body)
     if missing:
         violations.append(f"{number}번 장표: {slide['visual']} 숫자 {', '.join(missing)}가 근거에 없습니다")

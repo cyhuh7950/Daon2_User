@@ -48,7 +48,7 @@ from .style_profile import _clean
 from .pptx_geometry import theme_fonts
 from .pptx_layouts import VISUALS
 from .pptx_render import BUILTIN, RenderResult, render_deck
-from .slide_capacity import headline_lines, item_limits, width_ratio
+from .slide_capacity import headline_lines, item_limits, item_room, width_ratio
 from .style_profile import ENDING_NAMES, style_stats
 
 HEADLINE_MAX = 40
@@ -513,6 +513,15 @@ def item_limit(slide: Mapping[str, Any], key: str, size: tuple[int, int] | None 
         return limit
     lines = headline_lines(str(slide.get("headline") or ""), size)
     return item_limits(str(slide.get("visual")), len(slide.get("items") or []), size, lines).get(key, limit)
+
+
+def item_cut_limit(slide: Mapping[str, Any], key: str, size: tuple[int, int] | None = None) -> int | None:
+    """항목 제목·설명을 잘라야 하는 글자 수. 예산(`item_limit`)을 넘어도 칸에 들어가면 자르지 않는다. 크기를 모르면 예산."""
+    limit = item_limit(slide, key, size)
+    if not limit or size is None:
+        return limit
+    lines = headline_lines(str(slide.get("headline") or ""), size)
+    return max(limit, item_room(str(slide.get("visual")), len(slide.get("items") or []), size, lines).get(key, limit))
 
 
 def cell_limit(size: tuple[int, int] | None = None) -> int:
