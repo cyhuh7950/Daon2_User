@@ -21,7 +21,7 @@ from ..studio_text_generation import StudioPrompt, StudioTextGenerator
 from ..studio_v2_generation import GenerationContext
 from ..studio_workspace import StudioError
 from .checks import PLACEHOLDER
-from .number_check import MASK, NumberCheck, has_figure
+from .number_check import MARK, MASK, NumberCheck, has_figure
 from .storyline import CHECKED_BASIS, NUMBER_FLAGS, NUMBERS_ONLY_FLAG, slide_paragraphs, text_key
 
 _LOG = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ def _bare(text: str) -> str:
 
 
 def _is_claim(text: str) -> bool:
-    if MASK in text or PLACEHOLDER in text:
+    if any(mark in text for mark in (MASK, MARK, PLACEHOLDER)):  # 비워 둔 값이 있는 글은 확인된 문단이 될 수 없다
         return False
     return has_figure(text) or len(re.sub(r"[\W_]", "", text)) > LABEL_LETTERS
 
