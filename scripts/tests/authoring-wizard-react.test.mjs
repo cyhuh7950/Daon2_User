@@ -499,6 +499,23 @@ test("약관 결과: 변경 표시 탭이 유지·수정·신규와 삭제 제�
   } finally { await view.close(); }
 });
 
+test("계약서 결과: 대조하지 못한 조문과 못 한 까닭을 말로 보인다", async () => {
+  const check = CONTRACT_DOC.checks[0];
+  for (const [law, shown] of [
+    [{ ...check, summary: { related: 0, possible_conflict: 0, unchecked: 1 }, rows: [{ ...check.rows[0], relation: "unchecked", note: "" }] }, ["대조하지 못함", "대조하지 못함 1"]],
+    [{ ...check, status: "skipped", reason: "no_law_connection", summary: undefined, rows: [] }, ["등록된 법령 연결이 없습니다", "등록된 법령 연결이 없습니다"]]]) {
+    const view = await mount(fakeStudio([{ ...BASE_ONLY, style: "contract", state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...CONTRACT_DOC, checks: [law] } }]), { outputId: OID });
+    try {
+      await view.flush();
+      await view.click(buttonByText(view.container, "법령 대조"));
+      assert.ok(text(view).includes(shown[0]), shown[0]);
+      await view.click(buttonByText(view.container, "점검"));
+      assert.ok(text(view).includes(shown[1]), shown[1]);
+      assert.ok(!text(view).includes("no_law_connection"));
+    } finally { await view.close(); }
+  }
+});
+
 test("계약서 결과: 법령 대조 탭이 면책 문구와 충돌 가능 표시를 보인다", async () => {
   const studio = fakeStudio([{ ...BASE_ONLY, style: "contract", state: "completed", pending_questions: [], requests: [], revision_no: 5, document: CONTRACT_DOC }]);
   const view = await mount(studio, { outputId: OID });

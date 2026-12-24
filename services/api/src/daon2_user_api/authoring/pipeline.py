@@ -28,6 +28,7 @@ from ..studio_workspace import StudioError
 from ..question_external_evidence import ExternalEvidenceError, build_plan_prompt, default_requests, parse_plan, run_planned
 from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, UNDERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
 from .checks import evidence_integrity, term_consistency
+from .law_check import run_law_check
 from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, MAX_RULES_LISTED, published_rules, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
@@ -410,7 +411,9 @@ def _slide_neighbours(session: Mapping[str, Any], unit: Mapping[str, Any]) -> tu
 class AuthoringPipeline:
     def __init__(self, registry: TemplateRegistry, reader: StudioSourceReader, llm: StudioTextGenerator, connectors: KnowledgeConnectorService,
                  get_session: Callable[[Any, str], dict[str, Any]], *, context_chars: int = 16_000, evidence: Any = None, checkpoint: Any = None,
-                 templates: Any = None, original_reader: Any = None, clock: Callable[[], float] = time.monotonic) -> None:
+                 templates: Any = None, original_reader: Any = None, law: Callable[[Any], Any] | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._law = law  # 등록된 법령 연결의 호출 함수를 주는 함수(S4-12)
         self._registry, self._reader, self._llm, self._connectors = registry, reader, llm, connectors
         self._clock = clock  # 긴 작성의 경과·단위 시간(이어 걸기·남은 시간)
         self._templates, self._original_reader = templates, original_reader  # 문서 템플릿 저장소·원본 리더(③-0)
@@ -2749,6 +2752,15 @@ class AuthoringPipeline:
         """섹션별 관련 법령 조문 대조표. 법률 자문이 아닌 근거 대조이며, 충돌 가능성은 모델이 표시만 한다(확정 판단 아님)."""
         base = {"id": "law_crosscheck", "title": "법령 대조표", "notice": "법률 자문이 아닌 근거 대조입니다. 최종 판단은 전문가가 합니다."}
         laws = {k["ref"]: k for k in knowledge if k["ref"].startswith("L")}
+        if not laws and self._law is not None:
+            try:
+                return run_law_check(self._law(ctx.context), sections, lambda prompt: self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data,
+                                     progress=lambda note: ctx.progress(93, note))
+            except (StudioCancelled, StudioV2QueueError):
+                raise
+            except Exception as error:  # noqa: BLE001 - 대조를 못 해도 작성된 문서를 실패로 만들지 않는다. 원문 메시지는 남기지 않는다.
+                _LOG.warning("계약서 법령 대조 실패: %s", type(error).__name__)
+                return {**base, "status": "skipped", "reason": "law_check_failed", "rows": []}
         pairs = []
         for section in sections:
             refs = sorted({r for p in section["paragraphs"] for r in p["refs"] if r in laws} or {k["ref"] for k in laws.values() if k.get("section_key") == section["key"]})

@@ -13,7 +13,9 @@ from .session import INPUT_NAMES, unresolved_inputs
 NOTICE = "AI 작성 초안, 전문가 검토 필요"
 STATUS_LABEL = {"covered": "대응", "partial": "부분 대응", "missing": "누락"}
 DIFF_LABEL = {"unchanged": "유지", "modified": "수정", "new": "신규"}
-RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확인 필요)"}
+RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확인 필요)", "unchecked": "대조하지 못함"}
+LAW_REASON = {"no_law_connection": "등록된 법령 연결이 없습니다", "no_law_articles": "맞는 법령 조문을 찾지 못했습니다", "law_server_failed": "법령 서버에서 조문을 읽지 못했습니다",
+              "law_model_failed": "모델이 답하지 못했습니다", "law_check_failed": "대조를 실행하지 못했습니다"}
 _INTEGRITY = (("근거 확인", "verified"), ("수치 일치·내용 미검증", "numbers_only"), ("내용 미검증", "content_unverified"), ("근거 미확인", "unverified"), ("확인 실패", "check_failed"))
 
 
@@ -211,7 +213,7 @@ def authored_appendix(doc: Mapping[str, Any], evidence: list[Mapping[str, Any]])
         elif check.get("results"):
             els += [("h2", check["title"]), ("table", [["규칙", "결과", "설명"], *[[r["rule_id"], r["status"], r.get("message", "")] for r in check["results"]]])]
         elif check.get("status") == "skipped":
-            els.append(("p", f"{check['title']}: 점검하지 못했습니다({check.get('reason')}).", []))
+            els.append(("p", f"{check['title']}: 점검하지 못했습니다({LAW_REASON.get(str(check.get('reason')), check.get('reason'))}).", []))
     # 부록 B: 근거 목록
     if evidence:
         els += [("pagebreak",), ("h1", "부록 B. 근거 목록"), ("table", [["번호", "출처", "위치"], *[[f"[{e['ref_id']}]", str(e.get("source_name") or e.get("origin") or ""), _where(e)] for e in evidence]])]
