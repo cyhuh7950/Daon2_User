@@ -94,6 +94,7 @@ class Rule:
 class Pick:
     kind: Literal["chosen", "none", "ambiguous"]
     rules: tuple[Rule, ...] = ()
+    guessed: tuple[Rule, ...] = ()  # 확실하지 않다며 고른 규칙. 판정에는 쓰지 않고 안내할 조건을 가리는 데만 쓴다.
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,7 +832,7 @@ def pick_rules(rules: Sequence[Rule], message: str, ask: AskLlm) -> Pick:
         raise ValueError("pick")
     chosen = list(dict.fromkeys(rows))
     if loaded["sure"] is False or len(chosen) > MAX_PICKED:
-        return Pick("ambiguous")
+        return Pick("ambiguous", guessed=tuple(known[item] for item in chosen) if len(chosen) <= MAX_PICKED else ())
     return Pick("chosen", tuple(known[item] for item in chosen)) if chosen else Pick("none")
 
 
