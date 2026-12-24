@@ -541,6 +541,11 @@ def _texts(slide: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def has_figure(text: str) -> bool:
+    """차례를 매긴 번호(「1단계」「1. 분석」)를 뺀 숫자나 가린 값이 있는가."""
+    return MASK in text or bool(re.search(r"\d", _ORDER.sub(" ", _plain(text))))
+
+
 def _slide_checked(slide: Mapping[str, Any], check: NumberCheck) -> tuple[dict[str, Any], list[str]]:
     """(지어낸 숫자를 가린 장표, 지어낸 숫자). 한 장표의 글은 함께 읽어 산출한 값을 가린다."""
     whole, found = "\n".join(_texts(slide)), []

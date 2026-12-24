@@ -55,7 +55,7 @@ from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
 from .number_check import MARK, NUMBERS_FLAG, NumberCheck, differs, flag_earlier_units, ground_numbers, ground_plan, ground_slides, ground_unit, mask_plan
 from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numbers, headline_prompt, LEGACY_SHORTENED_FLAG, SHORTENED_FLAG, SECTIONS_FROM_SLIDES, replace_duplicate_headlines, batches as slide_batches, business_overview, fallback_storyline, grounded_terms, merge_glossary, merge_shortened, over_budget, storyline_chunks, unit_paragraphs, \
-    separate_notes, has_content, fill_empty, credit_overview, shorten_cut, _slide_text, EMPTY_ISSUE, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
+    separate_notes, has_content, fill_empty, mark_numbers_only, shorten_cut, _slide_text, EMPTY_ISSUE, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
 from . import template_choice as template_choice_module
@@ -1397,7 +1397,7 @@ class AuthoringPipeline:
                                                                               reference_sources, ref_offset, label=label, overview=overview,
                                                                               glossary=glossary, body_numbers=body_numbers)
                 self._slide_providers[ctx.output_id] = provider
-                credit_overview(written, flags, overview)
+                mark_numbers_only(written, flags, overview)
                 for row in batch:
                     number = row["slide_no"]
                     row.pop("values", None)
