@@ -50,6 +50,7 @@ from .slide_capacity import WIDE
 from .sheet_catalog import SheetBook, read_book
 from .sheet_evidence import is_past_proposal, with_kinds
 from .sheet_outline import add_matrix, promised, template_books
+from .slide_check import confirm_slides, drop_reasons
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
@@ -1299,6 +1300,8 @@ class AuthoringPipeline:
             references = build_pack(reference_sources, budget_chars=sum(len(section.text) for source in reference_sources for section in source.sections),
                                     stable_ref_offset=ref_offset)
         result = self._finish_units(ctx, current, template, pack, provider, references, reference_sources)
+        if outlined and _revision_bytes(result.content) > MAX_REVISION_BYTES:
+            drop_reasons(result.content["units"])
         if outlined and _revision_bytes(result.content) > MAX_REVISION_BYTES:  # 완료 문서가 상한을 넘으면 실패 대신 멈춤
             _LOG.warning("AUTHORING_REVISION_SIZE_LIMIT final=1")
             return self._size_paused(current)
@@ -1405,6 +1408,7 @@ class AuthoringPipeline:
                         row.update({"sheet": sheets[number].sheet, "values": sheets[number].values})
                     elif writer is None:
                         row.pop("sheet", None)
+                    row.pop("checked", None)
                     if number in written:
                         marks = list(dict.fromkeys([*row.get("flags", []), *flags[number]]))
                         row.update({"slide": written[number], "flags": marks, "status": "flagged" if marks else "done", "numbers_checked": True})
@@ -1838,12 +1842,31 @@ class AuthoringPipeline:
             return {**base, "status": "skipped", "reason": "knowledge_unavailable"}
         return term_consistency(sections, concepts) if concepts else {**base, "status": "skipped", "reason": "no_approved_concepts"}
 
+    def _confirm_slides(self, ctx: GenerationContext, session: dict[str, Any], template: AuthoringTemplate, pack: ContextPack,
+                        references: ContextPack | None, knowledge: Sequence[Mapping[str, Any]], numbers: NumberCheck) -> int:
+        """목차 PPT 세션: 장표 문장의 뜻을 근거와 대조한다(`slide_check`). 근거 글은 쓸 때와 같이 지난 제안서의 옛 수치를 뺀 것이다."""
+        units = [u for u in session["units"] if _outline_slide_unit(session, u) and not is_matrix(session.get("outline") or [], u)]
+        if not units:
+            return 0
+        old = _old_proposals(template)
+        evidence = {p.ref: p.text for p in pack.passages}
+        for passage in references.passages if references is not None else ():
+            evidence[passage.ref] = f"[지난 제안서]\n{numbers.old_text(_reference_proposal_passage(passage).text)}" if old else passage.text
+        current = {str(row.get("ref")) for row in _current_rows(template, knowledge)}
+        for row in _without_old_numbers(template, numbers, knowledge):
+            ref = str(row.get("ref"))
+            evidence[ref] = ("" if ref in current else "[지난 제안서]\n") + str(row.get("text") or "")
+        overview = business_overview(session, sources=name_sources(template.draft_title, pack.passages),
+                                     names={item["key"]: item["question"] for item in template.inputs})
+        return confirm_slides(ctx, self._llm, units, overview=overview, evidence=evidence, budget_chars=self._context_chars)
+
     def _finish_units(self, ctx: GenerationContext, session: dict[str, Any], template: AuthoringTemplate, pack: ContextPack, provider: tuple[str, str, str],
                       references: ContextPack | None = None, reference_sources: Sequence[SourceText] = ()) -> GenerationResult:
         ctx.progress(92, "점검")
         knowledge = session.get("knowledge") or []
         numbers = NumberCheck(_current_texts(session, template, pack.passages if references is None or _old_proposals(template) else pack.passages + references.passages, knowledge))
         flag_earlier_units(session, numbers)
+        unchecked = self._confirm_slides(ctx, session, template, pack, references, knowledge, numbers)
         document_sections = [{"key": u["key"], "title": u["title"], "paragraphs": unit_paragraphs(u), "open_items": u["open_items"]} for u in session["units"]]
         outline_meta = session.get("outline_meta")
         if outline_meta:  # 목차 세션: 섹션이 어느 잎의 몇째 부분인지(④ 렌더러 제목 2·3, 쪽수 점검)
@@ -1873,7 +1896,7 @@ class AuthoringPipeline:
             checks.append(unmapped_check(session["requirements"], session.get("unmapped_requirements") or []))
         checks.append(flagged_check(session))
         checks.append(self.ruleset(ctx, template, document_sections, outline=session.get("outline") if outline_meta else None))
-        checks.append(evidence_integrity(answers, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}))
+        checks.append(evidence_integrity(answers, {p.ref for p in pack.passages} | {str(k["ref"]) for k in knowledge}, failed=unchecked))
         checks.append(style_match_check(session.get("style_profile"), document_sections))
         checks.append(self._terms_units(ctx, session, document_sections))
         if template.style == "contract":

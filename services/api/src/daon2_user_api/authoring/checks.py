@@ -15,9 +15,10 @@ def _preview(text: str, limit: int = 60) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[str]) -> dict[str, Any]:
+def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[str], *, failed: int = 0) -> dict[str, Any]:
     """문단마다 근거 번호가 있고 모두 알려진 근거인지 확인한다. 근거가 없거나 모르는 번호면 "근거 미확인"이다.
-    장표 문단(support가 있다)은 문장의 뜻을 확인하지 않으므로 "근거 확인"으로 세지 않고, 수치만 맞은 것과 근거 번호만 있는 것을 따로 센다."""
+    장표 문단은 문장의 뜻까지 확인한 것(support = verified, `slide_check`)만 "근거 확인"으로 세고, 수치만 맞은 것과 근거 번호만 있는 것을 따로 센다.
+    failed: 확인 호출이 실패해 확인하지 못한 장표 문단 수."""
     verified, items = 0, []
     partial = {"numbers": 0, "content": 0}
     slides = any("support" in p for section in sections for p in section.get("paragraphs") or [])
@@ -33,6 +34,8 @@ def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[st
             if index in flagged or support == "mismatch":
                 items.append({"section_key": section.get("key"), "section_title": section.get("title"), "paragraph_index": index,
                               "reason": "grounding_mismatch", "text": _preview(text)})
+            elif support == "verified" and not unknown:
+                verified += 1
             elif support in partial and not unknown:
                 partial[support] += 1
             elif refs and not unknown:
@@ -42,7 +45,8 @@ def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[st
                               "reason": "unknown_ref" if unknown else "no_ref", "text": _preview(text)})
     return {"id": "evidence_integrity", "title": "근거 무결성", "status": "done",
             "summary": {"verified": verified, "unverified": len(items),
-                        **({"numbers_only": partial["numbers"], "content_unverified": partial["content"]} if slides else {})}, "items": items[:MAX_ITEMS]}
+                        **({"numbers_only": partial["numbers"], "content_unverified": partial["content"]} if slides else {}),
+                        **({"check_failed": failed} if failed else {})}, "items": items[:MAX_ITEMS]}
 
 
 def _count(text: str, needle: str) -> int:

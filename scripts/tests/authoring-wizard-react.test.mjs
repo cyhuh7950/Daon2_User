@@ -176,6 +176,24 @@ test("검토 단계: 요구사항 수정·삭제·섹션 순서 후 확정하면
   } finally { await view.close(); }
 });
 
+test("문장까지 확인된 장표 문단은 근거 확인으로, 아닌 문단은 근거에 없는 부분을 도움말로 보인다", async () => {
+  const document = { ...DOCUMENT, sections: [{ key: "a", title: "1. 사업의 이해", paragraphs: [
+    { text: "6명이 상주한다", refs: [], origin: "new", support: "verified" },
+    { text: "6명이 특허 기술로 상주한다", refs: [], origin: "new", support: "numbers", gap: "특허 기술" }] }],
+    checks: [{ id: "evidence_integrity", title: "근거 무결성", status: "done", summary: { verified: 1, unverified: 0, numbers_only: 1, content_unverified: 0, check_failed: 3 }, items: [] }] };
+  const view = await mount(fakeStudio([{ ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document }]), { outputId: OID });
+  try {
+    await view.flush();
+    assert.ok(text(view).includes("6명이 상주한다 근거 확인"));
+    assert.equal(text(view).includes("신규 문장"), false);
+    const tips = findElements(view.container, (n) => n.getAttribute?.("role") === "tooltip" && n.textContent.includes("특허 기술"));
+    assert.equal(tips.length, 1);
+    await view.click(buttonByText(view.container, "점검"));
+    assert.ok(text(view).includes("근거 확인 1 · 수치 일치·내용 미검증 1"));
+    assert.ok(text(view).includes("확인 실패 3"));
+  } finally { await view.close(); }
+});
+
 test("완료 화면은 고지 문구·탭·[작성 필요] 강조·다운로드를 제공한다", async () => {
   const done = { ...base, state: "completed", pending_questions: [], requests: [], revision_no: 5, document: DOCUMENT };
   const studio = fakeStudio([done]);

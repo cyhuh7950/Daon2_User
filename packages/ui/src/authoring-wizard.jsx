@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { InfoTip } from "./info-tip.jsx";
 import { StudioIcon } from "./studio-icon.js";
 import { msg, studioErrorMessage } from "./studio-messages.ko.js";
 import { StudioChatEdit } from "./studio-chat-edit.jsx";
@@ -28,7 +29,7 @@ const currentSlideCheck = (check) => {
   return { ...check, summary: { ...check.summary, issues: Math.max(0, (check.summary?.issues ?? 0) - count), shortened: (check.summary?.shortened ?? 0) + count },
     items: check.items.map((item) => (old(item) ? { ...item, code: "slide_shortened" } : item)) };
 };
-const SUPPORT = ["numbers", "content", "mismatch"];  // 장표 문단: 문장의 뜻은 확인하지 않았다
+const SUPPORT = ["numbers", "content", "mismatch"];  // 장표 문단: 문장의 뜻을 확인하지 못했다(확인한 문단은 verified)
 const flagLabel = (code) => msg(`authoring.flag_code.${FLAG_CODES.has(code) ? code : "other"}`);
 const REASON_LABEL = { user: msg("authoring.reason.user"), cancelled: msg("authoring.reason.cancelled"), needs_review: msg("authoring.reason.needs_review"), unit_failed: msg("authoring.reason.unit_failed"), quota: msg("authoring.reason.quota"), egress_blocked: msg("authoring.reason.egress_blocked"), size_limit: msg("authoring.reason.size_limit"),
   material_review: msg("authoring.reason.material_review"), terms_review: msg("authoring.reason.terms_review"),
@@ -355,7 +356,7 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
     <div className="studio-row" role="tablist" aria-label={msg("authoring.result")}>{tabs.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className="studio-btn" onClick={() => setTab(id)}>{label}</button>)}</div>
     {tab === "body" && document.sections.map((s) => <section key={s.key}><h3>{s.title}</h3>{s.paragraphs.map((p, i) => <p key={i}>{p.text.split(PLACEHOLDER).flatMap((part, j, arr) => j < arr.length - 1 ? [part, <mark key={j}>{PLACEHOLDER}</mark>] : [part])}
       {p.refs.length ? <small> {p.refs.map((ref) => onOpenEvidence ? <button key={ref} type="button" className="studio-btn" onClick={() => onOpenEvidence(ref)}
-        aria-label={msg("authoring.evidence.open", { ref })}>[{ref}]</button> : <span key={ref}>[{ref}]</span>)}</small> : !p.support && <span className="studio-warning">{msg("authoring.new_sentence")}</span>}{SUPPORT.includes(p.support) && <span className="studio-warning"> {msg(`authoring.support.${p.support}`)}</span>}</p>)}</section>)}
+        aria-label={msg("authoring.evidence.open", { ref })}>[{ref}]</button> : <span key={ref}>[{ref}]</span>)}</small> : !p.support && <span className="studio-warning">{msg("authoring.new_sentence")}</span>}{SUPPORT.includes(p.support) && <span className="studio-warning"> {msg(`authoring.support.${p.support}`)}</span>}{p.support === "verified" && <small> {msg("authoring.support.verified")}</small>}{p.gap && <InfoTip label={msg("authoring.support.gap")}>{msg("authoring.support.gap_text", { text: p.gap })}</InfoTip>}</p>)}</section>)}
     {tab === "diff" && <>
       {(changes?.uncompared_passages > 0 || changes?.source_truncated || changes?.status === "skipped") && <p role="note">{msg("authoring.diff.uncompared")}</p>}
       {document.sections.map((s) => <section key={s.key}><h3>{s.title}</h3>
@@ -383,7 +384,7 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
         : c.id === "outline_rfp_missing" ? <><p>{msg("authoring.check.rfp_missing", { count: c.summary?.missing ?? (c.items ?? []).length })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item.title}</li>)}</ul>}</>
         : c.id === "outline_requirements" ? <><p>{msg("authoring.check.outline_requirements", { count: c.summary?.unmapped ?? (c.items ?? []).length })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item) => <li key={item.id}>{msg("authoring.check.outline_requirement_item", { id: item.id, text: item.text })}</li>)}</ul>}</>
         : c.id === "docx_length" ? <><p>{msg("authoring.check.docx_length", { target: c.summary?.target_pages ?? 0, actual: c.summary?.actual_pages ?? 0, issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.docx_length_item", { location: item.location, target: item.target_pages, actual: item.actual_pages })}</li>)}</ul>}</>
-        : c.id === "evidence_integrity" ? <><p>{msg(c.summary?.numbers_only === undefined ? "authoring.check.evidence" : "authoring.check.evidence_slides", { verified: 0, unverified: 0, content_unverified: 0, ...c.summary })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}><span className="studio-badge">{msg("authoring.badge.unverified")}</span> {item.section_title} — {item.text}</li>)}</ul>}</>
+        : c.id === "evidence_integrity" ? <><p>{msg(c.summary?.numbers_only === undefined ? "authoring.check.evidence" : "authoring.check.evidence_slides", { verified: 0, unverified: 0, content_unverified: 0, ...c.summary })}{c.summary?.check_failed > 0 && <span className="studio-warning"> · {msg("authoring.check.evidence_failed", { count: c.summary.check_failed })}</span>}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}><span className="studio-badge">{msg("authoring.badge.unverified")}</span> {item.section_title} — {item.text}</li>)}</ul>}</>
         : c.id === "term_consistency" ? <><p>{msg("authoring.check.terms", { mixed: c.summary?.mixed ?? 0, synonym_only: c.summary?.synonym_only ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item.kind === "mixed" ? msg("authoring.term.mixed") : msg("authoring.term.review")} — {msg("authoring.term.item", { found: item.found, count: item.count, preferred: item.preferred })}</li>)}</ul>}</>
         : c.id === "style_match" ? <><p>{msg("authoring.check.style", { rate: c.summary?.match_rate ?? 0, dominant: msg(`authoring.ending.${c.summary?.dominant ?? "other"}`), document_dominant: msg(`authoring.ending.${c.summary?.document_dominant ?? "other"}`) })}</p>{(c.items ?? []).length > 0 && <><p>{msg("authoring.check.style_items")}</p><ul>{c.items.map((item, i) => <li key={i}>{item.section_title} — {item.text}</li>)}</ul></>}</>
         : c.id === "slide_check" ? ((c) => <><p>{msg("authoring.check.slide", { issues: c.summary?.issues ?? 0 })}</p>{(c.summary?.shortened ?? 0) > 0 && <p>{msg("authoring.check.slide_shortened", { count: c.summary.shortened })}</p>}{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => { const shown = { code: msg(SLIDE_CODES.includes(item.code) ? `authoring.slide_code.${item.code}` : "authoring.slide_code.other"), detail: item.detail ? ` (${item.detail})` : "" };
