@@ -21,6 +21,8 @@ from .studio_v2_types import strip_ref_labels
 
 logger = logging.getLogger(__name__)
 SCENE, ITEM, CUT = "scene", "item", "cut"
+# 장면을 그리는 판 너비(인치). 슬라이드(13.33인치)보다 작아 화면에서 글과 그림이 크다. 앞에서부터 내용이 다 들어가는 첫 크기를 쓴다
+STAGE_WIDTHS = (8.4, 9.6, 11.2, 13.333)
 RENDER_CHUNK = 40  # soffice 한 번에 그리는 장 수 상한(덩이마다 slide_pngs 시간 한도를 따로 쓴다). 덱 길이 제한이 아니다
 REVEAL_TAIL_MS = 500  # 마지막 항목은 장면 끝 500ms 전까지는 나타난다
 BAND_HEIGHT, BAND_ALPHA, SUBTITLE_SIZE, SUBTITLE_MARGIN = 120, 170, 32, 60
@@ -112,6 +114,13 @@ def _above_band(png: bytes) -> bytes:
     from PIL import Image
     picture = Image.open(io.BytesIO(png)).convert("RGB")
     width, height = picture.size
+    if height < 720:  # 처음부터 띠 자리를 뺀 판에 그린 그림: 줄이지 않고 아래만 가장자리 색으로 잇는다
+        canvas = Image.new("RGB", (width, 720))
+        canvas.paste(picture.crop((0, height - 4, width, height - 3)).resize((width, 720)), (0, 0))
+        canvas.paste(picture.crop((0, 0, width, height - 2)), (0, 0))
+        out = io.BytesIO()
+        canvas.save(out, "PNG")
+        return out.getvalue()
     tall = height - BAND_HEIGHT
     wide = round(width * tall / height)
 
@@ -144,8 +153,9 @@ def build_frames(scenes: Sequence[dict], scene_spans: Sequence[Mapping[str, int]
     """(구간 목록, 경고). 구간은 0부터 마지막 장면 끝까지 빈틈없이 이어진다.
     illustrations는 {장면 번호(0부터): PNG} 삽화 묶음이다. 장면 사양에 채워 슬라이드와 같은 방식으로 그린다."""
     steps = [_reveal_steps(scene, motion) for scene in scenes]
-    pictures, warnings = _draw_steps(scenes, steps, illustrations)
-    if motion.subtitles and any(str(cue.get("text") or "").strip() for cues in cues_by_scene for cue in cues):
+    band = motion.subtitles and any(str(cue.get("text") or "").strip() for cues in cues_by_scene for cue in cues)
+    pictures, warnings = _draw_steps(scenes, steps, illustrations, band=band)
+    if band:
         pictures = [[_above_band(png) for png in scene] for scene in pictures]  # 장면마다 크기가 달라지지 않게 전체에 같게 적용
     frames: list[Frame] = []
     for index, scene_steps in enumerate(steps):
@@ -233,50 +243,77 @@ def _reveal_steps(scene: Mapping[str, Any], motion: Motion) -> int:
 
 
 def _draw_steps(scenes: Sequence[dict], steps: Sequence[int],
-                illustrations: Mapping[int, bytes] | None = None) -> tuple[list[list[bytes]], list[dict]]:
+                illustrations: Mapping[int, bytes] | None = None, *, band: bool = False) -> tuple[list[list[bytes]], list[dict]]:
     """장면별 등장 단계 그림 목록. 변형 장을 RENDER_CHUNK장씩 덩이로 나눠 그린다(긴 덱 하나가 시간 한도에 걸리지 않게).
     실패하면 ① 등장 단계 없이 장면마다 한 장으로 다시 그리고(VIDEO_REVEAL_UNAVAILABLE) ② 그것도 실패하면 장면마다
     1단계 Pillow 그림 한 장(VIDEO_DESIGN_UNAVAILABLE). 대신할 때마다 원인을 로그에 남긴다."""
-    pictures = _render_steps(scenes, steps, illustrations)
+    canvases = _stages(scenes, illustrations or {}, band)
+    pictures = _render_steps(scenes, steps, illustrations, canvases)
     if pictures is not None:
         return pictures, []
     if any(count > 1 for count in steps):
-        single = _render_steps(scenes, [1] * len(scenes), illustrations)
+        single = _render_steps(scenes, [1] * len(scenes), illustrations, canvases)
         if single is not None:
             return single, [{"code": "VIDEO_REVEAL_UNAVAILABLE", "path": "scenes"}]
     return _fallback_pictures(scenes), [{"code": "VIDEO_DESIGN_UNAVAILABLE", "path": "scenes"}]
 
 
-def _render_steps(scenes: Sequence[dict], steps: Sequence[int],
-                  illustrations: Mapping[int, bytes] | None = None) -> list[list[bytes]] | None:
-    """장면별 단계 그림(덩이별 덱 → slide_pngs). 한 덩이라도 실패하면 None(원인은 로그)."""
-    specs: list[dict] = []
-    for index, (scene, count) in enumerate(zip(scenes, steps)):
-        spec = {key: value for key, value in scene.items() if key not in _PLAN_ONLY}
-        if (illustrations or {}).get(index):
-            spec["illustration"] = illustrations[index]  # type: ignore[index]
-        specs.extend([{**spec, "reveal": n} for n in range(1, count + 1)] if count > 1 else [spec])
-    title_pt = deck_title(scenes)  # 덩이가 달라도 제목 크기는 영상 전체에서 같다
-    pngs: list[bytes] = []
-    for offset in range(0, len(specs), RENDER_CHUNK):
-        chunk = specs[offset:offset + RENDER_CHUNK]
+def _scene_spec(scene: Mapping[str, Any], illustration: bytes | None) -> dict[str, Any]:
+    spec = {**{key: value for key, value in scene.items() if key not in _PLAN_ONLY}, "stage": True}
+    return {**spec, "illustration": illustration} if illustration else spec
+
+
+def _stages(scenes: Sequence[Mapping[str, Any]], illustrations: Mapping[int, bytes], band: bool) -> list[tuple[int, int] | None]:
+    """장면마다 판 크기. 표지·장 구분은 어느 판에나 들어가므로 내용 장면이 가장 많이 쓰는 판을 따른다."""
+    full = [str(scene.get("visual") or "") in ("cover", "section") for scene in scenes]
+    sizes = [None if whole else _stage(scene, illustrations.get(index), band) for index, (scene, whole) in enumerate(zip(scenes, full))]
+    content = [size for size, whole in zip(sizes, full) if not whole]
+    common = max(content, key=content.count) if content else _stage({"visual": "cover"}, None, band)
+    return [common if whole else size for size, whole in zip(sizes, full)]
+
+
+def _stage(scene: Mapping[str, Any], illustration: bytes | None, band: bool) -> tuple[int, int] | None:
+    """장면을 그릴 판 크기(EMU): 내용이 다 들어가는 가장 작은 판. 자막 띠가 있으면 그 자리를 뺀 비율이다.
+    어느 판에도 다 들어가지 않으면 None(슬라이드 크기로 그린다)."""
+    ratio = (720 - BAND_HEIGHT if band else 720) / 1280
+    for inches in STAGE_WIDTHS:
+        canvas = (round(inches * 914400), round(inches * 914400 * ratio))
         try:
-            pptx, _overflow = deck_pptx({"slides": chunk, "title": ""}, title_pt=title_pt)
-            rendered = slide_pngs(pptx)
-        except Exception:  # noqa: BLE001 — 그림을 못 만들면 부르는 쪽이 더 단순한 그림으로 대신한다
-            logger.warning("장면 그림 실패(장 %d~%d / %d, 단계 %s)", offset + 1, offset + len(chunk), len(specs),
-                           "있음" if any(c > 1 for c in steps) else "없음", exc_info=True)
+            if not deck_pptx({"slides": [_scene_spec(scene, illustration)], "title": ""}, title_pt=deck_title([scene], canvas[0]), canvas=canvas)[1]:
+                return canvas
+        except Exception:  # noqa: BLE001 — 재지 못하면 슬라이드 크기로 그리고, 그것도 안 되면 _render_steps가 원인을 남긴다
             return None
-        if not rendered or len(rendered) != len(chunk):
-            logger.warning("장면 그림 결과가 맞지 않음(장 %d~%d / %d: 받은 그림 %s장)", offset + 1, offset + len(chunk), len(specs),
-                           len(rendered) if rendered else 0)
-            return None
-        pngs.extend(rendered)
-    pictures: list[list[bytes]] = []
-    position = 0
-    for count in steps:
-        pictures.append(list(pngs[position:position + count]))
-        position += count
+    return None
+
+
+def _render_steps(scenes: Sequence[dict], steps: Sequence[int], illustrations: Mapping[int, bytes] | None = None,
+                  canvases: Sequence[tuple[int, int] | None] | None = None) -> list[list[bytes]] | None:
+    """장면별 단계 그림(판 크기·덩이별 덱 → slide_pngs). 한 덩이라도 실패하면 None(원인은 로그)."""
+    sizes = list(canvases or [None] * len(scenes))
+    pictures: list[list[bytes]] = [[] for _ in scenes]
+    for canvas in dict.fromkeys(sizes):
+        chosen = [index for index, size in enumerate(sizes) if size == canvas]
+        specs: list[tuple[int, dict]] = []
+        for index in chosen:
+            spec = _scene_spec(scenes[index], (illustrations or {}).get(index))
+            specs.extend((index, {**spec, "reveal": n} if steps[index] > 1 else spec) for n in range(1, steps[index] + 1))
+        # 덩이가 달라도 제목 크기는 같은 판을 쓰는 장면끼리 같다
+        options: dict[str, Any] = {"title_pt": deck_title([scenes[index] for index in chosen], canvas[0]), "canvas": canvas} if canvas else {"title_pt": deck_title(scenes)}
+        for offset in range(0, len(specs), RENDER_CHUNK):
+            chunk = specs[offset:offset + RENDER_CHUNK]
+            try:
+                pptx, _overflow = deck_pptx({"slides": [spec for _index, spec in chunk], "title": ""}, **options)
+                rendered = slide_pngs(pptx)
+            except Exception:  # noqa: BLE001 — 그림을 못 만들면 부르는 쪽이 더 단순한 그림으로 대신한다
+                logger.warning("장면 그림 실패(장 %d~%d / %d, 단계 %s)", offset + 1, offset + len(chunk), len(specs),
+                               "있음" if any(c > 1 for c in steps) else "없음", exc_info=True)
+                return None
+            if not rendered or len(rendered) != len(chunk):
+                logger.warning("장면 그림 결과가 맞지 않음(장 %d~%d / %d: 받은 그림 %s장)", offset + 1, offset + len(chunk), len(specs),
+                               len(rendered) if rendered else 0)
+                return None
+            for (index, _spec), png in zip(chunk, rendered):
+                pictures[index].append(png)
     return pictures
 
 

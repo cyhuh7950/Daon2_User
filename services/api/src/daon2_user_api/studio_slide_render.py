@@ -77,12 +77,12 @@ def with_illustrations(slides: Any, images: Mapping[int, bytes] | None) -> list[
 
 
 def deck_pptx(body: Mapping[str, Any], illustrations: Mapping[int, bytes] | None = None, *,
-              title_pt: float | None = None) -> tuple[bytes, list[int]]:
+              title_pt: float | None = None, canvas: tuple[int, int] | None = None) -> tuple[bytes, list[int]]:
     """(pptx 바이트, 내장 틀에 다 넣지 못한 장 번호 목록, 1부터). illustrations는 {장 번호(0부터): PNG} 그림 묶음.
-    title_pt는 덱 하나를 나눠 그릴 때(동영상) 전체가 함께 쓸 제목 크기(`deck_title`)."""
+    title_pt는 덱 하나를 나눠 그릴 때(동영상) 전체가 함께 쓸 제목 크기(`deck_title`), canvas는 동영상 장면의 판 크기(EMU)."""
     slides = with_illustrations(labels_only(body.get("slides", [])), illustrations)
     result = render_deck(None, slides, title=str(body.get("title") or ""), closing_note=CLOSING_NOTE, shrink_title=True,
-                         figures=True, title_pt=title_pt)  # 스튜디오 모양: kpi 숫자 그림(막대·도넛)과 글자 크기 단계
+                         figures=True, title_pt=title_pt, canvas=canvas)  # 스튜디오 모양: kpi 숫자 그림(막대·도넛)과 글자 크기 단계
     return result.content, list(result.overflow)
 
 

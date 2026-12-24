@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+import daon2_user_api.studio_video_plan as VP
 from daon2_user_api.studio_video_plan import (SCHEMA_NAME, VIDEO_PLAN_SCHEMA, plan_prompt, scenes_from_confirmed,
                                               scenes_from_slides, validate_video_plan)
 from daon2_user_api.studio_workspace import StudioError
@@ -208,3 +209,64 @@ def test_번호뿐인_도식은_이름을_받아_도식으로_남는다(visual, 
     shown = body["scenes"][1]
     assert shown["visual"] == visual and all(item["title"].startswith("이름") for item in shown["items"])
     assert shown["narration"] == "흐름을 설명합니다"
+
+
+def _confirmed(*bullets, title="둘"):
+    return scenes_from_confirmed({"title": "T", "scenes": [{"title": "표지", "narration_summary": "인사"},
+                                                            {"title": title, "bullets": list(bullets), "narration_summary": "말"}]})[0]
+
+
+def _shape(body, visual, items, seen=None):
+    def ask(prompt):
+        if seen is not None:
+            seen.append(prompt)
+        return {"scenes": [{"scene": 1, "visual": visual, "items": items}]}
+    return VP.with_shapes(body, ask)["scenes"][1]
+
+
+def test_확인_목록은_이름표와_값과_차트_표를_글로_남긴다():
+    scene = {"items": [{"title": "재고 정확도", "text": "창고마다 따로 관리합니다.", "value": "82%"}, {"title": "반품 6일", "text": "", "value": "6일"}]}
+    assert VP.review_points(scene) == ["재고 정확도 82%: 창고마다 따로 관리합니다.", "반품 6일"]
+    chart = {"items": [], "chart": {"categories": ["1월", "2월"], "series": [{"name": "건수", "values": [3, 4.5]}], "unit": "건"}}
+    assert VP.review_points(chart) == ["1월: 3건", "2월: 4.5건"]
+    assert VP.review_points({"items": [], "table": {"rows": [["3~4월", "정리", "본사"]]}}) == ["3~4월: 정리, 본사"]
+
+
+def test_확정한_글머리는_낱말_가운데서_자르지_않는다():
+    two = _confirmed("재고 정보가 창고마다 따로 관리되어 정확도가 82%에 머물고 오출고와 반품 지연이 함께 생깁니다", "나")["scenes"][1]
+    text = two["items"][0]["text"]
+    assert len(text) <= 40 and two["bullets"][0].startswith(text + " ")
+
+
+def test_설명이_긴_둘은_설명이_보이는_비교가_된다():
+    long = "재고 정확도 82%, 한 달 평균 오출고 140건, 반품 처리 평균 6일이 걸립니다"
+    two = _confirmed("바꾸기 전: " + long, "바꾼 뒤: 좋아집니다")["scenes"][1]
+    assert two["visual"] == "compare" and [i["title"] for i in two["items"]] == ["바꾸기 전", "바꾼 뒤"] and two["items"][0]["text"] == long
+
+
+def test_확정한_장면은_모양만_고르고_글은_그대로다():
+    body, seen = _confirmed("개선 전: 하루 평균 48시간", "개선 후: 하루 평균 20시간"), []
+    scene = _shape(body, "before_after", [{"title": "개선 전", "value": "48시간", "icon": "clock"}, {"title": "개선 후", "value": "20시간", "icon": "clock"}], seen)
+    assert scene["visual"] == "before_after" and [i["value"] for i in scene["items"]] == ["48시간", "20시간"] and scene["items"][0]["icon"] == "clock"
+    before = body["scenes"][1]
+    assert all(scene[key] == before[key] for key in ("title", "headline", "bullets", "narration"))
+    assert len(seen) == 1 and "개선 전: 하루 평균 48시간" in seen[0].user and "[0]" not in seen[0].user
+
+
+def test_글머리에_없는_말과_숫자는_장면에_넣지_않는다():
+    body = _confirmed("3월부터 4월까지 요구사항을 정리합니다", "5월부터 8월까지 개발합니다", "9월부터 시범 운영합니다")
+    items = [{"title": "요구사항 확정", "value": "3~4월", "icon": ""}, {"title": "개발", "value": "5~9월", "icon": ""}, {"title": "시범 운영", "value": "", "icon": ""}]
+    scene = _shape(body, "timeline", items)
+    assert [i["title"] for i in scene["items"]] == ["3~4월 요구사항", "개발", "시범 운영"]
+    wrong = _shape(body, "kpi", [{"title": "정리", "value": "4월", "icon": ""}, {"title": "개발", "value": "7월", "icon": ""}, {"title": "운영", "value": "9월", "icon": ""}])
+    assert wrong["visual"] == "cards" and all(i["value"] is None and "7월" not in i["title"] for i in wrong["items"])
+
+
+def test_모양_답이_없거나_맞지_않으면_원래_장면을_쓴다():
+    body = _confirmed("가 하나", "나 둘")
+    assert VP.with_shapes(body, lambda _p: None)["scenes"] == body["scenes"]
+    for visual, items in (("없는모양", [{}, {}]), ("cards", [{"title": "가"}]), ("cards", [{"title": "없는말"}, {"title": "나"}]), ("cards", ["글", "글"]), (None, None)):
+        assert _shape(body, visual, items) == body["scenes"][1]
+    calls = []
+    VP.with_shapes(_confirmed("하나"), calls.append)
+    assert calls == []

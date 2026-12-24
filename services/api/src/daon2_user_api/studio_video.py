@@ -31,8 +31,8 @@ from .studio_workspace import StudioContext, StudioError
 from .tts_engines import AudioResult, Spoken, TtsClient, TtsConfig, TtsEngine, TtsError, synthesize_dialogue
 from .studio_v2_types import strip_ref_labels
 from .studio_video_frames import CUT, Frame, Motion, build_frames
-from .studio_video_plan import (SCHEMA_NAME as VIDEO_V2, VIDEO_PLAN_SCHEMA, plan_prompt, scenes_from_confirmed,
-                                scenes_from_slides, validate_video_plan)
+from .studio_video_plan import (SCHEMA_NAME as VIDEO_V2, VIDEO_PLAN_SCHEMA, plan_prompt, review_points, scenes_from_confirmed,
+                                scenes_from_slides, validate_video_plan, with_shapes)
 
 WIDTH, HEIGHT, FPS = 1280, 720, 24
 MARGIN = 80
@@ -445,8 +445,8 @@ def _encode(exe: str, frames: Sequence[Frame], wav: bytes, chapters: Sequence[Ma
 def _scene_review(scenes: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
     """장면 목록 확인 항목(제목·내레이션 요지·글머리). 모델이 붙인 근거 표시([S1] 등)는 지운다."""
     return [{"title": strip_ref_labels(s["title"]), "narration_summary": strip_ref_labels(s["narration"]),
-             **({"bullets": [b for b in (strip_ref_labels(x) for x in s["bullets"]) if b]} if s.get("bullets") else {})}
-            for s in scenes]
+             **({"bullets": [b for b in (strip_ref_labels(x) for x in points) if b]} if points else {})}
+            for s in scenes for points in (review_points(s) or s.get("bullets") or [],)]
 
 
 class VideoOverviewGenerator(_Base):
@@ -548,9 +548,10 @@ class VideoOverviewGenerator(_Base):
                 if known > plan.settings.max_images:
                     return self._choice_pause(ctx, pack, str(confirmed.get("title") or ""), "scenes",
                                               [dict(item) for item in confirmed["scenes"]], plan, known, schema=VIDEO_V2)
-            # 사람이 확정한 장면 목록(WO-N1 NB3-F1): 장면 작성을 다시 하지 않고 그 목록으로 바로 음성·화면을 만든다.
+            # 사람이 확정한 장면 목록(WO-N1 NB3-F1): 장면 작성을 다시 하지 않고 그 목록으로 바로 음성·화면을 만든다. 글은 그대로 두고 화면 모양만 고른다.
             ctx.progress(8, "확정한 장면 사용")
             body, warnings, used = scenes_from_confirmed(confirmed)
+            body = with_shapes(body, self._shortener(ctx))
         else:
             lo, hi, span = LENGTHS.get(str(ctx.settings.get("length", "normal")), LENGTHS["normal"])
             ctx.progress(8, "장면 작성")
