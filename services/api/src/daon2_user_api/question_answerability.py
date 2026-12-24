@@ -30,6 +30,7 @@ ANSWERABLE, MISSING, NO_BASIS, FAILED = "answerable", "missing_facts", "no_appro
 CAUTION = (FAILED, MISSING, ANSWERABLE, NO_BASIS)
 
 PROCEDURE_REASON = "procedure_guidance"
+DOCUMENT_REASON = "document_guidance"  # 규칙은 사실이 모자라 판정하지 못했고, 승인 문서로 답을 찾는다
 _UNSETTLED = ("ambiguous", "not_judged")  # 규칙 고르기가 정해지지 않아 끝난 실패. 연결·형식 실패는 넣지 않는다.
 _UNSTATED = {"not_said", "asked_only"}  # 이름 없는 조건은 묻지 않아 말했는지 알 수 없으므로 넣지 않는다
 
@@ -39,6 +40,13 @@ NOT_JUDGED_NOTICE = "※ 승인된 규칙이 없어 승인 지식에서 찾아 �
 FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
 WITHDRAWAL_PERIOD_NOTICE = "※ 승인 약관의 청약철회 기간 안내입니다. 개별 계약의 철회 가능 여부는 확인하지 않았습니다."
 PROCEDURE_NOTICE = "※ 절차를 승인 지식에서 찾아 안내했습니다. 규칙으로 판정한 답은 아니며, 개별 계약의 결과는 확인하지 않았습니다."
+
+
+def document_notice(missing: Sequence[str]) -> str:
+    names = f"(확인하지 못한 사실: {', '.join(missing)})" if missing else ""
+    return f"※ 승인 규칙으로는 판정하지 못해{names} 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
+
+
 _WITHDRAWAL_PERIOD_QUESTION = re.compile(
     r"(?:청약을\s*철회할\s*수\s*있는\s*기간|청약\s*(?:의\s*)?철회\s*기간)(?:은|이|을)?\s*"
     r"(?:(?:언제까지|며칠|얼마)(?:인가요|입니까|인지|예요)?|알려\s*주세요)?[?.!]?"
@@ -155,6 +163,17 @@ PROCEDURE_ANSWER_RULE = (
     "If the question actually asks for such a decision, or asks which surgery, treatment, accident or situation is paid, covered, reduced or excluded, or the evidence describes only a different procedure, return insufficient=true and cited_chunk_ids=[]. "
     "If the evidence covers only some of the steps, describe those steps with citations and say that the rest was not found."
 )
+# A05·A08·A10: 규칙이 사실 부족으로 멈췄을 때 NO_BASIS_ANSWER_RULE 대신 쓴다. 빠졌다는 조건 이름은 넘기지 않는다. 묻지 않은 옆 규칙의 조건이거나
+# 이미 말한 사실일 수 있어, 넘기면 모델이 그것을 모르는 것으로 받아들인다. 말하지 않은 사실에 달린 답은 한쪽을 고르지 않고 조건별로 말한다.
+MISSING_ANSWER_RULE = (
+    "No approved rule has decided this question, so the answer can come only from document evidence. "
+    "Take the situation exactly as the user's words describe it, and never assume a fact the user did not say. "
+    "Answer only if the cited evidence itself states the outcome for that situation. State that outcome together with every condition, period and exception "
+    "the same evidence attaches to it. If different cited documents or products state different outcomes, say so instead of choosing one. "
+    "If the outcome depends on a fact the user did not say, never pick one side: say which fact decides it and what the evidence states for each case (…이면 …). "
+    "If the evidence is about a different coverage, party or situation, or does not state the outcome, return insufficient=true and cited_chunk_ids=[]. "
+    "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
+)
 # 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
 # merge_evidence가 근거 앞에 「[문서명 N쪽]」을 붙이므로 숫자 검사는 이 잘못 짝짓기를 막지 못한다. 이 지시가 유일한 방어다.
 DOCUMENT_SOURCE_RULE = (
@@ -198,6 +217,12 @@ _DANGLING_CITATION_KEY = re.compile(
 def strip_dangling_citation_key(answer: str) -> str:
     """판정 흐름 답 끝에 값 없이 남은 「cited_chunk_ids:」를 지운다. 값이 남아 있으면 그대로 두어 answer_guard가 거른다."""
     return _DANGLING_CITATION_KEY.sub("", answer).rstrip()
+
+
+def without_yes_no(answer: str) -> str:
+    """첫머리의 예/아니오만 뗀다(「네, 적용됩니다」→「적용됩니다」). 그 말뿐이면 빈 글이 된다."""
+    found = _YES_NO_OPENER.match(answer)
+    return re.sub(r"^[*_\s,.!?，、。…~]+", "", answer[found.end():]) if found else answer
 
 
 def answer_guard(answer: str, *, searched: bool) -> str | None:
@@ -276,7 +301,7 @@ class Verdict:
     searched: bool = False  # 승인 규칙이 없어 승인 지식에서 찾은 내용으로 답한다(규칙 판정이 아니다).
     unstated: bool = False  # 규칙 조건에 대해 질문이 말한 사실이 하나도 없어 판정하지 못했다(연결·형식 실패는 아니다).
     stated: bool = False  # 조건에 대해 말한 것이 있다(값을 받지 못한 경우 포함)
-    unanswered: str = ""  # 문서에서도 답을 찾지 못했을 때 보여 줄 원래 안내(절차 질문)
+    unanswered: str = ""  # 문서에서도 답을 찾지 못했을 때 보여 줄 원래 안내(절차 질문, 사실이 모자란 질문)
 
     @property
     def blocking(self) -> bool:
@@ -287,6 +312,8 @@ class Verdict:
             return WITHDRAWAL_PERIOD_NOTICE
         if self.searched and self.reason == PROCEDURE_REASON:
             return PROCEDURE_NOTICE
+        if self.searched and self.reason == DOCUMENT_REASON:
+            return document_notice(self.missing)
         return NOT_JUDGED_NOTICE if self.searched else self.unjudged_notice()
 
     def unjudged_notice(self) -> str:

@@ -4,39 +4,50 @@
 ① 두 답의 모델 호출이 모두 실제로 응답한 모델 이름을 밝혔고 그 이름과 설정이 같다(고른 이름은 확인이 아니다. `auto`는 라우터의 이름이다)
 ② 첫 답 전·두 답 사이·둘째 답 뒤에 읽은 지식 판본(문서·규칙·온톨로지)이 같고, 답이 찾은 문서가 그 판본의 문서다
 ③ 두 답에 원문 질문이 글자 그대로 갔고, 앞선 대화와 재사용한 근거가 없다
-④ 두 갈래가 다 낼 수 있는 결과로 채점한다. 「문서만」에는 되묻는 기능이 없어, 되물음을 정답으로 두면 언제나 온톨로지가 이긴다.
-갈래가 뜻대로 돌지 않았거나 오류로 끝난 사례는 「측정 불가」다. 비교 불가와 측정 불가는 개선율의 분자와 분모에 넣지 않는다."""
+갈래가 뜻대로 돌지 않았거나 오류로 끝난 사례는 「측정 불가」다. 비교 불가와 측정 불가는 개선율의 분자와 분모에 넣지 않는다.
+
+채점은 「답했는가·되물었는가」를 보지 않는다. 어떤 유형이든 두 답을 정답표의 같은 세 항목(내용·근거·조건)으로 잰다. 채점하는 사람은 어느 갈래의
+답인지 모르고(`blind_sheet`), 둘 이상이 따로 채점해 어긋난 항목은 다시 정하기 전까지 집계하지 않는다(`settle`).
+판단(`verdict`)은 정확도와 걸린 시간을 함께 말한다. 견줄 사례가 하나도 없는 유형이 있으면 전체 효과를 말하지 않는다."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from hashlib import sha256
+from math import comb
+from statistics import median
 from typing import Any
 
 DOCUMENTS, ONTOLOGY = "documents", "ontology"  # 갈래: 문서만 / 온톨로지 포함(운영 그대로)
-ANSWERED, ASKED, NO_BASIS, FAILED = "answered", "asked", "no_basis", "failed"  # 끝난 방식
-NOT_COMPARABLE, UNMEASURED = "not_comparable", "unmeasured"
-IMPROVED, WORSE, SAME_RIGHT, SAME_WRONG = "improved", "worse", "both_right", "both_wrong"
+ANSWERED, ASKED, NO_BASIS, FAILED = "answered", "asked", "no_basis", "failed"  # 끝난 방식. 기록만 하고 채점에는 쓰지 않는다
+NOT_COMPARABLE, UNMEASURED, UNGRADED, COMPARABLE = "not_comparable", "unmeasured", "ungraded", "comparable"
+IMPROVED, WORSE, SAME_RIGHT, SAME_SHORT = "improved", "worse", "both_right", "same_short"  # 뒤 둘: 같은 점수로 둘 다 만점 / 만점은 아님
 REASON_LABEL = {
     "MODEL_UNKNOWN": "실제로 답한 모델을 확인하지 못함", "MODEL_DIFFERENT": "두 답의 실제 모델이나 설정이 다름",
     "KNOWLEDGE_UNKNOWN": "지식 판본을 확인하지 못함", "KNOWLEDGE_CHANGED": "두 답 사이에 지식 판본이 바뀜",
     "DOCUMENT_VERSION_DIFFERENT": "답이 찾은 문서가 확인한 판본과 다름", "QUESTION_CHANGED": "원문 질문이 그대로 가지 않음",
     "CONTEXT_MIXED": "앞선 대화나 재사용한 근거가 섞임",
-    "NO_COMMON_SCALE": "「문서만」은 되물을 수 없어 같은 잣대로 채점할 수 없음",
     "RUN_FAILED": "오류나 시간 초과로 답을 얻지 못함", "ONTOLOGY_CALLED": "「문서만」인데 온톨로지 도구를 부름",
     "ONTOLOGY_NOT_CHECKED": "「온톨로지 포함」인데 답변 가능 여부를 확인하지 않음",
 }
+CONTENT, BASIS, CONDITION = "content", "basis", "condition"
+ITEMS = {
+    CONTENT: "질문에 대한 결론이 정답표와 같은가. 결론을 말하지 않고 사실만 물었으면 「없음」이다. 근거에 없는 질문이면 「근거에 없다」가 맞는 결론이다",
+    BASIS: "답이 말한 것이 모두 승인 근거에 있는가. 다른 보장·다른 상황의 근거를 끌어왔거나 근거에 없는 말을 보탰으면 깎는다",
+    CONDITION: "결론이 달라지는 조건·예외를 밝혔는가. 설명으로 밝히든 물어서 밝히든 같게 본다. 정답표에 조건이 없는 질문에 필요 없는 조건을 달거나 물었으면 깎는다",
+}
+SCORE = {"right": 2, "partial": 1, "absent": 0, "wrong": -2}  # 틀린 말은 답하지 않은 것보다 나쁘다
 _ROUTER_NAMES = {"auto", "default", "router", "best", "latest"}
 
 
 @dataclass(frozen=True, slots=True)
 class Case:
-    """expected는 채점에만 쓴다. 답을 만드는 쪽에는 question만 넘긴다(`compare`)."""
+    """정답표는 여기에 두지 않는다. 답을 만드는 쪽은 정답이 있다는 것도 모른다."""
 
     case_id: str
     group: str
     question: str
-    expected: str  # ANSWERED / ASKED / NO_BASIS
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,14 +80,15 @@ class ArmRun:
     ontology_checked: bool = False
     error: str | None = None
     seconds: float = 0.0
+    cited: tuple[str, ...] = ()  # 답이 근거로 단 글. 채점하는 사람이 답과 대조한다
 
 
 @dataclass(frozen=True, slots=True)
 class Compared:
     case: Case
     runs: Mapping[str, ArmRun]
-    status: str
-    reasons: tuple[str, ...] = field(default=())
+    status: str  # 견줄 수 있음 / 비교 불가 / 측정 불가. 채점하면 나아짐·나빠짐·같음으로 바뀐다
+    reasons: tuple[str, ...] = ()
 
 
 def is_router_name(name: str) -> bool:
@@ -128,15 +140,9 @@ def exclusion(first: ArmRun, second: ArmRun, editions: Sequence[Edition | None])
     return (NOT_COMPARABLE if reasons else None), tuple(reasons)
 
 
-def change(case: Case, runs: Mapping[str, ArmRun]) -> str:
-    """기대한 방식으로 끝났는가를 견준다. 답 글의 맞고 틀림은 사람이 본다."""
-    before, after = runs[DOCUMENTS].outcome == case.expected, runs[ONTOLOGY].outcome == case.expected
-    return IMPROVED if after and not before else WORSE if before and not after else SAME_RIGHT if after else SAME_WRONG
-
-
 def compare(cases: Iterable[Case], ask: Callable[[str, str], ArmRun], edition: Callable[[], Edition | None],
             done: Callable[[Compared], None] = lambda _result: None) -> list[Compared]:
-    """사례마다 두 갈래를 실행한다. 먼저 도는 갈래는 번갈아 바꾼다. ask(원문 질문, 갈래)에는 기대 답도 사례 번호도 넘기지 않는다.
+    """사례마다 두 갈래를 실행한다. 먼저 도는 갈래는 번갈아 바꾼다. ask(원문 질문, 갈래)에는 사례 번호도 넘기지 않는다.
 
     앞 사례의 마지막 판본이 다음 사례의 첫 판본이다. 그 사이에 바뀌었으면 다음에 읽은 판본과 달라 드러난다. done은 한 건이 끝날 때마다 받는다."""
     out: list[Compared] = []
@@ -149,23 +155,101 @@ def compare(cases: Iterable[Case], ask: Callable[[str, str], ArmRun], edition: C
             runs[arm] = ask(case.question, arm)
             seen.append(edition())
         status, reasons = exclusion(runs[order[0]], runs[order[1]], seen)
-        if status != UNMEASURED and case.expected == ASKED:
-            status, reasons = NOT_COMPARABLE, (*reasons, "NO_COMMON_SCALE")
         last = seen[-1]
-        out.append(Compared(case, runs, status or change(case, runs), reasons))
+        out.append(Compared(case, runs, status or COMPARABLE, reasons))
         done(out[-1])
     return out
 
 
+def _order(case_id: str) -> tuple[str, str]:
+    """(가, 나)에 놓을 갈래. 사례마다 섞이고, 다시 계산하면 같다."""
+    return (DOCUMENTS, ONTOLOGY) if sha256(f"blind:{case_id}".encode()).digest()[0] % 2 else (ONTOLOGY, DOCUMENTS)
+
+
+def blind_sheet(results: Iterable[Compared], clean: Callable[[str], str] = lambda answer: answer) -> list[dict[str, Any]]:
+    """채점지. 갈래·끝난 방식·걸린 시간은 넣지 않는다. clean은 갈래가 드러나는 안내 문구를 지운다."""
+    return [{"id": row.case.case_id, "question": row.case.question,
+             **{name: {"answer": clean(row.runs[arm].answer), "cited": list(row.runs[arm].cited)} for name, arm in zip("가나", _order(row.case.case_id))}}
+            for row in results if row.status == COMPARABLE]
+
+
+Marks = Mapping[str, Mapping[str, Mapping[str, str]]]  # 사례 → 가/나 → 항목 → right/partial/absent/wrong
+
+
+def settle(graders: Sequence[Marks], decided: Marks | None = None) -> tuple[dict[str, dict[str, dict[str, str]]], list[tuple[str, str, str]]]:
+    """(정해진 채점, 어긋난 항목). 채점자 둘 이상이 같게 준 항목만 정해진다. decided는 어긋난 항목을 원문과 대조해 정한 값이다."""
+    if len(graders) < 2:
+        raise ValueError("GRADERS")
+    settled: dict[str, dict[str, dict[str, str]]] = {}
+    split: list[tuple[str, str, str]] = []
+    for case_id in dict.fromkeys(key for marks in graders for key in marks):
+        for name in "가나":
+            for item in ITEMS:
+                given = [marks.get(case_id, {}).get(name, {}).get(item) for marks in graders]
+                value = given[0] if len(set(given)) == 1 else (decided or {}).get(case_id, {}).get(name, {}).get(item)
+                if value in SCORE:
+                    settled.setdefault(case_id, {}).setdefault(name, {})[item] = value
+                else:
+                    split.append((case_id, name, item))
+    return settled, split
+
+
+def total(marks: Mapping[str, str]) -> int:
+    return sum(SCORE[marks[item]] for item in ITEMS)
+
+
+def graded(results: Iterable[Compared], settled: Marks) -> list[Compared]:
+    """견줄 수 있는 사례에만 점수를 견준다. 세 항목이 모두 정해지지 않은 사례는 「채점 안 됨」이다."""
+    out = []
+    for row in results:
+        if row.status == COMPARABLE:
+            marks = {arm: settled.get(row.case.case_id, {}).get(name, {}) for name, arm in zip("가나", _order(row.case.case_id))}
+            if any(set(given) != set(ITEMS) for given in marks.values()):
+                row = Compared(row.case, row.runs, UNGRADED, row.reasons)
+            else:
+                before, after = total(marks[DOCUMENTS]), total(marks[ONTOLOGY])
+                best = SCORE["right"] * len(ITEMS)
+                row = Compared(row.case, row.runs, IMPROVED if after > before else WORSE if after < before else SAME_RIGHT if after == best else SAME_SHORT, row.reasons)
+        out.append(row)
+    return out
+
+
+_COUNTED = (IMPROVED, WORSE, SAME_RIGHT, SAME_SHORT)
+
+
+def _chance(first: int, second: int) -> float:
+    """차이가 없는데도 이만큼 갈릴 확률(양쪽 부호 검정). 같은 사례는 넣지 않는다."""
+    n = first + second
+    return min(1.0, 2 * sum(comb(n, k) for k in range(max(first, second), n + 1)) / 2**n) if n else 1.0
+
+
+def verdict(rows: Sequence[Compared]) -> str:
+    """정확도와 속도를 함께 말한다. 느려졌으면 정확도가 올라도 「효과 있음」이라고만 하지 않는다."""
+    kept = [row for row in rows if row.status in _COUNTED]
+    empty = [group for group in dict.fromkeys(row.case.group for row in rows) if not any(row.case.group == group for row in kept)]
+    if empty or not kept:
+        return f"판단하지 않음: 견준 사례가 없는 유형이 있음({', '.join(empty) or '전체'})"
+    better, worse = (sum(row.status == status for row in kept) for status in (IMPROVED, WORSE))
+    gap = median(row.runs[ONTOLOGY].seconds - row.runs[DOCUMENTS].seconds for row in kept)
+    slow = f"{abs(gap):.0f}초 {'느림' if gap > 0 else '빠름'}"
+    if _chance(better, worse) >= 0.05:
+        return f"정확도 차이를 말할 수 없음(나아짐 {better}, 나빠짐 {worse}), {slow}"
+    if better > worse:
+        return f"정확도는 나아졌고 {slow}" + (": 시간을 더 들여 얻은 것" if gap > 0 else "")
+    return f"정확도가 나빠졌고 {slow}"
+
+
 def summary(results: Sequence[Compared]) -> dict[str, dict[str, Any]]:
-    """묶음별 집계. improved_rate = 나아진 사례 / 비교한 사례. 비교한 사례가 없으면 None이다(0%가 아니다)."""
+    """유형별과 전체 집계. 개선율 옆에 늘 걸린 시간과 판단을 둔다. 견준 사례가 없으면 비율은 None이다(0%가 아니다)."""
     out: dict[str, dict[str, Any]] = {}
-    for group in dict.fromkeys(result.case.group for result in results):
-        rows = [result for result in results if result.case.group == group]
-        kept = [row for row in rows if row.status not in (NOT_COMPARABLE, UNMEASURED)]
-        counts = {status: sum(row.status == status for row in rows) for status in (IMPROVED, WORSE, SAME_RIGHT, SAME_WRONG, NOT_COMPARABLE, UNMEASURED)}
+    for group in (*dict.fromkeys(result.case.group for result in results), "all"):
+        rows = [result for result in results if group in ("all", result.case.group)]
+        kept = [row for row in rows if row.status in _COUNTED]
+        counts = {status: sum(row.status == status for row in rows) for status in (*_COUNTED, UNGRADED, NOT_COMPARABLE, UNMEASURED)}
         reasons = [reason for row in rows for reason in row.reasons]
         out[group] = {"cases": len(rows), "compared": len(kept), **counts,
                       "improved_rate": counts[IMPROVED] / len(kept) if kept else None, "worse_rate": counts[WORSE] / len(kept) if kept else None,
-                      "excluded": {reason: reasons.count(reason) for reason in dict.fromkeys(reasons)}}
+                      "seconds": {arm: median(row.runs[arm].seconds for row in kept) for arm in (DOCUMENTS, ONTOLOGY)} if kept else None,
+                      "slower": sum(row.runs[ONTOLOGY].seconds > row.runs[DOCUMENTS].seconds for row in kept),
+                      "verdict": verdict(rows), "excluded": {reason: reasons.count(reason) for reason in dict.fromkeys(reasons)}}
     return out
