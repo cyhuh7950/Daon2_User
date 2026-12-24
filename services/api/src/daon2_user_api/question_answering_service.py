@@ -34,13 +34,13 @@ from .model_selection import default_grounded_reasoning_level
 from .question_broken_words import BROKEN_WORD_RULE, has_broken_word
 from .question_followup import question_for_answer, question_for_search, refers_back
 from .document_index_postgres import IndexedEvidenceChunk
-from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors, source_anchors
+from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors
 from .question_answering import (
     AnthropicMessagesTextGenerationAdapter, EoulGatewayTextGenerationAdapter,
     GeneralConversationRequest, GroundedQuestionRequest, GroundedTextResult, TextGenerationTransport,
     OllamaTextGenerationAdapter, OpenAICompatibleTextGenerationAdapter,
     TextModelSelection,
-    _append_provider_path, drop_leaked_fields, name_leaked_ids,
+    _append_provider_path, cited_anchors, drop_leaked_fields, name_leaked_ids,
 )
 from .question_answering_postgres import (
     PostgresQuestionAnsweringRepository, QuestionContext, QuestionRepositoryError,
@@ -470,10 +470,7 @@ class _QaMediaBridgeDiagnosticAdapter(OpenAICompatibleTextGenerationAdapter):
             return "insufficient_with_citations"
         if not insufficient and not cited:
             return "sufficient_without_citations"
-        cited_text = "\n".join(
-            item.text for item in self._diagnostic_evidence if item.chunk_id in set(cited)
-        )
-        if not _evidence_anchors(answer).issubset(source_anchors(cited_text)):
+        if not _evidence_anchors(answer).issubset(cited_anchors(item.text for item in self._diagnostic_evidence if item.chunk_id in set(cited))):
             return "unsupported_anchor"
         return "none"
 
