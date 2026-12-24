@@ -100,7 +100,7 @@ ysna에서 확인한 실제 규칙은 "조항이 있어야 한다"가 아니라 
 | string | NOT_EQUALS "a" | "(a가 아님)" 표지값 | "a" |
 
 - 표지값은 Daon2에 보낼 실제 문자열 하나로 정한다(예: `__daon2_user_other__`). 모델에게는 "a가 아님"으로 보여 준다.
-- 위 표 밖의 연산자·자료형, quantifier가 ALL이 아님, temporal_window가 있음, reference(다른 속성과 비교)가 있음 → 미지원.
+- 위 표 밖의 연산자·자료형, quantifier가 ALL·ANY가 아님, temporal_window가 있음, reference(다른 속성과 비교)가 있음 → 미지원. (2026-12-25 개정: ANY를 받는다. 사례는 사실마다 값을 하나만 넣으므로 ANY와 ALL의 결과가 같고, Daon2 판정기도 조건을 모두 AND로 묶는다.)
 - 2026-11-30 ysna 읽기 전용 확인: v6 고정 규칙 26건의 조건 34개는 모두 이 표 안(boolean·integer·decimal·string, ALL, reference·temporal_window 없음)이다. 예외 조건 7개는 모두 boolean EQUALS다. 구분값(본인형/배우자형 등)은 string으로 온다.
 - 예외 조건(unless)이 있는 규칙: S0과 S1..Sn에서 예외 조건 대상은 예외가 걸리지 않는 값(불충족값)으로 채운다. 예외 조건마다 예외를 건 사례 E1..Em을 하나씩 더한다. 사례 총수가 4를 넘으면 S0, 뒤집기 앞쪽, 예외 앞쪽 순으로 4개까지만 쓴다.
 - Daon2가 S0을 `satisfied`로 판정하지 않으면(조건 해석 차이) 그 규칙은 "판정 불가(규칙 판정 확인 필요)"로 두고 Daon2 결과를 그대로 보인다.

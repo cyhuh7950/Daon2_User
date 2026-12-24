@@ -77,7 +77,8 @@ def condition_values(condition: Mapping[str, Any]) -> tuple[Fact, Fact]:
     subject = condition.get("subject")
     if not isinstance(subject, str) or not subject:
         raise UnsupportedCondition("subject")
-    if condition.get("quantifier") not in (None, "ALL"):
+    # 사례는 사실마다 값을 하나만 넣으므로 ANY와 ALL의 결과가 같다. Daon2 판정기도 조건을 모두 AND로 묶고 quantifier를 보지 않는다.
+    if condition.get("quantifier") not in (None, "ALL", "ANY"):
         raise UnsupportedCondition("quantifier")
     if condition.get("reference") or condition.get("temporal_window"):
         raise UnsupportedCondition("reference_or_window")
