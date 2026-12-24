@@ -42,8 +42,12 @@ WITHDRAWAL_PERIOD_NOTICE = "※ 승인 약관의 청약철회 기간 안내입�
 PROCEDURE_NOTICE = "※ 절차를 승인 지식에서 찾아 안내했습니다. 규칙으로 판정한 답은 아니며, 개별 계약의 결과는 확인하지 않았습니다."
 
 
+NOTICE_NAMES = 3  # 답 아래 안내에 적는 조건 이름 수. 더 있으면 「외 N개」로 줄인다.
+
+
 def document_notice(missing: Sequence[str]) -> str:
-    names = f"(확인하지 못한 사실: {', '.join(missing)})" if missing else ""
+    more = f" 외 {len(missing) - NOTICE_NAMES}개" if len(missing) > NOTICE_NAMES else ""
+    names = f"(확인하지 못한 사실: {', '.join(missing[:NOTICE_NAMES])}{more})" if missing else ""
     return f"※ 승인 규칙으로는 판정하지 못해{names} 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
 
 
@@ -668,6 +672,17 @@ def _targets(call: Call, row: Mapping[str, Any]) -> tuple[set[str], set[str]] | 
     return targets, kinds
 
 
+def _facts_of(rows: Sequence[Any], rules: Sequence[Rule]) -> list[Any]:
+    """빠진 사실 가운데 이 규칙들이 쓰는 것만 남긴다."""
+    wanted = {rule.ruleset_id for rule in rules}
+
+    def used(row: Any) -> bool:
+        sources = row.get("required_by") if isinstance(row, Mapping) else None
+        return isinstance(sources, list) and any(isinstance(source, Mapping) and source.get("ruleset_id") in wanted for source in sources)
+
+    return [row for row in rows if used(row)]
+
+
 def _set_aside(call: Call, result: Mapping[str, Any], results: Mapping[str, str]) -> tuple[Mapping[str, Any], str] | str:
     """A05: 고른 규칙 2개 중 하나(A)는 예외 없이 충족이고, 다른 하나(B)는 질문이 말하지 않은 B의 조건 사실 때문에만 확인 필요일 때
     (A, B 이름)을 돌려준다. 결과 대상이 겹치거나 B가 허용 목록 밖의 동작을 가지면 B가 A의 결론을 바꿀 수 있어 좁히지 않는다.
@@ -812,7 +827,12 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                         unjudged += 1
                         result = {**result, "state": ANSWERABLE, "rulesets": [aside[0]], "missing_facts": []}
         if result["state"] == MISSING:
-            missing = tuple(dict.fromkeys(row["name"] for row in result["missing_facts"] if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
+            rows = result["missing_facts"]
+            trace["missing_total"] = len(rows)
+            if pick.kind == "ambiguous":
+                # 규칙을 하나로 정하지 못하면 걸린 규칙 전부의 조건이 온다(M02: 87개). 질문과 이어진다고 고른 규칙의 조건만 알린다.
+                rows = _facts_of(rows, pick.guessed)
+            missing = tuple(dict.fromkeys(row["name"] for row in rows if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
             trace["missing_names"] = list(missing)
             return done(MISSING, missing=missing, judged=len(result["rulesets"]), unjudged=unjudged)
         if not result["rulesets"]:
