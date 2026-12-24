@@ -146,6 +146,33 @@ export function parsePublicGatewayOrigin(rawValue, profile = "production") {
   return parsed;
 }
 
+// 추가 접속 주소(F0-18)에서만 받는 http 대역: 사설 IPv4와 Tailscale(100.64.0.0/10).
+const ADDITIONAL_HTTP_HOST = /^(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d+\.\d+$/u;
+
+function parseAdditionalGatewayOrigin(rawValue, profile) {
+  if (profile !== "wsl_http_qa") return parsePublicGatewayOrigin(rawValue, profile);
+  let parsed;
+  try {
+    parsed = new URL(rawValue);
+  } catch {
+    throw new BffConfigurationError("BFF_ADDITIONAL_GATEWAY_URL_INVALID");
+  }
+  if (parsed.protocol !== "http:" || parsed.port === "" || !ADDITIONAL_HTTP_HOST.test(parsed.hostname)
+    || parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new BffConfigurationError("BFF_ADDITIONAL_GATEWAY_URL_INVALID");
+  }
+  return parsed;
+}
+
+// 요청이 들어온 주소(Host)가 쉼표로 적은 추가 목록에 있으면 그 주소를, 없으면 공개 주소를 기준으로 삼는다.
+// Origin·Referer는 이 주소 하나와만 비교하므로 허용한 주소끼리도 서로 섞어 보낼 수 없다.
+export function selectGatewayOrigin(rawPublic, rawAdditional, host, profile = "production") {
+  const publicOrigin = parsePublicGatewayOrigin(rawPublic, profile);
+  if (!rawAdditional?.trim()) return publicOrigin;
+  const additional = rawAdditional.split(",").map((value) => parseAdditionalGatewayOrigin(value.trim(), profile));
+  return additional.find((origin) => origin.host === host) ?? publicOrigin;
+}
+
 export function browserSessionCookieName(profile = "production") {
   return profile === "wsl_http_qa" ? WSL_HTTP_SESSION_COOKIE_NAME : SESSION_COOKIE_NAME;
 }

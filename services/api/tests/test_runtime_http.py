@@ -1282,6 +1282,31 @@ class RuntimeHttpTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    async def test_current_web_session_logout_accepts_only_listed_additional_gateways(self) -> None:
+        self.dependencies.settings = replace(
+            self.settings,
+            public_gateway_url="http://192.168.40.84:3340",
+            additional_gateway_urls=("http://100.69.135.19:3340",),
+            allow_private_http_gateway=True,
+        )
+
+        async def logout(origin: str, referer: str) -> int:
+            response = await self.client.post(
+                "/api/v1/session/logout",
+                headers={
+                    "Content-Type": "application/json", "X-Daon-Bff-Transport": "internal",
+                    "X-Daon-Csrf-Origin": origin, "X-Daon-Csrf-Referer": f"{referer}/notebooks",
+                },
+                cookies={WEB_SESSION_COOKIE: self.web.access_token}, json={},
+            )
+            return response.status_code
+
+        listed, main = "http://100.69.135.19:3340", "http://192.168.40.84:3340"
+        self.assertEqual(await logout("http://100.69.135.20:3340", "http://100.69.135.20:3340"), 403)
+        self.assertEqual(await logout(listed, main), 403)
+        self.assertEqual(await logout("http://100.69.135.19:3341", "http://100.69.135.19:3341"), 403)
+        self.assertEqual(await logout(listed, listed), 200)
+
     async def test_native_refresh_rejects_extra_invalid_expired_and_replayed_credentials(self) -> None:
         extra = await self.client.post(
             "/api/v1/session/refresh",
@@ -1793,6 +1818,14 @@ class RuntimeSettingsTests(unittest.TestCase):
                 step_up_token_key_file=step_up_key,
             )
             self.assertTrue(private_http.allow_private_http_gateway)
+            for listed in ((), ("http://100.69.135.19:3340",), ("http://10.0.0.5:3340", "https://alt.example.com")):
+                self.assertEqual(replace(private_http, additional_gateway_urls=listed).additional_gateway_urls, listed)
+            for invalid in ("http://100.63.0.1:3340", "http://100.128.0.1:3340", "http://8.8.8.8:3340", "http://100.69.135.19", "*", "",
+                            "http://100.69.135.19:3340/path", "http://user:pw@100.69.135.19:3340"):
+                with self.subTest(additional=invalid), self.assertRaises(ValueError):
+                    replace(private_http, additional_gateway_urls=(invalid,))
+            with self.assertRaises(ValueError):
+                replace(valid, additional_gateway_urls=("http://100.69.135.19:3340",))
             for invalid in (
                 "http://8.8.8.8:3330",
                 "http://0.0.0.0:3330",
