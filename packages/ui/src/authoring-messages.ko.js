@@ -228,7 +228,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.rule.review": "검토 필요",
   "authoring.check.evidence": "근거 확인 {verified} · 근거 미확인 {unverified}",
   "authoring.check.evidence_failed": "확인 실패 {count}",
-  "authoring.check.evidence_slides": "근거 확인 {verified} · 수치 일치·내용 미검증 {numbers_only} · 내용 미검증 {content_unverified} · 근거 미확인 {unverified}",
+  "authoring.check.evidence_slides": "근거 확인 {verified} · 확인 필요 {left}(수치 일치·내용 미검증 {numbers_only} · 내용 미검증 {content_unverified} · 근거 미확인 {unverified})",
   "authoring.badge.unverified": "근거 미확인",
   "authoring.check.terms": "혼용 {mixed} · 동의어만 사용 {synonym_only}",
   "authoring.term.mixed": "혼용",

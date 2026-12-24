@@ -116,10 +116,11 @@ def _rule_consistency_elements(check: Mapping[str, Any]) -> list[tuple]:
 
 def document_of(output: Mapping[str, Any]) -> Mapping[str, Any]:
     """리비전의 문서. 목차 PPT 문서는 섹션 문단을 장표에서 채운다(`expand_document`)."""
+    from .slide_check import without_old_checks
     from .storyline import expand_document
 
     content = (output.get("revision") or {}).get("content") or {}
-    document = expand_document(content) if isinstance(content, Mapping) else None
+    document = expand_document(without_old_checks(content)) if isinstance(content, Mapping) else None
     return document if isinstance(document, Mapping) else {}
 
 
@@ -189,7 +190,9 @@ def authored_appendix(doc: Mapping[str, Any], evidence: list[Mapping[str, Any]])
                     ("table", [["조항", "관련 법령 조문", "판단", "메모"], *[[r["section_title"], r["law"], RELATION_LABEL.get(r["relation"], r["relation"]), r.get("note", "")] for r in check["rows"]]])]
         elif check.get("id") == "evidence_integrity" and check.get("summary"):
             summary = check["summary"]
-            els += [("h2", check["title"]), ("p", " · ".join(f"{name} {summary[key]}건" for name, key in _INTEGRITY if key in summary), [])]
+            left = [("확인 필요", sum(summary.get(key, 0) for key in ("numbers_only", "content_unverified", "unverified")))] if "numbers_only" in summary else []
+            counts = [(name, summary[key]) for name, key in _INTEGRITY if key in summary]
+            els += [("h2", check["title"]), ("p", " · ".join(f"{name} {count}건" for name, count in counts[:1] + left + counts[1:]), [])]
             if check.get("items"):
                 els.append(("bullets", [f"{i.get('section_title', '')}: {i.get('text', '')}" for i in check["items"]], []))
         elif check.get("id") == "style_match" and check.get("summary"):

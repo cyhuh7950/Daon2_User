@@ -13,6 +13,7 @@ from . import template_choice as TC
 from .pipeline import AuthoringPipeline
 from .agent import GENERAL_TEMPLATE_ID, reconcile_units, scale_units
 from .export import result_document
+from .slide_check import without_old_checks
 from .storyline import expand_document
 from .outline import NO_EXCLUDES, PAGES_MAX, plan_from_outline, validate_outline, for_format
 from .sheet_evidence import with_kinds
@@ -50,6 +51,7 @@ def _view(content: Mapping[str, Any], revision: int, status: str) -> dict[str, A
             "error_code", "document", "analysis_warnings", "mode", "units", "pause_requested", "pause_reason", "target_pages", "confirm_material", "terms_review",
             "format_decision", "style_source_version_id", "template_source_version_id", "reference_files", "template_choice",
             "outline", "outline_meta", "outline_alloc", "progress")
+    content = without_old_checks(content)
     data = {k: content.get(k) for k in keys}
     if content.get("outline") and isinstance(content.get("outline_meta"), Mapping):
         data["outline_estimate"] = _outline_estimate(content)
