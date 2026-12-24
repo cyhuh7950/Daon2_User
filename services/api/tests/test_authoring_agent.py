@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 
 from daon2_user_api.authoring import session as S
@@ -10,6 +11,7 @@ from daon2_user_api.authoring.agent import NO_MATERIAL, build_units, reconcile_u
 from daon2_user_api.authoring.pipeline import AuthoringPipeline
 from daon2_user_api.authoring.service import AuthoringGenerator, AuthoringService
 from daon2_user_api.authoring.templates import AuthoringError, TemplateRegistry
+from daon2_user_api.mcp_client import McpError
 from daon2_user_api.document_index_postgres import IndexedEvidenceChunk
 from daon2_user_api.question_external_evidence import EvidenceTarget, ExternalEvidence, ExternalEvidenceError
 from daon2_user_api.studio_v2_generation import GenerationContext, StudioCancelled
@@ -152,6 +154,72 @@ class OutlineTests(Base):
         kept = reconcile_units(units, [{"key": "s2", "title": "2. 평가", "purpose": "p"}, {"key": "new", "title": "3. 추가", "purpose": "q"}])
         self.assertEqual([u["section_key"] for u in kept], ["s2", "new"])
         self.assertEqual(kept[1]["title"], "3. 추가")
+
+
+class PlanBasisTests(Base):
+    """확정 전에 보여 주는 사용할 지식·점검 규칙·가정(S4-14)."""
+
+    def basis(self, *, template="rfp_response_proposal", assumptions=(), connector=None, calls=None):
+        pipeline = self.pipeline()
+        if connector is not None:
+            pipeline._connectors = SimpleNamespace(list=lambda _ctx: [connector])
+        self.finder.daon2_call = calls
+        return pipeline._plan_basis(job("analyze"), {"assumptions": list(assumptions)}, REGISTRY.get(template))
+
+    def scoped(self):
+        whole = self.finder.prepare(None)
+        self.finder.prepare = lambda _context: replace(whole, daon2_connector_id="kc-daon2")
+
+    def test_analysis_saves_the_basis_in_the_plan(self):
+        self.assertEqual(self.analyzed()["plan"]["basis"], {
+            "assumptions": [], "knowledge": {"status": "ready", "items": [{"project_name": "프로젝트", "work_package_name": "제안서 작업"}]},
+            "rules": {"status": "none", "items": [], "truncated": False}})
+
+    def test_skipped_inputs_are_named_and_internal_ones_are_left_out(self):
+        skipped = [{"key": key, "reason": "user_skipped", "default": "[작성 필요]"} for key in ("price_schedule", "document_template")]
+        self.assertEqual(self.basis(assumptions=skipped)["assumptions"], [{"name": "가격과 일정 정보", "default": "[작성 필요]"}])
+
+    def test_published_rules_are_listed_with_their_revision(self):
+        self.scoped()
+        page = {"provenance": "EXPERT_APPROVED", "rulesets": [{"ruleset_id": "r1", "name": "청약철회", "published": True, "revision": 3},
+                                                             {"ruleset_id": "r2", "name": "미게시", "published": False, "revision": 1}]}
+        rules = self.basis(connector={"kind": "daon2", "status": "ready"}, calls=lambda *_args: page)["rules"]
+        self.assertEqual(rules, {"status": "ready", "truncated": False, "items": [{"name": "청약철회", "revision": 3}]})
+
+    def test_a_failed_lookup_is_not_shown_as_none_and_does_not_stop_the_plan(self):
+        self.scoped()
+
+        def broken(*_args):
+            raise ExternalEvidenceError("KNOWLEDGE_UNAVAILABLE", 503)
+
+        self.assertEqual(self.basis(connector={"kind": "daon2", "status": "ready"}, calls=broken)["rules"]["status"], "unavailable")
+        self.finder.prepare = broken
+        basis = self.basis(connector={"kind": "daon2", "status": "ready"})
+        self.assertEqual((basis["knowledge"]["status"], basis["rules"]["status"]), ("unavailable", "unavailable"))
+
+    def test_rate_limit_is_reported_at_once_instead_of_waiting(self):
+        self.scoped()
+        calls = []
+
+        def limited(*args):
+            calls.append(args)
+            raise McpError("LIMIT_EXCEEDED", status=429)
+
+        self.assertEqual(self.basis(connector={"kind": "daon2", "status": "ready"}, calls=limited)["rules"]["status"], "unavailable")
+        self.assertEqual(len(calls), 1)
+
+    def test_nothing_connected_is_none(self):
+        self.finder.prepare = lambda _context: None
+        basis = self.basis(connector={"kind": "daon2", "status": "ready"})
+        self.assertEqual((basis["knowledge"]["status"], basis["rules"]["status"]), ("none", "none"))
+
+    def test_cancel_is_not_swallowed(self):
+        def cancelled(_context):
+            raise StudioCancelled()
+
+        self.finder.prepare = cancelled
+        with self.assertRaises(StudioCancelled):
+            self.basis()
 
 
 class WritingTests(Base):

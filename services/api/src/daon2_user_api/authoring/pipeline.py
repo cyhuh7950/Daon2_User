@@ -28,7 +28,7 @@ from ..studio_workspace import StudioError
 from ..question_external_evidence import ExternalEvidenceError, build_plan_prompt, default_requests, parse_plan, run_planned
 from .agent import next_knowledge_ref, NO_MATERIAL, OVERSIZE_RATIO, UNDERSIZE_RATIO, OUTLINE_SCHEMA, OUTLINE_SYSTEM, UNIT_PLAN_SCHEMA, UNIT_PLAN_SYSTEM, UNIT_SCHEMA, UNIT_SYSTEM, build_units, evidence_limit, knowledge_row, plan_sections
 from .checks import evidence_integrity, term_consistency
-from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, run_rule_consistency
+from .rule_consistency import CHECK_ID as RULE_CONSISTENCY_ID, CHECK_TITLE as RULE_CONSISTENCY_TITLE, MAX_RULES_LISTED, published_rules, run_rule_consistency
 from .diff import normalize, scoped_deletion_candidates, split_sentences, strip_repeated_chapter_heading, summarize, tag_section
 from .rfp import MAX_WINDOWS, assign_requirements_to_plan, best_subsection, extract_requirements, matching_sections, overlap, scan_requirements, schedule_prose
 from .style_profile import _REFERENCE_PARTY, _SYNTHETIC_PROPOSAL_TITLE, STYLE_SYSTEM_SENTENCE, banned_terms, build_profile, guide_prompt, learning_outline, outline_prompt_block, render_style_block, style_match_check  # 정규식은 style_profile.py로 옮겼다
@@ -41,7 +41,7 @@ from .pptx_template_source import load_sheets, load_template, points_to_template
 from .repeats import STAGE_TITLE, repeated_sentences, split_notes
 from .stages import reference_stage_count, stage_conflicts
 from .slide_plan import _business_name, shorten_prompt, _merged, _numbers, cleanup_check, name_sources, fallback_slides, fit_and_check, old_text_banned, slide_check, slide_plan_prompt, slide_style, slide_target, document_pages, over_target, too_few_violation, usable_plan, validate_plan
-from .session import SESSION_SCHEMA, generation_versions, outline_version, reference_input_key, reference_versions, source_versions, transition, unresolved_inputs
+from .session import INJECTED_INPUTS, INPUT_NAMES, SESSION_SCHEMA, generation_versions, outline_version, reference_input_key, reference_versions, source_versions, transition, unresolved_inputs
 from .outline import MAX_ITEMS as MAX_OUTLINE_ITEMS, NO_EXCLUDES, OUTLINE_TEMPLATES, default_outline, lexical_requirement_map, outline_extract_prompt, \
     MAP_REQUIREMENTS_MAX, merge_requirement_maps, outline_from_requirements, outline_labels, outline_ruleset_draft, outline_signature, plan_from_outline, requirement_leaves, requirement_map_prompt, \
     rfp_outline_window, strip_numbering, validate_extracted, validate_outline, validate_requirement_map, ancestors as outline_ancestors
@@ -511,7 +511,45 @@ class AuthoringPipeline:
                                     outline_lines=learning_headings)
             if profile is not None:
                 updated["style_profile"] = profile
+        ctx.cancel_check()
+        ctx.progress(90, "사용할 지식 확인")
+        updated["plan"]["basis"] = self._plan_basis(ctx, session, template)
         return transition(updated, "review")
+
+    def _plan_basis(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate) -> dict[str, Any]:
+        """확정 전에 보여 줄 사용할 지식·점검 규칙·가정(S4-14). 읽지 못한 것은 「없음」이 아니라 unavailable이며, 작성은 막지 않는다."""
+        basis: dict[str, Any] = {"assumptions": [{"name": INPUT_NAMES.get(item["key"], item["key"]), "default": item["default"]}
+                                                 for item in session["assumptions"] if item["key"] not in INJECTED_INPUTS]}
+        target, failed = None, False
+        try:
+            target = self._evidence.prepare(ctx.context) if self._evidence is not None else None
+        except (StudioCancelled, StudioV2QueueError):
+            raise
+        except Exception as error:  # noqa: BLE001 - 표시용 조회다. 원문 메시지는 비밀값이 섞일 수 있어 남기지 않는다.
+            _LOG.warning("작성 계획 지식 조회 실패: %s", type(error).__name__)
+            failed = True
+        packages = [{key: str(item.get(key) or "") for key in ("project_name", "work_package_name")} for item in target.packages] if target is not None else []
+        basis["knowledge"] = {"status": "unavailable" if failed else "ready" if packages else "none", "items": packages}
+        spec = next((check for check in template.checks if check["kind"] == "ruleset"), None)
+        rules: dict[str, Any] = {"status": "none", "items": [], "truncated": False}
+        try:
+            connector = self._ops_connector(ctx) if spec is not None else None
+            if connector is not None and connector.get("virtual"):
+                rules.update(status="ready", items=[{"name": spec["title"], "revision": None}])
+            elif connector is not None and failed:
+                rules["status"] = "unavailable"
+            elif connector is not None and target is not None and target.daon2_connector_id is not None:
+                found, incomplete = published_rules(target.packages, lambda package, tool, arguments: self._evidence.daon2_call(target, package, tool, arguments),
+                                                    lambda _note: ctx.progress(90, "점검 규칙 확인"))
+                rules = {"status": "ready" if found else "unavailable" if incomplete else "none", "truncated": incomplete or len(found) >= MAX_RULES_LISTED,
+                         "items": [{"name": rule["name"], "revision": rule["revision"]} for rule in found]}
+        except (StudioCancelled, StudioV2QueueError):
+            raise
+        except Exception as error:  # noqa: BLE001 - 위와 같다
+            _LOG.warning("작성 계획 규칙 조회 실패: %s", type(error).__name__)
+            rules["status"] = "unavailable"
+        basis["rules"] = rules
+        return basis
 
     def _design_outline(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, requirements: Sequence[Mapping[str, Any]],
                         reference_sources: Sequence[SourceText], learning_headings: Sequence[str]) -> Mapping[str, Any]:

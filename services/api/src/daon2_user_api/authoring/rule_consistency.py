@@ -426,6 +426,13 @@ def _list_rules(packages: Sequence[Mapping[str, str]], run: _Run) -> tuple[list[
     return rules, failed
 
 
+def published_rules(packages: Sequence[Mapping[str, str]], daon2: Daon2Call, progress: Progress = _no_progress) -> tuple[list[dict[str, Any]], bool]:
+    """작성 계획 화면에 보여 줄 승인 규칙(이름·개정)과, 끝까지 읽지 못했는지. 화면을 기다리게 하지 않으려고 호출 한도에 걸리면 기다리지 않는다."""
+    run = _Run(daon2, lambda _prompt: {}, progress)
+    run.waited = MAX_THROTTLE_WAIT_SECONDS
+    return _list_rules(packages, run)
+
+
 def _conditions(formal: Any) -> tuple[list[Mapping[str, Any]], list[list[Mapping[str, Any]]]]:
     if not isinstance(formal, Mapping) or not isinstance(formal.get("if"), list):
         raise _Undetermined("조건 형식")

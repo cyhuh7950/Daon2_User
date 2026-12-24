@@ -192,6 +192,25 @@ function choiceOptionId(choice) {
   return choice.template_id ?? null;
 }
 
+// 확정 전에 보는 사용할 지식·점검 규칙·가정(S4-14, 읽기 전용). 예전 세션이거나 읽지 못했으면 「없음」이 아니라 「확인하지 못함」이다.
+function PlanBasis({ basis }) {
+  const none = msg("authoring.review.basis.none"), unknown = msg("authoring.review.basis.unavailable");
+  const part = (group, text) => (group?.status === "ready" ? { items: group.items.map(text), more: group.truncated } : group?.status === "none" ? none : unknown);
+  const rows = {
+    knowledge: part(basis?.knowledge, (item) => msg("authoring.review.basis.package", { project: item.project_name, package: item.work_package_name })),
+    rules: part(basis?.rules, (item) => (item.revision == null ? item.name : msg("authoring.review.basis.revision", item))),
+    assumptions: Array.isArray(basis?.assumptions) ? (basis.assumptions.length ? { items: basis.assumptions.map((item) => msg("authoring.review.basis.assumption", { name: item.name, value: item.default })) } : none) : unknown,
+  };
+  const list = (items) => <ul>{items.map((text, i) => <li key={i}>{text}</li>)}</ul>;
+  return <section aria-label={msg("authoring.review.basis")}>
+    <h3>{msg("authoring.review.basis")} <InfoTip label={msg("authoring.review.basis")}>{msg("authoring.review.basis.help")}</InfoTip></h3>
+    <dl>{Object.entries(rows).map(([key, value]) => <div key={key}><dt>{msg(`authoring.review.basis.${key}`)}</dt>
+      <dd>{typeof value === "string" ? value : value.items.length > 5
+        ? <details><summary>{msg(value.more ? "authoring.review.basis.count_more" : "authoring.review.basis.count", { count: value.items.length })}</summary>{list(value.items)}</details>
+        : list(value.items)}</dd></div>)}</dl>
+  </section>;
+}
+
 function Review({ session, sources = [], onConfirm, busy }) {
   const [requirements, setRequirements] = useState(session.requirements);
   const [sections, setSections] = useState(session.plan?.sections ?? []);
@@ -283,6 +302,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
           {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>
         : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
+    <PlanBasis basis={session.plan?.basis} />
     {requirementsMissing && <p role="status">{msg("authoring.review.requirements_missing")}</p>}
     <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary"
       disabled={busy || requirementsMissing || !format || targetValue === undefined || (outlineMeta !== null && (pagesInvalid || outline.some((row) => !row.title.trim())))}
