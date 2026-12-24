@@ -189,7 +189,7 @@ test("문장까지 확인된 장표 문단은 근거 확인으로, 아닌 문단
     const tips = findElements(view.container, (n) => n.getAttribute?.("role") === "tooltip" && n.textContent.includes("특허 기술"));
     assert.equal(tips.length, 1);
     await view.click(buttonByText(view.container, "점검"));
-    assert.ok(text(view).includes("근거 확인 1 · 수치 일치·내용 미검증 1"));
+    assert.ok(text(view).includes("근거 확인 1 · 확인 필요 1(수치 일치·내용 미검증 1"));
     assert.ok(text(view).includes("확인 실패 3"));
   } finally { await view.close(); }
 });

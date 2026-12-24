@@ -2,11 +2,13 @@
 
 모델에게 문장마다 근거에서 옮긴 구절을 받고, 서버가 다시 대조한다. 다음을 모두 통과한 문단만 「근거 확인」이다.
 ① 모델이 모든 사실이 근거에 있다고 했다 ② 옮긴 구절이 그 장표의 근거(사업 개요 + 장표가 단 근거 번호의 원문)에 글자 그대로 있다
-③ 문장의 숫자가 옮긴 구절에 있거나 거기서 산출된다 ④ 통과한 문단만 다시 물어도 ①~③을 통과한다.
-나머지는 지금 표시를 그대로 두고, 모델이 적은 「근거에 없는 부분」만 남긴다. 글은 고치지 않는다."""
+③ 문장의 숫자가 옮긴 구절에 있거나 거기서 산출된다 ④ 대상·기간·목적·조건을 적은 말이 모두 근거의 한 진술과 맞는다(`fact_check`, 모델 없이)
+⑤ 통과한 문단만 다시 물어도 ①~③을 통과한다. 같은 모델은 같은 잘못을 되풀이하므로 두 번 맞다고 한 것만으로는 확인이 아니다.
+나머지는 확인 필요로 남기고, 「근거에 없는 부분」만 적는다. 글은 고치지 않는다."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import html
 import json
@@ -20,12 +22,14 @@ from typing import Any
 from ..studio_text_generation import StudioPrompt, StudioTextGenerator
 from ..studio_v2_generation import GenerationContext
 from ..studio_workspace import StudioError
-from .checks import PLACEHOLDER
+from .checks import PLACEHOLDER, evidence_integrity
+from .fact_check import numbers_said, unbacked
 from .number_check import MARK, MASK, NumberCheck, has_figure
-from .storyline import CHECKED_BASIS, NUMBER_FLAGS, NUMBERS_ONLY_FLAG, slide_paragraphs, text_key
+from .storyline import CHECKED_BASIS, NUMBER_FLAGS, NUMBERS_ONLY_FLAG, OVERVIEW_BASIS, slide_paragraphs, text_key
 
 _LOG = logging.getLogger(__name__)
 
+RULE = 2  # 확인 규칙의 판. 바꾸면 앞서 저장한 결과를 쓰지 않는다
 BATCH = 20  # 한 번에 묻는 문장 수(실제 모델로 잰 크기)
 PARALLEL = 4
 MAX_FAILURES = 3  # 이만큼 실패하면 남은 문장은 묻지 않는다
@@ -105,12 +109,9 @@ def _quoted(quote: str, known: Sequence[str]) -> str | None:
 
 
 def _numbers_quoted(text: str, quotes: Sequence[str]) -> bool:
-    """글의 숫자가 모두 옮긴 구절에 있거나 거기서 산출되는가. 대조가 모르는 단위(「새벽 2시」)는 단위의 첫 글자까지 그대로 있어야 한다."""
     if not has_figure(text):
         return True
-    said = re.sub(r"\s", "", "\n".join(quotes))
-    left = re.findall(r"\d(?:[\d.,:]*\d)?\s*[^\W\d_]?", NumberCheck(["\n".join(quotes)]).unproven(text))
-    return all(re.search(rf"(?<![\d.,:]){re.escape(re.sub(r'\s', '', number))}(?!\d)", said) for number in left)
+    return numbers_said(text, NumberCheck(["\n".join(quotes)]), "\n".join(quotes))
 
 
 def _passed(claim: _Claim, answer: Mapping[str, Any]) -> bool:
@@ -136,6 +137,10 @@ def _reason(claim: _Claim, answer: Mapping[str, Any]) -> str:
     text = " ".join(missing.split())
     if not any(word[:2] in claim.text for word in re.findall(r"\w{2,}", text) if not word.startswith(("근거", "없"))):
         return ""
+    return _short(text)
+
+
+def _short(text: str) -> str:
     return text if len(text) <= REASON_CHARS else text[:REASON_CHARS - 1] + "…"
 
 
@@ -219,6 +224,41 @@ def _restore(row: MutableMapping[str, Any]) -> None:
         row["slide"] = {**slide, "basis": old["basis"]} if old.get("basis") else slide
 
 
+def _outdated(row: Mapping[str, Any]) -> bool:
+    return bool(row.get("checked")) and row["checked"].get("rule") != RULE
+
+
+def without_old_checks(content: Mapping[str, Any]) -> Mapping[str, Any]:
+    """저장된 리비전을 읽을 때: 앞선 규칙(모델이 두 번 맞다고 하면 확인)으로 붙인 「근거 확인」을 쓰지 않는다. 저장한 것은 바꾸지 않는다.
+    장표 표시와 집계를 확인 전으로 되돌린다. 다시 마치면 지금 규칙으로 확인한다."""
+    units = content.get("units")
+    if not isinstance(units, list) or not any(_outdated(row) for unit in units for row in unit.get("slides") or []):
+        return content
+    from .outline_checks import flagged_check  # outline_checks → storyline 순환을 피한다
+    from .sheet_pages import is_matrix
+
+    out = {**content, "units": copy.deepcopy(units)}
+    for unit in out["units"]:
+        rows = unit.get("slides") or []
+        for row in filter(_outdated, rows):
+            _restore(row)
+        if unit.get("status") == "done" and any(row.get("status") == "flagged" for row in rows):
+            unit["status"] = "flagged"
+    document = content.get("document")
+    if not isinstance(document, Mapping):
+        return out
+    document = {**document, "slides": [{**slide, "basis": OVERVIEW_BASIS} if isinstance(slide, Mapping) and slide.get("basis") == CHECKED_BASIS else slide
+                                       for slide in document["slides"]]} if isinstance(document.get("slides"), list) else dict(document)
+    paragraphs = {unit.get("key"): slide_paragraphs(unit["slides"]) for unit in out["units"] if unit.get("slides")}
+    matrix = {unit.get("key") for unit in out["units"] if is_matrix(out.get("outline") or [], unit)}  # 대응표는 답이 아니라 세지 않는다
+    sections = [{**section, "paragraphs": paragraphs.get(section.get("key")) or section.get("paragraphs") or []}
+                for section in document.get("sections") or [] if section.get("key") not in matrix]
+    known = {ref for section in sections for paragraph in section["paragraphs"] for ref in paragraph.get("refs") or []}
+    fresh = {"evidence_integrity": lambda: evidence_integrity(sections, known), "flagged_review": lambda: flagged_check(out)}
+    document["checks"] = [fresh[check["id"]]() if check.get("id") in fresh else check for check in document.get("checks") or []]
+    return {**out, "document": document}
+
+
 def _clear(row: MutableMapping[str, Any]) -> None:
     """모든 문단이 확인된 장표는 「근거 없음」「수치 일치·내용 미검증」 표시를 뗀다."""
     cleared = [flag for flag in row.get("flags") or [] if flag in _EVIDENCE_FLAGS]
@@ -246,7 +286,7 @@ def confirm_slides(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequ
             refs = [str(ref) for ref in slide.get("refs") or []]
             sources = {OVERVIEW_ID: overview, **{ref: evidence[ref][:budget_chars] for ref in refs if evidence.get(ref)}}
             digest = hashlib.sha256(json.dumps([texts, sources], ensure_ascii=False).encode()).hexdigest()[:16]
-            if (row.get("checked") or {}).get("of") == digest:
+            if (row.get("checked") or {}).get("of") == digest and not _outdated(row):
                 continue
             _restore(row)
             if NUMBER_FLAGS & set(row.get("flags") or []):
@@ -254,19 +294,25 @@ def confirm_slides(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequ
             asked.append((row, digest, texts))
             claims += [_Claim(row, text, sources) for text in dict.fromkeys(texts) if _is_claim(text)]
     first = _ask(ctx, llm, claims, budget_chars, "1차") if claims else {}
+    agreed = [index for index in range(len(claims)) if index in first and _passed(claims[index], first[index])]
+    lacking: dict[int, list[str]] = {}
+    for index in agreed:
+        ctx.cancel_check()
+        if found := unbacked(claims[index].text, claims[index].sources.values()):
+            lacking[index] = found
     # 두 번째는 통과한 문장만, 순서를 바꿔 다른 묶음으로 묻는다
-    again = [index for index in reversed(range(len(claims))) if index in first and _passed(claims[index], first[index])]
+    again = [index for index in reversed(agreed) if index not in lacking]
     second = _ask(ctx, llm, [claims[index] for index in again], budget_chars, "2차") if again else {}
     final: dict[int, Mapping[str, Any]] = {index: row for index, row in first.items() if index not in again}
     final.update({again[place]: row for place, row in second.items()})
-    by_row: dict[int, dict[str, Any]] = {id(row): {"of": digest, "ok": [], "gaps": {}} for row, digest, _ in asked}
+    by_row: dict[int, dict[str, Any]] = {id(row): {"of": digest, "rule": RULE, "ok": [], "gaps": {}} for row, digest, _ in asked}
     for index, claim in enumerate(claims):
         result = by_row[id(claim.row)]
         if index not in final:
             result["of"] = None  # 다음에 마칠 때 다시 묻는다
         elif index in again and _passed(claim, final[index]):
             result["ok"].append(text_key(claim.text))
-        elif reason := _reason(claim, final[index]):
+        elif reason := _short(", ".join(lacking[index])) if index in lacking else _reason(claim, final[index]):
             result["gaps"][text_key(claim.text)] = reason
     for row, _, texts in asked:
         row["checked"] = by_row[id(row)]
