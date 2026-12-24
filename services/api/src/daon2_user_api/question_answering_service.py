@@ -25,7 +25,7 @@ from .question_answerability import (
     ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
 )
 from .question_external_evidence import (
-    ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned, system_text,
+    ANSWER_FORMAT_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, answer_retry_rule, append_system_rule, build_plan_prompt, run_planned, system_text,
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
@@ -900,7 +900,7 @@ class QuestionAnsweringService:
             if (not uses_knowledge or cost_session is not None
                     or str(error) not in {"TEXT_GENERATION_GROUNDING_INVALID", "TEXT_GENERATION_RESPONSE_INVALID"}):
                 raise
-            retry = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, ANSWER_RETRY_RULE))
+            retry = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, answer_retry_rule(error)))
             authorize = getattr(self._egress, "authorize_plan", None)
             if not callable(authorize) or not authorize(context, prepared.selection, canonical_json_bytes(retry.provider_payload)):
                 raise
@@ -1073,6 +1073,9 @@ class QuestionAnsweringService:
             # N08: 규칙 쪽이 이미 「해당 규칙 없음」으로 판정했으므로 규칙 기록(내부 ID가 든 JSON)은 문서 근거가 아니다.
             # 찾지도 넘기지도 않는다. 기존 규칙 근거 경로(_rulesets·_judgment)는 바꾸지 않는다.
             chosen = tuple(item for item in planned or () if len(item) < 3 or item[2] not in RULE_RECORD_KINDS) or fallback
+            if unsettled and not procedure:
+                # M09: 줄인 검색어에서 묻는 대상이 빠져 비슷한 다른 대상의 조항만 찾았다. 혼자 뜻이 통하는 질문이므로 원래 문장으로도 함께 찾는다.
+                chosen = tuple(dict.fromkeys((*fallback, *chosen)))
             try:
                 evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback, with_documents=True) if not _rule_record(item))
             except ExternalEvidenceError as error:

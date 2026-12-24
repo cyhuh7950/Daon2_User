@@ -526,6 +526,20 @@ class AnswerRetryTests(unittest.TestCase):
         self.assertIn(ANSWER_RETRY_RULE, json.dumps(self.transport.payloads[1], ensure_ascii=False))
         self.assertNotIn(ANSWER_RETRY_RULE, json.dumps(self.transport.payloads[0], ensure_ascii=False))
 
+    def test_the_rewrite_is_told_which_values_were_not_found(self):
+        """M08: 무엇이 걸렸는지 몰라 같은 값을 다시 적었고, 맞는 답을 버리고 되물었다."""
+        self.ask(self.service(("지급률은 999%이고 7일 안에 냅니다", ["ext-b1"]), self.GOOD))
+        sent = json.dumps(self.transport.payloads[1], ensure_ascii=False)
+        self.assertIn("999%", sent)
+        self.assertNotIn("999%", json.dumps(self.transport.payloads[0], ensure_ascii=False))
+
+    def test_the_rewrite_is_told_when_the_value_is_in_evidence_it_did_not_cite(self):
+        other = external("b2")
+        found = (external(), replace(other, chunk=replace(other.chunk, text="해지 기간은 45일입니다."), text="해지 기간은 45일입니다."))
+        self.ask(self.service(("해지 기간은 45일입니다", ["ext-b1"]), ("해지 기간은 45일입니다", ["ext-b2"]), found=found))
+        self.assertEqual(self.repository.persisted["result"].answer, "해지 기간은 45일입니다")
+        self.assertIn("not cite", json.dumps(self.transport.payloads[1], ensure_ascii=False))
+
     def test_second_rejection_stops_with_the_same_error(self):
         with self.assertRaises(QuestionAnsweringError) as caught:
             self.ask(self.service(self.BAD, self.BAD, self.GOOD))
