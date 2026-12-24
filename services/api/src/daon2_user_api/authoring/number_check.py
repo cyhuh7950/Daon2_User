@@ -426,6 +426,10 @@ class NumberCheck:
         text = _ORDER.sub(lambda match: " " * len(match[0]), text)
         return re.sub(rf"(?<![\w.,-])({_NUM})(?![\w,.-]*\w)", lambda match: " " * len(match[0]) if _value(match[1]) in self._raw else match[0], text)
 
+    def backs(self, text: str) -> bool:
+        """글에 단위가 붙은 숫자가 있고, 글의 숫자가 모두 이 자료에 있거나 산출되는가. 숫자가 없는 글은 알 수 없으므로 아니다."""
+        return MASK not in text and bool(_FACT.search(_ORDER.sub(" ", _plain(text)))) and not self._missing(text, text) and not re.search(r"\d", self.unproven(text))
+
     def without(self, text: str, around: str = "", derive: bool = True) -> str:
         """자료에 없는 숫자를 단위까지 뺀 글. 모델에게만 보이는 글용(가림표를 남기면 본문에 그대로 옮겨 쓴다)."""
         for match in reversed(self._missing(text, around, derive=derive)):

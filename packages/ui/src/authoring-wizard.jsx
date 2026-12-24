@@ -354,7 +354,7 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
     <div className="studio-row" role="tablist" aria-label={msg("authoring.result")}>{tabs.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className="studio-btn" onClick={() => setTab(id)}>{label}</button>)}</div>
     {tab === "body" && document.sections.map((s) => <section key={s.key}><h3>{s.title}</h3>{s.paragraphs.map((p, i) => <p key={i}>{p.text.split(PLACEHOLDER).flatMap((part, j, arr) => j < arr.length - 1 ? [part, <mark key={j}>{PLACEHOLDER}</mark>] : [part])}
       {p.refs.length ? <small> {p.refs.map((ref) => onOpenEvidence ? <button key={ref} type="button" className="studio-btn" onClick={() => onOpenEvidence(ref)}
-        aria-label={msg("authoring.evidence.open", { ref })}>[{ref}]</button> : <span key={ref}>[{ref}]</span>)}</small> : <span className="studio-warning">{msg("authoring.new_sentence")}</span>}</p>)}</section>)}
+        aria-label={msg("authoring.evidence.open", { ref })}>[{ref}]</button> : <span key={ref}>[{ref}]</span>)}</small> : p.origin === "overview" ? <small> [{msg("authoring.from_overview")}]</small> : <span className="studio-warning">{msg("authoring.new_sentence")}</span>}</p>)}</section>)}
     {tab === "diff" && <>
       {(changes?.uncompared_passages > 0 || changes?.source_truncated || changes?.status === "skipped") && <p role="note">{msg("authoring.diff.uncompared")}</p>}
       {document.sections.map((s) => <section key={s.key}><h3>{s.title}</h3>

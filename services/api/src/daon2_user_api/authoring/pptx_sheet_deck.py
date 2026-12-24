@@ -61,7 +61,7 @@ def render_sheets(template: bytes, pages: list[dict], *, title: str, agency: str
     maker = _Maker(prs, sheets, originals, pages, title, agency, proposer)
     for index, page in enumerate(pages):
         slide, notes = maker.make(index, page)
-        spec = {"notes": "\n".join(part for part in (str(page.get("notes") or "").strip(), *notes) if part), "refs": page.get("refs")}
+        spec = {"notes": "\n".join(part for part in (str(page.get("notes") or "").strip(), *notes) if part), "refs": page.get("refs"), "basis": page.get("basis")}
         _write_notes(slide, spec, closing_note if index == len(pages) - 1 else "")
     for original in originals:
         _delete_slide(prs, original)
