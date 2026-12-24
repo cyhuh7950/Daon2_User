@@ -199,6 +199,7 @@ export const AUTHORING_MESSAGES = {
   "authoring.open.empty": "미결 항목 없음",
   "authoring.placeholder": "[작성 필요]",
   "authoring.new_sentence": "신규 문장",
+  "authoring.from_overview": "사업 개요",
   "authoring.diff.unchanged": "유지",
   "authoring.diff.modified": "수정",
   "authoring.diff.new": "신규",

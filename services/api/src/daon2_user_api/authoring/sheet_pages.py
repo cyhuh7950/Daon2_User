@@ -155,7 +155,7 @@ def _body(row: Mapping[str, Any], index: int, unit: Mapping[str, Any], labels: M
     return {"kind": "body", "sheet": row["sheet"], "chapter": chapter, "chapter_title": title,
             "section_title": f"{'.'.join(parts)}. {unit['title']}" if parts else unit["title"], "headline": f"{mark}{row['headline']}",
             "requirement": shown[0] if shown else "", "requirements": names, "values": row.get("values") or {},
-            "notes": "\n".join(note for note in notes if note), "refs": slide.get("refs") or []}
+            "notes": "\n".join(note for note in notes if note), "refs": slide.get("refs") or [], "basis": slide.get("basis")}
 
 
 def draw(content: Mapping[str, Any], template: bytes, cover: Mapping[str, Any], *, closing_note: str = "") -> tuple[SheetDeck, list[str]]:

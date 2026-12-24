@@ -617,6 +617,19 @@ def has_content(slide: Mapping[str, Any] | None) -> bool:
                                       or slide["table"] and any(str(cell).strip() for row in slide["table"]["rows"] for cell in row))
 
 
+OVERVIEW_BASIS = "overview"  # 장표의 basis: 근거 번호는 없지만 숫자가 모두 사업 개요(사용자가 적은 내용 포함)에 있다
+
+
+def credit_overview(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]], overview: str) -> None:
+    """작성 지시는 사업 개요에서 온 내용에 번호를 붙이지 말라고 한다. 번호가 없어도 숫자가 모두 개요에 있는 장표는 출처를 사업 개요로 적고
+    `NO_EVIDENCE`를 뺀다(slides·flags를 바꾼다). 모델의 말이 아니라 저장할 글로 판정하고, 숫자가 없으면 알 수 없으므로 표시를 남긴다."""
+    check = NumberCheck([overview])
+    for number, slide in slides.items():
+        if "NO_EVIDENCE" in flags[number] and not slide["refs"] and check.backs(f"{slide['headline']}\n{_slide_text(slide)}"):
+            slides[number] = {**slide, "basis": OVERVIEW_BASIS}
+            flags[number] = [flag for flag in flags[number] if flag != "NO_EVIDENCE"]
+
+
 EMPTY_ISSUE = "본문이 비었습니다. 발표 대본(notes)에만 쓰지 말고, 화면에 보일 내용을 이 유형의 칸(items·table·chart)에 쓰세요."
 
 
@@ -821,7 +834,7 @@ def slide_paragraphs(slides: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
         if not isinstance(slide, Mapping):
             continue
         refs = [str(ref) for ref in slide.get("refs") or []]
-        origin = "sourced" if refs else "new"
+        origin = "sourced" if refs else "overview" if slide.get("basis") == OVERVIEW_BASIS else "new"
         texts = [_s(slide.get("headline"))] + [_merged(item) for item in slide.get("items") or [] if isinstance(item, Mapping)]
         table = slide.get("table")
         if isinstance(table, Mapping):
@@ -894,7 +907,8 @@ def _agenda_slides(outline: Sequence[Mapping[str, Any]], labels: Mapping[str, st
 def _leaf_slide(row: Mapping[str, Any]) -> dict[str, Any]:
     slide = row.get("slide")
     if isinstance(slide, Mapping):
-        return slide_shape(slide)
+        shaped = slide_shape(slide)
+        return {**shaped, "basis": OVERVIEW_BASIS} if slide.get("basis") == OVERVIEW_BASIS else shaped
     return slide_shape({"visual": "text", "headline": _clip(_s(row.get("headline")), HEADLINE_MAX) or PENDING_SLIDE,
                         "items": [{"title": "", "text": PENDING_SLIDE}]})
 
