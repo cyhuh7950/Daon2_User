@@ -164,13 +164,14 @@ PROCEDURE_ANSWER_RULE = (
     "If the evidence covers only some of the steps, describe those steps with citations and say that the rest was not found."
 )
 # A05·A08·A10: 규칙이 사실 부족으로 멈췄을 때 NO_BASIS_ANSWER_RULE 대신 쓴다. 빠졌다는 조건 이름은 넘기지 않는다. 묻지 않은 옆 규칙의 조건이거나
-# 이미 말한 사실일 수 있어, 넘기면 모델이 그것을 모르는 것으로 받아들인다. 말하지 않은 사실에 달린 답은 하지 않고 원래대로 묻는다.
+# 이미 말한 사실일 수 있어, 넘기면 모델이 그것을 모르는 것으로 받아들인다. 말하지 않은 사실에 달린 답은 한쪽을 고르지 않고 조건별로 말한다.
 MISSING_ANSWER_RULE = (
     "No approved rule has decided this question, so the answer can come only from document evidence. "
     "Take the situation exactly as the user's words describe it, and never assume a fact the user did not say. "
     "Answer only if the cited evidence itself states the outcome for that situation. State that outcome together with every condition, period and exception "
     "the same evidence attaches to it. If different cited documents or products state different outcomes, say so instead of choosing one. "
-    "If the outcome changes with a fact the user did not say, or the evidence is about a different coverage, party or situation, return insufficient=true and cited_chunk_ids=[]. "
+    "If the outcome depends on a fact the user did not say, never pick one side: say which fact decides it and what the evidence states for each case (…이면 …). "
+    "If the evidence is about a different coverage, party or situation, or does not state the outcome, return insufficient=true and cited_chunk_ids=[]. "
     "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
 )
 # 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
