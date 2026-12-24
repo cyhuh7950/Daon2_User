@@ -141,16 +141,19 @@ def test_procedure_question_is_answered_from_documents_instead_of_asking_for_fac
 
 
 @pytest.mark.parametrize("question, fact", [
-    (helpers.QUESTION, helpers.NOT_SAID),  # 판단 질문은 그대로 되묻는다
-    ("계약자가 2명이면 계약은 어떤 절차로 해지되나요?", helpers.FACT),  # 사실을 말했으면 규칙 판정을 이어 간다
+    (helpers.QUESTION, helpers.NOT_SAID),  # 판단 질문
+    ("계약자가 2명이면 계약은 어떤 절차로 해지되나요?", helpers.FACT),  # 사실을 말한 질문
     # 인용이 맞지 않아 사실로 쓰지 못했어도 「아무 말도 안 했다」로 보지 않는다
     (PROCEDURE, {"status": "said", "value": 2, "quote": "계약자가 2명"}),
 ])
-def test_other_questions_still_ask_for_the_missing_facts(question, fact):
-    harness, service, calls = service_with([missing()], fact=fact)
+def test_other_questions_are_not_answered_as_procedures(question, fact):
+    """절차 안내 대신 판단 질문용 지시로 문서를 보고(test_question_missing_documents), 문서로 정해지지 않으면 사실을 묻는다."""
+    harness, service, _ = service_with([missing()], fact=fact)
+    harness.transport.insufficient = True
     harness.ask(service, question=question)
     assert harness.repository.persisted["result"].answer.startswith(MISSING_PREFIX)
-    assert calls == []
+    assert harness.audits[0]["reason"] == "document_guidance"
+    assert json.dumps(PROCEDURE_ANSWER_RULE, ensure_ascii=False)[1:-1] not in harness.transport.answer_payload
 
 
 def test_asks_for_facts_as_before_when_no_document_is_found():
@@ -182,10 +185,10 @@ def test_procedure_question_is_not_ended_by_an_unsettled_rule_choice(checks, cho
 
 
 def test_a_condition_without_a_name_is_not_taken_as_unstated():
-    harness, service, calls = service_with([missing()])
+    harness, service, _ = service_with([missing()])
     harness.connectors.responses["ontology_get_concept"] = [{**helpers.named(), "label": ""}]
     harness.ask(service, question=PROCEDURE)
-    assert calls == [] and PROCEDURE_NOTICE not in harness.repository.persisted["result"].answer
+    assert harness.audits[0]["reason"] == "document_guidance" and PROCEDURE_NOTICE not in harness.repository.persisted["result"].answer
 
 
 def test_question_pointing_back_to_the_conversation_keeps_the_rule_result():

@@ -22,7 +22,7 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
+    ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, ANSWER_RETRY_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, append_system_rule, build_plan_prompt, run_planned, system_text,
@@ -954,7 +954,7 @@ class QuestionAnsweringService:
         if verdict is not None and verdict.searched:
             # N06: 승인 근거 없음 뒤 문서로 답할 때만 예/아니오 조건을 더한다. 승인(prepare_authorization)과
             # 실제 전송(ask)이 같은 payload를 쓰도록 이 한 곳에서만 붙인다.
-            payload = append_system_rule(payload, PROCEDURE_ANSWER_RULE if verdict.reason == PROCEDURE_REASON else NO_BASIS_ANSWER_RULE)
+            payload = append_system_rule(payload, {PROCEDURE_REASON: PROCEDURE_ANSWER_RULE, DOCUMENT_REASON: MISSING_ANSWER_RULE}.get(verdict.reason or "", NO_BASIS_ANSWER_RULE))
             # 45절: 문서 이름·쪽수를 본문에서 잘못 짝짓지 않게 한다. 근거 칩이 따로 보인다.
             payload = append_system_rule(payload, DOCUMENT_SOURCE_RULE)
         elif verdict is not None and verdict.state == ANSWERABLE:
@@ -1061,8 +1061,12 @@ class QuestionAnsweringService:
         evidence = () if verdict.blocking else verdict.evidence
         # 절차를 묻는 일반 질문에는 말한 사실이 없는 것이 당연하다. 사실을 되묻고 끝내지 않고 승인 지식에서 찾아 답한다.
         # 앞 대화를 가리키는 질문은 앞에서 말한 사정이 있을 수 있어 넣지 않는다.
-        procedure = verdict.unstated and message == question and is_procedure_question(question) and not refers_back(question)
-        if verdict.state == NO_BASIS or procedure:
+        alone = message == question and not refers_back(question)
+        procedure = verdict.unstated and alone and is_procedure_question(question)
+        # 규칙이 사실 부족으로 멈춰도 문서는 그 질문에 바로 답할 수 있다(A05·A08·A10). 되묻기 전에 문서를 보고, 문서로도 정해지지 않으면 원래대로 묻는다.
+        # 비용 장부를 쓰는 실행은 답 만들기에 실패하면 오류로 끝난다. 물을 수 있던 것을 오류로 바꾸지 않도록 넣지 않는다.
+        unsettled = procedure or (verdict.state == MISSING and alone and not self._charged(context))
+        if verdict.state == NO_BASIS or unsettled:
             # 승인 규칙이 없으면 승인 지식에서 찾아 답한다. 규칙 판정은 하지 않고, 찾은 것이 없으면 「승인 근거 없음」으로 끝낸다.
             planned = self._plan_requests(context, question, target) if requests is None else requests
             fallback = default_requests(target, question)
@@ -1072,16 +1076,27 @@ class QuestionAnsweringService:
             try:
                 evidence = tuple(item for item in run_planned(self._external_planner, target, chosen, fallback, with_documents=True) if not _rule_record(item))
             except ExternalEvidenceError as error:
-                if not procedure or error.code == "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED":
+                if not unsettled or error.code == "KNOWLEDGE_CONNECTOR_NOT_CONFIGURED":
                     raise
-                evidence = ()  # 절차 질문은 문서를 찾지 못한 것과 같이 원래 안내로 끝낸다. 연결을 다시 해야 하는 경우만 그대로 알린다.
-            if procedure and evidence:
-                verdict = Verdict(NO_BASIS, reason=PROCEDURE_REASON, unanswered=verdict.notice(),
-                                  trace={**verdict.trace, "state": NO_BASIS, "reason": PROCEDURE_REASON, "judged_state": verdict.state, "judged_reason": verdict.reason or ""})
+                evidence = ()  # 문서를 찾지 못한 것과 같이 원래 안내로 끝낸다. 연결을 다시 해야 하는 경우만 그대로 알린다.
+            if unsettled and evidence:
+                reason = PROCEDURE_REASON if procedure else DOCUMENT_REASON
+                verdict = Verdict(NO_BASIS, missing=verdict.missing, reason=reason, unanswered=verdict.notice(),
+                                  trace={**verdict.trace, "state": NO_BASIS, "reason": reason, "judged_state": verdict.state, "judged_reason": verdict.reason or ""})
             verdict = replace(verdict, searched=bool(evidence), trace={**verdict.trace, "searched": len(evidence)})
         if self._answerability_audit is not None:
             self._answerability_audit(context, dict(verdict.trace))
         return GatedEvidence.of(evidence, verdict)
+
+    def _charged(self, context: QuestionContext) -> bool:
+        """이 질문의 모델 호출을 비용 장부에 올리는가. 모델을 고르지 못하면 올린다고 본다."""
+        if self._run_cost_sessions is None:
+            return False
+        try:
+            with self._resolve_selected(context, WorkspaceModelContext(context.tenant_id, context.workspace_id, context.actor_id)) as (selection, _explicit):
+                return bool(self._run_cost_sessions.applies(context, selection, run_kind="question"))
+        except (ValueError, WorkspaceModelUnavailable, QuestionAnsweringError):
+            return True
 
     @staticmethod
     def _blocking_verdict(external):  # type: ignore[no-untyped-def]
@@ -2061,7 +2076,9 @@ class QuestionAnsweringService:
             generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace,
                                               getattr(external, "verdict", None), recheck, timing)
         except (ValueError, DocumentUnderstandingError) as error:
-            if getattr(error, "timed_out", False):
+            stopped = getattr(external, "verdict", None)
+            asks = stopped is not None and stopped.reason == DOCUMENT_REASON and cost_session is None  # 문서로 답하지 못했을 뿐 물을 사실은 이미 안다
+            if getattr(error, "timed_out", False) and not asks:
                 raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
             code = (
@@ -2091,16 +2108,18 @@ class QuestionAnsweringService:
                 ))
             unanswered = getattr(getattr(external, "verdict", None), "unanswered", "")
             # 비용 장부를 쓰는 실행은 실패한 호출의 비용 처리를 바꾸지 않도록 기존대로 오류로 끝낸다.
-            if not unanswered or cost_session is not None or raw_code not in {"TEXT_GENERATION_RESPONSE_INVALID", "TEXT_GENERATION_GROUNDING_INVALID"}:
+            if not asks and (not unanswered or cost_session is not None or raw_code not in {"TEXT_GENERATION_RESPONSE_INVALID", "TEXT_GENERATION_GROUNDING_INVALID"}):
                 raise QuestionAnsweringError(
                     code if code.startswith("TEXT_") else "TEXT_GENERATION_FAILED",
                     status=503 if retryable else 502, retryable=retryable,
                 ) from None
-            generated = GroundedTextResult(unanswered, (), True, {})  # 절차 질문: 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
+            generated = GroundedTextResult(unanswered, (), True, {})  # 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
         recheck()
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
-            generated = replace(generated, answer=strip_dangling_citation_key(generated.answer))
+            answer = strip_dangling_citation_key(generated.answer)
+            # 규칙이 정하지 않은 예/아니오는 보이지 않되, 근거로 말한 문장까지 버려 다시 묻지 않는다(A05).
+            generated = replace(generated, answer=without_yes_no(answer) if verdict.reason == DOCUMENT_REASON else answer)
         elif getattr(external, "mcp_used", False):
             generated = replace(generated, answer=name_leaked_ids(drop_leaked_fields(generated.answer)) or generated.answer)
         no_basis = verdict is not None and verdict.searched and (generated.insufficient or generated.repaired)

@@ -1208,11 +1208,14 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(NOT_JUDGED_NOTICE, answer)
         self.assertEqual((self.audits[0]["state"], self.audits[0]["reason"], self.audits[0]["checks"]), ("failed", "not_judged", 2))
 
-    def test_missing_facts_never_search_documents(self):
+    def test_missing_facts_are_asked_when_the_documents_do_not_settle_the_question(self):
+        """2026-12-24: 되묻기 전에 문서를 본다(test_question_missing_documents). 문서로 정해지지 않으면 전과 같이 묻는다."""
         service = self.service([checked("missing_facts", R1, missing=["가"])])
         calls = self.found_documents(service)
+        self.transport.insufficient = True
         self.ask(service)
-        self.assertEqual(calls, [])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(self.repository.persisted["result"].answer.startswith(MISSING_PREFIX))
 
     def test_process_shows_the_real_pre_calls_and_package(self):
         self.ask(self.service([checked("missing_facts", R1, missing=["가"])]))

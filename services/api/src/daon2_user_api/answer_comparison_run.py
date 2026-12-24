@@ -1,8 +1,10 @@
 """`answer_comparison`을 실제 질문 처리 흐름으로 실행한다. 질문·답·실행 기록을 DB에 남기지 않는다.
 
-    python -m daon2_user_api.answer_comparison_run --workspace … --notebook … < 사례.json > 결과.json
+    python -m daon2_user_api.answer_comparison_run run --workspace … --notebook … < 사례.json > 결과.jsonl
+    python -m daon2_user_api.answer_comparison_run sheet 결과.jsonl > 채점지.json
+    python -m daon2_user_api.answer_comparison_run score 결과.jsonl 채점1.json 채점2.json [--decided 정함.json]
 
-사례: [{"id", "group", "question", "expected"}]. notebook은 업무 패키지 선택만 읽는다(자료·대화·맞춤설정·MCP는 쓰지 않는다).
+사례: [{"id", "group", "question"}]. 채점: {사례: {"가"|"나": {"content"|"basis"|"condition": "right"|"partial"|"absent"|"wrong"}}}. notebook은 업무 패키지 선택만 읽는다(자료·대화·맞춤설정·MCP는 쓰지 않는다).
 답 하나마다 처리기를 새로 만든다. 그래서 앞선 대화를 읽을 길도, 앞서 찾은 근거를 재사용할 자리도 없다."""
 
 from __future__ import annotations
@@ -13,13 +15,13 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .answer_comparison import ANSWERED, ASKED, DOCUMENTS, FAILED, NO_BASIS, ONTOLOGY, REASON_LABEL, ArmRun, Case, Compared, Edition, ModelCall, compare, summary
+from .answer_comparison import ANSWERED, ASKED, DOCUMENTS, FAILED, NO_BASIS, ONTOLOGY, REASON_LABEL, ArmRun, Case, Compared, Edition, ModelCall, blind_sheet, compare, graded, settle, summary
 
 _SETTINGS = ("reasoning_effort", "temperature", "top_p")
 _PAGES = 40
@@ -139,12 +141,13 @@ class _PolicyOnly:
 
 
 def outcome_of(state: str | None, result: Any) -> str:
-    """읽는 사람이 받은 결과. state는 답변 가능 여부 확인의 판정이고 「문서만」에는 없다. 승인 규칙이 없어 문서로 답했으면 두 갈래 모두 「답함」이다."""
-    from .question_answerability import FAILED as CHECK_FAILED, NO_BASIS as CHECK_NO_BASIS
+    """읽는 사람이 받은 결과. state는 답변 가능 여부 확인의 판정이고 「문서만」에는 없다. 승인 규칙이 없어 문서로 답했으면 두 갈래 모두 「답함」이다.
+    문서를 보고도 정해지지 않아 되물은 답은 모델을 불렀어도 「되물음」이다."""
+    from .question_answerability import FAILED as CHECK_FAILED, MISSING_PREFIX
 
     if state == CHECK_FAILED:
         return FAILED
-    if state not in (None, CHECK_NO_BASIS) and not result.provider_called:
+    if result.result.answer.startswith(MISSING_PREFIX):
         return ASKED
     return NO_BASIS if not result.provider_called or result.result.insufficient else ANSWERED
 
@@ -216,7 +219,8 @@ class Runner:
         if error is None and connectors.failures and outcome_of(state, result) == FAILED:
             error = connectors.failures[-1]  # 연결·한도 때문에 확인하지 못한 것은 답의 잘못이 아니다
         return ArmRun(arm, FAILED if result is None else outcome_of(state, result), "" if result is None else result.result.answer, tuple(transport.calls),
-                      tuple(connectors.tools), frozenset(connectors.documents), transport.question_sent, fresh, state is not None, error, round(time.monotonic() - started, 1))
+                      tuple(connectors.tools), frozenset(connectors.documents), transport.question_sent, fresh, state is not None, error, round(time.monotonic() - started, 1),
+                      () if result is None else tuple(item.chunk.text for item in getattr(result, "external_citations", ())))
 
     def edition(self) -> Edition | None:
         """업무 패키지마다 승인 문서의 판본, 게시 규칙의 개정, 온톨로지 스냅샷을 끝까지 읽는다. 하나라도 읽지 못하면 None."""
@@ -248,20 +252,59 @@ class Runner:
             return None
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workspace", required=True)
-    parser.add_argument("--notebook", required=True)
-    options = parser.parse_args()
-    cases = [Case(row["id"], row["group"], row["question"], row["expected"]) for row in json.load(sys.stdin)]
-    runner = Runner(options.workspace, options.notebook)
+def _line(result: Compared) -> dict[str, Any]:
+    runs = {arm: {**asdict(run), "documents": sorted(map(list, run.documents))} for arm, run in result.runs.items()}
+    return {**asdict(result.case), "status": result.status, "reasons": list(result.reasons), "why": [REASON_LABEL[reason] for reason in result.reasons], "runs": runs}
 
-    def show(result: Compared) -> None:  # 한 건씩 적어 멈춰도 앞 결과가 남는다
-        print(json.dumps({"id": result.case.case_id, "status": result.status, "reasons": [REASON_LABEL[reason] for reason in result.reasons], "runs": {
-            arm: {"outcome": run.outcome, "error": run.error, "seconds": run.seconds, "models": sorted({call.reported or f"?{call.requested}" for call in run.calls}),
-                  "tools": list(run.tools), "answer": run.answer} for arm, run in result.runs.items()}}, ensure_ascii=False), flush=True)
 
-    print(json.dumps({"summary": summary(compare(cases, runner.ask, runner.edition, show))}, ensure_ascii=False))
+def _read(path: str) -> list[Compared]:
+    """`run`이 적은 줄. 채점과 집계에 쓰는 것만 되살린다. 같은 사례를 다시 돌린 줄이 있으면 어느 쪽을 쓸지 몰라 멈춘다."""
+    with open(path, encoding="utf-8") as lines:
+        rows = [json.loads(line) for line in lines if line.strip()]
+    if len({row["case_id"] for row in rows}) != len(rows):
+        raise SystemExit("DUPLICATE_CASE")
+    return [Compared(Case(row["case_id"], row["group"], row["question"]), {
+        arm: ArmRun(arm, run["outcome"], run["answer"], seconds=run["seconds"], error=run["error"], cited=tuple(run["cited"])) for arm, run in row["runs"].items()
+    }, row["status"], tuple(row["reasons"])) for row in rows]
+
+
+def neutral(answer: str) -> str:
+    """갈래가 드러나는 안내를 지우고, 되묻는 답도 물은 내용만 남긴다."""
+    from .question_answerability import MISSING_PREFIX, NO_BASIS_NOTICE
+
+    text = answer.replace(MISSING_PREFIX, "답하려면 다음을 알아야 합니다.").replace(NO_BASIS_NOTICE, "선택한 원문 근거에 질문에 답할 정보가 없습니다.")
+    return "\n".join(line for line in text.splitlines() if not line.startswith("※")).strip()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--workspace", required=True)
+    run.add_argument("--notebook", required=True)
+    commands.add_parser("sheet").add_argument("results")
+    score = commands.add_parser("score")
+    score.add_argument("results")
+    score.add_argument("marks", nargs="+")
+    score.add_argument("--decided")
+    options = parser.parse_args(argv)
+    if options.command == "run":
+        cases = [Case(row["id"], row["group"], row["question"]) for row in json.load(sys.stdin)]
+        runner = Runner(options.workspace, options.notebook)
+        compare(cases, runner.ask, runner.edition, lambda result: print(json.dumps(_line(result), ensure_ascii=False), flush=True))  # 한 건씩 적어 멈춰도 앞 결과가 남는다
+        return
+    results = _read(options.results)
+    if options.command == "sheet":
+        print(json.dumps(blind_sheet(results, neutral), ensure_ascii=False, indent=1))
+        return
+
+    def load(path: str) -> Any:
+        with open(path, encoding="utf-8") as found:
+            return json.load(found)
+
+    settled, split = settle([load(path) for path in options.marks], load(options.decided) if options.decided else None)
+    scored = graded(results, settled)
+    print(json.dumps({"summary": summary(scored), "cases": {row.case.case_id: row.status for row in scored}, "split": split}, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":
