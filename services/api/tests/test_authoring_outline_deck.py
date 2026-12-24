@@ -303,7 +303,7 @@ def test_300_slide_revision_stays_under_size_limit():
     document = content["document"]
     assert len(document["slides"]) == 300 and "SLIDE_COUNT_MISMATCH" not in (content.get("analysis_warnings") or [])
     integrity = next(check for check in document["checks"] if check["id"] == "evidence_integrity")
-    assert integrity["summary"]["verified"] > 1000 and integrity["summary"]["unverified"] == 0  # 근거 무결성은 장표에서 만든 문단으로
+    assert integrity["summary"]["verified"] == 0 and integrity["summary"]["content_unverified"] + integrity["summary"]["numbers_only"] > 1000 and integrity["summary"]["unverified"] == 0  # 근거 무결성은 장표에서 만든 문단으로
     assert {row["ref_id"] for row in result.evidence} == refs  # 근거 기록도 장표 refs로
     # 저장한 문서의 섹션 문단은 비우고, 읽을 때(내보내기·화면) 장표에서 만든다
     assert all(section["paragraphs"] == [] for section in document["sections"])

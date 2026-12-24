@@ -16,8 +16,11 @@ def _preview(text: str, limit: int = 60) -> str:
 
 
 def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[str]) -> dict[str, Any]:
-    """문단마다 근거 번호가 있고 모두 알려진 근거인지(또는 사업 개요에서 왔는지) 확인한다. 근거가 없거나 모르는 번호면 "근거 미확인"이다."""
+    """문단마다 근거 번호가 있고 모두 알려진 근거인지 확인한다. 근거가 없거나 모르는 번호면 "근거 미확인"이다.
+    장표 문단(support가 있다)은 문장의 뜻을 확인하지 않으므로 "근거 확인"으로 세지 않고, 수치만 맞은 것과 근거 번호만 있는 것을 따로 센다."""
     verified, items = 0, []
+    partial = {"numbers": 0, "content": 0}
+    slides = any("support" in p for section in sections for p in section.get("paragraphs") or [])
     for section in sections:
         flagged = set(section.get("flagged_paragraphs") or [])  # 목차 세션: 근거 대조에 실패해 표시만 하고 계속 쓴 문단
         for index, paragraph in enumerate(section.get("paragraphs") or []):
@@ -26,16 +29,20 @@ def evidence_integrity(sections: Sequence[Mapping[str, Any]], known_refs: set[st
                 continue  # 비어 있거나 작성 필요 표시는 미결 항목으로 따로 안내한다
             refs = [r for r in paragraph.get("refs") or [] if isinstance(r, str)]
             unknown = [r for r in refs if r not in known_refs]
-            if index in flagged:
+            support = paragraph.get("support")
+            if index in flagged or support == "mismatch":
                 items.append({"section_key": section.get("key"), "section_title": section.get("title"), "paragraph_index": index,
                               "reason": "grounding_mismatch", "text": _preview(text)})
-            elif refs and not unknown or paragraph.get("origin") == "overview":  # 숫자가 모두 사업 개요에 있다(storyline.credit_overview)
+            elif support in partial and not unknown:
+                partial[support] += 1
+            elif refs and not unknown:
                 verified += 1
             else:
                 items.append({"section_key": section.get("key"), "section_title": section.get("title"), "paragraph_index": index,
                               "reason": "unknown_ref" if unknown else "no_ref", "text": _preview(text)})
     return {"id": "evidence_integrity", "title": "근거 무결성", "status": "done",
-            "summary": {"verified": verified, "unverified": len(items)}, "items": items[:MAX_ITEMS]}
+            "summary": {"verified": verified, "unverified": len(items),
+                        **({"numbers_only": partial["numbers"], "content_unverified": partial["content"]} if slides else {})}, "items": items[:MAX_ITEMS]}
 
 
 def _count(text: str, needle: str) -> int:

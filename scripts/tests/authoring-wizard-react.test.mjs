@@ -20,7 +20,7 @@ const OID = `sv2-${"c".repeat(32)}`;
 const base = { output_id: OID, template_id: "rfp_response_proposal", request_text: "", inputs: {}, assumptions: [], requirements: [], plan: null, output_formats: ["docx"],
   error_code: null, document: null, knowledge_count: 0, job_status: "completed", revision_no: 1 };
 const REQUIRED = [{ key: "rfp_document", question: "제안요청서(RFP)로 사용할 소스를 선택해 주세요.", kind: "source_ref", required: true, choices: [] }];
-const DOCUMENT = { notice: "AI 작성 초안, 전문가 검토 필요", sections: [{ key: "a", title: "1. 사업의 이해", paragraphs: [{ text: "근거 있는 문장. 가격은 [작성 필요]", refs: ["S1"], origin: "sourced" }, { text: "새 문장", refs: [], origin: "new" }, { text: "투입 인력은 6명이다", refs: [], origin: "overview" }], open_items: [] }],
+const DOCUMENT = { notice: "AI 작성 초안, 전문가 검토 필요", sections: [{ key: "a", title: "1. 사업의 이해", paragraphs: [{ text: "근거 있는 문장. 가격은 [작성 필요]", refs: ["S1"], origin: "sourced" }, { text: "새 문장", refs: [], origin: "new" }, { text: "투입 인력은 6명이다", refs: [], origin: "new", support: "numbers" }, { text: "번호만 있는 문장", refs: ["S1"], origin: "sourced", support: "content" }], open_items: [] }],
   coverage: [{ requirement_id: "REQ-001", text: "다중 인증 지원", status: "covered", section_key: "a" }, { requirement_id: "REQ-002", text: "암호화", status: "missing" }],
   checks: [{ id: "rfp_requirement_coverage", title: "요구사항 대응표", status: "done", summary: { covered: 1, partial: 0, missing: 1 } },
     { id: "proposal_required_sections", title: "제안서 필수 섹션 점검", status: "done", results: [{ rule_id: "r1", status: "pass", message: "확인" }] }], open_items: ["price_schedule: [작성 필요]"] };
@@ -184,7 +184,8 @@ test("완료 화면은 고지 문구·탭·[작성 필요] 강조·다운로드�
     await view.flush();
     assert.ok(text(view).includes("AI 작성 초안, 전문가 검토 필요"));
     assert.equal(text(view).split("신규 문장").length, 2);
-    assert.ok(text(view).includes("투입 인력은 6명이다 [사업 개요]"));
+    assert.ok(text(view).includes("투입 인력은 6명이다 수치 일치·내용 미검증"));
+    assert.ok(/번호만 있는 문장\s*\[S1\]\s*내용 미검증/.test(text(view)));
     assert.ok(findElements(view.container, (n) => n.tagName === "MARK" && n.textContent === "[작성 필요]").length === 1);
     await view.click(buttonByText(view.container, "요구사항 대응표"));
     assert.ok(text(view).includes("누락"));

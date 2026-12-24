@@ -14,6 +14,7 @@ NOTICE = "AI 작성 초안, 전문가 검토 필요"
 STATUS_LABEL = {"covered": "대응", "partial": "부분 대응", "missing": "누락"}
 DIFF_LABEL = {"unchanged": "유지", "modified": "수정", "new": "신규"}
 RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확인 필요)"}
+_INTEGRITY = (("근거 확인", "verified"), ("수치 일치·내용 미검증", "numbers_only"), ("내용 미검증", "content_unverified"), ("근거 미확인", "unverified"))
 
 
 _OFFICE_WHERE = {"pptx_slide": ("slide", "슬라이드", 300), "docx_part": ("part", "부분", 20000)}  # 화면 PAGE_MAX와 같음
@@ -188,7 +189,7 @@ def authored_appendix(doc: Mapping[str, Any], evidence: list[Mapping[str, Any]])
                     ("table", [["조항", "관련 법령 조문", "판단", "메모"], *[[r["section_title"], r["law"], RELATION_LABEL.get(r["relation"], r["relation"]), r.get("note", "")] for r in check["rows"]]])]
         elif check.get("id") == "evidence_integrity" and check.get("summary"):
             summary = check["summary"]
-            els += [("h2", check["title"]), ("p", f"근거 확인 {summary.get('verified', 0)}건 · 근거 미확인 {summary.get('unverified', 0)}건", [])]
+            els += [("h2", check["title"]), ("p", " · ".join(f"{name} {summary[key]}건" for name, key in _INTEGRITY if key in summary), [])]
             if check.get("items"):
                 els.append(("bullets", [f"{i.get('section_title', '')}: {i.get('text', '')}" for i in check["items"]], []))
         elif check.get("id") == "style_match" and check.get("summary"):

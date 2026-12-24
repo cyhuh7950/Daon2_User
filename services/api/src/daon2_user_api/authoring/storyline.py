@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from ..document_understanding_adapter import _evidence_anchors, source_anchors
 from ..studio_text_generation import StudioPrompt
-from .number_check import NumberCheck, differs
+from .number_check import MASK, NumberCheck, differs, has_figure
 from .outline import outline_labels
 from .outline_pages import AGENDA_PER_SLIDE
 from .pptx_layouts import VISUALS
@@ -617,17 +617,29 @@ def has_content(slide: Mapping[str, Any] | None) -> bool:
                                       or slide["table"] and any(str(cell).strip() for row in slide["table"]["rows"] for cell in row))
 
 
-OVERVIEW_BASIS = "overview"  # 장표의 basis: 근거 번호는 없지만 숫자가 모두 사업 개요(사용자가 적은 내용 포함)에 있다
+OVERVIEW_BASIS = "overview"  # 장표의 basis: 근거 번호는 없고 숫자만 모두 사업 개요(사용자가 적은 내용 포함)에 있다. 문장의 뜻은 확인하지 않았다
+NUMBERS_ONLY_FLAG = "NUMBERS_ONLY"  # 「수치 일치·내용 미검증」
+_NUMBER_FLAGS = {"ANCHOR_MISMATCH", "UNSUPPORTED_NUMBER", "SHEET_NUMBER", "NUMBER_WITHHELD"}
 
 
-def credit_overview(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]], overview: str) -> None:
-    """작성 지시는 사업 개요에서 온 내용에 번호를 붙이지 말라고 한다. 번호가 없어도 숫자가 모두 개요에 있는 장표는 출처를 사업 개요로 적고
-    `NO_EVIDENCE`를 뺀다(slides·flags를 바꾼다). 모델의 말이 아니라 저장할 글로 판정하고, 숫자가 없으면 알 수 없으므로 표시를 남긴다."""
+def mark_numbers_only(slides: dict[int, dict[str, Any]], flags: dict[int, list[str]], overview: str) -> None:
+    """작성 지시는 사업 개요에서 온 내용에 번호를 붙이지 말라고 한다. 번호가 없어도 숫자가 모두 개요에 있는 장표는 `NO_EVIDENCE` 대신
+    `NUMBERS_ONLY_FLAG`를 붙인다(slides·flags를 바꾼다). 같은 숫자로 다른 말을 할 수 있어 근거 확인은 아니며, 확인 필요 장표로 남긴다."""
     check = NumberCheck([overview])
     for number, slide in slides.items():
         if "NO_EVIDENCE" in flags[number] and not slide["refs"] and check.backs(f"{slide['headline']}\n{_slide_text(slide)}"):
             slides[number] = {**slide, "basis": OVERVIEW_BASIS}
-            flags[number] = [flag for flag in flags[number] if flag != "NO_EVIDENCE"]
+            flags[number] = [NUMBERS_ONLY_FLAG if flag == "NO_EVIDENCE" else flag for flag in flags[number]]
+
+
+def _support(text: str, refs: Sequence[str], basis: Any, flags: Sequence[str]) -> str | None:
+    """장표 문단에서 확인된 것: numbers(수치 일치·내용 미검증), content(근거 번호만 있고 내용 미검증), mismatch(맞지 않는 숫자가 있는 장표의 수치).
+    문장의 뜻을 자료와 대조하는 곳이 없으므로 「근거 확인」은 없다. 근거 번호도 맞는 숫자도 없으면 None."""
+    if not refs and basis != OVERVIEW_BASIS:
+        return None
+    if not has_figure(text):
+        return "content" if refs else None
+    return "mismatch" if MASK in text or _NUMBER_FLAGS & set(flags) else "numbers"
 
 
 EMPTY_ISSUE = "본문이 비었습니다. 발표 대본(notes)에만 쓰지 말고, 화면에 보일 내용을 이 유형의 칸(items·table·chart)에 쓰세요."
@@ -826,7 +838,7 @@ def expand_document(content: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def slide_paragraphs(slides: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """장표 행(또는 ③ 한 장) 목록을 문단으로: 헤드라인 한 문단 + 항목마다 "제목: 설명" 한 문단(표는 행마다), 장표의 refs를 붙인다.
+    """장표 행(또는 ③ 한 장) 목록을 문단으로: 헤드라인 한 문단 + 항목마다 "제목: 설명" 한 문단(표는 행마다), 장표의 refs와 확인된 정도(support)를 붙인다.
     대응표·근거 무결성 점검·내보내기는 저장하지 않고 이것으로 읽을 때 만든다(`unit_paragraphs`, `expand_document`)."""
     out: list[dict[str, Any]] = []
     for row in slides:
@@ -834,12 +846,15 @@ def slide_paragraphs(slides: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
         if not isinstance(slide, Mapping):
             continue
         refs = [str(ref) for ref in slide.get("refs") or []]
-        origin = "sourced" if refs else "overview" if slide.get("basis") == OVERVIEW_BASIS else "new"
+        origin = "sourced" if refs else "new"
+        flags = row.get("flags") or []
         texts = [_s(slide.get("headline"))] + [_merged(item) for item in slide.get("items") or [] if isinstance(item, Mapping)]
         table = slide.get("table")
         if isinstance(table, Mapping):
             texts += [" · ".join(_s(cell) for cell in row_cells) for row_cells in table.get("rows") or []]
-        out.extend({"text": text, "refs": list(refs), "origin": origin} for text in texts if text)
+        for text in filter(None, texts):
+            support = _support(text, refs, slide.get("basis"), flags)
+            out.append({"text": text, "refs": list(refs), "origin": origin, **({"support": support} if support else {})})
     return out
 
 

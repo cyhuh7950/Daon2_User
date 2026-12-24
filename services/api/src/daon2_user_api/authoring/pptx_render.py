@@ -199,7 +199,7 @@ def _write_notes(slide: Any, spec: dict, closing_note: str) -> None:
     if refs:
         lines.append("근거: " + " ".join(ref if ref.startswith("[") else f"[{ref}]" for ref in refs))
     elif spec.get("basis") == "overview":
-        lines.append("근거: 사업 개요")
+        lines.append("사업 개요와 수치 일치·내용 미검증")
     if closing_note.strip():
         lines.append(closing_note.strip())
     if lines:
