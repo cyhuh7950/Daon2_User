@@ -3,7 +3,8 @@
 두 답을 견주려면 다음이 모두 **확인**돼야 한다. 확인하지 못한 것은 같다고 보지 않고 「비교 불가」로 뺀다.
 ① 두 답의 모델 호출이 모두 실제로 응답한 모델 이름을 밝혔고 그 이름과 설정이 같다(고른 이름은 확인이 아니다. `auto`는 라우터의 이름이다)
 ② 첫 답 전·두 답 사이·둘째 답 뒤에 읽은 지식 판본(문서·규칙·온톨로지)이 같고, 답이 찾은 문서가 그 판본의 문서다
-③ 두 답에 원문 질문이 글자 그대로 갔고, 앞선 대화와 재사용한 근거가 없다.
+③ 두 답에 원문 질문이 글자 그대로 갔고, 앞선 대화와 재사용한 근거가 없다
+④ 두 갈래가 다 낼 수 있는 결과로 채점한다. 「문서만」에는 되묻는 기능이 없어, 되물음을 정답으로 두면 언제나 온톨로지가 이긴다.
 갈래가 뜻대로 돌지 않았거나 오류로 끝난 사례는 「측정 불가」다. 비교 불가와 측정 불가는 개선율의 분자와 분모에 넣지 않는다."""
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ REASON_LABEL = {
     "KNOWLEDGE_UNKNOWN": "지식 판본을 확인하지 못함", "KNOWLEDGE_CHANGED": "두 답 사이에 지식 판본이 바뀜",
     "DOCUMENT_VERSION_DIFFERENT": "답이 찾은 문서가 확인한 판본과 다름", "QUESTION_CHANGED": "원문 질문이 그대로 가지 않음",
     "CONTEXT_MIXED": "앞선 대화나 재사용한 근거가 섞임",
+    "NO_COMMON_SCALE": "「문서만」은 되물을 수 없어 같은 잣대로 채점할 수 없음",
     "RUN_FAILED": "오류나 시간 초과로 답을 얻지 못함", "ONTOLOGY_CALLED": "「문서만」인데 온톨로지 도구를 부름",
     "ONTOLOGY_NOT_CHECKED": "「온톨로지 포함」인데 답변 가능 여부를 확인하지 않음",
 }
@@ -147,6 +149,8 @@ def compare(cases: Iterable[Case], ask: Callable[[str, str], ArmRun], edition: C
             runs[arm] = ask(case.question, arm)
             seen.append(edition())
         status, reasons = exclusion(runs[order[0]], runs[order[1]], seen)
+        if status != UNMEASURED and case.expected == ASKED:
+            status, reasons = NOT_COMPARABLE, (*reasons, "NO_COMMON_SCALE")
         last = seen[-1]
         out.append(Compared(case, runs, status or change(case, runs), reasons))
         done(out[-1])

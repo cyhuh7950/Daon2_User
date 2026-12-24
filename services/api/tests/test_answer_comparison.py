@@ -1,13 +1,14 @@
 """온톨로지 효과 비교: 실제 모델과 지식 판본이 같다고 확인된 사례만 개선율에 넣는다."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from daon2_user_api.answer_comparison import (
-    ANSWERED, ASKED, DOCUMENTS, NO_BASIS, ONTOLOGY, REASON_LABEL, ArmRun, Case, Edition, ModelCall, compare, exclusion, is_router_name, summary,
+    ANSWERED, ASKED, DOCUMENTS, FAILED, NO_BASIS, ONTOLOGY, REASON_LABEL, ArmRun, Case, Edition, ModelCall, compare, exclusion, is_router_name, summary,
 )
-from daon2_user_api.answer_comparison_run import RecordingTransport, _all
+from daon2_user_api.answer_comparison_run import RecordingTransport, _all, outcome_of
 
 MODEL = ModelCall("gw.example", "solar", "solar-pro4", (("reasoning_effort", "low"),))
 ED = Edition(frozenset({("d1", "v1", "r1")}), frozenset({("rule", "a", "4")}))
@@ -74,7 +75,8 @@ def test_only_the_original_question_reaches_the_answering_side():
 def test_excluded_cases_are_in_neither_side_of_the_rate():
     """나아진 1건, 같은 1건, 모델을 모르는 1건(답은 나아 보임), 도중에 지식이 바뀐 1건(답은 나아 보임), 실패 1건 → 1/2."""
     unknown = replace(DOC, calls=(replace(MODEL, reported=None),))
-    runs = {"q1": (DOC, ONT), "q2": (DOC, replace(ONT, outcome=ANSWERED)), "q3": (unknown, ONT), "q4": (DOC, ONT), "q5": (replace(DOC, error="X"), ONT)}
+    right = replace(ONT, outcome=NO_BASIS)
+    runs = {"q1": (DOC, right), "q2": (DOC, replace(ONT, outcome=ANSWERED)), "q3": (unknown, right), "q4": (DOC, right), "q5": (replace(DOC, error="X"), right)}
     now = {"q": "", "n": 0}
 
     def ask(question, arm):
@@ -84,11 +86,11 @@ def test_excluded_cases_are_in_neither_side_of_the_rate():
     def edition():
         return replace(ED, knowledge=frozenset({("rule", "a", "5")})) if now["q"] == "q4" else ED
 
-    cases = [Case(q, "M", q, ASKED) for q in runs]
+    cases = [Case(q, "N", q, NO_BASIS) for q in runs]
     seen = []
     results = [compare([case], ask, edition, seen.append)[0] for case in cases if not now.update(q="")]
     assert seen == results
-    row = summary(results)["M"]
+    row = summary(results)["N"]
     assert (row["cases"], row["compared"], row["improved"], row["improved_rate"], row["not_comparable"], row["unmeasured"]) == (5, 2, 1, 0.5, 2, 1)
     assert row["excluded"] == {"MODEL_UNKNOWN": 1, "KNOWLEDGE_CHANGED": 1, "RUN_FAILED": 1}
 
@@ -99,6 +101,21 @@ def test_a_change_only_drops_the_case_it_happened_in():
     cases = [Case(name, "A", name, ANSWERED) for name in ("A1", "A2", "A3")]
     results = compare(cases, lambda _q, arm: DOC if arm == DOCUMENTS else ONT, lambda: next(now))
     assert [r.reasons for r in results] == [(), ("KNOWLEDGE_CHANGED",), ()]
+
+
+def test_asking_back_is_not_scored_against_an_arm_that_cannot_ask():
+    """「문서만」에는 되묻는 기능이 없다. 되물음을 정답으로 두면 언제나 온톨로지가 이기므로 견주지 않는다."""
+    [result] = compare([Case("M01", "M", "q", ASKED)], lambda _q, arm: DOC if arm == DOCUMENTS else ONT, lambda: ED)
+    assert (result.status, result.reasons) == ("not_comparable", ("NO_COMMON_SCALE",))
+    assert summary([result])["M"]["improved_rate"] is None
+
+
+@pytest.mark.parametrize(("state", "called", "insufficient", "outcome"), [
+    ("no_approved_basis", False, True, NO_BASIS), ("no_approved_basis", True, True, NO_BASIS), ("no_approved_basis", True, False, ANSWERED),
+    (None, True, False, ANSWERED), (None, True, True, NO_BASIS), ("missing_facts", False, True, ASKED), ("answerable", True, False, ANSWERED), ("failed", False, True, FAILED)])
+def test_both_arms_are_judged_by_what_the_reader_got(state, called, insufficient, outcome):
+    """승인 규칙이 없어 문서로 답했으면 온톨로지 쪽도 「답함」이다. 「문서만」과 같은 잣대다."""
+    assert outcome_of(state, SimpleNamespace(provider_called=called, result=SimpleNamespace(insufficient=insufficient))) == outcome
 
 
 def test_no_comparable_case_gives_no_rate():

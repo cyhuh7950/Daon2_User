@@ -139,14 +139,12 @@ class _PolicyOnly:
 
 
 def outcome_of(state: str | None, result: Any) -> str:
-    """끝난 방식. state는 답변 가능 여부 확인의 판정이고, 「문서만」에는 없다."""
+    """읽는 사람이 받은 결과. state는 답변 가능 여부 확인의 판정이고 「문서만」에는 없다. 승인 규칙이 없어 문서로 답했으면 두 갈래 모두 「답함」이다."""
     from .question_answerability import FAILED as CHECK_FAILED, NO_BASIS as CHECK_NO_BASIS
 
     if state == CHECK_FAILED:
         return FAILED
-    if state == CHECK_NO_BASIS:
-        return NO_BASIS
-    if state is not None and not result.provider_called:
+    if state not in (None, CHECK_NO_BASIS) and not result.provider_called:
         return ASKED
     return NO_BASIS if not result.provider_called or result.result.insufficient else ANSWERED
 
