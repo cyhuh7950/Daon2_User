@@ -22,7 +22,7 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
+    ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_closing_evidence_list, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, answer_retry_rule, append_system_rule, build_plan_prompt, run_planned, system_text,
@@ -31,6 +31,7 @@ from .question_external_evidence import (
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
 from .operations_telemetry import reported_cost_from_usage
 from .model_selection import default_grounded_reasoning_level
+from .question_cited_headings import on_subject_citations
 from .question_broken_words import BROKEN_WORD_RULE, has_broken_word
 from .question_followup import question_for_answer, question_for_search, refers_back
 from .document_index_postgres import IndexedEvidenceChunk
@@ -2118,6 +2119,11 @@ class QuestionAnsweringService:
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
             answer = strip_dangling_citation_key(generated.answer)
+            if verdict.searched:
+                # 문서로 답할 때: 답 끝의 근거 목록을 지우고(근거는 따로 보인다), 묻지 않은 대상의 제목 아래 근거는 인용에서 뺀다.
+                answer = strip_closing_evidence_list(question, answer)
+                generated = replace(generated, cited_chunk_ids=on_subject_citations(
+                    question, answer, generated.cited_chunk_ids, {item.chunk_id: item.text for item in evidence}))
             # 규칙이 정하지 않은 예/아니오는 보이지 않되, 근거로 말한 문장까지 버려 다시 묻지 않는다(A05).
             generated = replace(generated, answer=without_yes_no(answer) if verdict.reason == DOCUMENT_REASON else answer)
         elif getattr(external, "mcp_used", False):

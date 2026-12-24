@@ -425,7 +425,7 @@ class ServiceTests(unittest.TestCase):
 
 class CitationLabelTests(unittest.TestCase):
     def test_labels_and_their_brackets_are_removed(self):
-        self.assertEqual(strip_citation_labels("내용입니다 (ext-0, ext-1). 끝 [ext-2]", {"ext-0", "ext-1", "ext-2"}), "내용입니다 . 끝")
+        self.assertEqual(strip_citation_labels("내용입니다 (ext-0, ext-1). 끝 [ext-2]", {"ext-0", "ext-1", "ext-2"}), "내용입니다. 끝")
 
     def test_other_text_is_untouched(self):
         self.assertEqual(strip_citation_labels("next-0 항목 2건", {"ext-0"}), "next-0 항목 2건")

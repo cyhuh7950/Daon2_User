@@ -142,7 +142,9 @@ def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     label = rf"[(\[（【]?{_ID_WORD}(?:{'|'.join(map(re.escape, labels))})[)\]）】]?"
     # 「(증거 ext-…, ext-…)」는 괄호째 지운다. 번호만 지우면 「(증거 )」가 남는다(M04).
     ids = rf"(?:{'|'.join(map(re.escape, labels))})(?![\w-])"
-    unnoted = re.sub(rf"[ \t]*[(\[（](?:출처|근거|증거|인용)[ \t:：]*{ids}(?:[ \t]*[,，][ \t]*{ids})*[ \t]*[)\]）]", "", answer)
+    # 「(ext-…, 64쪽)」도 괄호째 지운다. 번호만 지우면 「(, 64쪽)」이 남는다(M07). 번호와 쪽 말고 다른 글이 있으면 그대로 둔다.
+    noted = rf"{_ID_WORD}{ids}(?:[ \t]*[,，]?[ \t]*(?:p\.?[ \t]*)?\d+[ \t]*(?:쪽|페이지))?"
+    unnoted = re.sub(rf"[ \t]*[(\[（][ \t]*(?:(?:출처|근거|증거|인용)[ \t:：]*)?{noted}(?:[ \t]*[,，;][ \t]*{noted})*[ \t]*[)\]）]", "", answer)
     cleaned = re.sub(
         rf"(?m){_SOURCE_HEAD}(?i:출처|근거|증거|참고|참조|문헌|자료|chunk[_ ]?ids?|citations?|sources?)[ \t]*[:：][ \t]*{label}(?:[ \t]*[,，][ \t]*{label})*[ \t]*$",
         "", unnoted,
