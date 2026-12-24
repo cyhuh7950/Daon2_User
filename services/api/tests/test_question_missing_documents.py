@@ -102,3 +102,30 @@ def test_the_approved_payload_is_the_sent_payload():
     prepared = service.prepare_authorization(helpers.CTX, source_id=None, source_version_id=None, question=CASES[2][0], context_mode="general_ungrounded")
     rule = json.dumps(MISSING_ANSWER_RULE, ensure_ascii=False)[1:-1].encode()
     assert any(rule in value for value in (getattr(prepared, name) for name in prepared.__slots__) if isinstance(value, bytes))
+
+
+@pytest.mark.parametrize("plan", [
+    helpers.PLAN_JUDGMENT,  # 규칙 찾기만 고른 계획
+    {"needs": "평가 기준", "requests": [{"knowledge": "rag", "package": "all", "query": "금속 고정물 제거"}, {"knowledge": "ruleset", "package": "all", "query": "고정물"}]},
+])
+def test_documents_are_searched_with_the_question_itself(plan):
+    """M09: 모델이 줄인 검색어에서 부위 이름이 빠져 다른 부위의 조항만 찾았다. 원래 질문으로도 함께 찾는다."""
+    harness, service, calls = service_with([missing("내고정물이 원인인지 여부")])
+    harness.transport.plan = plan
+    question = "손가락에 금속 고정물이 있으면 제거한 뒤 장해를 평가하나요?"
+    harness.ask(service, question=question)
+    searched = [item[1] for item in calls[0][0] if len(item) == 2]
+    assert searched[0] == question and len(searched) == len(set(searched))
+    assert ("금속 고정물 제거" in searched) == (plan is not helpers.PLAN_JUDGMENT)
+    assert not any(len(item) > 2 and item[2] in {"judgment", "ruleset"} for item in calls[0][0])
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("입원일수를 더합니다(증거 ext-a1).", "입원일수를 더합니다."),
+    ("새로운 입원으로 봅니다 (근거: ext-a1, ext-b2).", "새로운 입원으로 봅니다."),
+    ("증거 (사진 등)를 냅니다(증거 제출).", "증거 (사진 등)를 냅니다(증거 제출)."),
+])
+def test_a_bracketed_evidence_note_leaves_no_empty_bracket(text, kept):
+    """M04: 근거 번호만 지워져 「(증거 )」가 답에 남았다."""
+    from daon2_user_api.question_answering import strip_citation_labels
+    assert strip_citation_labels(text, {"ext-a1", "ext-b2"}) == kept

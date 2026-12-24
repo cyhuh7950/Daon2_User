@@ -113,6 +113,20 @@ ANSWER_RETRY_RULE = (
     "Write the answer again as a JSON object in the required format. Use only values that appear verbatim in the cited evidence text. "
     "Do not add counts you calculated, numbered lists or chunk_id values."
 )
+
+
+def answer_retry_rule(error: BaseException) -> str:
+    """다시 쓰기 지시. 무엇이 걸렸는지 알면 함께 적는다. 모르면 같은 값을 다시 적어 맞는 답까지 버려졌다(M08)."""
+    absent, uncited = getattr(error, "absent", ()), getattr(error, "uncited", ())
+    rule = ANSWER_RETRY_RULE
+    if absent:
+        rule += f" These values are not in the evidence you cited, so leave them out or write them exactly as the evidence does: {', '.join(absent)}."
+    if uncited:
+        rule += (f" These values are only in supplied evidence you did not cite: {', '.join(uncited)}. "
+                 "Add the exact chunk_id of the evidence that contains them to cited_chunk_ids, or leave them out.")
+    return rule
+
+
 _TEXT_FIELDS = ("document_id", "version_id", "run_id", "block_id", "text")
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 

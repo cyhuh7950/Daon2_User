@@ -169,7 +169,13 @@ MISSING_ANSWER_RULE = (
     "No approved rule has decided this question, so the answer can come only from document evidence. "
     "Take the situation exactly as the user's words describe it, and never assume a fact the user did not say. "
     "Answer only if the cited evidence itself states the outcome for that situation. State that outcome together with every condition, period and exception "
-    "the same evidence attaches to it. If different cited documents or products state different outcomes, say so instead of choosing one. "
+    "the same evidence attaches to it. "
+    # M06: 근거가 모두 같은 원칙을 말하는데 「특약마다 다르다」고만 답했다.
+    "Begin with the general outcome the evidence states, then its exceptions. Say that the outcome differs between documents or products only when their stated outcomes really differ; "
+    "then say how they differ instead of choosing one. "
+    # M03·M04: 옆 항목의 단서를 이 항목의 예외로, 다른 보장의 기준을 일반 기준으로 말했다.
+    "Attach an exception or proviso only to the item it is written under: a proviso of a neighbouring numbered item is not an exception to this one. "
+    "A criterion that belongs to one particular coverage or rider is not a general rule: name that coverage when you state it, or leave it out if the question is not about it. "
     "If the outcome depends on a fact the user did not say, never pick one side: say which fact decides it and what the evidence states for each case (…이면 …). "
     "If the evidence is about a different coverage, party or situation, or does not state the outcome, return insufficient=true and cited_chunk_ids=[]. "
     "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."

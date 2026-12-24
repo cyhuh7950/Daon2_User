@@ -140,9 +140,12 @@ def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     if not labels:
         return answer
     label = rf"[(\[（【]?{_ID_WORD}(?:{'|'.join(map(re.escape, labels))})[)\]）】]?"
+    # 「(증거 ext-…, ext-…)」는 괄호째 지운다. 번호만 지우면 「(증거 )」가 남는다(M04).
+    ids = rf"(?:{'|'.join(map(re.escape, labels))})(?![\w-])"
+    unnoted = re.sub(rf"[ \t]*[(\[（](?:출처|근거|증거|인용)[ \t:：]*{ids}(?:[ \t]*[,，][ \t]*{ids})*[ \t]*[)\]）]", "", answer)
     cleaned = re.sub(
         rf"(?m){_SOURCE_HEAD}(?i:출처|근거|증거|참고|참조|문헌|자료|chunk[_ ]?ids?|citations?|sources?)[ \t]*[:：][ \t]*{label}(?:[ \t]*[,，][ \t]*{label})*[ \t]*$",
-        "", answer,
+        "", unnoted,
     )
     for item in labels:
         cleaned = re.sub(rf"(?<![\w-]){_ID_WORD}{re.escape(item)}(?![\w-])", "", cleaned)
@@ -238,6 +241,23 @@ def name_leaked_ids(answer: str) -> str:
     """번호를 지운 뒤 문장에 남은 내부 번호와 빈 표지를 정리한다. MCP를 확인한 답에만 쓴다."""
     named = _IDS_IN_SENTENCE.sub(lambda found: "근거 자료" + _AFTER_VOWEL.get(found[1] or "", ""), answer)
     return _EMPTY_LABEL_LEAD.sub("", _EMPTY_LABEL.sub("", named))
+
+
+class UnsupportedValues(ValueError):
+    """답에 든 값이 인용한 근거에 없다. 코드는 다른 근거 오류와 같고, 다시 쓸 때 알려 줄 값만 더 가진다. 로그에는 남기지 않는다."""
+
+    LIMIT = 8
+
+    def __init__(self, missing: Iterable[str], uncited: Iterable[str]) -> None:
+        super().__init__("TEXT_GENERATION_GROUNDING_INVALID")
+        elsewhere = set(uncited)
+        self.absent = self._shown(set(missing) - elsewhere)
+        self.uncited = self._shown(elsewhere)
+
+    @classmethod
+    def _shown(cls, anchors: Iterable[str]) -> tuple[str, ...]:
+        """「quantity:10:percent」 같은 대조용 표기를 답에서 알아볼 수 있는 값으로 바꾼다."""
+        return tuple(anchor.partition(":")[2].replace(":percent", "%").replace(":", " ")[:40] for anchor in sorted(anchors))[:cls.LIMIT]
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,6 +529,8 @@ class OpenAICompatibleTextGenerationAdapter:
                           + f" missing_in_uncited={len(missing & everywhere)}")
             logging.getLogger(__name__).warning(
                 "text_grounding_failure reason=%s cited_count=%d evidence_count=%d%s", reason, len(cited), len(request.evidence), detail)
+            if reason == "anchors_unsupported":
+                raise UnsupportedValues(missing, missing & everywhere)
             raise ValueError("TEXT_GENERATION_GROUNDING_INVALID")
         return GroundedTextResult(answer, cited, insufficient, usage, reported_cost_from_usage(raw_usage), repaired=repaired)
 
