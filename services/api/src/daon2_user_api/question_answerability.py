@@ -229,6 +229,28 @@ def strip_dangling_citation_key(answer: str) -> str:
     return _DANGLING_CITATION_KEY.sub("", answer).rstrip()
 
 
+# M02 화면: 근거는 따로 보이는데 답 끝에 「[인용 근거]」 제목과 쪽 번호 목록을 또 적었다(DOCUMENT_SOURCE_RULE을 어김).
+_EVIDENCE_NAME = r"(?:인용|근거|출처)(?:[ \t]*(?:근거|자료|문서|출처|목록))*"
+_EVIDENCE_LEAD = r"(?:(?:주요|핵심|관련|참고한|사용한|사용된|인용한|인용된)[ \t]+)*"
+_CLOSING_EVIDENCE = re.compile(
+    rf"\n[ \t]*(?:#+[ \t]*[*_]*{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[*_]*[ \t]*[:：]?"
+    rf"|[*_]*[\[【(][ \t]*{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[\]】)][*_]*[ \t]*[:：]?"
+    rf"|\*\*{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[:：]?\*\*[ \t]*[:：]?"
+    rf"|{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[:：])[ \t]*(?P<items>(?:\n[^\n]*)*)$")
+_EVIDENCE_ITEM = re.compile(r"[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]+.*|[^\n]*\d[ \t]*(?:쪽|조)[^\n]*)")
+
+
+def strip_closing_evidence_list(question: str, answer: str) -> str:
+    """문서 대답 끝의 근거 제목과 목록을 지운다. 목록이 문장으로 내용을 말하거나, 근거를 물었거나, 그것이 답의 전부이면 그대로 둔다."""
+    found = _CLOSING_EVIDENCE.search(answer)
+    if not found or re.search(r"근거|출처|인용", question) or not answer[:found.start()].strip():
+        return answer
+    items = [line for line in found["items"].split("\n") if line.strip()]
+    if all(_EVIDENCE_ITEM.fullmatch(line) and not re.search(r"다[*_ \t]*(?:[(\[][^()\[\]]*[)\]])?[.*_ \t]*$", line) for line in items):
+        return answer[:found.start()].rstrip()
+    return answer
+
+
 def without_yes_no(answer: str) -> str:
     """첫머리의 예/아니오만 뗀다(「네, 적용됩니다」→「적용됩니다」). 그 말뿐이면 빈 글이 된다."""
     found = _YES_NO_OPENER.match(answer)
