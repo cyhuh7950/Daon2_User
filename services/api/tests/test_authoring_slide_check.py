@@ -278,3 +278,14 @@ def test_a_reason_that_does_not_talk_about_the_sentence_is_not_shown(reason, sho
     row = made([item("강점", UNFOUNDED)])[0]
     _, paragraphs, _ = check([row], Checker({UNFOUNDED: {"quotes": [], "missing": reason, "verdict": "not_found"}}))
     assert next(p for p in paragraphs if UNFOUNDED in p["text"]).get("gap") == shown
+
+
+def test_a_value_left_to_confirm_is_never_verified():
+    """값 자리가 「[확인 필요]」면 옆 글이 근거와 같아도 확인된 문단이 아니고, 그 장표는 목록에 남는다."""
+    row = made([{"title": "투입 인력", "text": "6명이 6개월 상주", "value": "[확인 필요]"}])[0]
+    pending = next(p["text"] for p in slide_paragraphs([row]) if "[확인 필요]" in p["text"])
+    llm = Checker({text: yes(STAFF_QUOTE) for text in [p["text"] for p in slide_paragraphs([row])]})
+    before = list(row["flags"])
+    _, paragraphs, _ = check([row], llm)
+    assert pending not in llm.asked and support(paragraphs, pending) != "verified"
+    assert row["flags"] == before
