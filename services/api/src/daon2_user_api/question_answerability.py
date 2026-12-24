@@ -14,9 +14,11 @@ from typing import Any, Callable, Mapping, Sequence
 from .knowledge_connector_service import ConnectorError
 from .mcp_client import McpError
 from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, REJECTED_CONNECTION, judgment_line, ExternalEvidence, ExternalEvidenceError, _load_plan
-from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _label_units, _plain, _sentence_asks, _usable, list_rules, pick_rules, read_conditions, read_facts
+from .question_rule_first import AskLlm, Call, Condition, Reading, Rule, Stale, _conditions, _label, _label_units, _plain, _sentence_asks, _usable, list_rules, pick_rules, read_conditions, read_facts, read_published_rule
 
 TOOL = "answerability_check"
+DIRECT_TOOL = "ruleset_evaluate"
+MISSING_RESULT = "needs_review"
 MAX_TERMS = 3
 MAX_PACKAGES = 3
 RULE_TEXT_LIMIT = 2
@@ -333,6 +335,7 @@ class Verdict:
     searched: bool = False  # 승인 규칙이 없어 승인 지식에서 찾은 내용으로 답한다(규칙 판정이 아니다).
     unstated: bool = False  # 규칙 조건에 대해 질문이 말한 사실이 하나도 없어 판정하지 못했다(연결·형식 실패는 아니다).
     stated: bool = False  # 조건에 대해 말한 것이 있다(값을 받지 못한 경우 포함)
+    direct: bool = False  # 고른 규칙만 바로 판정했다. 다른 규칙이 몇 개 걸리는지는 찾지 않았다.
     unanswered: str = ""  # 문서에서도 답을 찾지 못했을 때 보여 줄 원래 안내(절차 질문, 사실이 모자란 질문)
 
     @property
@@ -349,6 +352,8 @@ class Verdict:
         return NOT_JUDGED_NOTICE if self.searched else self.unjudged_notice()
 
     def unjudged_notice(self) -> str:
+        if self.direct:
+            return f"※ 질문과 직접 관련된 규칙 {self.judged}개로 판정했습니다. 다른 규칙은 판정하지 않았으며, 결론에 영향을 줄 수 있습니다."
         return (f"※ 질문과 직접 관련된 규칙 {self.judged}개로 판정했습니다. 함께 검색된 다른 규칙 {self.unjudged}개는 판정하지 않았으며, 결론에 영향을 줄 수 있습니다."
                 if self.unjudged else "")
 
@@ -360,7 +365,8 @@ class Verdict:
             lines = [MISSING_PREFIX, *(f"- {name}" for name in self.missing)]
             if not self.missing:
                 lines.append("- 질문한 상황을 더 자세히 적어 주세요.")
-            return "\n".join([*lines, *(["", self.unjudged_notice()] if self.unjudged else [])])
+            notice = self.unjudged_notice()
+            return "\n".join([*lines, *(["", notice] if notice else [])])
         return f"{FAILED_NOTICE} {FAILED_HINTS.get(self.reason or '', FAILED_DEFAULT_HINT)}"
 
 
@@ -448,7 +454,7 @@ def combine(verdicts: Sequence[Verdict]) -> Verdict:
     # 다른 패키지가 답할 수 있다고 판정했거나 거기서 사실을 말했으면 「말한 사실 없음」이 아니다.
     unstated = (state in (FAILED, MISSING) and all(v.unstated or v.state == NO_BASIS for v in verdicts) and not any(v.stated for v in verdicts))
     return Verdict(state, tuple(dict.fromkeys(name for v in same for name in v.missing)), sum(v.judged for v in same), sum(v.unjudged for v in same),
-                   tuple(item for v in same for item in v.evidence), same[0].reason, {**same[0].trace, "packages": len(traces), "package_states": [t.get("state", "") for t in traces]}, unstated=unstated)
+                   tuple(item for v in same for item in v.evidence), same[0].reason, {**same[0].trace, "packages": len(traces), "package_states": [t.get("state", "") for t in traces]}, unstated=unstated, direct=any(v.direct for v in same))
 
 
 def _checked(result: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -484,6 +490,51 @@ def _recheck(call: Call, request: Mapping[str, Any], expected: Sequence[Mapping[
     if {_version(row) for row in second["rulesets"]} != {_version(row) for row in expected}:
         raise Stale
     return second
+
+
+def _missing_keys(formal: Mapping[str, Any], trace: Sequence[str]) -> list[str]:
+    """확인 필요 결론을 바꿀 수 있는 빠진 사실만 뽑는다. Daon2 answerability_check와 같은 규칙이다.
+
+    흔적은 조건마다 1건이고, 조건이 모두 맞을 때만 예외 조건이 이어진다. 거짓으로 정해진 조건이 있는 묶음의 빠진 사실은 결론을 바꾸지 못한다.
+    """
+    items, prefix = iter(trace), "missing_fact:"
+    groups = [[next(items, "") for _ in formal.get("if") or ()]]
+    if not any(item.startswith(prefix) for item in groups[0]):
+        groups = [[next(items, "") for _ in exception.get("conditions") or ()] for exception in formal.get("unless") or ()]
+    return list(dict.fromkeys(item[len(prefix):] for group in groups if not any(entry.endswith(":not_matched") for entry in group)
+                              for item in group if item.startswith(prefix)))
+
+
+def _judge_directly(call: Call, rules: Sequence[Rule], facts: Mapping[str, Any], names: Mapping[str, str | None]) -> Mapping[str, Any]:
+    """고른 규칙만 ruleset_evaluate로 판정해 answerability_check와 같은 모양으로 돌려준다.
+
+    두 도구는 같은 판정기를 쓴다. answerability_check는 판정에 쓰지 않는 비슷한 말 찾기를 기다리느라 한 번에 45초까지 걸린다(2026-12-25 실측).
+    """
+    try:
+        answer = call(DIRECT_TOOL, {"ruleset_ids": [rule.ruleset_id for rule in rules], "facts": [{"key": key, "value": value} for key, value in facts.items()]})
+    except McpError as error:
+        if error.code == "NOT_FOUND":
+            raise Stale from None
+        raise
+    found = answer.get("results")
+    if answer.get("provenance") != DAON2_APPROVED or not isinstance(found, list) or [row.get("ruleset_id") for row in found] != [rule.ruleset_id for rule in rules]:
+        raise ValueError
+    rows, missing = [], {}
+    for rule, row in zip(rules, found):
+        if (row.get("revision"), row.get("package_version")) != (rule.revision, rule.package_version):
+            raise Stale
+        if row.get("result") not in {"satisfied", "not_satisfied", MISSING_RESULT}:
+            raise ValueError
+        rows.append({**row, "name": rule.name, "package_id": rule.package_id})
+        if row["result"] != MISSING_RESULT:
+            continue
+        formal = read_published_rule(call, rule)["formal"]
+        used = {value for item in formal.get("if") or () for value in (item.get("subject"), item.get("reference")) if value}
+        for key in _missing_keys(formal, row["resolution_trace"]):
+            entry = missing.setdefault(key, {"key": key, "name": names[key] if key in names else _label(call, key), "required_by": []})
+            entry["required_by"].append({"ruleset_id": rule.ruleset_id, "revision": rule.revision, "part": "condition" if key in used else "exception"})
+    state = MISSING if any(row["result"] == MISSING_RESULT for row in rows) else ANSWERABLE
+    return _checked({"state": state, "rulesets": rows, "criteria": [], "missing_facts": list(missing.values()), "provenance": answer["provenance"]})
 
 
 def _criteria_prompt(message: str, titles: Sequence[str]) -> str:
@@ -736,10 +787,11 @@ def _set_aside(call: Call, result: Mapping[str, Any], results: Mapping[str, str]
     return main, name
 
 
-def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None, initial_rules: Sequence[Rule] | None = None) -> Verdict:
+def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction: Extraction, message: str, ask: AskLlm, budget: list[int] | None = None, initial_rules: Sequence[Rule] | None = None, direct: bool = False) -> Verdict:
     """업무 패키지 하나를 확인한다. 어떤 실패든 FAILED로 끝난다(토큰 거절만 연결 확인 안내로 올린다).
 
     budget은 질문 전체가 함께 쓰는 answerability_check 남은 횟수다(check_budget). 다 쓰면 부르지 않고 실패로 끝낸다.
+    direct면 규칙을 골랐을 때 그 규칙만 바로 판정하고, 맞는 규칙이 없으면 바로 승인 지식 검색으로 넘긴다. 고르지 못했을 때만 answerability_check를 부른다.
     """
     checks, said = [0], [False]
     left = budget if budget is not None else check_budget()
@@ -763,10 +815,11 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
     def done(state: str, **values: Any) -> Verdict:
         trace.update(state=state, checks=checks[0], reason=values.get("reason") or "")
         unstated = (state == MISSING or values.get("reason") in _UNSETTLED) and said[0] is False
-        return Verdict(state, trace=dict(trace), unstated=unstated, stated=said[0], **values)
+        return Verdict(state, trace=dict(trace), unstated=unstated, stated=said[0], direct=bool(trace.get("direct")), **values)
 
     def attempt(rules: Sequence[Rule] | None) -> Verdict:
         trace.update(narrowed=False, chosen=[], fact_names=[], condition_results=[])
+        trace.pop("direct", None)
         trace.pop("set_aside", None)
         trace.pop("set_aside_skip", None)
         bodies: dict[str, Mapping[str, Any]] = {}
@@ -793,6 +846,7 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         reading: Reading = read_facts(conditions, message, counted_ask, extraction.replies, rule_text)
         said[0] = any(result not in _UNSTATED for result in reading.results.values())  # 받지 못한 값도 「말했다」로 본다
         facts, labels = reading.facts, {item.key: item.label or "" for item in conditions}
+        labels_or_none = {item.key: item.label for item in conditions}
         trace.update(fact_names=[labels[key] for key in facts], condition_results=[f"{labels[key] or '이름 없음'}: {result}" for key, result in reading.results.items()])
         if reading.rereads:  # 사실 읽기를 다시 물은 조건(흔들림 기록). 값과 인용은 넣지 않는다.
             trace["fact_rereads"] = [f"{labels[key] or '이름 없음'}: {seen}" for key, seen in reading.rereads.items()]
@@ -802,7 +856,13 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
         if not terms:
             return done(FAILED, reason="no_terms")
         request = {"terms": terms, "facts": [{"key": key, "value": value} for key, value in facts.items()]}
-        result = first = _checked(listed_call(TOOL, request))
+        if direct and pick.kind == "none":
+            return done(NO_BASIS)
+        if direct and pick.kind == "chosen":
+            first = _judge_directly(listed_call, pick.rules, facts, labels_or_none)
+            trace["direct"] = True
+        else:
+            first = _checked(listed_call(TOOL, request))
         resolved = first.get("resolved_terms")
         trace.update(candidates=len(first["rulesets"]), term_labels=list(dict.fromkeys(str(row.get("label")) for row in resolved if isinstance(row, Mapping)))[:20] if isinstance(resolved, list) else [],
                      unresolved_terms=len(first["unresolved_terms"]) if isinstance(first.get("unresolved_terms"), list) else 0)
