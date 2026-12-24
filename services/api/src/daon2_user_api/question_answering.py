@@ -243,6 +243,50 @@ def name_leaked_ids(answer: str) -> str:
     return _EMPTY_LABEL_LEAD.sub("", _EMPTY_LABEL.sub("", named))
 
 
+_PERCENT_HEADING = re.compile(r"[^\n()]{1,20}\((?:%|퍼센트)\)")
+_UNIT_HEADING = re.compile(r"[^\n()]{1,20}\([^\n()]{1,6}\)")
+_NUMBER_CELL = re.compile(r"\d+(?:\.\d+)?(?:[ \t]*[~∼〜–-][ \t]*\d+(?:\.\d+)?)?")
+
+
+def _heading_percents(text: str) -> set[str]:
+    """머리글에만 단위를 적은 표(M08): 「지급률(%)」 줄 뒤에 숫자만 적힌 줄이 둘 이상 이어지는 첫 묶음을 퍼센트로 읽는다.
+
+    사이에 다른 단위 머리글이 있으면 어느 칸의 단위인지 알 수 없어 읽지 않는다. 숫자 줄 하나는 쪽수일 수 있어 세지 않는다."""
+    found: set[str] = set()
+    lines = [line.strip() for line in unicodedata.normalize("NFKC", text).split("\n")]
+    for at, line in enumerate(lines):
+        if not _PERCENT_HEADING.fullmatch(line):
+            continue
+        cells: list[str] = []
+        for later in lines[at + 1:]:
+            if _NUMBER_CELL.fullmatch(later):
+                cells.append(later)
+            elif len(cells) > 1 or _UNIT_HEADING.fullmatch(later):
+                break
+            else:
+                cells = []
+        if len(cells) > 1:
+            found |= _evidence_anchors(" ".join(f"{number}%" for cell in cells for number in re.findall(r"\d+(?:\.\d+)?", cell)))
+    return found
+
+
+# 원본의 줄바꿈이 단위 낱말을 끊은 것(M02). 뒷글자로 시작하는 다른 낱말(월 보험료·월납·계약·간사)과 헷갈리지 않게 뒤에 오는 말을 정해 둔다.
+_AFTER_UNIT = r"(?=[ \t]*(?:$|\n|이내|이상|이하|이전|이후|미만|초과|동안|부터|까지|마다|간격|후|전)|(?:이|을|를|의|에|로|은|는|가|간|마다)(?![가-힣])|[,.)\]·~])"
+_BROKEN_UNIT = re.compile(rf"(\d)[ \t]*(개|시|단)[ \t]*\r?\n[ \t]*(월|간|계){_AFTER_UNIT}", re.M)
+_WHOLE_UNITS = {"개월", "시간", "단계"}
+
+
+def _broken_units(text: str) -> frozenset[str]:
+    joined = _BROKEN_UNIT.sub(lambda found: "".join(found.groups()) if found[2] + found[3] in _WHOLE_UNITS else found[0], text)
+    return source_anchors(joined) if joined != text else frozenset()
+
+
+def cited_anchors(texts: Iterable[str]) -> frozenset[str]:
+    """답의 값과 맞춰 볼 근거 쪽 값. 표 머리글의 단위와 끊긴 단위는 같은 근거 안에서만 잇는다."""
+    texts = tuple(texts)
+    return source_anchors("\n".join(texts)).union(*map(_heading_percents, texts), *map(_broken_units, texts))
+
+
 class UnsupportedValues(ValueError):
     """답에 든 값이 인용한 근거에 없다. 코드는 다른 근거 오류와 같고, 다시 쓸 때 알려 줄 값만 더 가진다. 로그에는 남기지 않는다."""
 
@@ -490,12 +534,8 @@ class OpenAICompatibleTextGenerationAdapter:
         answer = strip_citation_labels(answer, allowed)
         if self._reconcile_citations:
             answer, cited = reconcile_citations(answer, cited, allowed)
-        cited_text = "\n".join(
-            item.text for item in request.evidence if item.chunk_id in set(cited)
-        )
-        material_anchors_supported = _evidence_anchors(answer).issubset(
-            source_anchors(cited_text)
-        )
+        supported = cited_anchors(item.text for item in request.evidence if item.chunk_id in set(cited))
+        material_anchors_supported = _evidence_anchors(answer).issubset(supported)
         if insufficient and not cited and answer and not material_anchors_supported:
             # 인용 없는 근거 없음 답변은 사실을 주장하지 않는다. 설명에 섞인 숫자 때문에 질문 전체를
             # 실패시키지 않고, 근거에 없는 값을 버린 표준 안내로 바꾼다(NB1-I1).
@@ -522,8 +562,8 @@ class OpenAICompatibleTextGenerationAdapter:
             detail = ""
             if reason == "anchors_unsupported":
                 # N1-B14: 막힌 값의 종류별 개수와, 그 값이 인용하지 않은 다른 근거에 있는지(인용 누락)만 남긴다. 값은 남기지 않는다.
-                missing = _evidence_anchors(answer) - source_anchors(cited_text)
-                everywhere = source_anchors("\n".join(item.text for item in request.evidence))
+                missing = _evidence_anchors(answer) - supported
+                everywhere = cited_anchors(item.text for item in request.evidence)
                 kinds = {kind: sum(1 for anchor in missing if anchor.startswith(kind + ":")) for kind in ("date", "identifier", "quantity")}
                 detail = (" " + " ".join(f"missing_{kind}={count}" for kind, count in kinds.items())
                           + f" missing_in_uncited={len(missing & everywhere)}")
@@ -1038,7 +1078,7 @@ class OllamaTextGenerationAdapter:
             not answer or len(answer) > 8_000 or len(cited) != len(set(cited))
             or not set(cited).issubset(allowed) or (insufficient and cited)
             or (not insufficient and not cited)
-            or not _evidence_anchors(answer).issubset(source_anchors(cited_text))
+            or not _evidence_anchors(answer).issubset(cited_anchors(item.text for item in request.evidence if item.chunk_id in set(cited)))
         ):
             raise ValueError("TEXT_GENERATION_GROUNDING_INVALID")
         if request.evidence and (all(item.locator_kind == 'pptx_block' for item in request.evidence) or all(item.locator_kind == 'audio_segment' for item in request.evidence)):
