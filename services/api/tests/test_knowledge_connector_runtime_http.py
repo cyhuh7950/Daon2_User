@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -49,6 +50,16 @@ class FakeService:
     def disconnect(self, ctx, cid):
         self._do("disconnect", cid)
 
+    def tool_limit(self, ctx, cid, tool):
+        return 20
+
+    def call(self, ctx, cid, tool, args):
+        self._do("call", tool, dict(args), ctx.workspace_id, ctx.policy_version)
+        rows = {"list_documents": {"documents": [{"document_id": "d1", "title": "가상 문서"}]}}
+        first = {"documents": [{"document_id": "d1", "document_name": "약관.pdf", "version_id": "v1"}], "next_cursor": "c1"}
+        last = {"documents": [{"document_id": "d2", "document_name": "계약서.pdf", "version_id": "v2"}], "next_cursor": None}
+        return SimpleNamespace(structured=rows.get(tool) or (last if args.get("cursor") else first))
+
 
 class ConnectorRouteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -69,6 +80,7 @@ class ConnectorRouteTests(unittest.IsolatedAsyncioTestCase):
             authorization_repository=repository, knowledge_connector_service=self.service)
         self.cookies = {WEB_SESSION_COOKIE: "opaque"}
         self.clients = []
+        self.documents = f"/api/v1/knowledge-connectors/{CID}/documents?project_id=p&work_package_id=w"
 
     async def client(self, admin):
         deps = self.make(admin)
@@ -84,6 +96,26 @@ class ConnectorRouteTests(unittest.IsolatedAsyncioTestCase):
 
     def authenticated(self):
         return patch.object(self.identity, "describe_access", return_value=identity_session_view(self.principal))
+
+    async def test_documents_use_the_listing_tool_the_connection_allows(self):
+        client = await self.client(False)
+        with self.authenticated():
+            before = await client.get(self.documents, cookies=self.cookies)
+            with patch.dict(ITEM, {"allowed_tools": ["get_document_text", "list_approved_documents"]}):
+                after = await client.get(self.documents + "&document_type=insurance_terms&workspace_id=workspace-001", cookies=self.cookies)
+        self.assertEqual(before.json()["data"]["documents"], [{"document_id": "d1", "title": "가상 문서"}])
+        self.assertEqual(after.json()["data"]["documents"], [{"document_id": "d1", "title": "약관.pdf", "version_id": "v1"}, {"document_id": "d2", "title": "계약서.pdf", "version_id": "v2"}])
+        calls = [call[1:] for call in self.service.calls if call[0] == "call"]
+        scope = {"project_id": "p", "work_package_id": "w"}
+        self.assertEqual(calls, [("list_documents", scope, None, None), ("list_approved_documents", {**scope, "limit": 20}, "workspace-001", POLICY_VERSION),
+                                 ("list_approved_documents", {**scope, "limit": 20, "cursor": "c1"}, "workspace-001", POLICY_VERSION)])
+
+    async def test_documents_need_view_permission_on_the_named_workspace(self):
+        client = await self.client(False)
+        with self.authenticated():
+            denied = await client.get(self.documents + "&workspace_id=workspace-other", cookies=self.cookies)
+        self.assertIn(denied.status_code, (403, 404))
+        self.assertNotIn("call", [call[0] for call in self.service.calls])
 
     async def test_admin_crud_and_audit(self):
         client = await self.client(True)

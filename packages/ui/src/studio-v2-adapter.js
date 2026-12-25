@@ -8,6 +8,7 @@ import {
   listSourceGroups, createSourceGroup, updateSourceGroup, deleteSourceGroup, setSourceGroupMembers, searchSourceDiscovery, addSourceDiscovery, createStudioResearch, studioResearchOf, issueExportStepUp,
   listAuthoringTemplates, createAuthoringSession, getAuthoringSession, answerAuthoringSession, reviewAuthoringSession, controlAuthoringSession, editAuthoringUnit, updateAuthoringOutline, listKnowledgeConnectors, listConnectorDocuments,
 } from "./studio-v2-api.js";
+import { listDaonKnowledgeScopes } from "./daon-knowledge-scopes-api.js";
 import { localMemoTitle } from "./memo-title.js";
 
 // 노트북 범위(workspaceId, notebookId)를 미리 묶은 Studio v2 어댑터. 셸·패널은 이 객체만 쓴다.
@@ -97,7 +98,9 @@ export function createStudioV2Adapter(workspaceId, notebookId, { fetchImpl } = {
       editUnit: (outputId, unitKey, input) => editAuthoringUnit(workspaceId, outputId, unitKey, scope(input)),
       outline: (outputId, input) => updateAuthoringOutline(workspaceId, outputId, scope(input)),
       listConnectors: (options) => listKnowledgeConnectors({ ...options, fetchImpl }),
-      listDocuments: (connectorId, options) => listConnectorDocuments(connectorId, { ...options, fetchImpl }),
+      listDocuments: (connectorId, options) => listConnectorDocuments(connectorId, { ...options, workspaceId, fetchImpl }),
+      listKnowledgeScopes: async (options) => (await listDaonKnowledgeScopes(workspaceId, { ...options, fetchImpl })).projects.flatMap((project) => project.work_packages
+        .map((item) => ({ project_id: project.project_id, work_package_id: item.work_package_id, label: `${project.project_name} / ${item.work_package_name}` }))),
     }),
   });
 }

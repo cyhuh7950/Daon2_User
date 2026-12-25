@@ -60,6 +60,7 @@ from .storyline import CUT_FLAG, DUPLICATE_NOTE, apply_headlines, duplicate_numb
     separate_notes, has_content, fill_empty, mark_numbers_only, shorten_cut, _slide_text, EMPTY_ISSUE, slide_guard, slide_write_prompt, storyline_prompt, validate_storyline, validate_written, assemble_deck, leaf_location
 from .outline_checks import docx_length_check, flagged_check, flagged_paragraph_indexes, rfp_missing_check, unmapped_check
 from .terms_review import TERMS_BODY_RULES, review_terms_body
+from .text_outline import pick_sections, text_sections
 from . import template_choice as template_choice_module
 from .templates import AuthoringError, AuthoringTemplate, TemplateRegistry
 
@@ -75,6 +76,8 @@ _NAMED_INLINE_REFS = re.compile(
     r"|\([SKL]\d+\)|\[근거\s*(?:라벨\s*)?:\s*[SKL]\d+(?:\s*[,;]\s*[SKL]\d+)*\]"
 )
 PASSAGE_CHARS = 1200
+TEXT_BLOCKS, MAX_TEXT_BLOCKS = 100, 6_000  # 목차 도구가 없는 연결에서 전문을 읽을 때 한 번에 받는 블록과 문서 하나의 상한
+TEXT_WAIT_SECONDS, TEXT_WAIT_LIMIT = 5, 120  # 연결의 분당 호출 한도에 걸렸을 때 기다리는 시간
 PLACEHOLDER = "[작성 필요]"
 UNIT_REQUIREMENT_CHARS = 8000  # 소목차 하나를 쓰는 요청이 모델 호출 제한을 넘지 않게 한다.
 UNIT_OUTPUT_TOKENS = 1800  # 소목차 출력 토큰 상한(지금 경로)
@@ -221,8 +224,17 @@ class KnowledgeCollector:
             if not refs:
                 continue
             scope = {"project_id": refs["project_id"], "work_package_id": refs["work_package_id"]}
+            has_outline = self._has_outline(ctx, refs["connector_id"])
             for document_id in refs["document_ids"]:
                 try:
+                    if not has_outline:
+                        share = MAX_KNOWLEDGE_PASSAGES // len(refs["document_ids"])
+                        found, cut = self._sections_from_text(ctx, refs["connector_id"], document_id, hints, share)
+                        if cut and "KNOWLEDGE_TRUNCATED" not in warnings:
+                            warnings.append("KNOWLEDGE_TRUNCATED")
+                        passages += [{"ref": f"K{number}", "connector_id": refs["connector_id"], **scope, "input_key": item["key"], "resource_uri": "", **row}
+                                     for number, row in enumerate(found[:MAX_KNOWLEDGE_PASSAGES - len(passages)], start=len(passages) + 1)]
+                        continue
                     outline = self._connectors.call(ctx, refs["connector_id"], "get_document_outline", {**scope, "document_id": document_id}).structured
                     for node in outline["nodes"]:
                         if hints and not any(h in node["title"] for h in hints):
@@ -241,6 +253,50 @@ class KnowledgeCollector:
         if not passages:
             raise AuthoringError("AUTHORING_KNOWLEDGE_UNAVAILABLE", 503)
         return passages, warnings
+
+    def _has_outline(self, ctx: ConnectorContext, connector_id: str) -> bool:
+        """목차 도구를 쓸 수 있는 연결인가. 전문 읽기만 허용된 연결이면 전문에서 절을 찾는다."""
+        row = next((row for row in self._connectors.list(ctx) if row["connector_id"] == connector_id), None)
+        tools = (row or {}).get("allowed_tools") or ()
+        return "get_document_outline" in tools or "get_document_text" not in tools
+
+    def _sections_from_text(self, ctx: ConnectorContext, connector_id: str, document_id: str, hints: Sequence[str], limit: int) -> tuple[list[dict[str, Any]], bool]:
+        """전문을 끝까지 읽어 찾은 절과, 다 담지 못했는지. 템플릿의 말과 맞는 제목이 없으면 앞에서부터 쓴다."""
+        blocks: list[Mapping[str, Any]] = []
+        run, version, cursor, waited = None, "", None, 0
+        size = min(self._connectors.tool_limit(ctx, connector_id, "get_document_text") or TEXT_BLOCKS, TEXT_BLOCKS)
+        while True:
+            arguments = {"document_id": document_id, "limit": size, **({"cursor": cursor} if cursor else {})}
+            try:
+                page = self._connectors.call(ctx, connector_id, "get_document_text", arguments).structured
+            except McpError as error:
+                if error.code != "LIMIT_EXCEEDED" or waited >= TEXT_WAIT_LIMIT:
+                    raise
+                waited += TEXT_WAIT_SECONDS
+                time.sleep(TEXT_WAIT_SECONDS)
+                continue
+            if not isinstance(page.get("blocks"), list) or page.get("document_id") != document_id or run not in (None, page.get("run_id")):
+                raise McpError("MCP_RESPONSE_INVALID")  # 읽는 사이에 문서가 바뀌면 두 판본을 섞지 않는다
+            run, version = page.get("run_id"), str(page.get("version_id") or "")
+            blocks += page["blocks"]
+            following = page.get("next_cursor")
+            if following is None:
+                break
+            if not page["blocks"] or following == cursor or len(blocks) > MAX_TEXT_BLOCKS:
+                raise McpError("MCP_RESPONSE_INVALID")
+            cursor = following
+        sections = text_sections(blocks)
+        picked = pick_sections(sections, hints, len(sections)) or sections
+        most = max(1, limit // 4)  # 아주 긴 절 하나가 자리를 다 차지하지 않게 한다
+        pieces = {id(section): list(section.pieces(PASSAGE_CHARS)) for section in picked}
+        chosen = picked[:limit]
+        for count in range(limit, 0, -1):  # 조각 수가 자리를 넘으면 뒤의 절을 자르지 않고 절 수를 고르게 줄인다
+            chosen = pick_sections(sections, hints, count) or sections[:count]
+            if sum(min(len(pieces[id(section)]), most) for section in chosen) <= limit:
+                break
+        rows = [{"document_id": document_id, "version_id": version, "block_id": block_id, "page": number, "heading": section.title, "text": text, "tool": "get_document_text"}
+                for section in chosen for block_id, number, text in pieces[id(section)][:most]]
+        return rows[:limit], len(picked) > len(chosen) or any(len(pieces[id(section)]) > most for section in chosen)
 
     def collect_law(self, ctx: ConnectorContext, template: AuthoringTemplate, connector_id: str | None) -> tuple[list[dict[str, Any]], list[str]]:
         """섹션마다 관련 법령 조문을 찾아 [L#] 구간으로 만든다(대조용). 연결이 없거나 실패하면 경고만 남기고 계속한다."""

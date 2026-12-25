@@ -266,7 +266,7 @@ function knowledgeConnectorRoute(method, segments) {
   if (segments.length === 1 && segments[0] === "knowledge-connectors") return make("/api/v1/knowledge-connectors", ["GET"]);
   if (segments.length === 3 && segments[0] === "knowledge-connectors" && SAFE_SEGMENT.test(segments[1]) && segments[2] === "documents") {
     return method === "GET" ? { path: `/api/v1/knowledge-connectors/${encodeURIComponent(segments[1])}/documents`,
-      query: new Set(["project_id", "work_package_id", "document_type"]), strictQuery: true } : { methodRejected: true };
+      query: new Set(["project_id", "work_package_id", "document_type", "workspace_id"]), strictQuery: true, timeoutMs: 60_000 } : { methodRejected: true };
   }
   if (segments[0] === "admin" && segments[1] === "knowledge-connectors") {
     if (segments.length === 2) return make("/api/v1/admin/knowledge-connectors", ["POST"]);

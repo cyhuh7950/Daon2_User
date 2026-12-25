@@ -12,6 +12,7 @@ import hashlib
 from datetime import datetime, timezone
 import json
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence
@@ -60,6 +61,7 @@ DAON2_NOT_READY = frozenset({"NOT_READY", "SCOPE_FORBIDDEN"})
 DAON2_SKIP = DAON2_NOT_READY | {"MCP_TOOL_NOT_ALLOWED", "MCP_FORBIDDEN", "MCP_RATE_LIMITED"}
 # 토큰이 무효·철회·만료(401)면 건너뛰지 않고 지식 연결 확인을 안내한다.
 REJECTED_CONNECTION = "MCP_UNAUTHENTICATED"
+BUSY_WAIT_SECONDS, BUSY_WAIT_LIMIT = 5, 60  # 연결의 분당 호출 한도에 걸렸을 때 한 번, 그리고 한 확인에서 모두 기다리는 시간
 # GraphRAG는 모델을 불러 오래 걸리고 실패 원인이 다양하다(게이트웨이 502/504 등). 어떤 실패든 그 요청만 건너뛴다.
 SKIP_ANY_FAILURE = frozenset({"graphrag"})
 # 승인 자산은 Daon2가 승인·게시한 것만 검색하지만, 명백히 승인이 아닌 상태는 한 번 더 거른다.
@@ -600,6 +602,7 @@ class NotebookKnowledgeEvidence:
             return failed()
         if len(packages) > MAX_PACKAGES:
             return failed("too_many_packages")
+        waited = [0]
         verdicts, budget = [], check_budget()  # 판정 도구 한도는 질문 전체에서 하나다. 패키지가 바뀌어도 새로 시작하지 않는다.
         for package in packages:
             def make(name: str, document_id: str, version_id: str, body: str, score: float, package: Mapping[str, str] = package) -> ExternalEvidence:
@@ -607,17 +610,27 @@ class NotebookKnowledgeEvidence:
 
             try:
                 initial_rules = (rule_lists or {}).get((package["tenant_id"], package["project_id"], package["work_package_id"]))
-                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask, budget, initial_rules, target.direct))
+                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments, waited), make, extraction, message, ask, budget, initial_rules, target.direct))
             except McpError:
                 raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
         return combine(verdicts)
 
-    def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-        """업무 패키지 범위(tenant·project·work_package)를 붙여 Daon2 도구를 한 번 호출한다. 실패한 응답은 ExternalEvidenceError, McpError는 그대로 올린다."""
+    def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any], waited: list[int] | None = None) -> Mapping[str, Any]:
+        """업무 패키지 범위(tenant·project·work_package)를 붙여 Daon2 도구를 한 번 호출한다. 실패한 응답은 ExternalEvidenceError, McpError는 그대로 올린다.
+
+        waited(지금까지 기다린 초)를 주면 연결의 분당 호출 한도에 걸렸을 때 자리가 날 때까지 기다렸다 다시 부른다. 질문을 잇달아 하면 곧 한도가 찬다."""
         if not package.get("tenant_id") or target.daon2_connector_id is None:
             raise _unavailable()
         scope = {"tenant_id": package["tenant_id"], "project_id": package["project_id"], "work_package_id": package["work_package_id"]}
-        result = self._connectors.call(target.daon2_context, target.daon2_connector_id, tool, {"scope": scope, **arguments})
+        while True:
+            try:
+                result = self._connectors.call(target.daon2_context, target.daon2_connector_id, tool, {"scope": scope, **arguments})
+                break
+            except McpError as error:
+                if error.code != "LIMIT_EXCEEDED" or waited is None or waited[0] >= BUSY_WAIT_LIMIT:
+                    raise
+            waited[0] += BUSY_WAIT_SECONDS
+            time.sleep(BUSY_WAIT_SECONDS)
         if result.is_error or not isinstance(result.structured, Mapping):
             raise _unavailable()
         return result.structured
@@ -626,15 +639,11 @@ class NotebookKnowledgeEvidence:
         """온톨로지와 규칙을 근거 형태로 가져온다. 전문가 승인·게시된 것만 쓰고, 지식이 준비되지 않은 패키지는 건너뛴다."""
         if not package.get("tenant_id") or target.daon2_connector_id is None:
             return [], 0
-        scope = {"tenant_id": package["tenant_id"], "project_id": package["project_id"], "work_package_id": package["work_package_id"]}
-        used = [0]
+        used, waited = [0], [0]
 
         def call(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
             used[0] += 1
-            result = self._connectors.call(target.daon2_context, target.daon2_connector_id, tool, {"scope": scope, **arguments})
-            if result.is_error or not isinstance(result.structured, Mapping):
-                raise _unavailable()
-            return result.structured
+            return self.daon2_call(target, package, tool, arguments, waited)
 
         def remaining() -> int:
             return budget - used[0]

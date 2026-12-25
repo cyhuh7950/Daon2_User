@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .audit import ActorType, AuditEventDraft, AuditOutcome
+from .authorization import Action
 from .knowledge_connector_service import ConnectorContext, ConnectorError
 from .mcp_client import McpError
 
@@ -21,6 +23,7 @@ KNOWLEDGE_CONNECTOR_PUBLIC_CODES = frozenset({
     "CONNECTOR_SCOPE_INVALID", "CONNECTOR_CREDENTIAL_INVALID", "CONNECTOR_NOT_FOUND", "CONNECTOR_VERSION_CONFLICT", "CONNECTOR_DISABLED",
     "CONNECTOR_SCOPE_DENIED", "CONNECTOR_CREDENTIAL_UNAVAILABLE", "VIRTUAL_CONNECTOR_FORBIDDEN_IN_PRODUCTION", "CONNECTOR_LIMITS_INVALID", "CONNECTOR_EGRESS_DENIED",
 })
+DOCUMENT_PAGE, MAX_DOCUMENT_PAGES = 100, 10
 _ID = re.compile(r"^kc-[0-9a-f]{32}$")
 
 
@@ -79,6 +82,23 @@ def register_knowledge_connector_routes(app: FastAPI, dependencies: Any, service
             raise HTTPException(status_code=400)
         return value
 
+    def _documents(ctx: ConnectorContext, connector_id: str, args: dict[str, str]) -> list[dict[str, object]]:
+        """list_documents가 없는 실제 연결은 승인 문서 목록으로 대신한다. 그 목록에는 문서 종류가 없어 모두 보여 준다."""
+        tools = next((item.get("allowed_tools") for item in service.list(ctx) if item["connector_id"] == connector_id), None) or ()
+        if "list_documents" in tools or "list_approved_documents" not in tools:
+            return service.call(ctx, connector_id, "list_documents", args).structured["documents"]
+        scope = {key: args[key] for key in ("project_id", "work_package_id")}
+        limit = min(service.tool_limit(ctx, connector_id, "list_approved_documents") or DOCUMENT_PAGE, DOCUMENT_PAGE)
+        found: list[dict[str, object]] = []
+        cursor = None
+        for _ in range(MAX_DOCUMENT_PAGES):
+            page = service.call(ctx, connector_id, "list_approved_documents", {**scope, "limit": limit, **({"cursor": cursor} if cursor else {})}).structured
+            found += [{"document_id": row["document_id"], "title": row["document_name"], "version_id": row.get("version_id")} for row in page["documents"]]
+            cursor = page.get("next_cursor")
+            if not cursor:
+                break
+        return found
+
     @app.get("/api/v1/knowledge-connectors")
     async def list_connectors(request: Request) -> JSONResponse:
         _require_query_keys(request, frozenset())
@@ -92,14 +112,18 @@ def register_knowledge_connector_routes(app: FastAPI, dependencies: Any, service
     @app.get("/api/v1/knowledge-connectors/{connector_id}/documents")
     async def connector_documents(connector_id: str, request: Request) -> JSONResponse:
         """작성 화면의 '기존 제안서 선택' 목록. 서버가 허용한 컬렉션(project_id·work_package_id)만 조회한다."""
-        _require_query_keys(request, frozenset({"project_id", "work_package_id", "document_type"}))
+        _require_query_keys(request, frozenset({"project_id", "work_package_id", "document_type", "workspace_id"}))
         ctx = _viewer(request)
         q = request.query_params
+        if q.get("workspace_id"):  # 실제 연결은 작업공간의 외부 전송 정책을 따르므로 어느 작업공간에서 부르는지 알아야 한다
+            policy_version = dependencies.settings.policy_version
+            dependencies.authorization_service.authorize_action(principal=_principal(request, dependencies), workspace_id=q["workspace_id"], action=Action.VIEW,
+                                                                trace_id=request.state.trace_id, policy_version=policy_version)
+            ctx = replace(ctx, workspace_id=q["workspace_id"], policy_version=policy_version)
         if not q.get("project_id") or not q.get("work_package_id"):
             raise HTTPException(status_code=400)
         args = {"project_id": q["project_id"], "work_package_id": q["work_package_id"], **({"document_type": q["document_type"]} if q.get("document_type") else {})}
-        result = await asyncio.to_thread(service.call, ctx, _id(connector_id), "list_documents", args)
-        return JSONResponse({"data": {"documents": result.structured["documents"]}, "meta": _meta(request)})
+        return JSONResponse({"data": {"documents": await asyncio.to_thread(_documents, ctx, _id(connector_id), args)}, "meta": _meta(request)})
 
     @app.post("/api/v1/admin/knowledge-connectors", status_code=201)
     async def register_connector(body: RegisterBody, request: Request, idempotency_key: str = Header(alias="Idempotency-Key")) -> JSONResponse:

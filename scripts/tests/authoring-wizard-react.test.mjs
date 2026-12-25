@@ -595,6 +595,23 @@ test("기준 문서 입력은 문서 종류를 지정해 조회하고, 비어 �
   } finally { await view.close(); }
 });
 
+test("실제 연결은 작업공간의 업무 패키지에서 문서를 고르고, 고른 범위를 답에 담는다", async () => {
+  const asked = [];
+  const studio = fakeStudio([{ ...BASE_ONLY, state: "collecting", requests: [{ request: "select_knowledge", key: "base_terms" }], pending_questions: [{ key: "base_terms", question: "기준이 될 기존 약관을 선택해 주세요.", kind: "knowledge_ref", required: true, choices: [], document_type: "insurance_terms" }] }]);
+  const kc = `kc-${"b".repeat(32)}`;
+  studio.authoring.listConnectors = async () => [{ connector_id: kc, kind: "daon2_rag", name: "Daon2-RAG", virtual: false, allowed_scopes: [] }];
+  studio.authoring.listKnowledgeScopes = async () => [{ project_id: "p1", work_package_id: "w0", label: "보험 / 빈 묶음" }, { project_id: "p1", work_package_id: "w1", label: "보험 / 약관" }];
+  studio.authoring.listDocuments = async (id, query) => { asked.push([id, query.workPackageId]); return query.workPackageId === "w1" ? [{ document_id: "doc-9", title: "합성 건강 약관.pdf" }] : []; };
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush(); await view.flush(); await view.flush();
+    assert.deepEqual(asked, [[kc, "w0"], [kc, "w1"]]);
+    assert.ok(text(view).includes("합성 건강 약관.pdf"));
+    assert.ok(text(view).includes("보험 / 약관"));
+  } finally { await view.close(); }
+  assert.deepEqual(studio.calls.filter(([name]) => name === "answer"), []);
+});
+
 const UNITS = [{ key: "s1__u1", title: "1.1 배경", status: "done", locked: false, paragraphs: [{ text: "쓴 본문", refs: [] }] }, { key: "s1__u2", title: "1.2 목적", status: "needs_review", locked: false, paragraphs: [{ text: "확인할 본문 [자료 없음]", refs: [] }] }, { key: "s2__u1", title: "2.1 평가", status: "pending", locked: false, paragraphs: [] }];
 const agent = (state, extra = {}) => ({ ...base, mode: "agent", state, units: UNITS, pause_requested: false, pause_reason: null, ...extra });
 const withControls = (studio) => { Object.assign(studio.authoring, { control: async (id, input) => { studio.calls.push(["control", input]); return { state: "generating" }; }, editUnit: async (id, key, input) => { studio.calls.push(["edit", key, input]); return {}; }, outline: async (id, input) => { studio.calls.push(["outline", input]); return { affected: ["s1__u1"], applied: input.confirm }; } }); return studio; };
