@@ -401,18 +401,25 @@ def test_unsupported_or_unlabeled_condition():
 
 
 def test_limits():
+    """읽은 규칙 50개는 모두 대조한다. 뒤쪽 규칙을 「상한」으로 남기면 실제 위반이 가려진다(2026-12-25 실서버: 소멸시효 규칙)."""
     specs = [spec(f"r{i:02d}", ("c1", "c2", "c3")) for i in range(60)]
     daon2 = FakeDaon2({"w1": specs})
-    none = {f"R{i}" for i in range(16, 51)}
-    model = FakeModel(map_all(none=none), answers(("not_stated", "")))
+    model = FakeModel(map_all(), answers(("not_stated", "")))
     result = run_rule_consistency([PKG1], SECTIONS, daon2, model)
     assert daon2.count("ruleset_list") == 3 and len(result["rules"]) == 50
-    assert daon2.count("ruleset_get") == 12 and daon2.count("ruleset_evaluate") == 48
+    assert daon2.count("ruleset_get") == 50 and daon2.count("ruleset_evaluate") == 200
     assert daon2.count("ontology_traverse") == 4  # 조건 3개 + 결과 대상 1개
-    assert len(model.prompts) <= 13 and model.count("rule_mapping") == 1
+    assert len(model.prompts) == 51 and model.count("rule_mapping") == 1
+    assert not [r for r in result["rules"] if r.get("reason") == "상한"]
+    assert result["summary"]["no_clause"] == 50
+
+
+def test_call_limit_marks_the_rest_undetermined(monkeypatch):
+    monkeypatch.setattr("daon2_user_api.authoring.rule_consistency.MAX_EVALUATE_CALLS", 8)
+    daon2 = FakeDaon2({"w1": [spec(f"r{i}", ("c1", "c2", "c3")) for i in range(5)]})
+    result = run_rule_consistency([PKG1], SECTIONS, daon2, FakeModel(map_all(), answers(("not_stated", ""))))
     capped = [r for r in result["rules"] if r.get("reason") == "상한"]
-    assert len(capped) == 3 and all(r["verdict"] == "undetermined" for r in capped)
-    assert result["summary"]["no_clause"] == 47
+    assert daon2.count("ruleset_evaluate") == 8 and len(capped) == 3 and all(r["verdict"] == "undetermined" for r in capped)
 
 
 def test_two_packages_keep_rules_apart_and_share_limits():
