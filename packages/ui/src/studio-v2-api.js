@@ -719,10 +719,11 @@ export async function listKnowledgeConnectors({ signal, fetchImpl = fetch } = {}
   return data.connectors;
 }
 
-export async function listConnectorDocuments(connectorId, { projectId, workPackageId, documentType, signal, fetchImpl = fetch } = {}) {
+export async function listConnectorDocuments(connectorId, { projectId, workPackageId, documentType, workspaceId, signal, fetchImpl = fetch } = {}) {
   if (!/^kc-[0-9a-f]{32}$/u.test(connectorId ?? "")) throw new StudioV2Error("STUDIO_INPUT_INVALID", 0);
   const query = new URLSearchParams({ project_id: projectId, work_package_id: workPackageId });
   if (documentType) query.set("document_type", documentType);
+  if (workspaceId) query.set("workspace_id", workspaceId);
   const { data } = await json(await request("GET", `/bff/api/knowledge-connectors/${connectorId}/documents?${query}`, { signal, fetchImpl }),
     (d) => exact(d, ["documents"]) && Array.isArray(d.documents));
   return data.documents;

@@ -104,7 +104,17 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
     return () => { alive = false; };
   }, [adapter, needsKnowledge]);
   const connector = (connectors ?? []).find((c) => c.connector_id === connectorId);
-  const scope = connector?.allowed_scopes?.[scopeIndex];
+  // 실제 연결은 연결마다 범위를 정해 두지 않으므로 이 작업공간이 볼 수 있는 업무 패키지에서 고른다.
+  const [openScopes, setOpenScopes] = useState([]);
+  const needsScopes = Boolean(connector) && !connector.virtual && !connector.allowed_scopes?.length;
+  useEffect(() => {
+    if (!needsScopes || typeof adapter.listKnowledgeScopes !== "function") { setOpenScopes([]); return undefined; }
+    let alive = true;
+    adapter.listKnowledgeScopes().then((list) => { if (alive) setOpenScopes(list); }).catch(() => { if (alive) setOpenScopes([]); });
+    return () => { alive = false; };
+  }, [adapter, needsScopes, connectorId]);
+  const scopes = needsScopes ? openScopes : connector?.allowed_scopes ?? [];
+  const scope = scopes[scopeIndex];
   useEffect(() => {
     if (!connector || !scope) { setDocuments([]); return undefined; }
     let alive = true;
@@ -112,7 +122,7 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
       .then((list) => {
         if (!alive) return;
         // 사용자가 컬렉션을 고르지 않았다면, 해당 문서 종류가 있는 첫 컬렉션으로 자동 이동한다.
-        if (list.length === 0 && !scopeChosenByUser.current && scopeIndex + 1 < (connector.allowed_scopes ?? []).length) { setScopeIndex(scopeIndex + 1); return; }
+        if (list.length === 0 && !scopeChosenByUser.current && scopeIndex + 1 < scopes.length) { setScopeIndex(scopeIndex + 1); return; }
         setDocuments(list);
       }).catch(() => { if (alive) setDocuments([]); });
     return () => { alive = false; };
@@ -149,8 +159,8 @@ function Questions({ session, sources, adapter, onSubmit, busy }) {
         {connectors === null ? <p role="status">…</p> : connectors.length === 0 ? <p>{msg("authoring.no_connectors")}</p> : <>
           <label>{msg("authoring.connector")} <select value={connectorId} onChange={(event) => { setConnectorId(event.target.value); setScopeIndex(0); setPicked([]); }}>
             {connectors.map((c) => <option key={c.connector_id} value={c.connector_id}>{c.name}{c.virtual ? ` ${msg("authoring.virtual")}` : ""}</option>)}</select></label>
-          {(connector?.allowed_scopes ?? []).length > 1 && <label> {msg("authoring.scope")} <select value={scopeIndex} onChange={(event) => { scopeChosenByUser.current = true; setScopeIndex(Number(event.target.value)); setPicked([]); }}>
-            {connector.allowed_scopes.map((s, i) => <option key={i} value={i}>{s.project_id} / {s.work_package_id}</option>)}</select></label>}
+          {scopes.length > 1 && <label> {msg("authoring.scope")} <select value={scopeIndex} onChange={(event) => { scopeChosenByUser.current = true; setScopeIndex(Number(event.target.value)); setPicked([]); }}>
+            {scopes.map((s, i) => <option key={i} value={i}>{s.label ?? `${s.project_id} / ${s.work_package_id}`}</option>)}</select></label>}
           <div role="group" aria-label={DOCUMENT_GROUP_LABEL[documentType] ?? msg("authoring.group.default")}>{documents.map((d) => <label key={d.document_id} style={{ display: "block" }}>
             <input type="checkbox" checked={picked.includes(d.document_id)} onChange={() => setPicked((list) => list.includes(d.document_id) ? list.filter((x) => x !== d.document_id) : [...list, d.document_id].slice(0, 10))} /> {d.title}</label>)}
             {documents.length === 0 && <p>{msg("authoring.no_documents")}</p>}</div></>}</div>}
