@@ -288,6 +288,13 @@ def test_above_band_ignores_thin_accent_bar():
     assert out.getpixel((20, 300)) == (255, 255, 255) and out.getpixel((300, 680)) == (255, 255, 255)
 
 
+def test_above_band_keeps_the_accent_bar_on_the_left_edge():
+    """그림을 줄이는 장면에서도 강조 막대는 다른 장면처럼 화면 왼쪽 끝에 있어야 한다."""
+    out = _banded(lambda image: image.paste((40, 90, 220), (0, 0, 14, 720)))
+    assert out.getpixel((3, 300)) == (40, 90, 220) and out.getpixel((3, 700)) == (40, 90, 220)
+    assert all(out.getpixel((x, 300)) == (255, 255, 255) for x in range(18, 200))
+
+
 def test_above_band_splits_band_where_picture_starts():
     def cover(image):
         image.paste((30, 40, 70), (0, 0, 800, 720))

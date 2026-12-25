@@ -136,12 +136,19 @@ def _above_band(png: bytes) -> bytes:
         row = height - 1 - height // 50
         split = next((x for x in range(width // 50, width)
                       if max(abs(a - b) for a, b in zip(picture.getpixel((x, row)), left)) > 12), width)
+    # 왼쪽 강조 막대는 그림과 함께 안쪽으로 밀리지 않게 떼어 화면 끝에 다시 놓는다
+    accent = picture.getpixel((4, height // 2))
+    bar = next((x for x in range(4, width // 50) if max(abs(a - b) for a, b in zip(picture.getpixel((x, height // 2)), accent)) > 12), 0) if accent != left else 0
+    if bar:
+        picture.paste(left, (0, 0, bar + 3, height))
     margin = (width - wide) // 2
     canvas = Image.new("RGB", (width, height), left)
     canvas.paste(right, (width - margin - 1, 0, width, height))
     if split < width:
         canvas.paste(right, (margin + split * tall // height, tall, width, height))
     canvas.paste(picture.crop((2, 0, width - 2, height)).resize((wide, tall), Image.LANCZOS), (margin, 0))
+    if bar:
+        canvas.paste(accent, (0, 0, bar, height))
     out = io.BytesIO()
     canvas.save(out, "PNG")
     return out.getvalue()
