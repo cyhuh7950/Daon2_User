@@ -54,6 +54,21 @@ class TextOutlineTests(unittest.TestCase):
         self.assertIn("이어지는 둘째 쪽이다.", found[0].text)
         self.assertEqual([s.page for s in pick_sections(found, ["일정계획"], 5)], [1])
 
+    def test_article_titles_without_brackets(self):
+        text = f"제 1 조 목적\n{BODY}\n제 5 조 제2항에 따라 지급한다\n제 6 조 및 제 7 조\n제 1 조의 2 보험금의 지급사유\n{BODY}\n제 3 조 회사는 이 계약에서 정한 돈을 지급한다."
+        found = text_sections(blocks(text, f"제 2 조 용어의 정의\n{BODY}"))
+        self.assertEqual([s.title for s in found], ["제 1 조 목적", "제 1 조의 2 보험금의 지급사유", "제 2 조 용어의 정의"])
+        self.assertIn("제 5 조 제2항에 따라 지급한다", found[0].text)
+
+    def test_a_guide_page_that_only_points_at_articles_is_skipped(self):
+        guide = "상황별 목차 안내\n청약을 철회하고 싶어요\n제2조(청약의 철회)\n계약을 해지하고 싶어요\n제33조(계약자의 임의해지)\n주소가 바뀌었어요\n제11조(주소변경통지)\n보험나이는 어떻게 계산하나요"
+        found = text_sections(blocks(guide, f"제1조(목적)\n{BODY}", f"제2조(청약의 철회)\n{BODY}"))
+        self.assertEqual([(s.title, s.page) for s in found], [("제1조(목적)", 2), ("제2조(청약의 철회)", 3)])
+
+    def test_a_real_page_with_numbers_on_their_own_lines_is_kept(self):
+        page = "\n".join(f"제 {n} 조 {title}\n{BODY}\n{BODY}\n{BODY}\n{n}" for n, title in enumerate(("목적", "제1회 보험료의 납입", "회사의 손해배상책임"), start=1))
+        self.assertEqual([s.title for s in text_sections(blocks(page))], ["제 1 조 목적", "제 2 조 제1회 보험료의 납입", "제 3 조 회사의 손해배상책임"])
+
     def test_an_annex_is_not_the_body_of_the_last_article(self):
         for start in ("[별표1] 보험금 지급기준표", "별표1", "<별지 2>"):
             with self.subTest(start):

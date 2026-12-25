@@ -13,14 +13,16 @@ from typing import Any
 _SPACE = re.compile(r"[\s\uf000-\uf0ff]+")  # PDF에서 뽑은 글에는 빈칸 자리에 사용자 영역 글자가 섞인다
 _ARTICLE_OPEN = re.compile(r"제\s*\d+(?:-\d+)?\s*조(?:\s*의\s*\d+)?\s*[\[(【]")
 _ARTICLE = re.compile(r"제\s*\d+(?:-\d+)?\s*조(?:\s*의\s*\d+)?\s*(?:\[[^\]]{1,80}\]|\((?:[^()]|\([^()]*\)){1,80}\)|【[^】]{1,80}】)")
+_ARTICLE_BARE = re.compile(r"제\s*\d+(?:-\d+)?\s*조(?:\s*의\s*\d+)?\s+(?!제\s*\d+\s*[조항호관장]|및 |또는 |내지 |에|의 |을 |를 |은 |는 |이 |가 )[가-힣“‘\"'].{1,50}")  # 「제 1 조 목적」처럼 괄호 없는 제목
 _CHAPTER = re.compile(r"(?:제\s*\d+\s*[편장절관](?:\s*의\s*\d+)?\s+\S.{0,50}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*\.\s*\S.{0,50})")
 _NUMBERED = re.compile(r"\d{1,2}(?:\.\d{1,2}){0,3}\.?\s+[가-힣A-Za-z].{0,38}")
-_SENTENCE = re.compile(r"(?:다|함|음|임)[.\s]*$|[,:;]$")
+_SENTENCE = re.compile(r"(?:다|함|음|(?<!책)임)[.\s]*$|[,:;]$")
 _CONTENTS_LINE = re.compile(r"(?:[.·…]\s*){3,}\d*\s*$|\s\d{1,4}$")
 _ANNEX = re.compile(r"[\[<【(]\s*(?:별\s*[표첨지]|부록|붙임)\s*\d*.*|별\s*[표첨지]\s*\d*")  # 조문 뒤의 별표. 마지막 조의 본문으로 붙이지 않는다
 _PATH = re.compile(r"[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*\.[^>]{1,60}(?:>[^>]{1,80})+")  # 쪽마다 되풀이되는 「Ⅰ. 장 > 1. 절」 줄
 _PAGE_MARK = re.compile(r"\d{1,4}|https?://\S+")  # 차례에서 따로 떨어진 쪽 번호, 안내 쪽의 링크
 _MIN_BODY = 15  # 이보다 짧으면 차례의 줄이거나 제목만 있는 자리다
+_GUIDE_WORDS = 40  # 조 제목 하나에 딸린 글이 평균 이보다 짧은 쪽은 조항 위치 안내다. 쪽 번호가 함께 있으면 두 배까지 차례로 본다
 _ARTICLE_PAGES = 0.3  # 이 비율 넘는 쪽에 조 제목이 있으면 조문 문서로 본다
 
 
@@ -62,7 +64,7 @@ def _article(line: str) -> str | None:
     """조 제목이면 그 제목. 뒤에 조사나 낱말이 바로 이어지면 본문 속 인용이다."""
     found = _ARTICLE.match(line)
     if found is None:
-        return None
+        return line if _ARTICLE_BARE.fullmatch(line) and not _SENTENCE.search(line) else None
     rest = line[found.end():]
     return found[0] if not rest or re.match(r"\s*[①-⑳]|\s+(?!제\s*\d|및 |또는 |에 |의 |을 |를 )\S", rest) else None
 
@@ -87,10 +89,15 @@ def _contents_pages(rows: Sequence[tuple[str, int, str]], title_of: Any) -> set[
     """제목마다 본문 대신 쪽 번호나 링크만 붙은 쪽(차례·안내)."""
     titles: dict[int, int] = {}
     marks: dict[int, int] = {}
+    words: dict[int, int] = {}
     for _, page, line in rows:
-        titles[page] = titles.get(page, 0) + (title_of(line) is not None or title_of(line.rstrip("0123456789 ")) is not None)
+        titled = title_of(line) is not None or title_of(line.rstrip("0123456789 ")) is not None
+        titles[page] = titles.get(page, 0) + titled
+        words[page] = words.get(page, 0) + (0 if titled else len(line))
         marks[page] = marks.get(page, 0) + (_PAGE_MARK.fullmatch(line) is not None or _CONTENTS_LINE.search(line) is not None)
-    return {page for page, count in titles.items() if count >= 3 and marks[page] >= count / 2}
+    if title_of is not _article:
+        return {page for page, count in titles.items() if count >= 3 and marks[page] >= count / 2}
+    return {page for page, count in titles.items() if count >= 3 and words[page] < count * _GUIDE_WORDS * (2 if marks[page] >= count / 2 else 1)}
 
 
 def text_sections(blocks: Sequence[Mapping[str, Any]]) -> list[Section]:
