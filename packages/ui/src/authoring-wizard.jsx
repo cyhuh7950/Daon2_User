@@ -47,7 +47,9 @@ const LOAD_ALERT_AFTER = 3; // 상태 조회가 이만큼 이어서 실패해야
 const isFinalFailure = (e) => e?.status === 0 || (e?.status >= 400 && e?.status < 500 && e.status !== 408 && e.status !== 429);
 const DOCUMENT_GROUP_LABEL = { proposal: msg("authoring.group.proposal"), insurance_terms: msg("authoring.group.insurance_terms"), contract: msg("authoring.group.contract") };
 const DIFF_LABEL = { unchanged: msg("authoring.diff.unchanged"), modified: msg("authoring.diff.modified"), new: msg("authoring.diff.new") };
-const RELATION_LABEL = { related: msg("authoring.relation.related"), possible_conflict: msg("authoring.relation.possible_conflict") };
+const RELATION_LABEL = { related: msg("authoring.relation.related"), possible_conflict: msg("authoring.relation.possible_conflict"), unchecked: msg("authoring.relation.unchecked") };
+const LAW_REASONS = ["no_law_connection", "no_law_articles", "law_server_failed", "law_model_failed", "law_check_failed"];
+const lawReason = (code) => msg(`authoring.law.reason.${LAW_REASONS.includes(code) ? code : "no_law_articles"}`);
 const PLACEHOLDER = msg("authoring.placeholder");
 
 function StepBar({ state }) {
@@ -192,6 +194,25 @@ function choiceOptionId(choice) {
   return choice.template_id ?? null;
 }
 
+// 확정 전에 보는 사용할 지식·점검 규칙·가정(S4-14, 읽기 전용). 예전 세션이거나 읽지 못했으면 「없음」이 아니라 「확인하지 못함」이다.
+function PlanBasis({ basis }) {
+  const none = msg("authoring.review.basis.none"), unknown = msg("authoring.review.basis.unavailable");
+  const part = (group, text) => (group?.status === "ready" ? { items: group.items.map(text), more: group.truncated } : group?.status === "none" ? none : unknown);
+  const rows = {
+    knowledge: part(basis?.knowledge, (item) => msg("authoring.review.basis.package", { project: item.project_name, package: item.work_package_name })),
+    rules: part(basis?.rules, (item) => (item.revision == null ? item.name : msg("authoring.review.basis.revision", item))),
+    assumptions: Array.isArray(basis?.assumptions) ? (basis.assumptions.length ? { items: basis.assumptions.map((item) => msg("authoring.review.basis.assumption", { name: item.name, value: item.default })) } : none) : unknown,
+  };
+  const list = (items) => <ul>{items.map((text, i) => <li key={i}>{text}</li>)}</ul>;
+  return <section aria-label={msg("authoring.review.basis")}>
+    <h3>{msg("authoring.review.basis")} <InfoTip label={msg("authoring.review.basis")}>{msg("authoring.review.basis.help")}</InfoTip></h3>
+    <dl>{Object.entries(rows).map(([key, value]) => <div key={key}><dt>{msg(`authoring.review.basis.${key}`)}</dt>
+      <dd>{typeof value === "string" ? value : value.items.length > 5
+        ? <details><summary>{msg(value.more ? "authoring.review.basis.count_more" : "authoring.review.basis.count", { count: value.items.length })}</summary>{list(value.items)}</details>
+        : list(value.items)}</dd></div>)}</dl>
+  </section>;
+}
+
 function Review({ session, sources = [], onConfirm, busy }) {
   const [requirements, setRequirements] = useState(session.requirements);
   const [sections, setSections] = useState(session.plan?.sections ?? []);
@@ -283,6 +304,7 @@ function Review({ session, sources = [], onConfirm, busy }) {
           {shape.candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></p>
         : shape.candidates.length === 1 ? <p><small>{msg("authoring.review.format.style", { name: shape.candidates[0].name })}</small></p>
         : <p><small>{msg("authoring.review.format.basic")}</small></p>)}</fieldset>
+    <PlanBasis basis={session.plan?.basis} />
     {requirementsMissing && <p role="status">{msg("authoring.review.requirements_missing")}</p>}
     <div className="studio-row"><button type="button" className="studio-btn studio-btn--primary"
       disabled={busy || requirementsMissing || !format || targetValue === undefined || (outlineMeta !== null && (pagesInvalid || outline.some((row) => !row.title.trim())))}
@@ -366,7 +388,7 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
     </>}
     {tab === "law" && (lawCheck?.rows?.length ? <div><p role="note">{lawCheck.notice}</p><table className="studio-table"><thead><tr><th>{msg("authoring.law.col.clause")}</th><th>{msg("authoring.law.col.law")}</th><th>{msg("authoring.law.col.judgement")}</th><th>{msg("authoring.law.col.memo")}</th></tr></thead>
       <tbody>{lawCheck.rows.map((r, i) => <tr key={i}><td>{r.section_title}</td><td>{r.law}</td><td>{RELATION_LABEL[r.relation] ?? r.relation}</td><td>{r.note}</td></tr>)}</tbody></table></div>
-      : <p>{msg("authoring.law.none", { reason: lawCheck?.reason ? `(${lawCheck.reason})` : "" })}</p>)}
+      : <p>{lawReason(lawCheck?.reason)}</p>)}
     {tab === "coverage" && <table className="studio-table">
       <thead><tr><th>ID</th><th>{msg("authoring.review.col.requirement")}</th><th>{msg("authoring.coverage.col.section")}</th><th>{msg("authoring.coverage.col.state")}</th></tr></thead>
       <tbody>{document.coverage.map((c) => <tr key={c.requirement_id}>
@@ -375,7 +397,7 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
         <td>{STATUS_LABEL[c.status]}</td>
       </tr>)}</tbody>
     </table>}
-    {tab === "checks" && document.checks.map((c) => <section key={c.id}><h3>{c.title}</h3>{c.status === "skipped" ? <p>{msg("authoring.check.skipped", { reason: c.reason })}</p>
+    {tab === "checks" && document.checks.map((c) => <section key={c.id}><h3>{c.title}</h3>{c.status === "skipped" ? <p>{msg("authoring.check.skipped", { reason: c.id === "law_crosscheck" ? lawReason(c.reason) : c.reason })}</p>
       : c.id === "terms_rule_consistency" ? <RuleConsistency check={c} />
       : c.results ? <>{c.basis === "outline" && <p role="note"><small>{msg("authoring.check.outline_basis")}</small></p>}
         <ul>{c.results.map((r) => <li key={r.rule_id}>{r.status === "pass" ? msg("authoring.rule.pass") : r.status === "fail" ? msg("authoring.rule.fail") : msg("authoring.rule.review")} — {r.message}</li>)}</ul></>
@@ -392,7 +414,7 @@ function Result({ document, formats = [], onDownload, onOpenEvidence }) {
         : c.id === "docx_check" ? <><p>{msg("authoring.check.docx", { issues: c.summary?.issues ?? 0 })}</p>{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{msg("authoring.check.docx_item", { location: item.location, code: msg(DOCX_CODES.includes(item.code) ? `authoring.docx_code.${item.code}` : "authoring.docx_code.other"), detail: item.detail ? ` (${item.detail})` : "" })}</li>)}</ul>}</>
         : c.id === "template_cleanup" ? <><p>{msg("authoring.check.template_cleanup", { texts: c.summary?.removed_texts ?? 0, pictures: c.summary?.removed_pictures ?? 0, kept: c.summary?.kept_small_pictures ?? 0 })}</p>{(c.summary?.kept_cover_pictures ?? 0) > 0 && <p>{msg("authoring.check.kept_cover_pictures")}</p>}{(c.items ?? []).length > 0 && <ul>{c.items.map((item, i) => <li key={i}>{item}</li>)}</ul>}</>
         : c.id === "terms_change_summary" ? <p>{msg("authoring.check.change_summary", { unchanged: c.summary?.unchanged ?? 0, modified: c.summary?.modified ?? 0, new: c.summary?.new ?? 0, delete_suggested: c.summary?.delete_suggested ?? 0 })}</p>
-        : c.id === "law_crosscheck" ? <p>{msg("authoring.check.law_summary", { related: c.summary?.related ?? 0, conflict: c.summary?.possible_conflict ?? 0 })} <small>{msg("authoring.check.law_hint")}</small></p>
+        : c.id === "law_crosscheck" ? <p>{msg("authoring.check.law_summary", { related: c.summary?.related ?? 0, conflict: c.summary?.possible_conflict ?? 0, unchecked: c.summary?.unchecked ?? 0 })} <small>{msg("authoring.check.law_hint")}</small></p>
         : <p>{msg("authoring.check.coverage_summary", { covered: c.summary?.covered ?? 0, partial: c.summary?.partial ?? 0, missing: c.summary?.missing ?? 0 })}</p>}</section>)}
     {tab === "open" && <ul>
       {(document.assumptions ?? []).filter((item) => item.default !== PLACEHOLDER).map((item) => <li key={item.key}>

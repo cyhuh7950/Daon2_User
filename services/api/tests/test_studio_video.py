@@ -511,7 +511,7 @@ class VideoOutlineConfirmTests(unittest.TestCase):
         self.assertEqual(body["scenes"], [])
         self.assertEqual([(s["title"], s["narration_summary"]) for s in body["outline_review"]],
                          [(s["headline"], s["narration"]) for s in PLAN["slides"]])
-        self.assertEqual(body["outline_review"][1]["bullets"], ["기한 접수일부터 3일 이내", "한도 한도 1,000,000원"])
+        self.assertEqual(body["outline_review"][1]["bullets"], ["기한: 접수일부터 3일 이내", "한도: 한도 1,000,000원"])
         self.assertEqual((self.factory_calls, self.client.calls, self.composed), (0, [], []))
         self.assertEqual(result.assets, ())
         self.assertNotIn("tts_engine", result.generated_with)

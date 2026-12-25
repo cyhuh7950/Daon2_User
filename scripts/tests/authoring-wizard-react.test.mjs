@@ -176,6 +176,37 @@ test("검토 단계: 요구사항 수정·삭제·섹션 순서 후 확정하면
   } finally { await view.close(); }
 });
 
+const reviewWith = (basis) => ({ ...base, state: "review", pending_questions: [], requests: [], revision_no: 3, requirements: [{ id: "REQ-001", text: "다중 인증", mandatory: true, category: "", refs: [] }],
+  plan: { sections: [{ key: "a", title: "1. 사업의 이해", purpose: "", knowledge_refs: [], requirement_ids: ["REQ-001"] }], ...(basis ? { basis } : {}) } });
+const basisText = async (basis) => {
+  const studio = fakeStudio([reviewWith(basis)]);
+  const view = await mount(studio, { outputId: OID });
+  try {
+    await view.flush();
+    const rows = Object.fromEntries(findElements(view.container, (n) => n.tagName === "DT").map((dt) => [dt.textContent, findElements(dt.parentNode, (n) => n.tagName === "DD")[0].textContent]));
+    await view.click(buttonByText(view.container, "확정하고 초안 만들기"));
+    assert.equal(studio.calls.filter((c) => c[0] === "review").length, 1);
+    return { 지식: rows["사용할 지식"], 규칙: rows["점검 규칙"], 가정: rows["가정"] };
+  } finally { await view.close(); }
+};
+
+test("확정 전에 사용할 지식·점검 규칙·가정이 보이고, 없는 것과 읽지 못한 것을 구별한다", async () => {
+  assert.deepEqual(await basisText({ knowledge: { status: "ready", items: [{ project_name: "보험", work_package_name: "약관" }] },
+    rules: { status: "ready", truncated: false, items: [{ name: "청약철회", revision: 3 }] }, assumptions: [{ name: "가격과 일정 정보", default: "[작성 필요]" }] }),
+  { 지식: "보험 / 약관", 규칙: "청약철회 (개정 3)", 가정: "가격과 일정 정보: [작성 필요]" });
+  assert.deepEqual(await basisText({ knowledge: { status: "none", items: [] }, rules: { status: "none", items: [], truncated: false }, assumptions: [] }),
+    { 지식: "없음", 규칙: "없음", 가정: "없음" });
+  assert.deepEqual(await basisText({ knowledge: { status: "unavailable", items: [] }, rules: { status: "unavailable", items: [], truncated: false }, assumptions: [] }),
+    { 지식: "확인하지 못함", 규칙: "확인하지 못함", 가정: "없음" });
+  assert.deepEqual(await basisText(undefined), { 지식: "확인하지 못함", 규칙: "확인하지 못함", 가정: "확인하지 못함" });
+});
+
+test("점검 규칙이 많으면 개수로 접어 두고, 끝까지 읽지 못했으면 이상으로 적는다", async () => {
+  const items = Array.from({ length: 50 }, (_, i) => ({ name: `규칙${i + 1}`, revision: 1 }));
+  const shown = await basisText({ knowledge: { status: "none", items: [] }, rules: { status: "ready", truncated: true, items }, assumptions: [] });
+  assert.ok(shown.규칙.startsWith("50개 이상규칙1 (개정 1)"), shown.규칙);
+});
+
 test("문장까지 확인된 장표 문단은 근거 확인으로, 아닌 문단은 근거에 없는 부분을 도움말로 보인다", async () => {
   const document = { ...DOCUMENT, sections: [{ key: "a", title: "1. 사업의 이해", paragraphs: [
     { text: "6명이 상주한다", refs: [], origin: "new", support: "verified" },
@@ -466,6 +497,23 @@ test("약관 결과: 변경 표시 탭이 유지·수정·신규와 삭제 제�
     await view.click(buttonByText(view.container, "점검"));
     assert.ok(text(view).includes("유지 1 · 수정 1 · 신규 1 · 삭제 제안 1"));
   } finally { await view.close(); }
+});
+
+test("계약서 결과: 대조하지 못한 조문과 못 한 까닭을 말로 보인다", async () => {
+  const check = CONTRACT_DOC.checks[0];
+  for (const [law, shown] of [
+    [{ ...check, summary: { related: 0, possible_conflict: 0, unchecked: 1 }, rows: [{ ...check.rows[0], relation: "unchecked", note: "" }] }, ["대조하지 못함", "대조하지 못함 1"]],
+    [{ ...check, status: "skipped", reason: "no_law_connection", summary: undefined, rows: [] }, ["등록된 법령 연결이 없습니다", "등록된 법령 연결이 없습니다"]]]) {
+    const view = await mount(fakeStudio([{ ...BASE_ONLY, style: "contract", state: "completed", pending_questions: [], requests: [], revision_no: 5, document: { ...CONTRACT_DOC, checks: [law] } }]), { outputId: OID });
+    try {
+      await view.flush();
+      await view.click(buttonByText(view.container, "법령 대조"));
+      assert.ok(text(view).includes(shown[0]), shown[0]);
+      await view.click(buttonByText(view.container, "점검"));
+      assert.ok(text(view).includes(shown[1]), shown[1]);
+      assert.ok(!text(view).includes("no_law_connection"));
+    } finally { await view.close(); }
+  }
 });
 
 test("계약서 결과: 법령 대조 탭이 면책 문구와 충돌 가능 표시를 보인다", async () => {

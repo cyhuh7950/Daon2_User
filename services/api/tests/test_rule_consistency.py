@@ -41,7 +41,7 @@ def test_string_marker_facts_carry_original_value():
 
 
 @pytest.mark.parametrize("bad", [
-    cond("s", "boolean", "EQUALS", True, quantifier="ANY"),
+    cond("s", "boolean", "EQUALS", True, quantifier="EXACTLY_ONE"),
     cond("s", "boolean", "EQUALS", True, reference="other"),
     cond("s", "integer", "GREATER_THAN", 1, temporal_window={"days": 3}),
     cond("s", "date", "EQUALS", "2026-01-01"),
@@ -53,6 +53,23 @@ def test_string_marker_facts_carry_original_value():
 def test_unsupported_conditions_raise(bad):
     with pytest.raises(UnsupportedCondition):
         condition_values(bad)
+
+
+def test_any_quantifier_gives_the_same_values_as_all():
+    """대조는 사실마다 값을 하나만 넣는다. 값이 하나면 「하나라도」와 「모두」의 결과가 같고, Daon2 판정기도 둘을 구별하지 않는다."""
+    for datatype, operator, value in (("boolean", "EQUALS", True), ("integer", "GREATER_THAN", 180), ("string", "EQUALS", "배우자형")):
+        assert condition_values(cond("s", datatype, operator, value, quantifier="ANY")) == condition_values(cond("s", datatype, operator, value))
+
+
+def test_rule_with_any_conditions_is_checked_against_the_draft():
+    daon2, model = three_rule_setup()
+    expected = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
+    daon2, model = three_rule_setup()
+    for condition in daon2.catalog["w1"][0]["formal"]["if"]:
+        condition["quantifier"] = "ANY"
+    rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
+    assert rule["verdict"] == "match"
+    assert rule == expected
 
 
 def test_missing_quantifier_is_treated_as_all():
@@ -372,7 +389,7 @@ def test_s0_not_satisfied_is_undetermined():
 
 def test_unsupported_or_unlabeled_condition():
     daon2, model = three_rule_setup()
-    daon2.catalog["w1"][0]["formal"]["if"][0]["quantifier"] = "ANY"
+    daon2.catalog["w1"][0]["formal"]["if"][0]["quantifier"] = "EXACTLY_ONE"
     daon2.labels = {}
     rule = by_id(run_rule_consistency([PKG1], SECTIONS, daon2, model))["r1"]
     assert (rule["verdict"], rule["reason"]) == ("undetermined", "조건 형식")

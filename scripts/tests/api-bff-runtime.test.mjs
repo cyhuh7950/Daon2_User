@@ -11,6 +11,7 @@ import {
   createBffProxy,
   parseInternalApiBase,
   parsePublicGatewayOrigin,
+  selectGatewayOrigin,
 } from "../../apps/web/lib/bff-api-proxy.js";
 
 test('S44 capacity BFF forwards only literal1 on workspace and system paths',async()=>{
@@ -371,6 +372,63 @@ test("BFF wsl_http_qa public origin은 RFC1918 IP HTTP만 허용한다", () => {
     "http://172.27.253.53:3330/path",
   ]) {
     assert.throws(() => parsePublicGatewayOrigin(invalid, "wsl_http_qa"), BffConfigurationError);
+  }
+});
+
+test("추가 접속 주소는 요청 Host와 같을 때만 고르고, 아니면 공개 주소를 쓴다", () => {
+  const main = "http://192.168.40.84:3340";
+  const extra = "http://100.69.135.19:3340, http://10.0.0.5:3340";
+  const pick = (host, list = extra) => selectGatewayOrigin(main, list, host, "wsl_http_qa").origin;
+  assert.equal(pick("100.69.135.19:3340"), "http://100.69.135.19:3340");
+  assert.equal(pick("10.0.0.5:3340"), "http://10.0.0.5:3340");
+  for (const host of ["192.168.40.84:3340", "100.69.135.20:3340", "evil.example.com", "", null]) assert.equal(pick(host), main);
+  for (const empty of [undefined, "", "  "]) assert.equal(selectGatewayOrigin(main, empty, "100.69.135.19:3340", "wsl_http_qa").origin, main);
+  assert.equal(selectGatewayOrigin("https://app.example.com", "https://alt.example.com", "alt.example.com", "production").origin, "https://alt.example.com");
+});
+
+test("추가 접속 주소 목록에 잘못된 값이 있으면 조용히 넘기지 않고 설정 오류로 막는다", () => {
+  for (const bad of ["http://8.8.8.8:3340", "http://100.63.0.1:3340", "http://100.128.0.1:3340", "http://100.69.135.19", "http://daon.example.com:3340",
+    "https://100.69.135.19:3340", "http://100.69.135.19:3340/path", "http://user:pw@100.69.135.19:3340", "*", "http://100.69.135.19:3340,", "http://100.64.0.0/10"]) {
+    assert.throws(() => selectGatewayOrigin("http://192.168.40.84:3340", bad, "192.168.40.84:3340", "wsl_http_qa"), BffConfigurationError, bad);
+  }
+  // 공개 주소가 https인 서버에서 http 주소를 섞으면 로그인 쿠키가 저장되지 않으므로 받지 않는다.
+  assert.throws(() => selectGatewayOrigin("https://app.example.com", "http://100.69.135.19:3340", "app.example.com", "production"), BffConfigurationError);
+  // 공개 주소 자리에는 Tailscale 대역을 지금처럼 받지 않는다.
+  assert.throws(() => parsePublicGatewayOrigin("http://100.69.135.19:3340", "wsl_http_qa"), BffConfigurationError);
+});
+
+test("BFF Route는 추가 주소에서도 로그인 쓰기를 받고, 목록 밖과 서로 다른 주소는 403으로 막는다", async () => {
+  const route = await import("../../apps/web/app/bff/api/[...path]/route.js");
+  const values = {
+    DAON_API_INTERNAL_URL: "http://api:8000", DAON_RUNTIME_PROFILE: "wsl_http_qa", DAON_BFF_PROFILE: "wsl_http_qa",
+    DAON_PUBLIC_GATEWAY_URL: "http://192.168.40.84:3340", DAON_ADDITIONAL_GATEWAY_URLS: "http://100.69.135.19:3340",
+  };
+  const before = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  const forwarded = [];
+  try {
+    Object.assign(process.env, values);
+    globalThis.fetch = async (_url, init) => {
+      forwarded.push(new Headers(init.headers).get("x-daon-csrf-origin"));
+      return Response.json({ data: {}, meta: {} });
+    };
+    const send = (host, origin) => route.POST(new Request(`http://${host}/bff/api/session/logout`, {
+      method: "POST", body: "{}",
+      headers: { Host: host, Origin: origin, Referer: `${origin}/notebooks`, "Content-Type": "application/json", Cookie: "daon_session=opaque-session" },
+    }), { params: Promise.resolve({ path: ["session", "logout"] }) });
+    const main = "http://192.168.40.84:3340", extra = "http://100.69.135.19:3340", other = "http://100.69.135.20:3340";
+    assert.equal((await send("192.168.40.84:3340", main)).status, 200);
+    assert.equal((await send("100.69.135.19:3340", extra)).status, 200);
+    assert.deepEqual(forwarded, [main, extra]);
+    for (const [host, origin] of [["100.69.135.20:3340", other], ["100.69.135.19:3340", main], ["192.168.40.84:3340", extra], ["100.69.135.19:3340", other]]) {
+      assert.equal((await send(host, origin)).status, 403, `${host} ${origin}`);
+    }
+    assert.equal(forwarded.length, 2);
+    process.env.DAON_ADDITIONAL_GATEWAY_URLS = "http://8.8.8.8:3340";
+    assert.equal((await send("192.168.40.84:3340", main)).status, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
 });
 

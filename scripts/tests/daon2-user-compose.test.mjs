@@ -37,6 +37,15 @@ test("S42 기존 알림 flag는 API·두 worker에만 default false로 전달된
   }
 });
 
+test("추가 접속 주소 목록은 API와 web에 같은 값으로 전달되고 기본은 빈 값이다", async () => {
+  const document = parse(await readFile(composeUrl, "utf8"));
+  const key = "DAON_ADDITIONAL_GATEWAY_URLS";
+  for (const [name, service] of Object.entries(document.services)) {
+    if (["api", "web"].includes(name)) assert.equal(service.environment[key], "${DAON_ADDITIONAL_GATEWAY_URLS-}", name);
+    else assert.equal(Object.hasOwn(service.environment || {}, key), false, name);
+  }
+});
+
 test("S39 적용 flag는 API에만 전달하며 미설정 false·명시 true 계약을 보존한다", async () => {
   const document = parse(await readFile(composeUrl, "utf8"));
   const flag = "DAON_ORGANIZATION_ADMIN_V2_ENABLED";

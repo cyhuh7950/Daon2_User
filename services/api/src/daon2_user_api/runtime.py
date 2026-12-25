@@ -301,6 +301,7 @@ _QUESTION_REQUEST_TIMEOUT_SECONDS = None
 _RFC1918_NETWORKS = tuple(
     ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
+_TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")  # 추가 접속 주소(F0-18)에서만 받는다
 
 
 def _source_filename(header_value: str) -> str:
@@ -313,7 +314,7 @@ def _source_filename(header_value: str) -> str:
         return ""
 
 
-def _is_private_http_gateway(parsed: object) -> bool:
+def _is_private_http_gateway(parsed: object, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = _RFC1918_NETWORKS) -> bool:
     try:
         scheme = parsed.scheme  # type: ignore[attr-defined]
         hostname = parsed.hostname  # type: ignore[attr-defined]
@@ -325,7 +326,7 @@ def _is_private_http_gateway(parsed: object) -> bool:
         scheme == "http"
         and port is not None
         and address.version == 4
-        and any(address in network for network in _RFC1918_NETWORKS)
+        and any(address in network for network in networks)
     )
 
 
@@ -634,6 +635,7 @@ class RuntimeSettings:
     object_storage_provision_bucket: bool = False
     policy_version: str = "runtime-policy-v1"
     public_gateway_url: str | None = None
+    additional_gateway_urls: tuple[str, ...] = ()
     android_auth_clients: Mapping[str, frozenset[str]] = field(default_factory=dict)
     qa_structured_ollama_workspace_id: str = ""
     allow_private_http_gateway: bool = False
@@ -741,6 +743,15 @@ class RuntimeSettings:
                 or parsed.fragment
             ):
                 raise ValueError("PUBLIC_GATEWAY_HTTPS_REQUIRED")
+            for value in self.additional_gateway_urls:
+                extra = urlsplit(value)
+                if (
+                    not (extra.scheme == "https" or (
+                        self.allow_private_http_gateway and _is_private_http_gateway(extra, (*_RFC1918_NETWORKS, _TAILSCALE_NETWORK))))
+                    or not extra.hostname or extra.username is not None or extra.password is not None
+                    or extra.path not in {"", "/"} or extra.query or extra.fragment
+                ):
+                    raise ValueError("ADDITIONAL_GATEWAY_INVALID")
             if not self.trusted_proxy_ips:
                 raise ValueError("TRUSTED_PROXY_REQUIRED")
             for address in self.trusted_proxy_ips:
@@ -853,6 +864,9 @@ class RuntimeSettings:
             ),
             policy_version=os.environ.get("DAON_POLICY_VERSION", "runtime-policy-v1"),
             public_gateway_url=os.environ.get("DAON_PUBLIC_GATEWAY_URL"),
+            additional_gateway_urls=tuple(
+                value.strip() for value in os.environ["DAON_ADDITIONAL_GATEWAY_URLS"].split(",")
+            ) if os.environ.get("DAON_ADDITIONAL_GATEWAY_URLS", "").strip() else (),
             android_auth_clients=android_clients,
             qa_structured_ollama_workspace_id=os.environ.get("DAON_QA_STRUCTURED_OLLAMA_WORKSPACE_ID", ""),
             operations_host_capacity_enabled=host_flag=='true',
@@ -2111,7 +2125,10 @@ def _require_validated_web_csrf(request: Request, settings: RuntimeSettings) -> 
         parsed_referer = urlsplit(referer)
     except ValueError as error:
         raise IdentityError("CSRF_VALIDATION_FAILED", 403) from error
-    valid_transport = parsed_origin.scheme == "https" or (
+    # 시작할 때 검증한 추가 주소와 정확히 같으면 받는다. Referer가 같은 주소여야 하는 검사는 그대로다.
+    listed = (parsed_origin.scheme, parsed_origin.netloc) in {
+        (item.scheme, item.netloc) for item in map(urlsplit, settings.additional_gateway_urls)}
+    valid_transport = listed or parsed_origin.scheme == "https" or (
         settings.allow_private_http_gateway and _is_private_http_gateway(parsed_origin)
     )
     if (
@@ -2121,7 +2138,7 @@ def _require_validated_web_csrf(request: Request, settings: RuntimeSettings) -> 
         != (parsed_origin.scheme, parsed_origin.netloc)
     ):
         raise IdentityError("CSRF_VALIDATION_FAILED", 403)
-    if settings.public_gateway_url is not None:
+    if settings.public_gateway_url is not None and not listed:
         expected = urlsplit(settings.public_gateway_url)
         if (parsed_origin.scheme, parsed_origin.netloc) != (expected.scheme, expected.netloc):
             raise IdentityError("CSRF_VALIDATION_FAILED", 403)

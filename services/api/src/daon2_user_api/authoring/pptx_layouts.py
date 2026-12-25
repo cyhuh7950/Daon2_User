@@ -604,7 +604,7 @@ def _side_picture(ctx: _Ctx, png: bytes) -> None:
 
 def _text_width(ctx: _Ctx, spec: dict, x: int) -> int:
     """표지·장 구분 글 폭. 삽화가 있으면 왼쪽 `ILLUSTRATION_TEXT` 폭까지만 쓴다(넘침도 이 폭으로 잰다)."""
-    if isinstance(spec.get("illustration"), bytes):
+    if isinstance(spec.get("illustration"), bytes) or spec.get("stage"):
         return MARGIN + int(ctx.w * ILLUSTRATION_TEXT) - x
     return ctx.w - MARGIN - x
 
@@ -618,12 +618,29 @@ def _side_title_pt(ctx: _Ctx, spec: dict, text: str, pt: float, width: int) -> f
     return max(pt, TITLE_MIN_PT)
 
 
+def _stage_motif(ctx: _Ctx, headline: str) -> None:
+    """동영상 표지·장 구분(내부 키 `stage`): 삽화가 없으면 오른쪽에 겹친 강조색 원과 제목에 맞는 아이콘을 둔다."""
+    big, small = int(ctx.h * 0.9), int(ctx.h * 0.52)
+    x, middle = int(ctx.w * 0.8), ctx.h // 2
+    _box(ctx, MSO_SHAPE.OVAL, x - big // 2, middle - big // 2, big, big, _mixed(ctx.color("accent1"), ctx.color("dk2"), 0.35))
+    fill = ctx.color("accent1")
+    if not _icon_disc(ctx, x - small // 2, middle - small // 2, small, icons.pick(None, headline) or "presentation", fill):
+        _box(ctx, MSO_SHAPE.OVAL, x - small // 2, middle - small // 2, small, small, fill)
+
+
+def _mixed(color: str, base: str, share: float) -> str:
+    """base 위에 color를 share만큼 섞은 색."""
+    return "".join(f"{round(int(color[i:i + 2], 16) * share + int(base[i:i + 2], 16) * (1 - share)):02X}" for i in (0, 2, 4))
+
+
 def _cover(ctx: _Ctx, spec: dict) -> None:
     """dk2 슬라이드 배경 + 흰 큰 제목 + 작성 주체·날짜. 삽화가 있으면 오른쪽에 둔다."""
     fill = ctx.color("dk2")
     _paint_background(ctx, fill)
     if isinstance(spec.get("illustration"), bytes):
         _side_picture(ctx, spec["illustration"])
+    elif spec.get("stage"):
+        _stage_motif(ctx, str(spec.get("headline") or ""))
     ink = ctx.ink(fill)
     width = _text_width(ctx, spec, MARGIN)
     headline = str(spec.get("headline") or "")
@@ -651,6 +668,8 @@ def _section(ctx: _Ctx, spec: dict) -> None:
         _side_picture(ctx, spec["illustration"])
     ink = ctx.ink(fill)
     diameter = 2 * CIRCLE
+    if spec.get("stage") and not isinstance(spec.get("illustration"), bytes):
+        _stage_motif(ctx, str(spec.get("headline") or ""))
     number = str(spec.get("number") or "").strip()
     x = MARGIN
     if number:
@@ -1244,6 +1263,8 @@ def _draw(slide: Any, slide_spec: dict, *, theme: dict[str, str], dark: bool, si
         return True
     block = _BLOCKS.get(visual, _text_slide)
     headline = str(slide_spec.get("headline") or "")
+    if slide_spec.get("stage"):  # 동영상 장면: 왼쪽 끝 강조 띠
+        _box(ctx, MSO_SHAPE.RECTANGLE, 0, 0, MARGIN // 4, ctx.h, ctx.color("accent1"))
     width = ctx.w - 2 * MARGIN
     title_h = 0
     if title is not None:

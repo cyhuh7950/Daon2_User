@@ -5,7 +5,7 @@ import {
   createBffTraceId,
   createBffProxy,
   parseInternalApiBase,
-  parsePublicGatewayOrigin,
+  selectGatewayOrigin,
 } from "../../../../lib/bff-api-proxy.js";
 
 function configurationFailure(trace) {
@@ -26,8 +26,10 @@ async function handler(request, context) {
       process.env.DAON_API_INTERNAL_URL,
       process.env.DAON_RUNTIME_PROFILE ?? "production",
     );
-    const publicOrigin = parsePublicGatewayOrigin(
+    const publicOrigin = selectGatewayOrigin(
       process.env.DAON_PUBLIC_GATEWAY_URL,
+      process.env.DAON_ADDITIONAL_GATEWAY_URLS,
+      request.headers.get("host"),
       bffProfile,
     );
     const { path } = await context.params;

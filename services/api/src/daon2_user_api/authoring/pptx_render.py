@@ -56,9 +56,12 @@ class RenderResult:
 
 def render_deck(template: bytes | None, slides: list[dict], *, title: str, closing_note: str,
                 shrink_title: bool = False, figures: bool = False,
-                title_pt: float | None = None) -> RenderResult:
-    """shrink_title(스튜디오)이면 제목은 덱 전체가 한 크기를 쓴다: title_pt, 없으면 이 덱의 제목들로 정한다."""
+                title_pt: float | None = None, canvas: tuple[int, int] | None = None) -> RenderResult:
+    """shrink_title(스튜디오)이면 제목은 덱 전체가 한 크기를 쓴다: title_pt, 없으면 이 덱의 제목들로 정한다.
+    canvas(동영상)는 고정 테마 덱의 장 크기(EMU)다. 작은 판에 같은 글자 크기로 그리면 화면에서는 글과 그림이 커진다."""
     prs = Presentation(io.BytesIO(template)) if template else _fixed_theme_deck()
+    if canvas is not None and not template:
+        prs.slide_width, prs.slide_height = Emu(canvas[0]), Emu(canvas[1])
     patterns = [slide for slide in prs.slides if pattern_type_of(slide)]
     frames = {}
     for original in prs.slides:

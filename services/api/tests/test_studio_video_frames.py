@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 
+import pytest
+
 from PIL import Image
 
 from daon2_user_api import studio_video_frames as F
@@ -304,3 +306,47 @@ def test_덩이로_나눠_그려도_제목_크기는_영상_전체에서_같다(
               {"visual": "cards", "headline": "운영 위원회가 맨 위에 있고 그 아래 세 팀이 각각 일을 맡습니다", "items": []}]
     assert F._render_steps(scenes, [1, 1]) == [[b"p"], [b"p"]]
     assert len(set(sizes)) == 1 and sizes[0] < 32
+
+
+def _decks(monkeypatch):
+    """그린 덱마다 (장 너비 인치, 높이/너비 비율, 장 수)."""
+    from pptx import Presentation
+    seen = []
+
+    def fake(pptx, **_kwargs):
+        prs = Presentation(io.BytesIO(pptx))
+        seen.append((round(prs.slide_width / 914400, 1), round(prs.slide_height / prs.slide_width, 3), len(prs.slides)))
+        return [_png(_COLORS[0], (1280, round(1280 * prs.slide_height / prs.slide_width))) for _ in prs.slides]
+    monkeypatch.setattr(F, "slide_pngs", fake)
+    return seen
+
+
+def test_장면은_내용이_들어가는_작은_판에_자막_자리를_빼고_그린다(monkeypatch):
+    seen = _decks(monkeypatch)
+    spans, sentences = [{"start_ms": 0, "end_ms": 3000}, {"start_ms": 3000, "end_ms": 6000}], [[(0, 2500)], [(3000, 5500)]]
+    cues = [[{"start_ms": 0, "end_ms": 2000, "text": "시작합니다."}], []]
+    frames, warnings = build_frames([_cover_scene(), _cards_scene()], spans, sentences, cues, Motion(reveal=False))
+    assert warnings == [] and seen == [(9.6, round(600 / 1280, 3), 2)]  # 표지도 내용 장면과 같은 판
+    assert all(Image.open(io.BytesIO(f.png)).size == (1280, 720) for f in frames)
+    seen.clear()
+    build_frames([_cover_scene(), _cards_scene()], spans, sentences, [[], []], Motion(reveal=False, subtitles=False))
+    assert seen == [(9.6, round(720 / 1280, 3), 2)]
+
+
+def test_내용이_많은_장면은_더_큰_판에_그린다():
+    rows = [[f"항목 {n}", "창고마다 따로 관리하던 정보를 한곳에서 관리합니다"] for n in range(1, 6)]
+    table = {"visual": "table", "headline": "다섯 항목", "items": [], "table": {"columns": ["구분", "내용"], "rows": rows}}
+    small, big = F._stages([_cards_scene(), table], {}, True)
+    assert small[0] < big[0] and small[1] / small[0] == pytest.approx(600 / 1280, abs=1e-3)
+
+
+def test_표지_그림은_동영상에만_있고_삽화가_있으면_그리지_않는다():
+    from pptx import Presentation
+    from daon2_user_api.studio_slide_render import deck_pptx
+
+    def shapes(**extra):
+        spec = {"visual": "cover", "headline": "창고 관리 시스템", "items": [], **extra}
+        return len(Presentation(io.BytesIO(deck_pptx({"title": "", "slides": [spec]})[0])).slides[0].shapes)
+    plain = shapes()
+    assert shapes(stage=True) == plain + 3  # 원 두 개와 아이콘
+    assert shapes(stage=True, illustration=_png((1, 2, 3))) == shapes(illustration=_png((1, 2, 3)))

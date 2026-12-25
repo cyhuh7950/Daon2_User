@@ -174,6 +174,7 @@ class EvidenceTarget:
     daon2_context: Any = None
     daon2_connector_id: str | None = None
     answerability: bool = False  # 이 연결에서 answerability_check를 쓸 수 있는가(WO-N13, 질문 화면 경로만 읽는다)
+    direct: bool = False  # 고른 규칙을 ruleset_evaluate로 바로 판정할 수 있는가(F8-06 답변 속도)
 
     @property
     def kinds(self) -> tuple[str, ...]:
@@ -456,11 +457,12 @@ class NotebookKnowledgeEvidence:
         daon2 = getattr(self._scopes, "daon2_target", lambda _context, **_options: None)(scope_context, **excluded)
         packages = tuple({**item, "alias": f"P{index + 1}", **self._source_tenant(approved[(item["project_id"], item["work_package_id"])])} for index, item in enumerate(usable))
         allows = getattr(self._scopes, "daon2_allows", None)
-        answerability = False
+        answerability = direct = False
         if daon2 is not None and callable(allows):
             with _knowledge_errors():
                 answerability = bool(allows(scope_context, daon2[1], "answerability_check"))
-        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)), answerability)
+                direct = answerability and bool(allows(scope_context, daon2[1], "ruleset_evaluate"))
+        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)), answerability, direct)
 
     @staticmethod
     def _source_tenant(row: Mapping[str, Any]) -> Mapping[str, str]:
@@ -605,7 +607,7 @@ class NotebookKnowledgeEvidence:
 
             try:
                 initial_rules = (rule_lists or {}).get((package["tenant_id"], package["project_id"], package["work_package_id"]))
-                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask, budget, initial_rules))
+                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments), make, extraction, message, ask, budget, initial_rules, target.direct))
             except McpError:
                 raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
         return combine(verdicts)

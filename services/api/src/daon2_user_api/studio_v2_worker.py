@@ -408,9 +408,14 @@ def _registry(cloud_store) -> GeneratorRegistry:  # type: ignore[no-untyped-def]
     if storage is not None:
         from .document_template_store import PostgresDocumentTemplateStore
         document_templates = PostgresDocumentTemplateStore(cloud_store, storage)
+    # 계약서 법령 대조(S4-12): 사용자가 등록한 국가법령정보센터 연결을 쓴다.
+    from .authoring.law_check import law_tools
+    from .mcp_connections import McpConnectionService, PostgresMcpConnectionStore
+    law_connections = McpConnectionService(PostgresMcpConnectionStore(cloud_store), cipher)
     registry.register(AuthoringGenerator(AuthoringPipeline(TemplateRegistry(org_provider=OrgTemplateProvider(OrgTemplateStore(cloud_store))), reader, llm, connectors, repository.latest_content,
                                                            context_chars=context_chars, evidence=knowledge_evidence, checkpoint=repository.authoring_merge,
-                                                           templates=document_templates, original_reader=original_reader)))
+                                                           templates=document_templates, original_reader=original_reader,
+                                                           law=lambda context: law_tools(law_connections, context))))
     return registry
 
 
