@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest import mock
 
 from daon2_user_api.mcp_client import McpError
 from daon2_user_api.question_answerability import Verdict, combine
@@ -100,6 +101,23 @@ class DirectJudgmentTests(unittest.TestCase):
     def test_a_connection_error_is_a_failure_not_an_answer(self):
         verdict = go(Connectors([], ruleset_evaluate=[McpError("MCP_HTTP_ERROR")]))
         self.assertEqual((verdict.state, verdict.reason), ("failed", "MCP_HTTP_ERROR"))
+
+    def test_a_busy_connection_is_waited_for_instead_of_failing(self):
+        busy, done = McpError("LIMIT_EXCEEDED", retryable=True), judged((R1, "satisfied", ["condition:c1:matched"]))
+        with mock.patch("daon2_user_api.question_external_evidence.time.sleep") as sleep:
+            verdict = go(Connectors([], ruleset_list=[busy, busy, rule_list(R1, R2)], ruleset_evaluate=[busy, done]))
+        self.assertEqual((verdict.state, verdict.judged), ("answerable", 1))
+        self.assertEqual(sleep.call_count, 3)
+
+    def test_waiting_for_a_busy_connection_ends_and_other_errors_do_not_wait(self):
+        with mock.patch("daon2_user_api.question_external_evidence.time.sleep") as sleep:
+            verdict = go(Connectors([], ruleset_list=[McpError("LIMIT_EXCEEDED", retryable=True)]))
+            self.assertEqual((verdict.state, verdict.reason), ("failed", "LIMIT_EXCEEDED"))
+            self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 60)
+            self.assertGreater(sleep.call_count, 0)
+            sleep.reset_mock()
+            go(Connectors([], ruleset_list=[McpError("MCP_HTTP_ERROR")]))
+            sleep.assert_not_called()
 
     def test_two_chosen_rules_are_judged_together(self):
         body = rule_body()
