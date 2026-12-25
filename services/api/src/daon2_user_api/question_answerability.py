@@ -242,10 +242,22 @@ _CLOSING_EVIDENCE = re.compile(
 _EVIDENCE_ITEM = re.compile(r"[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]+.*|[^\n]*\d[ \t]*(?:쪽|조)[^\n]*)")
 
 
+# 근거 목록이 지워진 뒤 그 목록을 가리키는 말만 남은 마지막 줄(M09 화면 「이 기준은 다음 증거들에서 동일하게 확인됩니다.」). 다른 내용이 섞인 줄은 맞지 않는다.
+_LIST_WORD = r"(?:증거|근거|자료|출처|문서)들?"
+_POINTS_AT_LIST = re.compile(
+    rf"\n[ \t]*(?:(?:(?:이|위|해당|이러한)[ \t]*(?:기준|내용|사항|규정|조건)(?:은|는|이|가)?[ \t]+)?(?:다음|아래)(?:의)?[ \t]+{_LIST_WORD}에서[ \t]+(?:(?:동일하게|모두|함께|각각)[ \t]+)?확인(?:됩니다|할 수 있습니다)"
+    rf"|(?:관련[ \t]+|인용한[ \t]+)?{_LIST_WORD}(?:은|는)[ \t]+(?:다음|아래)(?:과|와)[ \t]+같습니다)[ \t]*[.:：]?[ \t]*$")
+
+
 def strip_closing_evidence_list(question: str, answer: str) -> str:
     """문서 대답 끝의 근거 제목과 목록을 지운다. 목록이 문장으로 내용을 말하거나, 근거를 물었거나, 그것이 답의 전부이면 그대로 둔다."""
+    if re.search(r"근거|출처|인용", question):
+        return answer
+    pointing = _POINTS_AT_LIST.search(answer)
+    if pointing and answer[:pointing.start()].strip():
+        return answer[:pointing.start()].rstrip()
     found = _CLOSING_EVIDENCE.search(answer)
-    if not found or re.search(r"근거|출처|인용", question) or not answer[:found.start()].strip():
+    if not found or not answer[:found.start()].strip():
         return answer
     items = [line for line in found["items"].split("\n") if line.strip()]
     if all(_EVIDENCE_ITEM.fullmatch(line) and not re.search(r"다[*_ \t]*(?:[(\[][^()\[\]]*[)\]])?[.*_ \t]*$", line) for line in items):

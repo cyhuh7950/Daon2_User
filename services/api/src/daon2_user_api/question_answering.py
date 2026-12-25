@@ -133,6 +133,11 @@ def _drop_emptied_lines(before: list[str], after: list[str]) -> str:
     return "\n".join(lines)
 
 
+def has_words(answer: str) -> bool:
+    """글자나 숫자가 하나라도 있는가. 모델이 「}}}」만 보낸 답을 그대로 저장한 일이 있다(M06 화면)."""
+    return any(character.isalnum() for character in answer)
+
+
 def strip_citation_labels(answer: str, chunk_ids: Iterable[str]) -> str:
     """LLM이 본문에 그대로 쓴 승인 지식 인용 번호를 지운다. 표시 정리일 뿐 숫자·날짜 검사는 그대로이고, 소스 답변 검증도 바꾸지 않는다."""
     answer = _LEAKED_CHUNK_SOURCE.sub("", answer)
@@ -536,6 +541,8 @@ class OpenAICompatibleTextGenerationAdapter:
         answer = strip_citation_labels(answer, allowed)
         if self._reconcile_citations:
             answer, cited = reconcile_citations(answer, cited, allowed)
+        if not has_words(answer):
+            answer = ""  # 빈 답과 같게 다룬다(다시 쓰기 1회)
         supported = cited_anchors(item.text for item in request.evidence if item.chunk_id in set(cited))
         material_anchors_supported = _evidence_anchors(answer).issubset(supported)
         if insufficient and not cited and answer and not material_anchors_supported:
@@ -1073,6 +1080,8 @@ class OllamaTextGenerationAdapter:
         answer = strip_citation_labels(answer, allowed)
         # 후속 A-2: N1-B14 보정(잘못 옮겨 적은 근거 ID 바로잡기·본문의 내부 ID 지우기)을 Ollama 경로에도 적용한다.
         answer, cited = reconcile_citations(answer, cited, allowed)
+        if not has_words(answer):
+            answer = ""
         cited_text = "\n".join(
             item.text for item in request.evidence if item.chunk_id in set(cited)
         )

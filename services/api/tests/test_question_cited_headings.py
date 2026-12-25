@@ -55,6 +55,16 @@ def test_a_closing_evidence_list_is_dropped(tail):
     assert strip_closing_evidence_list("효력이 있나요?", f"효력이 없습니다.\n- 다만 3개월 안에 신청하면 유지됩니다.\n\n{tail}") == "효력이 없습니다.\n- 다만 3개월 안에 신청하면 유지됩니다."
 
 
+@pytest.mark.parametrize("line", [
+    "이 기준은 다음 증거들에서 동일하게 확인됩니다.",
+    "위 내용은 아래 근거에서 확인할 수 있습니다:",
+    "관련 근거는 다음과 같습니다.",
+])
+def test_a_last_line_that_only_points_at_the_erased_evidence_is_dropped(line):
+    """ysna 화면 M09: 근거 번호 목록을 지운 뒤 목록을 가리키는 말만 남았다."""
+    assert strip_closing_evidence_list("평가하나요?", f"제거한 뒤 평가합니다.\n\n{line}") == "제거한 뒤 평가합니다."
+
+
 @pytest.mark.parametrize(("question", "answer"), [
     ("효력이 있나요?", "[근거 자료]\n- 약관 제3조"),  # 이것뿐이면 답이 사라진다
     ("효력이 있나요?", "없습니다.\n\n[근거 자료]\n- 약관 제3조\n\n다만 신청하면 유지됩니다."),  # 뒤에 본문이 있다
@@ -63,6 +73,10 @@ def test_a_closing_evidence_list_is_dropped(tail):
     ("효력이 있나요?", "없습니다.\n\n제출 서류:\n- 진단서\n- 신청서"),
     ("효력이 있나요?", "없습니다.\n\n판단 근거\n- 약관 제3조"),
     ("그 근거 조항은 무엇인가요?", "다음과 같습니다.\n\n근거:\n- 약관 제3조"),
+    ("평가하나요?", "이 기준은 다음 증거들에서 확인됩니다."),  # 이것뿐이면 답이 사라진다
+    ("평가하나요?", "합니다.\n\n이 기준은 다음 증거들에서 확인됩니다.\n- 제거가 불가능하면 그대로 평가합니다."),  # 뒤에 내용이 있다
+    ("평가하나요?", "합니다.\n\n제거가 불가능한 경우는 다음 문서에서 정한 3개월 뒤에 확인됩니다."),  # 내용을 말한다
+    ("근거가 있나요?", "있습니다.\n\n이 기준은 다음 증거들에서 확인됩니다."),
 ])
 def test_other_lists_and_headings_stay(question, answer):
     assert strip_closing_evidence_list(question, answer) == answer
@@ -99,3 +113,13 @@ def test_the_saved_citations_leave_out_the_other_subject():
 ])
 def test_an_evidence_id_takes_its_page_with_it(text, kept):
     assert strip_citation_labels(text, ("ext-a1", "ext-b2")) == kept
+
+
+@pytest.mark.parametrize("text", ["}}}", "...", "**"])
+def test_an_answer_without_words_is_written_again(text):
+    """ysna 화면 M06: 모델이 「}}}」만 보냈는데 답으로 저장했다."""
+    harness, service, _ = service_with([missing("고정물 여부")])
+    texts = iter([text, "고정물을 제거한 뒤 평가합니다."])
+    harness.transport.__class__ = type("Twice", (type(harness.transport),), {"answer_text": property(lambda self: next(texts))})
+    harness.ask(service, question=QUESTION)
+    assert harness.repository.persisted["result"].answer == f"고정물을 제거한 뒤 평가합니다.\n\n{document_notice(('고정물 여부',))}"
