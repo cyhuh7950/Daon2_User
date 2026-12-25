@@ -575,12 +575,27 @@ def test_limit_exceeded_waits_and_retries():
     assert daon2.count("ruleset_evaluate") == base_daon2.count("ruleset_evaluate")  # 실패한 호출은 가짜까지 못 닿음
 
 
+def test_all_listed_rules_survive_the_default_call_rate():
+    """연결 기본 한도(분당 30회)에서 규칙 50개를 끝까지 대조한다(2026-12-25 실서버: 300초만 기다려 18개가 「호출 실패」)."""
+    inner, clock, sent = FakeDaon2({"w1": [spec(f"r{i:02d}", ("c1", "c2", "c3")) for i in range(50)]}), [0.0], []
+
+    def limited(package, tool, arguments):
+        sent[:] = [at for at in sent if clock[0] - at < 60]
+        if len(sent) >= 30:
+            raise McpError("LIMIT_EXCEEDED", retryable=True)
+        sent.append(clock[0])
+        return inner(package, tool, arguments)
+    result = run_rule_consistency([PKG1], SECTIONS, limited, FakeModel(map_all(), answers(("not_stated", ""))),
+                                  sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    assert not [r for r in result["rules"] if r["verdict"] == "undetermined"]
+
+
 def test_limit_exceeded_gives_up_after_budget():
     daon2, model = three_rule_setup()
     flaky = Flaky(daon2, "ruleset_evaluate", McpError("LIMIT_EXCEEDED", retryable=True))
     sleeps = []
     result = run_rule_consistency([PKG1], SECTIONS, flaky, model, sleep=sleeps.append)
-    assert 0 < sum(sleeps) <= 300 and set(sleeps) == {5}
+    assert 0 < sum(sleeps) <= 900 and set(sleeps) == {5}
     rules = by_id(result)
     assert (rules["r1"]["verdict"], rules["r1"]["reason"]) == ("undetermined", "호출 실패")
     assert result["status"] == "done"

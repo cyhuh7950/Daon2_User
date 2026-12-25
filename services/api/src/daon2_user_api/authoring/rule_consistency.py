@@ -295,7 +295,7 @@ def parse_interpretation(data: Any, count: int) -> list[dict[str, str]]:
 LIST_PAGE = 20
 NO_RULES_REASON = "승인 범위에 평가할 규칙이 없습니다"
 THROTTLE_WAIT_SECONDS = 5  # 연결 분당 호출 한도에 걸렸을 때 한 번 기다리는 시간
-MAX_THROTTLE_WAIT_SECONDS = 300  # 점검 1회 전체 누적 대기 상한
+MAX_THROTTLE_WAIT_SECONDS = 900  # 점검 1회 전체 누적 대기 상한. 분당 30회에서 규칙 50개를 끝까지 대조할 만큼
 _FAILURES = (McpError, ExternalEvidenceError, ConnectorError, StudioError, ValueError, KeyError, TypeError)
 _DAON2_ANSWER = {"satisfied": "applies", "not_satisfied": "not_applies", "needs_review": "needs_review"}
 _VERDICT_ORDER = {"mismatch": 0, "undetermined": 1, "match": 2, "no_clause": 3}
