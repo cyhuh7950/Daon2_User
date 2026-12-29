@@ -145,3 +145,13 @@ def test_statement_of_work_written_as_things_to_do_is_not_taken_for_a_proposal()
     from daon2_user_api.authoring.rfp import looks_like_proposal
     text = "과업내용서\n제안서 제출 안내\n" + "시스템은 통합 검색 기능을 제공할 것. 장애가 나면 두 시간 안에 복구할 것. 보고서를 제출할 것.\n" * 80
     assert not looks_like_proposal(SimpleNamespace(filename="과업내용서.pdf", sections=[SimpleNamespace(text=text)]))
+
+
+@pytest.mark.parametrize("template_id, named", [("reference_proposal_draft", False), ("rfp_response_proposal", True)])
+def test_only_a_proposal_with_an_rfp_is_told_to_say_what_the_rfp_asks(template_id, named):
+    """제안요청서가 없는 경로에서 「제안요청서는 …을 요구한다」고 쓰라고 하면 없는 문서를 근거로 든다."""
+    llm = RepeatLlm("수행팀은 매주 시연 결과를 결정 기록으로 남긴다.", "")
+    _write(llm, template_id=template_id)
+    system = _unit_prompts(llm)[0].system
+    assert ("'제안요청서는 …을 요구한다'" in system) is named and "'이 제안의 목표는 …이다'" in system
+    assert ("제안요청서를 근거로 들지 마세요" in system) is not named

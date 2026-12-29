@@ -833,16 +833,17 @@ class AuthoringPipeline:
         terms = ", ".join(grounded_terms(list(dict.fromkeys(term for other in done for term in other.get("terms", []))), sources)) or "없음"
         system = f"{UNIT_SYSTEM}\n{TERMS_BODY_RULES}" if template.style == "terms" else UNIT_SYSTEM
         if template.style == "proposal":
+            asked = "'제안요청서는 …을 요구한다' 또는 " if template.analysis == "rfp_requirements" else ""  # 없는 문서를 근거로 들지 않게 한다
             system += ("\n현재 운영 상태, 문제점, 발주 동기는 원문에 명시돼 있을 때만 원문 그대로 인용합니다. "
                        "'현행', '현재', '발주 배경'을 막연히 쓰지 마세요. 새 사업의 활동과 검수는 수행 계획으로 표현하세요. "
-                       "원문에 목표만 있으면 '제안요청서는 …을 요구한다' 또는 '이 제안의 목표는 …이다'라고 씁니다. "
+                       f"원문에 목표만 있으면 {asked}'이 제안의 목표는 …이다'라고 씁니다. "
                        "새 실행 방법은 관찰 사실과 섞지 말고 별도 문장에 제안임을 밝힙니다. "
                        "수치와 단위는 참조한 구간에서 직접 확인되는 것만 쓰고, 자료별 사실을 한 문단에 섞으면 각 자료의 라벨을 모두 붙입니다. "
                        "소목차 번호·제목, 파일명·문서 코드, 검수용 식별자를 본문에 쓰지 마세요. "
                        "이전 회사·기관·팀·고객 이름은 한글로 옮기는 경우도 쓰지 마세요. 현재 조직 정보가 없으면 수행팀과 검토팀처럼 역할로 표현하세요. "
                        "원문에 없는 세부 절차·양식 같은 공백은 문단을 추가하지 말고 open_items에만 적으세요.")
             if template.analysis != "rfp_requirements":
-                system += ("\n이 경로에는 제안요청서가 없습니다. 기존 제안서에서 순서만 확인되는 경우 예정된 순서를 설명하고, "
+                system += ("\n이 경로에는 제안요청서가 없습니다. 본문에서 제안요청서를 근거로 들지 마세요. 기존 제안서에서 순서만 확인되는 경우 예정된 순서를 설명하고, "
                            "출처나 사용자 입력에 없는 전체 기간 및 착수일·완료일은 본문에 쓰지 말고 open_items에 적으세요.")
             elif reference_refs:
                 system += ("\nRFP 요구사항은 RFP 구간에서 확인된 내용으로만 표현하세요. 참고 제안서의 운영 방법을 채택할 때는 "
