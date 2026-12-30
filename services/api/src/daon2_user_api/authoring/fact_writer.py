@@ -34,14 +34,14 @@ WHOLE = 0.95  # 사실의 글자 묶음이 한 문장에 이만큼 있으면 그
 SHORT = 0.7  # 본문이 목표 분량의 이만큼보다 짧으면 제안을 더 받는다
 EXTRA_CHARS = 70
 CARRIED = 15  # 이보다 짧은 사실은 여러 문장에 함께 나와도 되풀이로 보지 않는다
-MAX_EXTRA = 8
+MAX_EXTRA = 4  # 더 받으면 뜻 없는 문장이 늘어난다(실제 모델)
 RESTATED = 0.6  # 제안 문장의 글자 묶음이 사실에 이만큼 있으면 사실을 바꿔 말한 것이다
 KNOWN_WORDS = 0.45  # 사실 문장의 글자 묶음이 댄 사실에 이만큼도 없으면 다른 내용이다
 EMPTY_PLANS = 3  # 쓸 사실이 없는 소목차의 제안 문장 수
 PREMISE = "사실에 없는 전제"
 SAID_BEFORE = "앞에서 이미 쓴 문장"
 _SOURCE = re.compile(r"제안\s*요청|(?<![A-Za-z0-9])RFP(?![A-Za-z0-9])|발주처|발주\s*기관", re.IGNORECASE)
-_WRITING = re.compile(r"본문|핵심\s*내용[을에]|한\s*(?:화면|장|눈)에|문서\s*전체|(?:제안|사업)\s*개요|(?:별도의|각각의)\s*장|장으로\s*(?:구분|나누)|제안서\s*(?:의\s*)?(?:각\s*)?(?:항목|목차|장|절)")
+_WRITING = re.compile(r"본문|핵심\s*내용[을에]|한\s*(?:화면|장|눈)에|문서\s*전체|(?:제안|사업)\s*개요|(?:별도의|각각의)\s*장|장으로\s*(?:구분|나누)|제안서(?:의|에)?\s*(?:각\s*|별도\s*)?(?:항목|목차|장|절)")
 _RFP_ACTS = re.compile(r"(?:제안\s*요청서|RFP|제안서)(?:[은는이가]|에는|에서는)\s")
 _RFP_ASKS = re.compile(r"요구|명시|규정|정하|정한|제시|요청(?!서)|포함|지정")
 _PLAN = re.compile(r"(?:제안한다|제안합니다|제안함|계획이다|계획입니다|계획임|예정이다|예정입니다|예정임|하겠습니다|하겠다|겠습니다|겠다)[.!]?$")
@@ -104,7 +104,7 @@ class FactTask:
     facts: Sequence[Mapping[str, Any]]
     support: Sequence[Mapping[str, Any]] = ()
     inputs: Sequence[Mapping[str, Any]] = ()  # 사용자의 작성 지시. 지킬 것이지 본문에 옮길 사실이 아니다
-    answers: Sequence[Mapping[str, Any]] = ()  # 자기 사실이 없는 소목차의 제목에 답하는 사실. 쓸 문장이 하나도 남지 않았을 때만 되풀이한다
+    answers: Sequence[Mapping[str, Any]] = ()  # 소목차의 제목에 답하는 사실. 쓸 문장이 하나도 남지 않았을 때만 되풀이한다
     outline: str = ""
     summaries: str = ""
     terms: str = ""
@@ -296,7 +296,7 @@ def write_facts(ctx: GenerationContext, llm: StudioTextGenerator, task: FactTask
     if kept or task.facts or task.support:
         kept += _extended(ctx, llm, task, known, kept)
     kept = kept or [_Line("fact", str(fact["text"]), (fact["id"],), 0, True) for fact in task.answers]
-    open_items = [text for item in data.get("open_items") or [] if (text := text_field(item, 300) if isinstance(item, str) else "")
+    open_items = [text for item in data.get("open_items") or [] if (text := re.sub(r"\s*\((?:F\d+[,\s]*)+\)", "", text_field(item, 300) or "") if isinstance(item, str) else "")
                   and len(normalize(text)) >= 2 and not re.search(r"[a-z]+_[a-z]+", text) and not any(normalize(text) in normalize(old) or overlap(text, old) >= 0.6 for old in task.opened)]
     if not kept:
         open_items.append(f"{task.title}: 확인된 자료가 없습니다.")

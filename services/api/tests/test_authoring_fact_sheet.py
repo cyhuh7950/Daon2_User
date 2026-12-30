@@ -207,7 +207,7 @@ def test_a_section_without_its_own_fact_gets_the_fact_that_answers_it():
 
     facts = made(Model(GOOD))
     sheet = assign_facts(ctx(), Answers(assign=lambda body: {"sections": [{"key": "a", "facts": [row["id"] for row in body["facts"]]}]}), UNITS, facts)
-    assert sheet["answers"] == {"b": ["F2"]}
+    assert sheet["answers"]["b"] == ["F2"] and sheet["assigned"]["b"] == []
 
 
 def test_a_reference_line_that_stays_untranslated_is_left_out():
@@ -224,9 +224,22 @@ def test_a_section_whose_facts_do_not_answer_its_title_also_gets_the_one_that_do
 
     facts = made(Model(GOOD))
     sheet = assign_facts(ctx(), Answers(assign=lambda body: {"sections": [{"key": "a", "facts": ["F1"]}, {"key": "b", "facts": [row["id"] for row in body["facts"] if row["id"] != "F1"]}]}), UNITS, facts)
-    assert sheet["assigned"]["a"] == ["F1", "F2"] and sheet["assigned"]["b"].count("F2") == 1 and sheet["answers"] == {}
+    assert sheet["assigned"]["a"] == ["F1", "F2"] and sheet["assigned"]["b"].count("F2") == 1
+    assert sheet["answers"] == {"a": ["F2"], "b": ["F2"]}
 
 
 def test_the_proposal_as_the_doer_is_dropped_from_a_fact():
     facts = build_facts(ctx(), Model({"weekly": [fact("method", "제안서는 주간 시연을 진행한다.")]}), [("rfp", [passage("S2", OLD)])])
     assert facts[0]["text"] == "주간 시연을 진행한다."
+
+
+def test_a_section_named_by_its_title_is_understood():
+    class Titles(Model):
+        def generate(self, context, prompt, cancel_check=None):
+            if prompt.schema_name == "authoring_fact_answers":
+                return reply({"rows": [{"section": UNITS[1]["title"], "facts": ["F2"]}, {"section": "없는 제목", "facts": ["F1"]}]})
+            return super().generate(context, prompt, cancel_check)
+
+    facts = made(Model(GOOD))
+    sheet = assign_facts(ctx(), Titles(assign=lambda body: {"sections": [{"key": UNITS[0]["title"], "facts": [row["id"] for row in body["facts"]]}]}), UNITS, facts)
+    assert sheet["answers"] == {"b": ["F2"]} and sheet["missed"] == [] and len(sheet["assigned"]["a"]) == len(facts)

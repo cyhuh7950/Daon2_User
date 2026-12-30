@@ -305,6 +305,13 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     rows = [fact for fact in facts if fact["kind"] != INSTRUCTION]
     sections = [{"key": unit["key"], "title": unit["title"], "chapter": unit.get("section_title") or "", "purpose": unit.get("purpose") or ""} for unit in heads]
     known = {fact["id"] for fact in rows}
+    titles = [normalize(row["title"]) for row in sections]
+
+    def section_of(value: Any) -> str | None:
+        """모델은 소목차 번호 자리에 제목을 적기도 한다(실제 모델). 하나뿐인 제목이면 그 소목차로 본다."""
+        mark = normalize(value) if isinstance(value, str) else ""
+        return value if value in parts else sections[titles.index(mark)]["key"] if titles.count(mark) == 1 else None
+
     for _ in range(3):  # 답하지 않은 사실만 다시 묻는다
         left = [fact for fact in rows if fact["id"] not in placed]
         if not left:
@@ -314,8 +321,8 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
             "authoring_fact_assign") for batch in _chunks(left, ASSIGN_BATCH)])
         for data in answers:
             for row in (data or {}).get("facts") or []:
-                if isinstance(row, Mapping) and row.get("id") in known and row.get("section") in parts:
-                    placed.setdefault(row["id"], row["section"])
+                if isinstance(row, Mapping) and row.get("id") in known and (key := section_of(row.get("section"))):
+                    placed.setdefault(row["id"], key)
         if not any(answers):
             break
     for role in ("rfp", "reference"):  # 이어지는 단계가 소목차마다 흩어지면 「1·2단계」만 있는 글이 된다
@@ -335,13 +342,11 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     # 사실이 없거나, 배정된 사실이 제목에 답하지 않는 소목차(「팀 배정」에 검색 요구만)에는 제목에 답하는 사실을 더한다
     found = _ask_all(ctx, llm, [_prompt(_ANSWER_SYSTEM, {"sections": sections, "facts": [{"id": fact["id"], "text": fact["text"]} for fact in rows][:ASSIGN_BATCH]}, _ANSWER_SCHEMA,
                                         300 + 60 * len(sections), "authoring_fact_answers")]) if sections and rows else []
-    answers = {row["section"]: [one for one in row["facts"] if one in known][:ANSWERS] for data in found for row in (data or {}).get("rows") or []
-               if isinstance(row, Mapping) and row.get("section") in parts and isinstance(row.get("facts"), list)}
-    for key, given in list(answers.items()):
-        if assigned[key]:
-            mine = {one for part in parts[key] for one in assigned[part]}
-            assigned[key] += [] if mine & set(given) else given
-            del answers[key]
+    answers = {key: [one for one in row["facts"] if one in known][:ANSWERS] for data in found for row in (data or {}).get("rows") or []
+               if isinstance(row, Mapping) and (key := section_of(row.get("section"))) and isinstance(row.get("facts"), list)}
+    for key, given in answers.items():  # answers는 그대로 둔다: 쓸 문장이 하나도 남지 않은 소목차가 비지 않게 한다
+        mine = {one for part in parts[key] for one in assigned[part]}
+        assigned[key] += given if mine and not mine & set(given) else []
     return {"version": VERSION, "answers": answers, "facts": [dict(fact) for fact in facts_all], "assigned": assigned, "missed": missed,
             "support": {unit["key"]: _support(unit, [fact for fact in facts_all if fact["kind"] != INSTRUCTION], assigned[unit["key"]], texts) for unit in every}}
 
