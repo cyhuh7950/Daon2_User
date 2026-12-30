@@ -369,13 +369,15 @@ def _spots(lines: Sequence[_Line], problems: Mapping[int, str], merged: Sequence
 
 def _settled(lines: Sequence[_Line], absent: Sequence[Mapping[str, Any]], spots: Mapping[str, tuple[int, int]]) \
         -> tuple[list[_Line], Sequence[Mapping[str, Any]], dict[str, tuple[int, int]]]:
-    """넣을 사실을 제안 말투로 바꿔 쓰기만 한 문장은 뺀다. 그 자리에 사실을 넣는다(둘 다 두면 같은 말이 두 번 나온다)."""
+    """넣을 사실을 제안 말투로 바꿔 쓰거나 덜 말하기만 한 문장은 뺀다. 그 자리에 사실을 넣는다(둘 다 두면 같은 말이 두 번 나온다)."""
     missing, spots = {str(fact["id"]): str(fact["text"]) for fact in absent}, dict(spots)
     out: list[_Line] = []
     for line in lines:
         if line.kind == "plan" and line.facts and all(one in missing for one in line.facts) \
                 and shared(_core(line.text), " ".join(missing[one] for one in line.facts)) >= RESTATED:
             spots.update({one: (line.paragraph, len(out)) for one in line.facts})
+        elif line.kind == "fact" and len(line.facts) == 1 and line.facts[0] in missing and shared(line.text, missing[line.facts[0]]) >= SAME:
+            spots[line.facts[0]] = (line.paragraph, len(out))  # 같은 사실을 덜 말한 문장(「1단계는」이 빠짐)은 온전한 문장으로 바꾼다
         else:
             out.append(line)
     return out, absent, spots

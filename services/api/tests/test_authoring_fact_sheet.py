@@ -243,3 +243,12 @@ def test_a_section_named_by_its_title_is_understood():
     facts = made(Model(GOOD))
     sheet = assign_facts(ctx(), Titles(assign=lambda body: {"sections": [{"key": UNITS[0]["title"], "facts": [row["id"] for row in body["facts"]]}]}), UNITS, facts)
     assert sheet["answers"] == {"b": ["F2"]} and sheet["missed"] == [] and len(sheet["assigned"]["a"]) == len(facts)
+
+
+def test_a_step_number_lost_in_translation_is_put_back():
+    source = "Phase one: review existing data; phase two: implement search and CSV export."
+    rows = [fact("schedule", "1단계는 기존 자료를 검토한다."), fact("method", "검색과 CSV 내보내기를 구현한다.")]
+    facts = build_facts(ctx(), Model({"Phase one": rows}), [("reference", [passage("S2", source)])])
+    assert [f["text"] for f in facts] == ["1단계는 기존 자료를 검토한다.", "2단계는 검색과 CSV 내보내기를 구현한다."]
+    single = build_facts(ctx(), Model({"Phase one": rows[:1]}), [("reference", [passage("S2", source)])])
+    assert [f["text"] for f in single] == ["1단계는 기존 자료를 검토한다."]

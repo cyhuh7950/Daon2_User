@@ -39,6 +39,8 @@ INSTRUCTION = "instruction"  # 사용자가 작성 방법을 시킨 글. 본문�
 KINDS = ("requirement", "figure", "condition", "deliverable", "schedule", "method", "role", "background", NOTICE, INSTRUCTION)
 ROLE_NAMES = {"rfp": "제안요청서", "reference": "참고 제안서", "input": "사용자 입력", "knowledge": "승인 지식"}
 
+_ORDINALS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+_NAMED_STEP = re.compile(rf"\b(?:phase|stage|step)\s+({'|'.join(_ORDINALS)}|\d+)\b", re.I)
 _STEP = re.compile(r"\s*(?:제\s*)?\d+\s*단계")
 FOREIGN = re.compile(r"(?<![A-Za-z])[A-Za-z]*[a-z]{3,}[A-Za-z]*(?![A-Za-z])")
 _WORD = re.compile(r"[A-Za-z가-힣]{2,}|\d+")
@@ -202,6 +204,14 @@ def _raw(row: Mapping[str, Any]) -> bool:
     return FOREIGN.search(row["text"]) is not None and re.search(r"[가-힣]", row["quote"]) is None
 
 
+def _stepped(rows: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
+    """「Phase one: …; phase two: …」를 옮기다 떨어진 단계 번호를 붙인다. 번호가 없으면 이어지는 단계가 흩어져 하나가 빠진 글이 된다(실제 모델)."""
+    steps = [int(word) if word.isdigit() else _ORDINALS.index(word.lower()) + 1 for word in _NAMED_STEP.findall(source)]
+    if len(steps) != len(rows) or any(_STEP.match(row["text"]) and int(re.search(r"\d+", row["text"])[0]) != step for row, step in zip(rows, steps)):
+        return rows
+    return [row if _STEP.match(row["text"]) else {**row, "text": f"{step}단계는 {row['text']}"} for row, step in zip(rows, steps)]
+
+
 def _drafts(line: Mapping[str, Any], items: Sequence[Mapping[str, Any]], requirements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """문장 하나의 사실. 하나라도 쓸 수 없으면(숫자가 다름, 한국어가 아님) 원문 문장 하나로 둔다. 자료 안내만 있으면 빈 목록."""
     required = line["requirement"]
@@ -220,7 +230,7 @@ def _drafts(line: Mapping[str, Any], items: Sequence[Mapping[str, Any]], require
         if line["role"] == "input" and _LEFT_OPEN.search(row["text"]):
             row["kind"] = INSTRUCTION
     if rows and all(row["text"] for row in rows):
-        return rows
+        return _stepped(rows, line["text"])
     if line["role"] == "input" and not line["text"].startswith(GOAL):  # 옮기지 못한 사용자 글은 본문의 사실로 쓰지 않고 지시로만 본다
         return [{**base, "kind": INSTRUCTION, "text": line["text"][:FACT_CHARS]}]
     return [{**base, "kind": rows[0]["kind"] if rows else "background", "text": line["text"][:FACT_CHARS]}]

@@ -300,3 +300,8 @@ def test_a_section_left_without_sentences_tells_the_fact_that_answers_it():
     model = Model([[line("본문에 핵심 내용을 정리할 계획이다.", kind="plan")]])
     result = write_facts(ctx(), model, FactTask(title="제안 핵심", place="", purpose="", target_chars=10, facts=[], answers=[SEARCH], earlier=["제목으로 검색한다."]))
     assert texts(result) == ["제목으로 검색한다."] and result["open_items"] == []
+
+
+def test_a_fact_told_without_its_step_is_replaced_by_the_whole_fact():
+    step = fact(4, "3단계는 승인 표본을 실행하고 도서관 직원을 교육한다.")
+    assert texts(write(Model([[line("승인 표본을 실행하고 도서관 직원을 교육한다.", "F4")]]), facts=[step])) == [step["text"]]
