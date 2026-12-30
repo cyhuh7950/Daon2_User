@@ -175,7 +175,7 @@ def _answers(data: Any, count: int) -> dict[int, Mapping[str, Any]]:
     return {row["no"] - 1: row for row in rows if isinstance(row.get("no"), int) and 1 <= row["no"] <= count}
 
 
-def _ask(ctx: GenerationContext, llm: StudioTextGenerator, claims: Sequence[_Claim], budget: int, note: str) -> dict[int, Mapping[str, Any]]:
+def _ask(ctx: GenerationContext, llm: StudioTextGenerator, claims: Sequence[_Claim], budget: int, note: str, *, show: bool = True) -> dict[int, Mapping[str, Any]]:
     """claims의 차례 → 답. 답을 받지 못한 문장은 빠진다. 취소 확인과 진행 표시는 이 스레드에서만 한다."""
     jobs, start = [], 0
     for batch in _batches(claims, budget):
@@ -205,13 +205,20 @@ def _ask(ctx: GenerationContext, llm: StudioTextGenerator, claims: Sequence[_Cla
                 failures += not found
             if failures >= MAX_FAILURES:
                 jobs.clear()
-            if finished:
+            if finished and show:
                 ctx.progress(93, f"문장 확인 {note} {done}/{total}")
-            else:
+            elif not finished:
                 ctx.cancel_check()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     return out
+
+
+def confirm_sentences(ctx: GenerationContext, llm: StudioTextGenerator, claims: Sequence[tuple[str, Mapping[str, str]]], budget: int) -> list[str | None]:
+    """워드 본문(`fact_writer`)의 문장마다 (글, 근거 번호 → 글)을 확인한다. None = 확인됨, 글 = 근거에 없는 부분(모르면 「근거와 다름」, 답이 없으면 「확인하지 못함」)."""
+    rows = [_Claim({}, text, sources) for text, sources in claims]
+    answers = _ask(ctx, llm, rows, budget, "", show=False) if rows else {}
+    return ["확인하지 못함" if at not in answers else None if _passed(row, answers[at]) else _reason(row, answers[at]) or "근거와 다름" for at, row in enumerate(rows)]
 
 
 def _restore(row: MutableMapping[str, Any]) -> None:
