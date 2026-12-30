@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -27,7 +28,7 @@ MIN_CHARS = 4  # 이보다 짧은 줄(쪽 번호 등)은 사실이 아니다
 FACT_CHARS = 600
 NOTICE = "notice"
 KINDS = ("requirement", "figure", "condition", "deliverable", "schedule", "method", "role", "background", NOTICE)
-ROLE_NAMES = {"rfp": "제안요청서", "reference": "참고 제안서", "input": "사용자 입력"}
+ROLE_NAMES = {"rfp": "제안요청서", "reference": "참고 제안서", "input": "사용자 입력", "knowledge": "승인 지식"}
 
 _FACT_SCHEMA = {"type": "object", "required": ["rows"], "properties": {"rows": {"type": "array", "items": {
     "type": "object", "required": ["no", "facts"], "properties": {"no": {"type": "integer"}, "facts": {"type": "array", "items": {
@@ -93,6 +94,12 @@ def _usable(text: Any, original: str) -> str:
     if not text or len(text) > FACT_CHARS or (re.search(r"[가-힣]", text) is None) or differs(text, [original]):
         return ""
     return text
+
+
+def sheet_digest(outline: str, groups: Sequence[tuple[str, Sequence[Passage]]], requirements: Sequence[Mapping[str, Any]], inputs: Mapping[str, str]) -> str:
+    """사실 목록을 다시 만들어야 하는지 가리는 값: 목차·자료·요구·입력."""
+    data = [VERSION, outline, [[role, [[p.ref, p.text] for p in passages]] for role, passages in groups], [[row["id"], row.get("text")] for row in requirements], dict(inputs)]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def build_facts(ctx: GenerationContext, llm: StudioTextGenerator, groups: Sequence[tuple[str, Sequence[Passage]]], *,
@@ -204,10 +211,16 @@ def _numbered(rows: Iterable[Mapping[str, Any]], start: int) -> list[dict[str, A
     return [{"id": f"F{number}", **{key: row[key] for key in keys}} for number, row in enumerate(rows, start)]
 
 
-def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequence[Mapping[str, Any]], facts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """사실마다 주된 소목차 하나. missed: 모델이 배정하지 않아 낱말로 고른 사실. 사용자 입력은 모든 소목차가 함께 본다."""
+def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequence[Mapping[str, Any]], facts: Sequence[Mapping[str, Any]], *,
+                 before: Mapping[str, Any] | None = None, written: Collection[str] = ()) -> dict[str, Any]:
+    """사실마다 주된 소목차 하나. missed: 모델이 배정하지 않아 낱말로 고른 사실. 사용자 입력은 모든 소목차가 함께 본다.
+    before·written: 앞선 목록과 이미 쓴 소목차. 이미 쓴 소목차에는 거기 쓰인 사실만 두고, 새 사실은 아직 쓰지 않은 소목차에 배정한다."""
     first: dict[str, str] = {}  # 목차 잎 → 첫 작성 단위
     parts: dict[str, list[str]] = {}
+    kept = {(fact["role"], normalize(fact["text"])): key for key in written for fact in (facts_of(before, key) if before else [])}
+    done = {fact["id"]: kept[mark] for fact in facts if (mark := (fact["role"], normalize(fact["text"]))) in kept}
+    facts_all, facts = facts, [fact for fact in facts if fact["id"] not in done]
+    every, units = units, [unit for unit in units if unit["key"] not in written]
     for unit in units:
         leaf = str(unit.get("outline_key") or unit["key"])
         first.setdefault(leaf, unit["key"])
@@ -235,13 +248,13 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     texts = {fact["id"]: fact["text"] for fact in rows}
     for fact_id in missed:
         placed[fact_id] = max(sections, key=lambda row: overlap(texts[fact_id], f"{row['chapter']} {row['title']} {row['purpose']}"))["key"]
-    assigned: dict[str, list[str]] = {unit["key"]: [] for unit in units}
+    assigned: dict[str, list[str]] = {unit["key"]: [fact_id for fact_id, key in done.items() if key == unit["key"]] for unit in every}
     for head, keys in parts.items():
         mine = [fact["id"] for fact in rows if placed.get(fact["id"]) == head]
         size = -(-len(mine) // len(keys)) if mine else 1
         for at, key in enumerate(keys):
             assigned[key] = mine[at * size:(at + 1) * size]
-    return {"version": VERSION, "facts": [dict(fact) for fact in facts], "assigned": assigned, "missed": missed,
+    return {"version": VERSION, "facts": [dict(fact) for fact in facts_all], "assigned": assigned, "missed": missed,
             "support": {key: [fact_id for fact_id in dict.fromkeys(support.get(head) or []) if fact_id not in assigned[key]][:5]
                         for head, keys in parts.items() for key in keys if support.get(head)}}
 

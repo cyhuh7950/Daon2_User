@@ -53,6 +53,8 @@ from .sheet_catalog import SheetBook, read_book
 from .sheet_evidence import is_past_proposal, with_kinds
 from .sheet_outline import add_matrix, promised, template_books
 from .slide_check import confirm_slides, drop_reasons
+from .fact_sheet import assign_facts, build_facts, facts_of, sheet_digest
+from .fact_writer import FactTask, write_facts
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
@@ -179,6 +181,17 @@ def _current_texts(session: Mapping[str, Any], template: AuthoringTemplate, pass
             *(f"{p.heading or ''}\n{p.text}" for p in passages), *(f"{row.get('heading') or ''}\n{row.get('text') or ''}" for row in _current_rows(template, rows))]
 
 
+def _within(passages: Sequence[Passage], budget: int) -> list[Passage]:
+    """앞에서부터 글자 예산 안의 구간. 첫 구간이 넘치면 잘라서라도 하나는 준다."""
+    out: list[Passage] = []
+    for passage in passages:
+        left = budget - sum(len(row.text) for row in out)
+        if left <= 0 or out and len(passage.text) > left:
+            break
+        out.append(replace(passage, text=passage.text[:left]))
+    return out
+
+
 def _without_old_numbers(template: AuthoringTemplate, check: NumberCheck, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """지난 제안서 지식은 문체·방법만 참고하도록 이번 사업에 없는 수치를 뺀 사본."""
     current = [id(row) for row in _current_rows(template, rows)]
@@ -186,6 +199,7 @@ def _without_old_numbers(template: AuthoringTemplate, check: NumberCheck, rows: 
 
 
 _LOG = logging.getLogger(__name__)
+FACT_UNIT_CHARS = 4_000  # 소목차를 쓸 때 따로 사실을 뽑는 자료(승인 지식, 큰 참고 제안서)의 글자 상한
 SLIDE_COMPOSE_WARNING = "SLIDE_COMPOSE_UNAVAILABLE"  # 슬라이드 구성을 저장하지 못해 예전 내보내기 경로로 만든다
 SLIDE_MISMATCH_WARNING = "SLIDE_COUNT_MISMATCH"  # 목차 PPT 세션: 조립한 장 수가 배정 잎 장수 + 고정 쪽(제외 포함)과 다르다
 SHEET_FALLBACK_WARNING = "SHEET_DECK_FALLBACK"  # 제안서 템플릿 장표로 만들지 못해 기본 디자인을 썼다
@@ -1042,6 +1056,119 @@ class AuthoringPipeline:
                 "warnings": list(warnings.items), "error_code": None, "numbers_checked": True, **({"reference_refs": compared} if reference_pack is not None else {}),
                 "provider": (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))}
 
+    def _prepare_facts(self, ctx: GenerationContext, session: dict[str, Any], template: AuthoringTemplate, pack: ContextPack,
+                       reference_sources: Sequence[SourceText], ref_offset: int) -> dict[str, Any]:
+        """제안서 워드의 목차 세션(WO-N16): 쓰기 전에 원문의 사실을 뽑아 소목차마다 나눈다. 자료·목차가 그대로면 저장한 것을 쓴다.
+        만들지 못하거나 예전 방식으로 쓰던 세션이면 그대로 두고 앞선 방식으로 쓴다. 참고 자료가 크면 소목차를 쓸 때 관련 부분만 뽑는다."""
+        units = session.get("units") or []
+        sheet = session.get("fact_sheet")
+        waiting = [unit for unit in units if unit.get("status") == "pending"]
+        if (template.style != "proposal" or not session.get("outline_meta") or session.get("output_formats") != ["docx"] or not waiting
+                or not sheet and len(waiting) < len(units)):
+            return session
+        numbers = NumberCheck(_current_texts(session, template, pack.passages, []))
+        references: list[Passage] = []
+        if sum(len(part.text) for source in reference_sources for part in source.sections) <= self._context_chars // 2:
+            references = self._fact_passages(template, numbers, build_pack(reference_sources, budget_chars=self._context_chars // 2, stable_ref_offset=ref_offset).passages)
+        inputs = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
+        groups = [("rfp", pack.passages), ("reference", references)]
+        digest = sheet_digest(outline_signature(session.get("outline") or []), groups, session["requirements"], inputs)
+        if sheet and sheet.get("of") == digest:
+            return session
+        ctx.progress(5, "원문 사실 정리")
+        facts = build_facts(ctx, self._llm, groups, requirements=session["requirements"], inputs=inputs)
+        if facts is None:
+            _LOG.warning("AUTHORING_FACT_SHEET_UNAVAILABLE")
+            return session
+        written = {unit["key"] for unit in units if unit.get("status") != "pending"}
+        made = {**assign_facts(ctx, self._llm, units, facts, before=sheet, written=written), "of": digest}
+        _LOG.warning("AUTHORING_FACT_SHEET facts=%d missed=%d", len(facts), len(made["missed"]))
+
+        def merge(content: dict[str, Any]) -> dict[str, Any]:
+            content["fact_sheet"] = made
+            return content
+
+        return self._store(ctx, session, merge)
+
+    @staticmethod
+    def _fact_passages(template: AuthoringTemplate, numbers: NumberCheck, passages: Sequence[Passage]) -> list[Passage]:
+        """참고 제안서에서 이전 이름과 지난 사업의 수치를 뺀 구간."""
+        rows = [_reference_proposal_passage(passage) for passage in passages]
+        return [replace(row, text=numbers.old_text(row.text)) for row in rows] if _old_proposals(template) else rows
+
+    def _write_fact_unit(self, ctx: GenerationContext, session: Mapping[str, Any], template: AuthoringTemplate, unit: Mapping[str, Any], pack: ContextPack,
+                         knowledge: list[dict[str, Any]], reference_pack: ContextPack | None) -> dict[str, Any] | None:
+        """사실 목록이 있는 세션의 소목차 하나. 모델이 답하지 못하면 None(앞선 방식으로 쓴다). 돌려주는 값은 `_write_unit`과 같다."""
+        sheet = session.get("fact_sheet")
+        if not sheet or unit["key"] not in sheet["assigned"]:
+            return None
+        kept = {item["ref"] for item in unit.get("material") or []} if unit.get("material_approved") else None
+        material = [row for row in knowledge if row["ref"] in kept] if kept is not None else self._gather_unit(ctx, unit, knowledge)
+        numbers = NumberCheck([unit["title"], unit["section_title"], *_current_texts(session, template, pack.passages, material)])
+        material = _without_old_numbers(template, numbers, material)
+        chosen = lambda fact: kept is None or fact["role"] in ("rfp", "input") or fact["ref"] in kept  # noqa: E731
+        facts = [fact for fact in facts_of(sheet, unit["key"]) if chosen(fact)]
+        support = [fact for fact in facts_of(sheet, unit["key"], "support") if chosen(fact)]
+        shown = {fact["ref"] for fact in sheet["facts"]}
+        found = [Passage(row["ref"], "", "", "", None, "page", str(row["page"]), None, row["text"]) for row in material]
+        references = list(reference_pack.passages) if reference_pack is not None else []
+        large = [p for p in references if (kept is None or p.ref in kept)] if not any(p.ref in shown for p in references) else []
+        groups = [("knowledge", _within(found, FACT_UNIT_CHARS)), ("reference", _within(self._fact_passages(template, numbers, large), FACT_UNIT_CHARS))]
+        more = []
+        if any(passages for _, passages in groups):  # 이 소목차에서 찾은 자료: 쓸 수 있을 뿐 반드시 넣지는 않는다
+            more = build_facts(ctx, self._llm, groups, start=1000 * (1 + [row["key"] for row in session["units"]].index(unit["key"]))) or []
+        inputs = {k: v for k, v in session["inputs"].items() if isinstance(v, str)}
+        meta = session["outline_meta"]
+        stages = meta.get("reference_stages")
+        stages = stages if isinstance(stages, int) and not isinstance(stages, bool) else None
+
+        def guard(text: str, evidence: Sequence[str]) -> str:
+            warnings = Warnings()
+            _check_current_facts(text, [*evidence, *inputs.values()], warnings, "")
+            if warnings.items:
+                return "사실에 없는 현재 상황이나 발주 배경을 사실처럼 씀"
+            return f"수행 단계는 {stages}단계인데 다른 수로 씀" if stage_conflicts([text], stages) else ""
+
+        place, purpose = _outline_unit_heading(session.get("outline") or [], unit)
+        done = [other for other in session["units"] if other["status"] in ("done", "needs_review", "flagged") and other["key"] != unit["key"]]
+        sources = _current_texts(session, template, pack.passages, [*knowledge, *material]) + [fact["text"] for fact in [*facts, *support, *more]]
+        profile = session.get("style_profile")
+        rendered = render_style_block(profile) if profile else ""
+        made = write_facts(ctx, self._llm, FactTask(
+            title=unit["title"], place=place, purpose=numbers.without(purpose), target_chars=unit["target_chars"], facts=facts, support=[*support, *more],
+            inputs=[fact for fact in sheet["facts"] if fact["role"] == "input"],
+            outline=f"\n[전체 목차]\n{_outline_lines(session.get('outline') or [], str(unit['outline_key']))}",
+            summaries="\n".join(f"- {other['title']}: {other.get('summary') or ''}" for other in done[-6:]),
+            terms=", ".join(grounded_terms(list(dict.fromkeys(term for other in done for term in other.get("terms", []))), sources)),
+            style=f"{STYLE_SYSTEM_SENTENCE}\n{rendered}" if rendered else "", earlier=self._earlier_texts(session, unit), guard=guard))
+        if made is None:
+            return None
+        used = [*facts, *support, *more]
+        open_items = made["open_items"]
+        warnings, pending = Warnings(), []
+        if made["paragraphs"]:
+            rows = tuple(p for p in [*pack.passages, *references])
+            paragraphs, warnings, pending = self._checked_unit_paragraphs(
+                {"paragraphs": made["paragraphs"]}, template, unit, ContextPack(rows, pack.truncated, pack.total_sections), material,
+                {**inputs, **{fact["id"]: fact["text"] for fact in used}}, stages=stages, numbers=numbers)
+            paragraphs, masked = ground_unit(paragraphs, numbers.also(fact["text"] for fact in used))
+            if masked:
+                warnings.add("NUMBER_NOT_GROUNDED", f"units.{unit['key']}")
+            pending += masked
+        else:
+            paragraphs = [{"text": f"{unit['title']}: {PLACEHOLDER}", "refs": [], "origin": "new"}]
+        lacking = bool(warnings.items) or not made["paragraphs"]
+        extra = {fact["id"] for paragraph in paragraphs for line in paragraph.get("sentences") or [] for fact in more if fact["id"] in line["facts"]}
+        reference_refs = {p.ref for p in references}
+        generation = made["generation"]
+        kept_terms = grounded_terms([text_field(term, 60) for term in made["terms"] if isinstance(term, str) and term.strip()], [unit["title"], unit["section_title"], *sources])
+        return {"status": ("needs_review" if session.get("on_missing_evidence") == "stop" else "flagged") if lacking else "done",
+                "paragraphs": paragraphs, "summary": " ".join(line["text"] for paragraph in made["paragraphs"] for line in paragraph["sentences"])[:200],
+                "terms": kept_terms[:20], "open_items": list(dict.fromkeys([*pending, *(numbers.marked(text) for text in open_items)]))[:10],
+                "warnings": list(warnings.items), "error_code": None, "numbers_checked": True, "facts": [fact for fact in more if fact["id"] in extra],
+                **({"reference_refs": sorted({ref for p in paragraphs for ref in p["refs"] if ref in reference_refs})} if reference_pack is not None else {}),
+                "provider": (getattr(generation, "provider_code", ""), getattr(generation, "model_id", ""), getattr(generation, "connection_short_code", ""))}
+
     def _ground_unit_numbers(self, ctx: GenerationContext, prompt: StudioPrompt, numbers: NumberCheck, generation: Any, data: Mapping[str, Any],
                              paragraphs: list[dict[str, Any]], pending: list[str], warnings: Warnings,
                              check: Callable[[Mapping[str, Any]], tuple[list[dict[str, Any]], Warnings, list[str]]],
@@ -1228,9 +1355,10 @@ class AuthoringPipeline:
                         and any(_WEEKLY_DEMO.search(sentence) and _RFP_SOURCE.search(sentence) and _RFP_OBLIGATION.search(sentence)
                                 for sentence in split_sentences(text))):
                     warnings.add("UNSUPPORTED_SOURCE_CLAIM", path)
-            if not refs and NO_MATERIAL not in text:
+            lines = para.get("sentences")  # WO-N16: 문장마다 사실·제안을 확인한 문단. 제안뿐이면 근거 번호가 없어도 된다
+            if not refs and NO_MATERIAL not in text and not lines:
                 text = f"{text} {NO_MATERIAL}"  # 근거 없는 문단은 제품이 표시한다(4.4).
-            paragraphs.append({"text": text, "refs": refs, "origin": "sourced" if refs else "new"})
+            paragraphs.append({"text": text, "refs": refs, "origin": "sourced" if refs else "new", **({"sentences": lines} if lines else {})})
         pending: list[str] = []
         if template.style == "proposal":  # F8-06: 문서를 소개하거나 작성 상황을 설명하는 문장은 본문에서 빼고, 비워 둔 것은 미결 목록으로
             cleaned = [(p, *split_notes(p["text"])) for p in paragraphs]
@@ -1318,6 +1446,7 @@ class AuthoringPipeline:
             pack = build_pack(rfp_sources, budget_chars=sum(len(part.text) for source in rfp_sources for part in source.sections) + 1,
                               stable_ref_offset=0) if rfp_sources else ContextPack((), False, 0)
         ref_offset = len(pack.passages)
+        session = self._prepare_facts(ctx, session, template, pack, reference_sources, ref_offset)
         writer = None if book is None else SheetWriter(ctx, self._llm, book, rfp_sources, reference_sources, ref_offset, self._context_chars,
                                                        _reference_proposal_passage, {i["key"]: i["question"] for i in template.inputs})
         total = max(1, len(session["units"]))
@@ -1360,7 +1489,8 @@ class AuthoringPipeline:
                                            for p in reference_pack.passages)
                     result = {"status": "material_review", "material": review_rows, "error_code": None}
                 else:
-                    result = self._write_unit(ctx, current, template, unit, pack, knowledge, reference_pack)
+                    result = (self._write_fact_unit(ctx, current, template, unit, pack, knowledge, reference_pack)
+                              or self._write_unit(ctx, current, template, unit, pack, knowledge, reference_pack))
                     provider = result.pop("provider")
             except (ExternalEvidenceError, StudioError) as error:
                 if error.code in _STOP_REASONS:
