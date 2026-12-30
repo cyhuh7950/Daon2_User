@@ -407,3 +407,12 @@ def test_a_good_plan_with_a_plain_ending_only_gets_its_ending_changed():
 
 def test_a_fact_number_is_not_written_in_the_text():
     assert texts(write(Model([[line(SCAN["text"], "F1"), line("관련 사실 F7을 바탕으로 순서를 정할 것을 제안한다.", kind="plan")]]), facts=[SCAN])) == [SCAN["text"]]
+
+
+def test_a_highlight_is_one_sentence_and_never_a_whole_paragraph_again():
+    """상자가 바로 아래 문단과 똑같이 나오던 것(실제 Word에서 확인)을 막는다."""
+    body = ["카탈로그 기록을 전산화한다.", "제목으로 검색한다.", "저자로 검색한다.", "8주 안에 납품한다.", "주간 시연을 한다.", "책임자를 둔다."]
+    plan = {"chapters": [{"chapter_key": "o1", "summary": [], "blocks": [{"type": "callout", "text": " ".join(body[3:5])}]}]}
+    assert [row["text"] for row in settle_plan(plan, {"o1": body})["chapters"][0]["blocks"]] == [body[3]]
+    assert [row["text"] for row in settle_plan(plan, {"o1": body}, {body[3]})["chapters"][0]["blocks"]] == [body[4]]
+    assert settle_plan(plan, {"o1": body}, set(body))["chapters"][0]["blocks"] == []

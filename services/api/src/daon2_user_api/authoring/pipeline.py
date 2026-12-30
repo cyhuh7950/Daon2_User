@@ -2566,7 +2566,8 @@ class AuthoringPipeline:
                 plan = ground_plan(plan, numbers)
             if session.get("fact_sheet"):
                 plan = settle_plan(plan, {str(chapter["key"]): [text for section in chapter["sections"] for row in section.get("paragraphs") or []
-                                                                for text in split_sentences(str(row.get("text") or ""))] for chapter in chapters})
+                                                                for text in split_sentences(str(row.get("text") or ""))] for chapter in chapters},
+                                   {text for section in document.get("sections") or [] for row in section.get("paragraphs") or [] if len(split_sentences(text := str(row.get("text") or ""))) == 1})
         today = _today()
         business = _business_name(str(session.get("request_text") or ""),
                                   self._name_sources(ctx, session, template, document, pack, knowledge))

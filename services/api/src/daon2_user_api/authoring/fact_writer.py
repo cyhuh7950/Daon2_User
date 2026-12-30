@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -596,9 +596,9 @@ def _filled(lines: Sequence[_Line], absent: Sequence[Mapping[str, Any]], spots: 
     return out
 
 
-def settle_plan(plan: Mapping[str, Any], bodies: Mapping[str, Sequence[str]]) -> dict[str, Any]:
+def settle_plan(plan: Mapping[str, Any], bodies: Mapping[str, Sequence[str]], alone: Collection[str] = ()) -> dict[str, Any]:
     """워드의 장 요약·강조 상자·표는 본문을 모델이 다시 적은 것이다. 확인을 마친 본문의 문장으로 되돌리고, 본문에 없는 표는 뺀다.
-    bodies: 장 → 본문 문장."""
+    bodies: 장 → 본문 문장. alone: 한 문장이 문단 전부인 것(상자로 올리면 바로 아래와 똑같다)."""
     chapters = []
     for item in plan["chapters"]:
         body = list(bodies.get(str(item["chapter_key"])) or [])
@@ -615,9 +615,10 @@ def settle_plan(plan: Mapping[str, Any], bodies: Mapping[str, Sequence[str]]) ->
             if block.get("text"):
                 if len(body) < SUMMARY_EVERY:
                     continue
-                text = " ".join(nearest(str(block["text"])))
-                if not text or text in [row.get("text") for row in blocks] or all(own in summary for own in nearest(str(block["text"]))):
-                    continue  # 바로 위 요약에 있는 말을 상자로 되풀이하지 않는다
+                # 상자는 본문 한 문장이다. 바로 위 요약이나 다른 상자에 있는 말, 문단 하나를 통째로 옮긴 말은 되풀이라 넣지 않는다
+                text = next((own for own in nearest(str(block["text"])) if own not in summary and own not in alone and own not in [row.get("text") for row in blocks]), "")
+                if not text:
+                    continue
                 block = {**block, "text": text}
             cells = [str(cell) for row in (block.get("table") or {}).get("rows") or [] for cell in row]
             if any(len(normalize(cell)) >= 6 and shared(cell, " ".join(body)) < SAME for cell in cells):
