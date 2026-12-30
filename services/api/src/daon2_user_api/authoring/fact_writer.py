@@ -36,6 +36,7 @@ EXTRA_CHARS = 70
 SUMMARY_EVERY = 6  # 장 요약은 본문 여섯 문장에 한 문장까지. 그보다 짧은 장은 요약·강조 상자를 두지 않는다
 CARRIED = 15  # 이보다 짧은 사실은 여러 문장에 함께 나와도 되풀이로 보지 않는다
 MAX_EXTRA = 4  # 더 받으면 뜻 없는 문장이 늘어난다(실제 모델)
+_TWICE = re.compile(r"(?<![가-힣])([가-힣]+ [가-힣]{2,}[이가])\s.*(?<![가-힣])\1\s")
 RESTATED = 0.6  # 제안 문장의 글자 묶음이 사실에 이만큼 있으면 사실을 바꿔 말한 것이다
 KNOWN_WORDS = 0.45  # 사실 문장의 글자 묶음이 댄 사실에 이만큼도 없으면 다른 내용이다
 EMPTY_PLANS = 3  # 쓸 사실이 없는 소목차의 제안 문장 수
@@ -185,6 +186,8 @@ def _problem(line: _Line, task: FactTask, known: Mapping[str, Mapping[str, Any]]
             return "사실에 없는 내용인데 제안으로 드러나지 않음. 사실이면 사실 번호를 대고, 새 방법이면 「…할 것을 제안한다」로 끝낼 것"
         if differs(line.text, given):
             return "사실에 없는 숫자나 날짜를 새로 만듦"
+        if _TWICE.search(line.text):
+            return "같은 주어가 두 번 나와 뜻이 통하지 않음"
         if real := [found[0] for found in _REAL.finditer(line.text) if not any(found[0] in text for text in given)]:
             return f"{PREMISE}: {', '.join(real)}"
         if effect := [word for word in _EFFECT.findall(line.text) if not any(word in text for text in given)]:
@@ -297,6 +300,8 @@ def write_facts(ctx: GenerationContext, llm: StudioTextGenerator, task: FactTask
     if fixable:
         _LOG.warning("AUTHORING_FACT_LINES checked=%d fixed=%d removed=%d restored=%d", len(lines), len(fixable), len(problems), len(absent))
     kept = _filled(*_settled(kept, [known[one] for one in absent], spots))
+    told = [line.text for line in kept if line.kind == "fact"]  # 사실 문장이 이미 한 말을 제안 말투로 한 번 더 하지 않는다
+    kept = [line for line in kept if line.kind == "fact" or not any(shared(_core(line.text), text) >= SAME for text in told)]
     if kept or task.facts or task.support:
         kept += _extended(ctx, llm, task, known, kept)
     kept = kept or [_Line("fact", str(fact["text"]), (fact["id"],), 0, True) for fact in task.answers]
