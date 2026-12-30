@@ -452,6 +452,8 @@ def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, 
     detail = run.call(package, "ruleset_get", {"ruleset_id": ruleset_id})
     if detail.get("provenance") != DAON2_APPROVED or detail.get("published") is not True:
         raise _Undetermined("승인 표지 없음")
+    if detail.get("outside_scope"):
+        raise _Undetermined("확인되지 않은 쪽의 규칙")
     evidence = detail.get("evidence")
     state["evidence"] = list(evidence)[:5] if isinstance(evidence, list) else []
     formal = detail.get("formal")

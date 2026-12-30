@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 from pptx import Presentation
 
 from ..knowledge_connector_service import ConnectorContext, ConnectorError, KnowledgeConnectorService
+from ..document_coverage import PARTIAL_MARK, CoverageInvalid, parse_coverage, within_scope
 from ..mcp_client import McpError
 from ..studio_context_builder import ContextPack, Passage, build_pack, seal_source_tags
 from ..studio_source_reader import SourceText, StudioSourceReader
@@ -264,6 +265,7 @@ class KnowledgeCollector:
         """전문을 끝까지 읽어 찾은 절과, 다 담지 못했는지. 템플릿의 말과 맞는 제목이 없으면 앞에서부터 쓴다."""
         blocks: list[Mapping[str, Any]] = []
         run, version, cursor, waited = None, "", None, 0
+        partial = False
         size = min(self._connectors.tool_limit(ctx, connector_id, "get_document_text") or TEXT_BLOCKS, TEXT_BLOCKS)
         while True:
             arguments = {"document_id": document_id, "limit": size, **({"cursor": cursor} if cursor else {})}
@@ -278,7 +280,12 @@ class KnowledgeCollector:
             if not isinstance(page.get("blocks"), list) or page.get("document_id") != document_id or run not in (None, page.get("run_id")):
                 raise McpError("MCP_RESPONSE_INVALID")  # 읽는 사이에 문서가 바뀌면 두 판본을 섞지 않는다
             run, version = page.get("run_id"), str(page.get("version_id") or "")
-            blocks += page["blocks"]
+            try:
+                coverage = parse_coverage(page.get("coverage"), document_id, page.get("version_id"), page.get("run_id"))
+            except CoverageInvalid:
+                raise McpError("MCP_RESPONSE_INVALID") from None  # 승인 범위를 알 수 없는 문서는 쓰지 않는다
+            partial = coverage is not None and coverage.partial
+            blocks += [block for block in page["blocks"] if coverage is None or coverage.allows(block.get("page_no"))]
             following = page.get("next_cursor")
             if following is None:
                 break
@@ -294,7 +301,7 @@ class KnowledgeCollector:
             chosen = pick_sections(sections, hints, count) or sections[:count]
             if sum(min(len(pieces[id(section)]), most) for section in chosen) <= limit:
                 break
-        rows = [{"document_id": document_id, "version_id": version, "block_id": block_id, "page": number, "heading": section.title, "text": text, "tool": "get_document_text"}
+        rows = [{"document_id": document_id, "version_id": version, "block_id": block_id, "page": number, "heading": section.title, "text": text, "tool": "get_document_text", **({"partial": True} if partial else {})}
                 for section in chosen for block_id, number, text in pieces[id(section)][:most]]
         return rows[:limit], len(picked) > len(chosen) or any(len(pieces[id(section)]) > most for section in chosen)
 
@@ -349,7 +356,7 @@ def evidence_for(used: Sequence[str], pack: ContextPack, knowledge: Sequence[Map
                      "quote_sha256": hashlib.sha256(p["text"].encode()).hexdigest(), "origin": "mcp_daon_rag",
                      "external_ref": {"connector_id": p["connector_id"], "tool": p.get("tool", "read_document_section"), "document_id": p["document_id"], "version_id": p["version_id"],
                                       "project_id": p.get("project_id"), "work_package_id": p.get("work_package_id"),
-                                      "block_id": p["block_id"], "name": p["heading"], "excerpt": p["text"], "resource_uri": p["resource_uri"]}})
+                                      "block_id": p["block_id"], "name": p["heading"] + (PARTIAL_MARK if p.get("partial") else ""), "excerpt": p["text"], "resource_uri": p["resource_uri"]}})
     return rows
 
 
@@ -2793,8 +2800,15 @@ class AuthoringPipeline:
                 return {**skipped, "reason": "노트북에서 사용할 수 있는 승인 지식 범위가 없습니다"}
             if target.daon2_connector_id is None:
                 return {**skipped, "reason": "connector_not_registered"}
+            target = self._evidence.with_documents(target)
+            documents = getattr(target, "documents", None)
+
+            def daon2(package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+                detail = self._evidence.daon2_call(target, package, tool, arguments)
+                return within_scope(documents, detail) if tool == "ruleset_get" else detail
+
             return run_rule_consistency(
-                target.packages, sections, lambda package, tool, arguments: self._evidence.daon2_call(target, package, tool, arguments),
+                target.packages, sections, daon2,
                 lambda prompt: self._llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data,
                 progress=lambda note: ctx.progress(92, note), document_label=document_label)
         except (StudioCancelled, StudioV2QueueError):

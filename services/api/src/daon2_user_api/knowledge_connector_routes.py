@@ -7,7 +7,7 @@ import re
 import secrets
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .audit import ActorType, AuditEventDraft, AuditOutcome
 from .authorization import Action
+from .document_coverage import CoverageInvalid, parse_coverage, titled
 from .knowledge_connector_service import ConnectorContext, ConnectorError
 from .mcp_client import McpError
 
@@ -82,6 +83,13 @@ def register_knowledge_connector_routes(app: FastAPI, dependencies: Any, service
             raise HTTPException(status_code=400)
         return value
 
+    def _shown_title(row: Mapping[str, object]) -> object:
+        """고르기 전에 부분 승인 문서인지 알 수 있게 이름에 붙인다."""
+        try:
+            return titled(str(row["document_name"]), parse_coverage(row.get("coverage"), str(row["document_id"])))
+        except CoverageInvalid:
+            return f"{row['document_name']} (승인 범위 확인 안 됨)"
+
     def _documents(ctx: ConnectorContext, connector_id: str, args: dict[str, str]) -> list[dict[str, object]]:
         """list_documents가 없는 실제 연결은 승인 문서 목록으로 대신한다. 그 목록에는 문서 종류가 없어 모두 보여 준다."""
         tools = next((item.get("allowed_tools") for item in service.list(ctx) if item["connector_id"] == connector_id), None) or ()
@@ -93,7 +101,7 @@ def register_knowledge_connector_routes(app: FastAPI, dependencies: Any, service
         cursor = None
         for _ in range(MAX_DOCUMENT_PAGES):
             page = service.call(ctx, connector_id, "list_approved_documents", {**scope, "limit": limit, **({"cursor": cursor} if cursor else {})}).structured
-            found += [{"document_id": row["document_id"], "title": row["document_name"], "version_id": row.get("version_id")} for row in page["documents"]]
+            found += [{"document_id": row["document_id"], "title": _shown_title(row), "version_id": row.get("version_id")} for row in page["documents"]]
             cursor = page.get("next_cursor")
             if not cursor:
                 break

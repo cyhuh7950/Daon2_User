@@ -21,7 +21,7 @@ import { classifyConversationIntent } from "./conversation-intent.js";
 import { secureUuid } from "./secure-uuid.js";
 import { approvedKnowledgeCitationDetail, approvedKnowledgeCitationLabel, citationKeys, citationOriginLabel, isOutsideCitation, numberDuplicateLabels, parseAnswerBlocks, shouldSubmitOnEnter, usesApprovedKnowledge, usesMcp, validCitationDocumentName } from "./answer-presentation.js";
 import { ManualHubView } from "./manual-hub-view.jsx";
-import { AnswerProcess } from "./answer-process.jsx";
+import { AnswerCoverage, AnswerProcess } from "./answer-process.jsx";
 import { MemoOriginBadge } from "./memo-source.jsx";
 import { AggregationOnlyBadge } from "./studio-data-aggregation-viewer.jsx";
 import { SourceGroupsList } from "./source-groups.jsx";
@@ -2644,6 +2644,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
               if (!prevented && typeof citation.content_url === "string") globalThis.location?.assign?.(citation.content_url);
             };
             const renderProcess = (answerValue, process) => <div className="answer-process-row">
+              <AnswerCoverage process={process} />
               <AnswerProcess process={process} canOpenEvidence={(item) => citationForEvidence(answerValue, item) !== null}
                 onOpenEvidence={(event, item) => openEvidence(event, answerValue, item)} />
             </div>;

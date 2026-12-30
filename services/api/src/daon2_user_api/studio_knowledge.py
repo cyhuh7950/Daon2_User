@@ -55,8 +55,8 @@ def _next_number(pack: ContextPack) -> int:
 
 def _passage(item: ExternalEvidence, ref: str) -> Passage:
     external = {"connector_id": item.connector_id, "tool": "search_document_evidence", "document_id": item.document_id, "version_id": item.document_version_id,
-                "project_id": item.project_id, "work_package_id": item.work_package_id, "block_id": item.block_id, "name": item.document_name or "문서", "excerpt": item.text[:1200], "resource_uri": ""}
-    return Passage(ref, "", "", item.document_name or "문서", None, "page", str(item.page), None, item.text[:1200], external)
+                "project_id": item.project_id, "work_package_id": item.work_package_id, "block_id": item.block_id, "name": item.shown_name, "excerpt": item.text[:1200], "resource_uri": ""}
+    return Passage(ref, "", "", item.shown_name, None, "page", str(item.page), None, item.text[:1200], external)
 
 
 class StudioKnowledge:

@@ -34,6 +34,7 @@ from .audit import ActorType, AuditEventDraft, AuditOutcome
 from .cloud_storage import CloudDatabaseError
 from .knowledge_connector_service import ConnectorContext, ConnectorError
 from .knowledge_scope_service import MAX_SELECTED, KnowledgeScopeContext, KnowledgeScopeError, _approved, _usable_row
+from .document_coverage import PARTIAL_MARK, CoverageInvalid, copied_header, parse_coverage, titled
 from .mcp_client import McpError
 from .question_external_evidence import DAON2_APPROVED, MAX_SEARCH_QUESTION_CHARS, NotebookKnowledgeEvidence
 from .source_upload import SourceUploadError
@@ -47,6 +48,7 @@ MAX_CANDIDATES = 20
 MAX_TOOL_CALLS = 4
 PREVIEW_CHARS = 300
 TITLE_CHARS = 200
+SOURCE_NAME_CHARS = 100  # 소스 파일 이름 상한(120자)에서 「(부분 승인)」이 잘리지 않게 한다
 LABEL_CHARS = 120
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 # 텍스트 소스 상한(NB4-F1b 이후 2 MiB)과 같다. 둘 중 작은 값을 넘으면 같은 413으로 막는다.
@@ -380,6 +382,12 @@ class _Search:
         similarity, page = row.get("similarity"), row.get("page_no")
         score = float(similarity) if isinstance(similarity, (int, float)) and not isinstance(similarity, bool) else 0.0
         document_id = str(row["document_id"])
+        try:
+            coverage = parse_coverage(row.get("coverage"), document_id, str(row["version_id"]), row.get("run_id"))
+        except CoverageInvalid:
+            return  # 승인 범위를 알 수 없는 문서는 권하지 않는다
+        if coverage is not None and not coverage.allows(page):
+            return
         current = best.get(document_id)
         if current is not None and current["_score"] >= score:
             return
@@ -387,7 +395,7 @@ class _Search:
         work_package = _clean(package.get("work_package_name"), LABEL_CHARS) or "업무 패키지"
         best[document_id] = {
             "candidate_id": "doc-" + _digest(str(package["project_id"]), str(package["work_package_id"]), document_id),
-            "kind": "document", "title": _clean(row.get("document_name"), TITLE_CHARS) or "문서",
+            "kind": "document", "title": titled(_clean(row.get("document_name"), TITLE_CHARS - len(PARTIAL_MARK)) or "문서", coverage),
             "origin_label": f"문서 근거 · {work_package}"[:LABEL_CHARS],
             "reason": f"{page_text}내용이 검색어와 관련 있습니다",
             "preview": _clean(row.get("text"), PREVIEW_CHARS), "action": "add_source",
@@ -554,7 +562,7 @@ class SourceDiscoveryService:
         raise DiscoveryError("DISCOVERY_REF_NOT_FOUND", 404)
 
     def _read_text(self, context: DiscoveryContext, connector_id: str, document_id: str) -> tuple[str, str, str]:
-        """(본문, 문서 이름, 버전). 바이트 상한을 넘는 순간 읽기를 멈추고 413이다."""
+        """(본문, 문서 이름, 버전). 부분 승인 문서는 확인된 쪽만 담고 본문 첫 줄과 이름에 범위를 남긴다. 바이트 상한을 넘는 순간 읽기를 멈추고 413이다."""
         parts: list[str] = []
         size, name, version, run = 0, "", "", None
         cursor: str | None = None
@@ -572,7 +580,17 @@ class SourceDiscoveryService:
                 run, name, version = page.get("run_id"), _clean(page.get("document_name"), TITLE_CHARS), str(page.get("version_id") or "")
             elif page.get("run_id") != run:
                 raise DiscoveryError("DISCOVERY_DOCUMENT_CHANGED", 409)
+            try:
+                coverage = parse_coverage(page.get("coverage"), document_id, page.get("version_id"), run)
+            except CoverageInvalid:
+                raise DiscoveryError(FAILED, 502) from None
+            if coverage is not None and coverage.partial and not parts:
+                name = titled(_clean(page.get("document_name"), SOURCE_NAME_CHARS) or "Daon2-RAG 문서", coverage)
+                parts.append(copied_header(coverage))
+                size = len(parts[0].encode("utf-8"))
             for block in blocks:
+                if coverage is not None and isinstance(block, Mapping) and not coverage.allows(block.get("page_no")):
+                    continue
                 text = block.get("text") if isinstance(block, Mapping) else None
                 if isinstance(text, str) and text.strip():
                     size += len(text.encode("utf-8")) + (2 if parts else 0)
@@ -581,6 +599,8 @@ class SourceDiscoveryService:
                     parts.append(text)
             cursor = page.get("next_cursor")
             if cursor is None:
+                if len(parts) == 1 and parts[0].startswith("[문서 승인 범위]"):
+                    parts = []  # 확인된 글이 하나도 없으면 범위 안내만 든 소스를 만들지 않는다
                 return "\n\n".join(parts), name, version
             if not isinstance(cursor, str) or not cursor:
                 raise DiscoveryError(FAILED, 502)

@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
+
+from .document_coverage import REASONS
 
 VERSION = 1
 MAX_SELECTED_EVIDENCE = 20
@@ -19,6 +21,8 @@ EVIDENCE_ORIGINS = frozenset({"raw_source", "daon_knowledge", "mcp_daon_rag", "m
 EGRESS_DECISIONS = frozenset({"allowed", "blocked", "not_needed"})
 
 _TOP_KEYS = frozenset({"version", "scope", "evidence", "egress", "model", "verification"})
+_COVERAGE_KEYS = frozenset({"title", "version_id", "approval", "used", "total", "verified_auto", "verified_human", "excluded_pages", "excluded", "truncated"})
+MAX_COVERAGE, MAX_COVERAGE_RANGES = 20, 50
 _SCOPE_KEYS = frozenset({"source_count", "knowledge_packages", "tools"})
 _EVIDENCE_KEYS = frozenset({"searched", "selected"})
 _SELECTED_KEYS = frozenset({"title", "page", "origin", "source_id", "source_version_id"})
@@ -88,7 +92,9 @@ def _optional_id(value: object) -> str | None:
 
 def validate_answer_process(value: object) -> dict[str, Any]:
     """허용 목록 밖 키, 주소·IP·호스트·이메일·토큰 모양 문자열이 있으면 ValueError."""
-    top = _exact(value, _TOP_KEYS)
+    # 문서 승인 범위(coverage)는 나중에 더한 항목이라 있을 때만 검사한다. 없는 옛 기록도 그대로 읽는다.
+    coverage = value.get("coverage") if isinstance(value, Mapping) else None
+    top = _exact({key: item for key, item in value.items() if key != "coverage"} if isinstance(value, Mapping) else value, _TOP_KEYS)
     if type(top["version"]) is not int or top["version"] != VERSION:
         _fail()
     scope = _exact(top["scope"], _SCOPE_KEYS)
@@ -144,7 +150,28 @@ def validate_answer_process(value: object) -> dict[str, Any]:
         clean_verification = {"citations": _count(verification["citations"], 1000), "valid": _flag(verification["valid"]),
                               "insufficient": _flag(verification["insufficient"]), "retried": _flag(verification["retried"])}
     return {"version": VERSION, "scope": clean_scope, "evidence": clean_evidence, "egress": clean_egress,
-            "model": clean_model, "verification": clean_verification}
+            "model": clean_model, "verification": clean_verification, **({} if coverage is None else {"coverage": _coverage(coverage)})}
+
+
+def _coverage(value: object) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > MAX_COVERAGE:
+        _fail()
+    rows = []
+    for raw in value:  # type: ignore[union-attr]
+        item = _exact(raw, _COVERAGE_KEYS)
+        ranges = item["excluded"]
+        if item["approval"] not in {"full", "partial"} or not isinstance(ranges, list) or len(ranges) > MAX_COVERAGE_RANGES:
+            _fail()
+        clean = []
+        for part in ranges:
+            entry = _exact(part, frozenset({"from", "to", "reason"}))
+            if entry["reason"] not in REASONS or not 1 <= _count(entry["from"]) <= _count(entry["to"]):
+                _fail()
+            clean.append(dict(entry))
+        rows.append({"title": _optional_text(item["title"]), "version_id": _optional_id(item["version_id"]), "approval": item["approval"],
+                     **{key: _flag(item[key]) for key in ("used", "truncated")},
+                     **{key: _count(item[key]) for key in ("total", "verified_auto", "verified_human", "excluded_pages")}, "excluded": clean})
+    return rows
 
 
 def _require_text(value: object) -> str:
@@ -172,7 +199,7 @@ def policy_ref(fingerprint: object) -> str | None:
 
 def build_answer_process(*, scope: Mapping[str, Any], evidence: Mapping[str, Any] | None,
                          egress: Mapping[str, Any], model: Mapping[str, Any] | None,
-                         verification: Mapping[str, Any] | None) -> dict[str, Any]:
+                         verification: Mapping[str, Any] | None, coverage: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """허용 목록 필드만 골라 블록을 만든다. 이름 값이 위험해 보이면 그 값만 버리고, 결과는 다시 검사한다."""
     packages = []
     for item in scope.get("knowledge_packages") or ():
@@ -201,8 +228,13 @@ def build_answer_process(*, scope: Mapping[str, Any], evidence: Mapping[str, Any
         reasoning = model.get("reasoning")
         built_model = {"connection": _display(model.get("connection")), "model": _display(model.get("model")),
                        "reasoning": reasoning if isinstance(reasoning, str) and _REASONING.fullmatch(reasoning) else None}
+    shown = None if coverage is None else [
+        {**row, "title": _display(row.get("title")), "version_id": row["version_id"] if isinstance(row.get("version_id"), str) and _SAFE_ID.fullmatch(row["version_id"]) else None,
+         "excluded": list(row["excluded"])[:MAX_COVERAGE_RANGES], "truncated": bool(row["truncated"]) or len(row["excluded"]) > MAX_COVERAGE_RANGES}
+        for row in coverage[:MAX_COVERAGE]]
     return validate_answer_process({
         "version": VERSION,
+        **({} if shown is None else {"coverage": shown}),
         "scope": {"source_count": scope.get("source_count", 0), "knowledge_packages": packages[:MAX_KNOWLEDGE_PACKAGES],
                   "tools": clean_tools},
         "evidence": built_evidence,
@@ -220,7 +252,7 @@ def blocked_answer_process(draft: Mapping[str, Any] | None, *, policy_fingerprin
         return None
     try:
         return build_answer_process(
-            scope=draft["scope"], evidence=draft.get("evidence"), model=draft.get("model"), verification=None,
+            scope=draft["scope"], evidence=draft.get("evidence"), model=draft.get("model"), verification=None, coverage=draft.get("coverage"),
             egress={"decision": "blocked", "masked": False, "redacted": False, "policy_ref": policy_ref(policy_fingerprint)},
         )
     except (ValueError, TypeError, AttributeError, KeyError):

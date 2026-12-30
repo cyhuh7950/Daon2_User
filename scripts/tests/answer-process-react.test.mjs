@@ -44,7 +44,7 @@ const blocked = () => ({ ...normal(), egress: { decision: "blocked", masked: fal
 const general = () => ({ ...normal(), scope: { source_count: 0, knowledge_packages: [], tools: null }, evidence: null,
   egress: { decision: "not_needed", masked: false, redacted: false, policy_ref: null } });
 
-async function mountProcess(props) {
+async function mountProcess(props, name = "AnswerProcess") {
   const dom = installMinimalDom();
   const { module, cleanup } = await bundle("packages/ui/src/answer-process.jsx", "answer-process-react");
   const { createElement, act } = await import("react");
@@ -52,7 +52,7 @@ async function mountProcess(props) {
   const container = dom.document.createElement("div");
   dom.document.body.appendChild(container);
   const reactRoot = createRoot(container);
-  await act(async () => { reactRoot.render(createElement(module.AnswerProcess, props)); });
+  await act(async () => { reactRoot.render(createElement(module[name], props)); });
   const toggle = () => findElements(container, (node) => node.tagName === "BUTTON" && node.getAttribute("aria-expanded") !== null)[0];
   return { container, act, toggle,
     open: async () => act(async () => { toggle().dispatchEvent(new MinimalEvent("click")); }),
@@ -149,6 +149,38 @@ test("기록 없음 상태는 버튼을 보이고 펼치면 '과정 기록 없�
     assert.equal(view.steps().length, 0);
     assert.match(view.container.textContent, /과정 기록 없음/u);
   } finally { await view.close(); }
+});
+
+const covered = (over = {}) => ({ title: "약관.pdf", version_id: "version-9", approval: "partial", used: true, total: 6, verified_auto: 3, verified_human: 0, excluded_pages: 3,
+  excluded: [{ from: 3, to: 4, reason: "table_unverified" }, { from: 6, to: 6, reason: "human_mismatch" }], truncated: false, ...over });
+
+test("문서 승인 범위는 펼치지 않아도 전체·부분 승인과 확인 쪽수, 제외 범위와 사유를 보인다", async () => {
+  const full = covered({ title: "정상.pdf", approval: "full", excluded_pages: 0, excluded: [], verified_auto: 6 });
+  const view = await mountProcess({ process: { ...normal(), coverage: [covered(), full, covered({ title: "다른.pdf", used: false })] } }, "AnswerCoverage");
+  try {
+    const rows = findElements(view.container, (node) => node.tagName === "LI" && node.getAttribute("data-approval") !== null).map((node) => node.textContent);
+    assert.equal(rows.length, 3);
+    for (const expected of ["약관.pdf", "부분 승인", "확인 3/6쪽", "제외 3쪽:", "3–4쪽(표 확인 못함), 6쪽(원본과 다름)"]) assert.ok(rows[0].includes(expected), expected);
+    assert.match(rows[1], /전체 승인.*확인 6\/6쪽/u);
+    assert.doesNotMatch(rows[1], /부분|제외/u);
+    assert.match(rows[2], /인용 안 함/u);
+  } finally { await view.close(); }
+});
+
+test("승인 범위를 모르는 답변은 전체 승인으로 보이지 않는다", async () => {
+  for (const process of [normal(), { ...normal(), coverage: [] }, null]) {
+    const view = await mountProcess({ process }, "AnswerCoverage");
+    try { assert.equal(view.container.textContent, ""); } finally { await view.close(); }
+  }
+});
+
+test("승인 범위는 정해진 모양만 받고 없는 옛 기록도 그대로 통과한다", async () => {
+  const { safeAnswerProcess } = await import("../../packages/ui/src/answer-process-model.js");
+  assert.deepEqual(safeAnswerProcess({ ...normal(), coverage: [covered()] }).coverage, [covered()]);
+  assert.equal(Object.hasOwn(safeAnswerProcess(normal()), "coverage"), false);
+  for (const bad of [covered({ approval: "maybe" }), covered({ extra: 1 }), covered({ excluded: [{ from: 4, to: 3, reason: "other" }] }), covered({ excluded: [{ from: 1, to: 1, reason: "새 사유" }] })]) {
+    assert.equal(safeAnswerProcess({ ...normal(), coverage: [bad] }), null);
+  }
 });
 
 test("근거 항목은 열 수 있을 때만 버튼이며 누르면 onOpenEvidence에 그 항목을 넘긴다", async () => {
