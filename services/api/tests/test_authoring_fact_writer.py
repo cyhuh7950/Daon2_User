@@ -22,6 +22,7 @@ def line(text, *facts, kind="fact"):
 
 
 class Model:
+    extra = ()  # 분량이 모자랄 때 더할 문장
     loose = False  # 참이면 사실이 본문에 있는지 묻는 물음에 늘 있다고 답한다
     """drafts: 쓰기 답(부를 때마다 하나씩). wrong: 문장 조각 → 근거에 없는 부분. gone: 본문에 없다고 할 사실 글 조각."""
 
@@ -49,6 +50,8 @@ class Model:
         elif prompt.schema_name == "authoring_fact_premise":
             rows = json.loads(prompt.user.split("[제안 문장]\n")[1])
             data = {"results": [{"no": row["no"], "kind": "problem", "claim": next((v for k, v in self.premises.items() if k in row["text"]), "")} for row in rows]}
+        elif prompt.schema_name == "authoring_fact_extend":
+            data = {"sentences": self.extra}
         else:
             data = {"sentences": self.repair(json.loads(prompt.user.split("[고칠 문장]\n")[1])) if self.repair else []}
         return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="F", connection_short_code="F")
@@ -228,3 +231,32 @@ def test_a_fact_whose_only_sentence_is_removed_is_put_back():
 def test_an_empty_section_repeats_the_fact_that_answers_its_title():
     result = write(Model([[line("추진 범위를 정리할 것을 제안한다.", kind="plan")]]), facts=[], answers=[SCAN])
     assert texts(result) == [SCAN["text"]] and result["paragraphs"][0]["refs"] == ["S1"]
+
+
+def test_a_thin_section_gets_more_plans_that_pass_the_same_checks():
+    model = Model(FULL, premises={"지연": "처리 지연"})
+    model.extra = [line("담당자를 정해 매주 표본을 대조할 것을 제안한다.", kind="plan"), line("처리 지연을 막도록 순서를 조정할 계획이다.", kind="plan"),
+                   line("본문에 일정을 정리할 계획이다.", kind="plan"), line("기록 500건을 더 옮길 계획이다.", kind="plan"), line("늘 검색한다.", "F2")]
+    assert texts(write(model)) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다.", "담당자를 정해 매주 표본을 대조할 것을 제안한다."]
+
+
+def test_a_long_enough_section_is_not_extended():
+    model = Model(FULL)
+    write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=30, facts=[SCAN, SEARCH]))
+    assert "authoring_fact_extend" not in [p.schema_name for p in model.prompts]
+
+
+def test_a_plan_that_restates_a_fact_carries_its_source():
+    """모델이 번호를 빠뜨려도, 다른 원문의 사실을 말한 제안 문장 때문에 문단의 출처가 틀리지 않게 한다."""
+    result = write(Model([[line("주간 시연을 진행한다.", "F3"), line("제목으로 검색할 것을 제안한다.", kind="plan")]]), facts=[WEEKLY], support=[SEARCH])
+    assert result["paragraphs"][0]["refs"] == ["S2", "S1"]
+
+
+def test_a_broken_quote_of_the_rfp_is_replaced():
+    assert texts(write(Model([[line("제안요청서에는 제목으로 검색한다.", "F2")]]), facts=[SEARCH])) == ["제목으로 검색한다."]
+
+
+def test_the_same_fact_in_other_words_is_said_once():
+    steps = fact(7, "구성 단계는 목록 검토, 시범 운영, 검증, 최종 인수이다.")
+    result = write(Model([[line(steps["text"], "F7"), line("구성 단계는 목록 검토와 시범 운영, 검증, 최종 인수로 이루어진다.", "F7")]]), facts=[steps])
+    assert texts(result) == [steps["text"]]
