@@ -42,7 +42,8 @@ EMPTY_PLANS = 3  # 쓸 사실이 없는 소목차의 제안 문장 수
 PREMISE = "사실에 없는 전제"
 SAID_BEFORE = "앞에서 이미 쓴 문장"
 _SOURCE = re.compile(r"제안\s*요청|(?<![A-Za-z0-9])RFP(?![A-Za-z0-9])|발주처|발주\s*기관", re.IGNORECASE)
-_WRITING = re.compile(r"본문|핵심\s*내용[을에]|한\s*(?:화면|장|눈)에|문서\s*전체|(?:제안|사업)\s*개요|(?:별도의|각각의)\s*장|장으로\s*(?:구분|나누)|제안서(?:의|에)?\s*(?:각\s*|별도\s*)?(?:항목|목차|장|절)")
+_WRITING = re.compile(r"본문|핵심\s*내용[을에]|한\s*(?:화면|장|눈)에|문서\s*전체|(?:제안|사업)\s*개요|(?:별도의|각각의)\s*장|장으로\s*(?:구분|나누)|제안서(?:의|에)?\s*(?:각\s*|별도\s*)?(?:항목|목차|장|절)|(?:제시|기재|언급|다루|정하)지\s*않|미결(?:로|\s*사항)")
+_REAL = re.compile(r"실제\s*(?:운영|업무|고객|이용|이용자|서비스)?\s*(?:데이터|자료|기록)|운영\s*(?:데이터|자료)")  # 가상 자료만 쓰는 사업에 실제 자료를 끌어오면 원문과 어긋난다
 _RFP_ACTS = re.compile(r"(?:제안\s*요청서|RFP|제안서)(?:[은는이가]|에는|에서는)\s")
 _RFP_ASKS = re.compile(r"요구|명시|규정|정하|정한|제시|요청(?!서)|포함|지정")
 _PLAN = re.compile(r"(?:제안한다|제안합니다|제안함|계획이다|계획입니다|계획임|예정이다|예정입니다|예정임|하겠습니다|하겠다|겠습니다|겠다)[.!]?$")
@@ -184,6 +185,8 @@ def _problem(line: _Line, task: FactTask, known: Mapping[str, Mapping[str, Any]]
             return "사실에 없는 내용인데 제안으로 드러나지 않음. 사실이면 사실 번호를 대고, 새 방법이면 「…할 것을 제안한다」로 끝낼 것"
         if differs(line.text, given):
             return "사실에 없는 숫자나 날짜를 새로 만듦"
+        if real := [found[0] for found in _REAL.finditer(line.text) if not any(found[0] in text for text in given)]:
+            return f"{PREMISE}: {', '.join(real)}"
         if effect := [word for word in _EFFECT.findall(line.text) if not any(word in text for text in given)]:
             return f"{PREMISE}(효과 단정): {', '.join(effect)}"
         if repeated_sentences(line.text, [*task.earlier, " ".join(before)]) or any(

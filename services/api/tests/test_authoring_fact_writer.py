@@ -305,3 +305,8 @@ def test_a_section_left_without_sentences_tells_the_fact_that_answers_it():
 def test_a_fact_told_without_its_step_is_replaced_by_the_whole_fact():
     step = fact(4, "3단계는 승인 표본을 실행하고 도서관 직원을 교육한다.")
     assert texts(write(Model([[line("승인 표본을 실행하고 도서관 직원을 교육한다.", "F4")]]), facts=[step])) == [step["text"]]
+
+
+@pytest.mark.parametrize("text", ["표본을 실제 운영 데이터에서 고를 것을 제안한다.", "차별점은 제시하지 않을 계획이다.", "산출물 제목은 미결로 둘 계획이다."])
+def test_a_plan_that_brings_real_data_or_only_declines_is_dropped(text):
+    assert texts(write(Model([[*FULL[0], line(text, kind="plan")]]))) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
