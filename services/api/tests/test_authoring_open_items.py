@@ -93,3 +93,24 @@ def test_terms_of_the_source_have_one_translation():
     source = "Run the acceptance samples and keep the acceptance checklist."
     assert terms_in(source) == {"acceptance sample": "인수 시험 표본", "acceptance checklist": "인수 점검표"}
     assert unused(source, ["인수시험 표본을 시험한다.", "점검표를 유지한다."]) == ["인수 점검표"] and terms_in("Search by title.") == {}
+
+
+def test_a_word_for_nothing_or_a_copied_instruction_is_not_an_open_item():
+    items = ["없음", "해당 없음", "제안사 정보와 가격은 미결로 남긴다.", "현재 운영 현황은 기존 자료에 없는 내용으로 쓰지 않는다.", "접근성 점검 기준서"]
+    assert settled(ctx(), Model(), items, FACTS[:1]) == ["제안사 정보와 가격", "접근성 점검 기준서"]
+
+
+def test_an_item_the_section_of_the_same_name_answers_is_not_open():
+    assert settled(ctx(), Model(), ["사업비 산정 방식", "사업비 금액"], FACTS[:1], told=["사업비 산정 방식", "사업비 금액"]) == ["사업비 금액"]
+
+
+def test_the_same_money_or_bidder_item_is_listed_once():
+    items = ["사업비 금액 미결", "제안사 정보 미결", "제안사 정보와 가격"]
+    assert settled(ctx(), Model(), items, FACTS[:1], kept=["가격과 일정 정보: [작성 필요]"]) == ["제안사 정보와 가격", "가격과 일정 정보"]
+
+
+def test_the_period_of_each_step_is_open_when_only_the_whole_period_is_told():
+    steps = {"id": "F5", "kind": "requirement", "text": "재고 검토, 시범 운영, 검증, 최종 인수인계를 진행한다.", "quote": ""}
+    assert settled(ctx(), Model(), [], [*FACTS[:3], steps]) == ["단계별 기간과 시작일"]
+    assert settled(ctx(), Model(), ["단계별 시작일"], [*FACTS[:3], steps]) == ["단계별 시작일"]
+    assert settled(ctx(), Model(), [], [*FACTS[:3], steps, {"id": "F6", "kind": "schedule", "text": "1단계는 2주, 2단계는 6주 동안 한다.", "quote": ""}]) == []

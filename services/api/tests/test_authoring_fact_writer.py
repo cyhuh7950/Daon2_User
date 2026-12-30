@@ -416,3 +416,74 @@ def test_a_highlight_is_one_sentence_and_never_a_whole_paragraph_again():
     assert [row["text"] for row in settle_plan(plan, {"o1": body})["chapters"][0]["blocks"]] == [body[3]]
     assert [row["text"] for row in settle_plan(plan, {"o1": body}, {body[3]})["chapters"][0]["blocks"]] == [body[4]]
     assert settle_plan(plan, {"o1": body}, set(body))["chapters"][0]["blocks"] == []
+
+
+@pytest.mark.parametrize("given", [[], [". 제안요청서·필수, F1"], ["F1 [제안요청서·필수]"], ["F99"]])
+def test_a_missing_or_garbled_fact_number_is_restored_from_the_text(given):
+    """묶어 쓴 실제 답은 사실 문장 58개 가운데 45개의 번호가 없거나 깨졌다. 멀쩡한 문장을 고치기로 보내지 않는다."""
+    model = Model([[line("도서관의 카탈로그 기록 240건을 전산화한다.", *given)]])
+    result = write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=20, facts=[SCAN], support=[SEARCH]))
+    assert result["paragraphs"][0]["sentences"] == [{"kind": "fact", "text": "도서관의 카탈로그 기록 240건을 전산화한다.", "facts": ["F1"]}]
+    names = [prompt.schema_name for prompt in model.prompts]
+    assert "authoring_meaning_check" in names and "authoring_fact_repair" not in names  # 되살린 번호도 근거와 대조한다
+
+
+def test_a_restored_number_does_not_let_an_unsupported_sentence_pass():
+    model = Model([[line("도서관의 카탈로그 기록 240건을 전산화한다."), line("전담 인력 다섯 명이 상주한다.")]], wrong={"도서관의": "도서관의"})
+    assert texts(write(model, facts=[SCAN])) == [SCAN["text"]]
+
+
+def test_a_sentence_joining_two_facts_gets_both_numbers():
+    model = Model([[line("제목으로 검색하고 저자로 검색한다.")]])
+    model.loose = True
+    result = write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=20, facts=[SEARCH, fact(4, "저자로 검색한다.")]))
+    assert result["paragraphs"][0]["sentences"][0]["facts"] == ["F2", "F4"]
+
+
+@pytest.mark.parametrize("labels", [(3, 4), (2, 2), (0, 1)])
+def test_a_group_answer_numbered_by_the_outline_is_read_in_order(labels):
+    """실제 답은 묶음 안 번호 대신 목차 번호를 적기도 한다. 버리고 다시 부르지 않는다."""
+    model = Group({})
+    model.units = SimpleNamespace(items=lambda: list(zip(labels, [[line(SCAN["text"], "F1")], [line(SEARCH["text"], "F2")]])))
+    assert [texts(result) for result in write_units(ctx(), model, two())] == [[SCAN["text"]], [SEARCH["text"]]] and model.count("authoring_fact_unit") == 1
+
+
+def test_facts_put_back_one_by_one_read_as_joined_sentences():
+    facts = [fact(1, "제목으로 검색한다."), fact(2, "납품 책임자를 둔다."), fact(3, "검색 안내서를 만든다."), fact(4, "문제 기록을 남긴다."), fact(5, "주간 시연을 한다.", "reference")]
+    result = write(Model([[]], repair=lambda rows: []), facts=facts)
+    assert texts(result) == ["제목으로 검색하고, 납품 책임자를 두고, 검색 안내서를 만든다.", "문제 기록을 남긴다.", "주간 시연을 한다."]
+    assert result["paragraphs"][0]["sentences"][0]["facts"] == ["F1", "F2", "F3"]
+
+
+def test_one_line_paragraphs_become_one_paragraph():
+    rows = [fact(1, "카탈로그 기록 240건을 전산화한다."), fact(2, "제목으로 검색한다."), fact(3, "저자로 검색한다.")]
+    assert len(write(Model([[line(row["text"], row["id"])] for row in rows]), facts=rows)["paragraphs"]) == 1
+
+
+@pytest.mark.parametrize("text", ["두 작업을 순차적으로 이어가며 차례를 맞출 계획이다.", "그렇게 하는 차례는 표본 대조부터 잡을 계획이다."])
+def test_a_plan_that_points_at_a_removed_sentence_is_dropped(text):
+    model = Model([[line("전담 인력 다섯 명이 상주한다."), line(text, kind="plan"), line(SCAN["text"], "F1")]])
+    assert texts(write(model, facts=[SCAN])) == [SCAN["text"]]
+
+
+def test_a_plan_does_not_change_what_the_rfp_fixed():
+    model = Model([[line(SCAN["text"], "F1"), line("맞지 않으면 표본 범위와 점검 항목을 다시 정해 검사를 반복할 계획이다.", kind="plan")]])
+    assert texts(write(model, facts=[SCAN])) == [SCAN["text"]]
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("담당자마다 확인할 표본을 따로 둔다.", "담당자마다 확인할 표본을 따로 둘 것을 제안한다."), ("각 단계의 끝에 대조 시간을 넣는다.", "각 단계의 끝에 대조 시간을 넣을 것을 제안한다."),
+    ("이 제안은 표본 대조를 매주 하는 데 초점을 둔다.", "표본 대조를 매주 하는 데 초점을 둘 것을 제안한다."), ("담당자마다 대조표를 만든다.", "담당자마다 대조표를 만들 것을 제안한다.")])
+def test_other_plain_endings_of_a_plan_also_only_get_their_ending_changed(text, shown):
+    model = Model([[line(SCAN["text"], "F1"), line(text, kind="plan")]])
+    assert texts(write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=30, facts=[SCAN])))[1:] == [shown]
+
+
+def test_a_dictionary_ending_is_written_as_a_sentence():
+    report = fact(1, "시험 보고서를 작성하다.")
+    assert texts(write(Model([[line(report["text"], "F1")]]), facts=[report])) == ["시험 보고서를 작성한다."]
+
+
+@pytest.mark.parametrize("text", ["다른 방법과 달리 표본을 매주 함께 대조하는 방식으로 운영할 것을 제안한다.", "표본을 매주 대조해 어긋난 기록을 더 빠르게 찾도록 할 것을 제안한다.", "대조표를 다루기 쉽도록 손질할 계획이다."])
+def test_a_plan_does_not_compare_with_others_or_promise_an_effect(text):
+    assert texts(write(Model([[line(SCAN["text"], "F1"), line(text, kind="plan")]]), facts=[SCAN])) == [SCAN["text"]]

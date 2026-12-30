@@ -43,6 +43,8 @@ ROLE_NAMES = {"rfp": "제안요청서", "reference": "참고 제안서", "input"
 _ORDINALS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 _NAMED_STEP = re.compile(rf"\b(?:phase|stage|step)\s+({'|'.join(_ORDINALS)}|\d+)\b", re.I)
 _STEP = re.compile(r"\s*(?:제\s*)?\d+\s*단계")
+_FRAME = re.compile(r"\d+\s*단계\s*(?:구조|구성|체계)")  # 참고 제안서의 짜임을 말하는 글
+_WHY = re.compile(r"배경|목적|필요성|background|purpose", re.IGNORECASE)
 FOREIGN = re.compile(r"(?<![A-Za-z])[A-Za-z]*[a-z]{3,}[A-Za-z]*(?![A-Za-z])")
 _WORD = re.compile(r"[A-Za-z가-힣]{2,}|\d+")
 _LINK_WORDS = {"and", "or", "the", "of", "to", "in", "for", "with", "by", "및", "또는", "그리고"}
@@ -315,7 +317,8 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     heads = [unit for unit in units if unit["key"] in parts]
     linked = {str(rid): first[str(unit.get("outline_key") or unit["key"])] for unit in units for rid in unit.get("requirement_ids") or []}
     placed = {fact["id"]: linked[str(fact["requirement_id"])] for fact in facts if str(fact.get("requirement_id")) in linked}
-    rows = [fact for fact in facts if fact["kind"] != INSTRUCTION]
+    led = any(fact["role"] == "rfp" for fact in facts_all)  # 제안요청서가 있으면 단계는 제안요청서를 따른다
+    rows = [fact for fact in facts if fact["kind"] != INSTRUCTION and not (led and fact["role"] == "reference" and _FRAME.search(fact["text"]))]
     sections = [{"key": unit["key"], "title": unit["title"], "chapter": unit.get("section_title") or "", "purpose": unit.get("purpose") or ""} for unit in heads]
     known = {fact["id"] for fact in rows}
     titles = [normalize(row["title"]) for row in sections]
@@ -357,6 +360,8 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
                                         300 + 60 * len(sections), "authoring_fact_answers")]) if sections and rows else []
     answers = {key: [one for one in row["facts"] if one in known][:ANSWERS] for data in found for row in (data or {}).get("rows") or []
                if isinstance(row, Mapping) and (key := section_of(row.get("section"))) and isinstance(row.get("facts"), list)}
+    goals = [fact["id"] for fact in rows if fact["role"] == "input" and fact["kind"] == "background"][:ANSWERS]
+    answers.update({row["key"]: goals for row in sections if goals and _WHY.search(row["title"]) and not answers.get(row["key"])})
     for key, given in answers.items():  # answers는 그대로 둔다: 쓸 문장이 하나도 남지 않은 소목차가 비지 않게 한다
         mine = {one for part in parts[key] for one in assigned[part]}
         assigned[key] += given if mine and not mine & set(given) else []

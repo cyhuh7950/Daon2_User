@@ -252,3 +252,24 @@ def test_a_step_number_lost_in_translation_is_put_back():
     assert [f["text"] for f in facts] == ["1단계는 기존 자료를 검토한다.", "2단계는 검색과 CSV 내보내기를 구현한다."]
     single = build_facts(ctx(), Model({"Phase one": rows[:1]}), [("reference", [passage("S2", source)])])
     assert [f["text"] for f in single] == ["1단계는 기존 자료를 검토한다."]
+
+
+def _row(number, text, role, **more):
+    return {"id": f"F{number}", "kind": "requirement", "text": text, "quote": text, "ref": "S1", "role": role, "mandatory": role == "rfp", "requirement_id": None, **more}
+
+
+def test_the_frame_of_the_old_proposal_does_not_compete_with_the_rfp():
+    """RFP의 단계 옆에 참고 제안서의 「3단계 구조를 유지한다」를 쓰면 원문 조건과 어긋난다. RFP가 없으면 그대로 쓴다."""
+    frame = _row(2, "3단계 구조를 유지한다.", "reference")
+    everything = lambda body: {"sections": [{"key": "a", "facts": [row["id"] for row in body["facts"]]}]}  # noqa: E731
+    with_rfp = assign_facts(ctx(), Model(assign=everything), UNITS, [_row(1, "검토, 시범, 검증, 인계를 진행한다.", "rfp"), frame])
+    assert "F2" not in [one for ids in with_rfp["assigned"].values() for one in ids] and with_rfp["missed"] == []
+    alone = assign_facts(ctx(), Model(assign=everything), UNITS, [frame])
+    assert alone["assigned"]["a"] == ["F2"]
+
+
+def test_a_background_section_is_answered_by_the_purpose_the_user_gave():
+    units = [{**UNITS[0], "title": "사업 배경"}, UNITS[1]]
+    goal = _row(2, "이 제안의 목적은 검색 개선이다.", "input", kind="background")
+    sheet = assign_facts(ctx(), Model(assign=lambda body: {"sections": [{"key": "b", "facts": [row["id"] for row in body["facts"]]}]}), units, [_row(1, "제목으로 검색한다.", "reference"), goal])
+    assert sheet["answers"]["a"] == ["F2"]

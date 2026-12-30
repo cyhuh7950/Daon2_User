@@ -23,6 +23,10 @@ _FILLER = {"정보", "내용", "항목", "사항", "세부", "구체적인", "�
 _PERIOD, _COUNT, _MONEY = re.compile(r"기간|일정|납기|기한"), re.compile(r"수량|건수|규모|물량|개수|몇"), re.compile(r"금액|비용|가격|사업비|예산|단가|견적|대가")
 _PERIOD_VALUE, _COUNT_VALUE, _MONEY_VALUE = re.compile(r"\d+\s*(?:주|일|개월|월|년)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|식|대|회|점)"), re.compile(r"\d[\d,.]*\s*(?:만|억|천)?\s*원|\d+\s*달러")
 _DATE = re.compile(r"(?:시작|종료|착수|완료|마감|단계별|세부|개시)\S*\s*(?:일|날짜|일자|시점|일정|기간)|날짜|일자")
+_NOTHING = re.compile(r"(?:해당\s*(?:사항\s*)?)?없(?:음|습니다|다)\.?")
+_TOLD_TO = re.compile(r"^(.{2,40}?)(?:은|는|을|를)?\s*미결로\s*\S*(?:다|요|시오)\.?$")  # 「…은 미결로 남긴다」: 지시문을 그대로 옮긴 것
+_RULE = re.compile(r"(?:쓰|적|넣|다루|정하)지\s*(?:않|말)|(?:남긴|남겨|표시한|작성한)다\.?$")
+_STEPS, _STEP_PERIOD = re.compile(r"단계|시범|(?:[^,]{2,20},\s*){2}"), "단계별 기간과 시작일"
 _SCHEMA = {"type": "object", "required": ["answered", "left_out"], "properties": {
     "answered": {"type": "array", "items": {"type": "object", "required": ["no", "fact"], "properties": {"no": {"type": "integer"}, "fact": {"type": "string"}}}},
     "left_out": {"type": "array", "items": {"type": "string"}}}}
@@ -33,7 +37,28 @@ _SYSTEM = """당신은 제안서의 미결 목록을 검토하는 사람입니�
 
 def cleaned(item: str) -> str:
     """미결 항목의 이름만. 작성 표시와 끝의 쌍점을 뺀다."""
-    return " ".join(_MARKS.sub(" ", str(item)).split()).rstrip(" :·-").strip()
+    text = " ".join(_MARKS.sub(" ", str(item)).split()).rstrip(" :·-").strip()
+    return re.sub(r"(?<=\S)\s+(?:미결|미정)$", "", text)
+
+
+def _named(item: str) -> str:
+    """미결의 이름. 「없음」이나 지시문을 옮긴 것처럼 항목이 아니면 빈 글."""
+    text = cleaned(item)
+    if _NOTHING.fullmatch(text):
+        return ""
+    if told := _TOLD_TO.match(text):
+        return told[1].strip()
+    return "" if _RULE.search(text) else text
+
+
+def _distinct(rows: Sequence[str], kept: Sequence[str]) -> list[str]:
+    """다른 항목이 모두 담고 있는 항목은 뺀다(「사업비 금액」과 「제안사 정보와 가격」). 사용자가 비워 둔 항목은 남긴다."""
+    out = list(rows)
+    for item in list(out):
+        mine = set(_heads(item))
+        if mine and any(other is not item and mine <= set(_heads(other)) for other in [*out, *kept]):
+            out.remove(item)
+    return out
 
 
 def finished_text(text: str) -> str:
@@ -71,11 +96,13 @@ def _answers(item: str, fact: Mapping[str, Any]) -> bool:
     return bool(stems) and all(stem in text for stem in stems)
 
 
-def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], *, kept: Sequence[str] = ()) -> list[str]:
-    """정리한 미결 목록. kept: 사용자가 값을 주지 않은 입력의 이름(지우지 않는다). 모델이 답하지 못하면 코드로 가린 것까지만 뺀다."""
+def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], *, kept: Sequence[str] = (), told: Sequence[str] = ()) -> list[str]:
+    """정리한 미결 목록. kept: 사용자가 값을 주지 않은 입력의 이름(지우지 않는다). told: 본문을 쓴 소목차의 제목. 모델이 답하지 못하면 코드로 가린 것까지만 뺀다."""
     said = [fact for fact in facts if fact.get("kind") != "instruction"]
     rules = [str(fact.get("text")) for fact in facts if fact.get("kind") == "instruction"]
     kept = ["가격 정보" if cleaned(name) == "가격과 일정 정보" and any(_PERIOD_VALUE.search(str(fact.get("text"))) for fact in said) else cleaned(name) for name in kept]
+    written = {normalize(title) for title in told if not (_MONEY.search(title) and not re.search(r"방식|방법|기준", title)) and not _DATE.search(title)}
+    items = [name for item in items if (name := _named(item)) and normalize(name) not in written]
     rows = merged([item for item in items if not any(normalize(cleaned(item)) == normalize(name) for name in [*kept, "가격과 일정 정보"])])
     if rows or rules:
         data = _asked(ctx, llm, rows, said, rules)
@@ -87,12 +114,17 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
             words = _WORD.findall(name) if isinstance(name, str) and len(name) <= 60 else []
             if words and all(any(word[:max(2, len(word) - 1)] in rule for rule in rules) for word in words) and not any(set(_heads(name)) & set(_heads(row)) for row in [*rows, *kept]):
                 rows.append(cleaned(name))
-    return merged([*rows, *kept])
+    texts = [str(fact.get("text")) for fact in said]
+    periods = [value for text in texts for value in _PERIOD_VALUE.findall(text)]
+    if len(periods) == 1 and any(_STEPS.search(text) for text in texts) and not any(_DATE.search(row) for row in rows):
+        rows.append(_STEP_PERIOD)  # 전체 기간만 정해져 있다. 단계마다의 기간은 본문이 짐작하지 않으므로 미결로 밝힌다
+    return merged([*_distinct(rows, kept), *kept])
 
 
 def _heads(item: str) -> list[str]:
     """견줄 낱말. 돈을 묻는 말은 하나로 본다(「사업비 금액」과 「가격 정보」)."""
-    return [*(["money"] if _MONEY.search(item) else []), *(word for word in _WORD.findall(item) if word not in _FILLER)]
+    words = (re.sub(r"(?<=[가-힣]{2})[와과의]$", "", word) for word in _WORD.findall(item))
+    return [*(["money"] if _MONEY.search(item) else []), *(word for word in words if word not in _FILLER and not _MONEY.search(word))]
 
 
 def _asked(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], rules: Sequence[str]) -> Mapping[str, Any]:

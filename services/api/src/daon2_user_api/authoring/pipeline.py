@@ -2217,7 +2217,8 @@ class AuthoringPipeline:
         open_items = list(dict.fromkeys([*found, *unresolved_inputs(session["assumptions"])]))
         if session.get("fact_sheet"):  # 본문이 이미 답한 것을 미결로 적지 않는다(WO-N17)
             used = [fact for unit in session["units"] for fact in unit.get("facts") or []]
-            open_items = settled_items(ctx, self._llm, found, [*session["fact_sheet"]["facts"], *used], kept=unresolved_inputs(session["assumptions"]))
+            open_items = settled_items(ctx, self._llm, found, [*session["fact_sheet"]["facts"], *used], kept=unresolved_inputs(session["assumptions"]),
+                                       told=[unit["title"] for unit in session["units"] if any(PLACEHOLDER not in p["text"] for p in unit["paragraphs"])])
         document = {"template_id": template.template_id, "analysis": template.analysis, "title": template.draft_title,
                     "sections": document_sections, "requirements": session["requirements"], "coverage": coverage,
                     "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
