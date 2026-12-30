@@ -211,6 +211,8 @@ export const AUTHORING_MESSAGES = {
   "authoring.open.empty": "미결 항목 없음",
   "authoring.placeholder": "[작성 필요]",
   "authoring.new_sentence": "신규 문장",
+  "authoring.proposed": "새 제안",
+  "authoring.check.proposed": "새 제안 {proposed}",
   "authoring.support.verified": "근거 확인",
   "authoring.support.gap": "근거에 없는 부분",
   "authoring.support.gap_text": "이 장표의 근거에서 찾지 못한 부분: {text} (자동 확인이라 틀릴 수 있습니다)",

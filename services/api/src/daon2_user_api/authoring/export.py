@@ -16,7 +16,7 @@ DIFF_LABEL = {"unchanged": "유지", "modified": "수정", "new": "신규"}
 RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확인 필요)", "unchecked": "대조하지 못함"}
 LAW_REASON = {"no_law_connection": "등록된 법령 연결이 없습니다", "no_law_articles": "맞는 법령 조문을 찾지 못했습니다", "law_server_failed": "법령 서버에서 조문을 읽지 못했습니다",
               "law_model_failed": "모델이 답하지 못했습니다", "law_check_failed": "대조를 실행하지 못했습니다"}
-_INTEGRITY = (("근거 확인", "verified"), ("수치 일치·내용 미검증", "numbers_only"), ("내용 미검증", "content_unverified"), ("근거 미확인", "unverified"), ("확인 실패", "check_failed"))
+_INTEGRITY = (("근거 확인", "verified"), ("새 제안", "proposed"), ("수치 일치·내용 미검증", "numbers_only"), ("내용 미검증", "content_unverified"), ("근거 미확인", "unverified"), ("확인 실패", "check_failed"))
 
 
 _OFFICE_WHERE = {"pptx_slide": ("slide", "슬라이드", 300), "docx_part": ("part", "부분", 20000)}  # 화면 PAGE_MAX와 같음
