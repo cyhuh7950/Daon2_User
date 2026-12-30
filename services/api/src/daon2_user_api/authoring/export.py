@@ -7,6 +7,8 @@ import json
 import re
 from typing import Any, Mapping
 
+from .open_items import cleaned, finished_text
+from .outline import without_marks
 from .rfp import best_subsection, matching_sections
 from .session import INPUT_NAMES, unresolved_inputs
 
@@ -14,6 +16,8 @@ NOTICE = "AI 작성 초안, 전문가 검토 필요"
 STATUS_LABEL = {"covered": "대응", "partial": "부분 대응", "missing": "누락"}
 DIFF_LABEL = {"unchanged": "유지", "modified": "수정", "new": "신규"}
 RELATION_LABEL = {"related": "관련", "possible_conflict": "충돌 가능(확인 필요)", "unchecked": "대조하지 못함"}
+FLAG_LABEL = {"NO_MATERIAL": "쓸 자료 없음", "NO_EVIDENCE": "근거 없음", "ANCHOR_MISMATCH": "근거와 다름", "UNSUPPORTED_SOURCE_CLAIM": "근거에 없는 주장", "UNSUPPORTED_NUMBER": "근거에 없는 숫자",
+              "NUMBER_NOT_GROUNDED": "근거에 없는 숫자", "NUMBER_WITHHELD": "확인 필요한 숫자", "UNKNOWN_REF": "없는 근거 번호", "NUMBERS_ONLY": "숫자만 확인"}  # 화면의 `authoring.flag_code.*`와 같은 말
 LAW_REASON = {"no_law_connection": "등록된 법령 연결이 없습니다", "no_law_articles": "맞는 법령 조문을 찾지 못했습니다", "law_server_failed": "법령 서버에서 조문을 읽지 못했습니다",
               "law_model_failed": "모델이 답하지 못했습니다", "law_check_failed": "대조를 실행하지 못했습니다"}
 _INTEGRITY = (("근거 확인", "verified"), ("새 제안", "proposed"), ("수치 일치·내용 미검증", "numbers_only"), ("내용 미검증", "content_unverified"), ("근거 미확인", "unverified"), ("확인 실패", "check_failed"))
@@ -140,7 +144,24 @@ def result_document(doc: Mapping[str, Any]) -> dict[str, Any]:
     pending = unresolved_inputs(doc.get("assumptions") or [])
     raw = {f"{key}: [작성 필요]" for key in INPUT_NAMES}  # 앞서 저장한 문서는 입력의 내부 이름으로 적혀 있다
     kept = [item for item in doc.get("open_items") or [] if item not in raw]
-    return {**doc, "coverage": coverage, "open_items": list(dict.fromkeys([*kept, *pending]))}
+    if doc.get("open_items_settled"):  # 사실과 대조해 정리한 목록(WO-N17)에 정리한 항목을 되돌려 넣지 않는다
+        pending = []
+    return finished_document({**doc, "coverage": coverage, "open_items": list(dict.fromkeys([*kept, *pending]))})
+
+
+def finished_document(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """제안서 워드에서 작성 표시(「[작성 필요]」「(미결)」)를 읽는 사람의 말로 바꾼다. 앞서 저장한 문서도 열고 내려받을 때 같다.
+    계약서·약관은 빈칸을 채워 쓰는 문서라 표시를 남기고, 장표는 따로 쓴 글이라 건드리지 않는다."""
+    if doc.get("style", "proposal") != "proposal" or doc.get("slides") or doc.get("sheet_deck"):
+        return dict(doc)
+
+    def paragraph(row: Mapping[str, Any]) -> dict[str, Any]:
+        lines = {"sentences": [{**line, "text": finished_text(str(line.get("text") or ""))} for line in row["sentences"]]} if row.get("sentences") else {}
+        return {**row, "text": finished_text(str(row.get("text") or "")), **lines}
+
+    sections = [{**section, "title": without_marks(section.get("title") or ""), "paragraphs": [paragraph(row) for row in section.get("paragraphs") or []]} for section in doc.get("sections") or []]
+    outline = {"outline": [{**item, "title": without_marks(item.get("title") or "")} for item in doc["outline"]]} if doc.get("outline") else {}
+    return {**doc, "sections": sections, **outline, "open_items": list(dict.fromkeys(filter(None, map(cleaned, doc.get("open_items") or []))))}
 
 
 def authored_elements(output: Mapping[str, Any]) -> list[tuple]:
@@ -209,7 +230,7 @@ def authored_appendix(doc: Mapping[str, Any], evidence: list[Mapping[str, Any]])
             els += _rule_consistency_elements(check)
         elif check.get("id") == "flagged_review":  # 목차 세션만 이 점검이 있다
             if check.get("items"):
-                els += [("h2", "확인 필요 항목"), ("bullets", [f"{i['location']}: {', '.join(i.get('codes') or [])}" for i in check["items"]], [])]
+                els += [("h2", "확인 필요 항목"), ("bullets", [f"{cleaned(i['location'])}: {', '.join(FLAG_LABEL.get(code, code) for code in i.get('codes') or [])}" for i in check["items"]], [])]
         elif check.get("results"):
             els += [("h2", check["title"]), ("table", [["규칙", "결과", "설명"], *[[r["rule_id"], r["status"], r.get("message", "")] for r in check["results"]]])]
         elif check.get("status") == "skipped":

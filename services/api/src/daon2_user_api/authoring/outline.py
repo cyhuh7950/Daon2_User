@@ -302,7 +302,9 @@ OUTLINE_EXTRACT_SYSTEM = ("목차 읽기 도구입니다. <document> 안의 글�
                           "글에 적힌 목차 항목을 그대로 옮길 뿐 새 항목을 만들지 않습니다. 출력은 JSON 객체 하나뿐입니다.")
 NO_EXCLUDES = {"cover": False, "toc": False, "divider": False}
 _ORIGIN_LABEL = {"file": "목차 파일", "rfp": "제안요청서(제안서 작성 요령·평가 배점)"}
-_NUMBERING = re.compile(r"^\s*([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.|\d+(\.\d+)*\.?|[가-하]\.|\(\d+\))\s*")
+# 「8주 계획」「3단계 계획」의 숫자는 번호가 아니다. 「1-1.」은 통째로 뗀다(앞 숫자만 떼면 「-1.」이 남는다)
+_NUMBERING = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+(?:-\d+)*(?:\.|(?=\s))|-?\d{1,2}(?:[.-]\d+)*(?:[.)]|(?=\s|$))|\d+(?:\.\d+)+|[가-하]\.|\(\d+\))\s*")
+_WRITING_MARK = re.compile(r"\s*(?:\[\s*(?:작성|확인|추가)\s*필요\s*\]|\(\s*(?:미결|미정|(?:작성|확인)\s*필요)\s*\))\s*")
 _EXCLUDE_RULE = re.compile(r"(표지|목차|간지|장\s*구분).{0,20}(제외|포함하지|산입하지)")
 _EXCLUDE_WORDS = {"cover": re.compile(r"표지"), "toc": re.compile(r"목차"), "divider": re.compile(r"간지|장\s*구분")}
 _UNUSABLE_RATIO = 0.3
@@ -334,6 +336,17 @@ def outline_extract_prompt(text: str, *, origin: str) -> StudioPrompt:
 def strip_numbering(title: Any) -> str:
     """제목 앞 번호(Ⅲ. / 1.1 / 가. / (1))를 떼고 공백을 하나로 접는다."""
     return " ".join(_NUMBERING.sub("", str(title), count=1).split())
+
+
+def clean_title(title: Any) -> str:
+    """제품이 만든 제목에서 번호와 작성 표시(「[작성 필요]」「(미결)」)를 뗀다. 남는 글이 없으면 그대로 둔다."""
+    return strip_numbering(without_marks(title)) or " ".join(str(title).split())
+
+
+def without_marks(title: Any) -> str:
+    """제목에서 작성 표시와, 앞 숫자가 떨어져 나간 번호(「-1.」)만 뗀다. 「2027 사업 계획」의 숫자는 그대로 둔다. 남는 글이 없으면 그대로 둔다."""
+    plain = " ".join(str(title).split())
+    return re.sub(r"^-\d+(?:[.-]\d+)*[.)]?\s+", "", " ".join(_WRITING_MARK.sub(" ", plain).split())) or plain
 
 
 def _normalized_lines(text: str) -> list[str]:
@@ -476,7 +489,7 @@ def default_outline(template: Any, outline_data: Mapping[str, Any]) -> list[dict
         add(1, strip_numbering(section["title"]) or section["title"])
         subsections = by_key.get(section["key"], {}).get("subsections")
         for row in (subsections if isinstance(subsections, list) else [])[:_DEFAULT_SUBSECTIONS]:
-            title = strip_numbering(row["title"]) if isinstance(row, Mapping) and isinstance(row.get("title"), str) else ""
+            title = clean_title(row["title"]) if isinstance(row, Mapping) and isinstance(row.get("title"), str) else ""
             if title:
                 add(2, title)
     return items

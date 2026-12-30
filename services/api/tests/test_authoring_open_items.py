@@ -1,0 +1,95 @@
+"""미결 목록 대조와 최종 문서의 작성 표시(WO-N17)."""
+from types import SimpleNamespace
+
+import pytest
+
+from daon2_user_api.authoring.export import finished_document, result_document
+from daon2_user_api.authoring.glossary import terms_in, unused
+from daon2_user_api.authoring.open_items import UNDECIDED, finished_text, merged, settled
+from daon2_user_api.authoring.outline import clean_title, without_marks
+from daon2_user_api.studio_workspace import StudioError
+from test_authoring_outline_deck import ctx
+
+FACTS = [{"id": "F1", "kind": "requirement", "text": "카탈로그 기록 240건을 전산화한다.", "quote": "digitize 240 records"},
+         {"id": "F2", "kind": "schedule", "text": "8주 안에 납품한다.", "quote": "within 8 weeks"},
+         {"id": "F3", "kind": "role", "text": "검토 책임자를 둔다.", "quote": "Review lead"},
+         {"id": "F4", "kind": "instruction", "text": "수행 인력의 이름과 금액은 미결로 둔다.", "quote": ""}]
+
+
+class Model:
+    def __init__(self, answered=(), left_out=(), error=None):
+        self.data, self.error, self.prompts = {"answered": [{"no": no, "fact": fact} for no, fact in answered], "left_out": list(left_out)}, error, []
+
+    def generate(self, context, prompt, cancel_check=None):
+        self.prompts.append(prompt)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(data=self.data, usage={}, model_id="m", provider_code="F", connection_short_code="F")
+
+
+def test_what_the_facts_already_answer_is_not_open():
+    items = ["전산화 대상 건수", "사업 기간", "투입 인력의 이름"]
+    assert settled(ctx(), Model([(0, "F1"), (1, "F2")]), items, FACTS) == ["투입 인력의 이름"]
+
+
+@pytest.mark.parametrize("item, fact", [("단계별 시작일", "F2"), ("사업비 금액", "F2"), ("단계별 세부 일정", "F2"), ("접근성 점검 기준서", "F3"), ("전산화 대상 건수", "F3"), ("사업 기간", "F9")])
+def test_an_item_the_fact_does_not_really_answer_stays(item, fact):
+    """모델이 답이라고 해도, 물은 종류의 값이나 낱말이 그 사실에 없으면 남긴다."""
+    assert settled(ctx(), Model([(0, fact)]), [item], FACTS) == [item]
+
+
+def test_what_the_user_left_blank_always_stays_once():
+    model = Model([(0, "F2")])
+    assert settled(ctx(), model, ["제안사 정보: [작성 필요]", "제안사 정보"], FACTS, kept=["제안사 정보: [작성 필요]", "가격과 일정 정보: [작성 필요]"]) == ["제안사 정보", "가격 정보"]
+
+
+def test_the_schedule_stays_open_when_no_fact_tells_it():
+    assert settled(ctx(), Model(), [], FACTS[:1], kept=["가격과 일정 정보: [작성 필요]"]) == ["가격과 일정 정보"]
+
+
+def test_an_item_the_user_asked_to_leave_open_is_added():
+    assert settled(ctx(), Model(left_out=["인력 이름", "서버 사양"]), ["사업비 금액"], FACTS) == ["사업비 금액", "인력 이름"]
+    assert settled(ctx(), Model(left_out=["금액"]), ["사업비 금액"], FACTS) == ["사업비 금액"]
+
+
+def test_nothing_is_lost_when_the_model_fails():
+    model = Model(error=StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503))
+    assert settled(ctx(), model, ["사업 기간", "사업 기간"], FACTS) == ["사업 기간"]
+
+
+def test_the_same_item_is_listed_once_with_more_detail():
+    assert merged(["사업비", "사업비 금액 [작성 필요]", "수행 조직 (미결)"]) == ["사업비 금액", "수행 조직"]
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("사업비 산정: [작성 필요]", f"사업비 산정: {UNDECIDED}"), ("[작성 필요]", UNDECIDED), ("총 금액은 [작성 필요]이다.", "총 금액은 미정이다."), ("금액 [작성 필요]", "금액 (미정)"), ("검색한다.", "검색한다.")])
+def test_a_writing_mark_is_told_in_plain_words(text, shown):
+    assert finished_text(text) == shown
+
+
+def test_a_saved_proposal_opens_without_marks_but_a_contract_keeps_its_blanks():
+    doc = {"style": "proposal", "sections": [{"key": "a", "title": "[작성 필요] 사업비", "paragraphs": [{"text": "사업비: [작성 필요]", "refs": []}]}],
+           "outline": [{"key": "a", "level": 1, "title": "일정(미결)"}], "open_items": ["사업비: [작성 필요]"]}
+    shown = result_document(doc)
+    assert "작성 필요" not in str(shown) and "미결" not in str(shown["outline"]) and shown["open_items"] == ["사업비"]
+    assert finished_document({**doc, "style": "contract"})["sections"] == doc["sections"] and "작성 필요" in str(doc)
+
+
+def test_a_reconciled_list_does_not_get_removed_items_back():
+    doc = {"style": "proposal", "sections": [], "open_items": ["가격 정보"], "open_items_settled": True, "assumptions": [{"key": "price_schedule", "reason": "user_skipped", "default": "[작성 필요]"}]}
+    assert result_document(doc)["open_items"] == ["가격 정보"]
+
+
+@pytest.mark.parametrize("title, clean", [("1-1. 배경", "배경"), ("-1. 배경", "배경"), ("Ⅰ-1. 배경", "배경"), ("[작성 필요] 사업 기간", "사업 기간"), ("가격(미결)", "가격"), ("8주 계획", "8주 계획"), ("3단계 계획", "3단계 계획"), ("2027 사업 계획", "2027 사업 계획")])
+def test_a_made_title_has_no_number_or_mark(title, clean):
+    assert clean_title(title) == clean
+
+
+def test_a_shown_title_keeps_its_own_number():
+    assert without_marks("3 대 원칙") == "3 대 원칙" and without_marks("-1. 배경 [작성 필요]") == "배경"
+
+
+def test_terms_of_the_source_have_one_translation():
+    source = "Run the acceptance samples and keep the acceptance checklist."
+    assert terms_in(source) == {"acceptance sample": "인수 시험 표본", "acceptance checklist": "인수 점검표"}
+    assert unused(source, ["인수시험 표본을 시험한다.", "점검표를 유지한다."]) == ["인수 점검표"] and terms_in("Search by title.") == {}

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daon2_user_api.authoring.fact_writer import FactTask, settle_plan, write_facts
+from daon2_user_api.authoring.fact_writer import FactTask, groups_of, settle_plan, write_facts, write_units
 from daon2_user_api.studio_workspace import StudioError
 from test_authoring_outline_deck import ctx
 
@@ -51,10 +51,9 @@ class Model:
         elif prompt.schema_name == "authoring_fact_premise":
             rows = json.loads(prompt.user.split("[제안 문장]\n")[1])
             data = {"results": [{"no": row["no"], "kind": "problem", "claim": next((v for k, v in self.premises.items() if k in row["text"]), "")} for row in rows]}
-        elif prompt.schema_name == "authoring_fact_extend":
-            data = {"sentences": self.extra}
         else:
-            data = {"sentences": self.repair(json.loads(prompt.user.split("[고칠 문장]\n")[1])) if self.repair else []}
+            data = {"sentences": [*(self.repair(json.loads(prompt.user.split("[고칠 문장]\n")[1])) if self.repair else []),
+                                  *([{"no": 8999, "parts": list(self.extra)}] if "[더 쓸 소목차]" in prompt.user else [])]}
         return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="F", connection_short_code="F")
 
 
@@ -122,10 +121,10 @@ def test_a_requirement_said_only_in_part_is_put_back_whole():
 
 
 def test_a_new_plan_must_read_as_a_proposal():
-    model = Model([[*FULL[0], line("검토팀이 매일 결과를 확인한다.", kind="plan")]],
+    model = Model([[*FULL[0], line("검토팀이 매일 결과를 확인하는 방식이다.", kind="plan")]],
                   repair=lambda rows: [{"no": rows[0]["no"], "parts": [line("검토팀이 결과를 확인할 것을 제안한다.", kind="plan")]}])
     assert texts(write(model))[-1] == "검토팀이 결과를 확인할 것을 제안한다."
-    dropped = write(Model([[*FULL[0], line("검토팀이 매일 결과를 확인한다.", kind="plan")]]))
+    dropped = write(Model([[*FULL[0], line("검토팀이 매일 결과를 확인하는 방식이다.", kind="plan")]]))
     assert texts(dropped) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
     assert dropped["open_items"] == []
 
@@ -247,12 +246,12 @@ def test_a_thin_section_gets_more_plans_that_pass_the_same_checks():
 def test_a_long_enough_section_is_not_extended():
     model = Model(FULL)
     write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=30, facts=[SCAN, SEARCH]))
-    assert "authoring_fact_extend" not in [p.schema_name for p in model.prompts]
+    assert "authoring_fact_repair" not in [p.schema_name for p in model.prompts]
 
 
 def test_a_plan_that_restates_a_fact_carries_its_source():
     """모델이 번호를 빠뜨려도, 다른 원문의 사실을 말한 제안 문장 때문에 문단의 출처가 틀리지 않게 한다."""
-    result = write(Model([[line("주간 시연을 진행한다.", "F3"), line("제목으로 검색할 것을 제안한다.", kind="plan")]]), facts=[WEEKLY], support=[SEARCH])
+    result = write(Model([[line("주간 시연을 진행한다.", "F3"), line("제목으로 검색하는 순서를 담당자와 매번 맞출 것을 제안한다.", kind="plan")]]), facts=[WEEKLY], support=[SEARCH])
     assert result["paragraphs"][0]["refs"] == ["S2", "S1"]
 
 
@@ -322,3 +321,89 @@ def test_a_plan_with_the_same_subject_twice_is_dropped():
     broken = line("검토 책임자가 이 절차를 맡는 방안을 검토 책임자가 맡을 것을 제안한다.", kind="plan")
     fine = line("납품 책임자가 산출물을 넘기고 검토 책임자가 확인할 것을 제안한다.", kind="plan")
     assert texts(write(Model([[*FULL[0], broken, fine]]))) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다.", fine["text"]]
+
+
+class Group(Model):
+    """units: 묶음 답(소목차 번호 → 문장들). 하나씩 다시 물으면 single을 준다."""
+
+    def __init__(self, units, single=None, **more):
+        super().__init__(**more)
+        self.units, self.single = units, single
+
+    def generate(self, context, prompt, cancel_check=None):
+        if prompt.schema_name != "authoring_fact_unit":
+            return super().generate(context, prompt, cancel_check)
+        self.prompts.append(prompt)
+        rows = lambda lines: {"paragraphs": [{"sentences": lines}], "open_items": [], "terms": []}  # noqa: E731
+        data = {"units": [{"section": no, **rows(lines)} for no, lines in self.units.items()]} if "[소목차 2]" in prompt.user else rows(self.single)
+        return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="F", connection_short_code="F")
+
+    def count(self, name):
+        return sum(1 for prompt in self.prompts if prompt.schema_name == name)
+
+
+def two(**more):
+    return [FactTask(title="추진 범위", place="", purpose="", target_chars=20, facts=[SCAN], support=[SEARCH], leaf="a", **more),
+            FactTask(title="검색 방안", place="", purpose="", target_chars=20, facts=[SEARCH], support=[SCAN], leaf="b", **more)]
+
+
+def test_neighbouring_sections_are_written_and_checked_together():
+    model = Group({1: [line(SCAN["text"], "F1")], 2: [line("검색은 제목으로 한다.", "F2")]})
+    first, second = write_units(ctx(), model, two())
+    assert (texts(first), texts(second)) == ([SCAN["text"]], ["제목으로 검색한다."]) or texts(second) == ["검색은 제목으로 한다."]
+    assert model.count("authoring_fact_unit") == 1 and len(model.prompts) <= 5
+
+
+def test_a_section_missing_from_the_group_answer_is_asked_alone():
+    model = Group({1: [line(SCAN["text"], "F1")]}, single=[line(SEARCH["text"], "F2")])
+    assert [texts(result) for result in write_units(ctx(), model, two())] == [[SCAN["text"]], [SEARCH["text"]]] and model.count("authoring_fact_unit") == 2
+
+
+def test_only_the_wrong_sentence_of_one_section_is_fixed():
+    model = Group({1: [line(SCAN["text"], "F1")], 2: [line("모든 이용자가 제목으로 검색한다.", "F2")]}, wrong={"모든 이용자": "모든 이용자가"},
+                  repair=lambda rows: [{"no": row["no"], "parts": [line("검색은 제목을 넣어 한다.", "F2")]} for row in rows if "모든" in row["text"]])
+    model.loose = True
+    assert texts(write_units(ctx(), model, two())[1]) == ["검색은 제목을 넣어 한다."]
+    asked = json.loads(next(p for p in model.prompts if p.schema_name == "authoring_fact_repair").user.split("[고칠 문장]\n")[1])
+    assert [row["text"] for row in asked] == ["모든 이용자가 제목으로 검색한다."]
+
+
+def test_a_fact_of_another_section_is_not_told_again():
+    plan = "담당자를 정해 매주 표본을 대조할 것을 제안한다."
+    model = Group({1: [line(SCAN["text"], "F1"), line(SEARCH["text"], "F2")], 2: [line(SEARCH["text"], "F2"), line(plan, kind="plan")]})
+    first, second = write_units(ctx(), model, two())
+    assert texts(first) == [SCAN["text"]] and texts(second) == [SEARCH["text"], plan]
+
+
+def test_a_plan_told_in_one_section_is_dropped_from_the_next():
+    plan = line("담당자를 정해 매주 표본을 대조할 것을 제안한다.", kind="plan")
+    first, second = write_units(ctx(), Group({1: [line(SCAN["text"], "F1"), plan], 2: [line(SEARCH["text"], "F2"), plan]}), two())
+    assert plan["text"] in texts(first) and plan["text"] not in texts(second)
+
+
+def test_a_plan_against_the_facts_is_dropped():
+    model = Model([[line(SCAN["text"], "F1"), line("주제어로만 찾는 화면을 따로 둘 것을 제안한다.", kind="plan")]], premises={"주제어": "주제어로만 찾는"})
+    result = write(model, facts=[SCAN], inputs=[fact(9, "가상 자료만 쓴다.", "input")])
+    assert texts(result) == [SCAN["text"]] and "가상 자료만 쓴다." in next(p for p in model.prompts if p.schema_name == "authoring_fact_premise").user
+
+
+@pytest.mark.parametrize("text", ["구체적인 산출물 제목은 미결로 둘 계획이다.", "검토 절차를 제안할 계획이다.", "실제 운영 흐름대로 차례를 맞출 것을 제안한다.", "결과를 확인 확인하고 넘길 것을 제안한다.", "담당자가 같 이 살펴볼 것을 제안한다."])
+def test_a_sentence_about_writing_or_a_broken_one_is_dropped(text):
+    assert texts(write(Model([[line(SCAN["text"], "F1"), line(text, kind="plan")]]), facts=[SCAN])) == [SCAN["text"]]
+
+
+def test_groups_stay_within_the_length_a_model_can_write_at_once():
+    tasks = [FactTask(title=str(at), place="", purpose="", target_chars=chars, facts=[]) for at, chars in enumerate([500, 500, 500, 500, 2500, 100, 100, 100, 100, 100])]
+    assert groups_of(tasks) == [[0, 1, 2], [3], [4], [5, 6, 7, 8], [9]]
+
+
+def test_a_good_plan_with_a_plain_ending_only_gets_its_ending_changed():
+    """내용은 두고 끝말만 코드로 바꾼다. 고치기 호출이 없다."""
+    model = Model([[line(SCAN["text"], "F1"), line("담당자가 매주 표본을 대조한다.", kind="plan"), line("어긋난 기록은 따로 모아 다시 확인할 것이다.", kind="plan")]])
+    result = write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=30, facts=[SCAN]))
+    assert texts(result)[1:] == ["담당자가 매주 표본을 대조할 것을 제안한다.", "어긋난 기록은 따로 모아 다시 확인할 계획이다."]
+    assert "authoring_fact_repair" not in [prompt.schema_name for prompt in model.prompts]
+
+
+def test_a_fact_number_is_not_written_in_the_text():
+    assert texts(write(Model([[line(SCAN["text"], "F1"), line("관련 사실 F7을 바탕으로 순서를 정할 것을 제안한다.", kind="plan")]]), facts=[SCAN])) == [SCAN["text"]]

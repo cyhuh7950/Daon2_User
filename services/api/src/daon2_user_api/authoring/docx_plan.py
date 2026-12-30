@@ -22,8 +22,10 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 from ..studio_text_generation import StudioPrompt
+from .diff import split_sentences
 from .docx_render import FAITHFUL_STYLES, _chapters
 from .export import NOTICE
+from .open_items import UNDECIDED
 from .slide_plan import _FULL_STOP, _NUMBER, _PENDING, _TABLE_SCHEMA, DOCUMENT_CHARS, MAX_RUN, SLIDE_TYPES, _numbers, \
     _profile_block, _refs, _s, _unescaped, _unsupported_numbers
 from .style_profile import _clean
@@ -119,6 +121,10 @@ def render_template(document: Mapping[str, Any], template: bytes | None,
     return template, info
 
 
+def chapter_sentences(chapter: Mapping[str, Any]) -> int:
+    return sum(len(split_sentences(str(row.get("text") or ""))) for section in chapter["sections"] for row in section.get("paragraphs") or [])
+
+
 # ---------------------------------------------------------------- 서버 요약(대체)
 
 def _sentences(text: str) -> list[str]:
@@ -132,7 +138,7 @@ def _fallback_chapter(chapter: Mapping[str, Any]) -> dict[str, Any] | None:
         refs: list[str] = []
         for paragraph in section.get("paragraphs") or []:
             for sentence in _sentences(str(paragraph.get("text") or "")):
-                if _PENDING.search(sentence) or len(summary) >= SUMMARY_MAX:
+                if _PENDING.search(sentence) or UNDECIDED in sentence or len(summary) >= SUMMARY_MAX:
                     continue
                 if summary and len(" ".join(summary)) + len(sentence) > SUMMARY_CHARS:
                     continue
