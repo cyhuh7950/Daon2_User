@@ -7,8 +7,10 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import Any
 
+PARALLEL = 4  # 작업 하나가 한꺼번에 부르는 수. 뜻 확인과 전제 확인이 겹쳐도 장표 확인(`slide_check`)이 쓰던 수를 넘지 않는다
 _COUNTS = ("calls", "failed", "prompt_tokens", "completion_tokens", "seconds")
 
 
@@ -19,6 +21,7 @@ class CallLog:
         self._inner = llm
         self._lock = threading.Lock()
         self._jobs: dict[int, dict[str, dict[str, Any]]] = {}
+        self._slots: dict[int, threading.Semaphore] = {}
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -26,6 +29,7 @@ class CallLog:
     def start(self, context: Any) -> None:
         with self._lock:
             self._jobs[id(context)] = {}
+            self._slots[id(context)] = threading.Semaphore(PARALLEL)
 
     def peek(self, context: Any) -> dict[str, dict[str, Any]]:
         with self._lock:
@@ -33,9 +37,16 @@ class CallLog:
 
     def take(self, context: Any) -> dict[str, dict[str, Any]]:
         with self._lock:
+            self._slots.pop(id(context), None)
             return self._jobs.pop(id(context), {})
 
     def generate(self, context: Any, prompt: Any, **more: Any) -> Any:
+        with self._lock:
+            slot = self._slots.get(id(context))
+        with slot or nullcontext():
+            return self._counted(context, prompt, **more)
+
+    def _counted(self, context: Any, prompt: Any, **more: Any) -> Any:
         began, usage, failure = time.monotonic(), {}, ""
         try:
             made = self._inner.generate(context, prompt, **more)
