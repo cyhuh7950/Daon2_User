@@ -8066,6 +8066,36 @@
         "required": ["version", "scope", "evidence", "egress", "model", "verification"],
         "properties": {
           "version": { "type": "integer", "const": 1 },
+          "coverage": {
+            "description": "답변이 쓴 승인 문서와 부분 승인 문서의 승인 범위. 범위를 주지 않는 연결과 과거 답변에는 없다",
+            "type": "array", "maxItems": 20,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["title", "version_id", "approval", "used", "total", "verified_auto", "verified_human", "excluded_pages", "excluded", "truncated"],
+              "properties": {
+                "title": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }] },
+                "version_id": { "oneOf": [{ "$ref": "#/components/schemas/OpaqueId" }, { "type": "null" }] },
+                "approval": { "type": "string", "enum": ["full", "partial"] },
+                "used": { "type": "boolean" },
+                "total": { "type": "integer", "minimum": 1 },
+                "verified_auto": { "type": "integer", "minimum": 0 },
+                "verified_human": { "type": "integer", "minimum": 0 },
+                "excluded_pages": { "type": "integer", "minimum": 0 },
+                "excluded": {
+                  "type": "array", "maxItems": 50,
+                  "items": {
+                    "type": "object", "additionalProperties": false, "required": ["from", "to", "reason"],
+                    "properties": {
+                      "from": { "type": "integer", "minimum": 1 },
+                      "to": { "type": "integer", "minimum": 1 },
+                      "reason": { "type": "string", "enum": ["output_truncated", "table_misaligned", "table_unverified", "text_unverified", "unreadable", "human_mismatch", "other"] }
+                    }
+                  }
+                },
+                "truncated": { "type": "boolean" }
+              }
+            }
+          },
           "scope": {
             "type": "object", "additionalProperties": false,
             "required": ["source_count", "knowledge_packages", "tools"],

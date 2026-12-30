@@ -26,3 +26,11 @@
 .inline-alert .answer-process { color: var(--daon-color-text-primary); }
 .answer-process-row { margin: 4px 38px 0; }
 .inline-alert .answer-process-row { margin: 6px 0 0; }
+.answer-coverage { margin: 0 0 6px; font-size: 12px; color: var(--daon-color-text-primary); }
+.answer-coverage-title { display: inline-flex; align-items: center; gap: 4px; }
+.answer-coverage ul { display: grid; gap: 4px; margin: 4px 0 0; padding: 0; list-style: none; }
+.answer-coverage li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; overflow-wrap: anywhere; }
+.answer-coverage-name { font-weight: 600; }
+.answer-coverage-state { padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; color: var(--daon-color-text-secondary); font-weight: 700; white-space: nowrap; }
+.answer-coverage li[data-approval="partial"] .answer-coverage-state { background: var(--daon-status-warn-bg); color: var(--daon-status-warn-fg); }
+.answer-coverage-excluded { flex-basis: 100%; }

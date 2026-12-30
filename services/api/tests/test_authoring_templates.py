@@ -138,7 +138,7 @@ class TermsTests(unittest.TestCase):
 
         target = SimpleNamespace(daon2_connector_id=connector_id, packages=(
             {"tenant_id": "t1", "project_id": "p1", "work_package_id": "w1", "work_package_name": "보험"},))
-        return SimpleNamespace(prepare=lambda ctx: target, daon2_call=daon2_call)
+        return SimpleNamespace(prepare=lambda ctx: target, with_documents=lambda found: found, daon2_call=daon2_call)
 
     @staticmethod
     def _daon2_with_one_rule(package, tool, arguments):
@@ -146,6 +146,30 @@ class TermsTests(unittest.TestCase):
             return {"provenance": "EXPERT_APPROVED", "rulesets": [
                 {"ruleset_id": "r1", "revision": 1, "name": "수익자 규칙", "purpose": "수익자 지정", "published": True, "package_version": 6}]}
         raise AssertionError(tool)
+
+    def test_rule_from_an_excluded_page_is_not_used_as_a_standard(self):
+        from daon2_user_api.document_coverage import DocumentScope, parse_coverage
+        from test_document_coverage import raw
+
+        def daon2_call(_target, package, tool, arguments):
+            if tool == "ruleset_get":
+                return {"provenance": "EXPERT_APPROVED", "published": True, "formal": {"if": []}, "evidence": [{"document_id": "doc-1", "page_no": 3, "excerpt": "제외 쪽 글"}]}
+            return self._daon2_with_one_rule(package, tool, arguments)
+
+        evidence = self._scope_evidence(daon2_call)
+        scope = DocumentScope()
+        scope.supported = True
+        scope.add("약관.pdf", parse_coverage(raw()))
+        target = evidence.prepare(None)
+        evidence.with_documents = lambda found: type(target)(**{**vars(target), "documents": scope})
+        self._live(evidence)
+        sections = [{"key": "s1", "title": "수익자 지정", "paragraphs": [{"text": "수익자 규칙: 수익자 지정은 계약자가 한다.", "refs": []}]}]
+        from daon2_user_api.authoring import pipeline as module
+        from unittest.mock import patch
+        with patch.object(module, "run_rule_consistency", lambda packages, _sections, call, _llm, **_o: call(packages[0], "ruleset_get", {"ruleset_id": "r1"})):
+            found = self.pipeline.ruleset(ctx_for("generate")[0], self.template, sections)
+        self.assertNotIn("제외 쪽 글", str(found))
+        self.assertTrue(found["outside_scope"])
 
     def test_live_terms_without_notebook_scope_skips_with_scope_reason_and_no_calls(self):
         from types import SimpleNamespace

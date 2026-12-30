@@ -11,6 +11,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
+from .document_coverage import DocumentScope
 from .knowledge_connector_service import ConnectorError
 from .mcp_client import McpError
 from .question_external_evidence import DAON2_APPROVED, DAON2_NOT_READY, REJECTED_CONNECTION, judgment_line, ExternalEvidence, ExternalEvidenceError, _load_plan
@@ -37,6 +38,7 @@ _UNSETTLED = ("ambiguous", "not_judged")  # 규칙 고르기가 정해지지 않
 _UNSTATED = {"not_said", "asked_only"}  # 이름 없는 조건은 묻지 않아 말했는지 알 수 없으므로 넣지 않는다
 
 MISSING_PREFIX = "승인된 규칙으로 답하려면 사실을 더 알아야 합니다. 아래 내용을 알려 주세요."
+EXCLUDED_PAGE_REASON = "excluded_pages"  # 질문이 말한 쪽이 승인에서 제외된 쪽이다
 NO_BASIS_NOTICE = "승인 근거 없음: 이 질문에 답할 승인된 규칙이나 판단 기준이 없습니다."
 NOT_JUDGED_NOTICE = "※ 승인된 규칙이 없어 승인 지식에서 찾아 답했습니다. 규칙으로 판정한 답은 아닙니다."
 FAILED_NOTICE = "답할 수 있는지 확인하지 못했습니다."
@@ -371,6 +373,8 @@ class Verdict:
 
     def notice(self) -> str:
         """답변 모델 없이 끝낼 때 보여 줄 문장. 내부 키는 넣지 않는다."""
+        if self.reason == EXCLUDED_PAGE_REASON:
+            return self.unanswered
         if self.state == NO_BASIS:
             return NO_BASIS_NOTICE
         if self.state == MISSING:
@@ -390,6 +394,7 @@ class GatedEvidence(tuple):  # type: ignore[type-arg]
     packages: tuple[str, ...]
     mcp_used: bool = False  # 이 질문에서 선택한 MCP를 확인했는가(WO-N14)
     mcp_failed: tuple[str, ...] = ()
+    documents: DocumentScope | None = None  # 고른 업무 패키지의 승인 문서와 승인 범위
 
     @classmethod
     def of(cls, evidence: Sequence[ExternalEvidence], verdict: Verdict | None, pre_called: bool = False, packages: Sequence[str] = ()) -> "GatedEvidence":

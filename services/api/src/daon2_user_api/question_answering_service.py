@@ -22,7 +22,7 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_closing_evidence_list, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
+    ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXCLUDED_PAGE_REASON, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_closing_evidence_list, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
 )
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, answer_retry_rule, append_system_rule, build_plan_prompt, run_planned, system_text,
@@ -34,6 +34,7 @@ from .model_selection import default_grounded_reasoning_level
 from .question_cited_headings import on_subject_citations
 from .question_broken_words import BROKEN_WORD_RULE, has_broken_word
 from .question_followup import question_for_answer, question_for_search, refers_back
+from .document_coverage import CANNOT_ANSWER, COVERAGE_RULE, asked_pages, copied_note, copied_partial, copied_refusal, only_refusal, page_refusal, points_at_same_page, process_rows, refusal, scope_note, without_absence
 from .document_index_postgres import IndexedEvidenceChunk
 from .document_understanding_adapter import DocumentUnderstandingError, _evidence_anchors
 from .question_answering import (
@@ -761,6 +762,7 @@ class QuestionAnsweringService:
         merged = GatedEvidence.of((*approved, *cached[1]), getattr(approved, "verdict", None), bool(getattr(approved, "pre_called", False)) or cached[3],
                                   getattr(approved, "packages", ()))
         merged.mcp_used, merged.mcp_failed = True, cached[2]
+        merged.documents = getattr(approved, "documents", None)
         return merged
 
     def _related_evidence(self, context: QuestionContext, question: str, asked: str, local, external):  # type: ignore[no-untyped-def]
@@ -786,6 +788,7 @@ class QuestionAnsweringService:
         out = GatedEvidence.of([item for item in external if item.origin != MCP_ORIGIN or item.chunk.chunk_id in cached[1]], getattr(external, "verdict", None),
                                bool(getattr(external, "pre_called", False)) or cached[2], getattr(external, "packages", ()))
         out.mcp_used, out.mcp_failed = getattr(external, "mcp_used", False), getattr(external, "mcp_failed", ())
+        out.documents = getattr(external, "documents", None)
         return out
 
     @staticmethod
@@ -793,7 +796,47 @@ class QuestionAnsweringService:
         names = getattr(external, "mcp_failed", ())
         return f"{', '.join(names)}에서 자료를 받지 못했습니다. 설정의 「MCP 연결」에서 상태를 확인해 주세요." if names else None
 
-    def _nothing_found_answer(self, external, default: str) -> str:  # type: ignore[no-untyped-def]
+    @staticmethod
+    def _limited_scope(external):  # type: ignore[no-untyped-def]
+        """확인되지 않은 쪽이 있는 문서가 범위에 있으면 그 승인 범위. 이때는 찾지 못한 것을 「없음」이라고 하지 않는다."""
+        scope = getattr(external, "documents", None)
+        return scope if scope is not None and scope.limited else None
+
+    def _within_named_pages(self, context: QuestionContext, question: str, external, sources: Sequence[QuestionInputSource], run_id: str | None):  # type: ignore[no-untyped-def]
+        """질문이 직접 말한 쪽이 모두 제외 쪽이면 모델에 묻지 않고 끝낸다. 다른 쪽의 글로 대신 답하지 않게 한다."""
+        scope = getattr(external, "documents", None)
+        if scope is None or not scope.partial:
+            return external
+        if points_at_same_page(question):
+            turns = self._turns_pointed_to(context, question, run_id)
+            question = turns[-1][0] if turns else question
+        names: list[str] = []
+        if asked_pages(question):
+            for item in sources:
+                name = getattr(self._repository.load_ready_source(context, item.source_id, item.source_version_id), "filename", None)
+                names += [name] if isinstance(name, str) else []
+        notice = page_refusal(question, scope, other_sources=bool(sources), other_names=names)
+        if not notice:
+            return external
+        out = GatedEvidence.of((), Verdict(NO_BASIS, reason=EXCLUDED_PAGE_REASON, unanswered=notice), bool(getattr(external, "pre_called", False)), getattr(external, "packages", ()))
+        out.documents = scope
+        return out
+
+    def _blocked_answer(self, external, verdict) -> str:  # type: ignore[no-untyped-def]
+        scope = self._limited_scope(external)
+        return refusal(scope) if scope is not None and verdict.state == NO_BASIS and verdict.reason != EXCLUDED_PAGE_REASON else verdict.notice()
+
+    @staticmethod
+    def _copied_partial(trace: Mapping[str, object]) -> tuple[str, ...]:
+        """질문한 소스 가운데 부분 승인 문서를 복사해 온 것의 이름."""
+        return copied_partial(cast(Mapping[object, str], trace.get("titles") or {}).values())
+
+    def _nothing_found_answer(self, external, default: str, copied: tuple[str, ...] = ()) -> str:  # type: ignore[no-untyped-def]
+        scope = self._limited_scope(external)
+        if scope is not None:
+            note = self._mcp_failure_note(external)
+            return refusal(scope) + (f"\n\n{note}" if note else "")
+        default = copied_refusal(copied) if copied else default
         if not getattr(external, "mcp_used", False):
             return default
         return self._mcp_failure_note(external) or self.NO_MCP_ANSWER
@@ -958,16 +1001,22 @@ class QuestionAnsweringService:
         elif verdict is not None and verdict.state == ANSWERABLE:
             # 38절: 판정 근거의 「사용한 사실: 이름 = 값」 줄(41절부터 「질문에서 확인한 내용: 이름은 값」)을 그대로 옮기지 않게 한다. 위와 같은 까닭으로 여기서만 붙인다.
             payload = append_system_rule(payload, JUDGED_ANSWER_RULE)
+        if QuestionAnsweringService._limited_scope(external) is not None:  # 다른 답 규칙과 엇갈리면 이것을 따르게 끝에 둔다
+            payload = append_system_rule(payload, COVERAGE_RULE)
         return payload
 
     def _planned_evidence(self, context: QuestionContext, question: str, options=None) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         target = self._external_planner.prepare(context, **(options or {}))
         if target is None:
             return ()
+        with_documents = getattr(self._external_planner, "with_documents", None)
+        target = with_documents(target) if callable(with_documents) else target
         self._pre_calls.seen = False
         names = [str(package.get("work_package_name") or "") for package in target.packages]
         found = self._gated_evidence(context, question, target)
-        return GatedEvidence.of(found, getattr(found, "verdict", None), bool(self._pre_calls.seen), names)
+        gathered = GatedEvidence.of(found, getattr(found, "verdict", None), bool(self._pre_calls.seen), names)
+        gathered.documents = getattr(target, "documents", None)
+        return gathered
 
     def _gated_evidence(self, context: QuestionContext, question: str, target) -> tuple[ExternalEvidence, ...]:  # type: ignore[no-untyped-def]
         from .question_answerability import is_withdrawal_period_question
@@ -1412,6 +1461,12 @@ class QuestionAnsweringService:
         return {"searched": int(cast(int, trace.get("searched", 0))) + int(cast(int, trace.get("external", len(external)))), "selected": selected}
 
     @staticmethod
+    def _process_coverage(external, evidence) -> list[dict[str, object]] | None:  # type: ignore[no-untyped-def]
+        """문서별 승인 범위. evidence(답이 인용한 근거)의 문서와 부분 승인 문서를 적는다. 범위를 주지 않는 연결이면 적지 않는다."""
+        given = {chunk.chunk_id for chunk in evidence}
+        return process_rows(getattr(external, "documents", None), {item.document_id for item in external if item.chunk.chunk_id in given})
+
+    @staticmethod
     def _process_model(selection: object, payload: object = None) -> dict[str, object]:
         """payload를 주면 실제로 보내는 추론 수준을 적는다."""
         sent = payload.get("reasoning_effort") if isinstance(payload, Mapping) else None
@@ -1440,7 +1495,7 @@ class QuestionAnsweringService:
             return build_answer_process(
                 scope=cast(Mapping[str, object], draft["scope"]), evidence=cast("Mapping[str, object] | None", draft.get("evidence")),
                 egress=egress, model=cast(Mapping[str, object], draft.get("model")) if model_called else None,
-                verification=verification)
+                verification=verification, coverage=cast("list[Mapping[str, object]] | None", draft.get("coverage")))
         except (ValueError, TypeError, KeyError, AttributeError):
             return None
 
@@ -1590,6 +1645,7 @@ class QuestionAnsweringService:
                 general = True
         # 승인 확인도 그 질문의 실행 번호를 넘긴다. 승인 확인에서 끝난 질문의 판정을 다른 질문이 다시 쓰면 기록이 남는다(설계 16.2 Minor B).
         external = () if guide else self._searching(timing, lambda: self._external_evidence(context, question, tools, answer_run_id=run_id))
+        external = self._within_named_pages(context, question, external, sources, run_id)
         if self._blocking_verdict(external) is None:
             search_trace["external"] = len(external)  # 관계없어 뺀 것도 찾은 수에는 넣는다
             external = self._searching(timing, lambda: self._related_evidence(context, question, question_for_search(question, turns), evidence, external))
@@ -1615,6 +1671,8 @@ class QuestionAnsweringService:
                 )
                 if external or (evidence and getattr(external, "mcp_used", False)):
                     prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, mixed, external))
+                if not use_general and self._limited_scope(external) is None and self._copied_partial(search_trace):
+                    prepared = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, COVERAGE_RULE))
                 prepared = self._prepare_qa_structured_payload(context, prepared)
                 wire = canonical_json_bytes(prepared.provider_payload)
                 transformer = getattr(self._egress, "prepare_payload", None)
@@ -1623,6 +1681,7 @@ class QuestionAnsweringService:
                 draft = {
                     "scope": self._process_scope(used_sources, external, search_trace, tools),
                     "evidence": None if use_general else self._process_evidence(evidence, used_sources, external, search_trace),
+                    "coverage": self._process_coverage(external, evidence),
                     "model": self._process_model(selection, prepared.provider_payload),
                 }
                 return PreparedQuestionAuthorization(selection, wire, len(evidence), draft)
@@ -1692,6 +1751,7 @@ class QuestionAnsweringService:
                 source_id = sources[0].source_id
                 source_version_id = sources[0].source_version_id
         external = () if guide else self._searching(timing, lambda: self._external_evidence(context, question, tools, answer_run_id=run_id))
+        external = self._within_named_pages(context, question, external, sources, run_id)
         model_context = WorkspaceModelContext(
             context.tenant_id, context.workspace_id, context.actor_id,
         )
@@ -1869,6 +1929,7 @@ class QuestionAnsweringService:
                 approved_authorization=approved_authorization, access_options=access_options,
                 recheck=recheck, insufficient=False, process_draft=general_draft,
             )
+        general_draft["coverage"] = self._process_coverage(external, ())
         blocked = self._blocking_verdict(external)
         if blocked is not None or (general and not external and not is_chat_question(question)):
             general_draft["scope"]["knowledge_packages"] = [{"name": name} for name in getattr(external, "packages", ()) if name]
@@ -1876,7 +1937,7 @@ class QuestionAnsweringService:
             # 답변 가능 여부 확인에서 끝났다. 문서나 소스로 대신 답하지 않는다.
             return self._complete_without_model(
                 context, selection=selection, run_id=run_id, question=question,
-                answer=blocked.notice(), request_fingerprint=request_fingerprint,
+                answer=self._blocked_answer(external, blocked), request_fingerprint=request_fingerprint,
                 approved_authorization=approved_authorization, access_options=access_options,
                 recheck=recheck, process_draft=general_draft, charge_pre_calls=True, pre_called=pre_called,
             )
@@ -1973,11 +2034,12 @@ class QuestionAnsweringService:
             "scope": self._process_scope(sources, external, search_trace, tools),
             "evidence": self._process_evidence(evidence, sources, external, search_trace),
             "model": model_block,
+            "coverage": self._process_coverage(external, evidence),
         }
         if not evidence:
             return self._complete_without_model(
                 context, selection=selection, run_id=run_id, question=question,
-                answer=self._nothing_found_answer(external, self.NO_EVIDENCE_ANSWER), request_fingerprint=request_fingerprint,
+                answer=self._nothing_found_answer(external, self.NO_EVIDENCE_ANSWER, self._copied_partial(search_trace)), request_fingerprint=request_fingerprint,
                 approved_authorization=approved_authorization, access_options=access_options,
                 recheck=recheck, process_draft=process_draft, pre_called=pre_called, charge_pre_calls=bool(getattr(external, "mcp_used", False)),
             )
@@ -1994,10 +2056,12 @@ class QuestionAnsweringService:
                     context_mode=context_mode, request_fingerprint=request_fingerprint,
                 )
                 self._charge_plan_call(context, selection, run_id, question)
+                limited = self._limited_scope(external)
+                scope_text = "" if limited is None else scope_note(limited, {source.document_id})
                 return self._repository.persist_completed(
                     context, run_id=run_id, source_id=source_id, source_version_id=source_version_id,
                     question=question, selection=selection, evidence=(),
-                    result=GroundedTextResult(f"{answer}\n\n{verdict.disclosure()}", (), False, {}),
+                    result=GroundedTextResult(f"{answer}\n\n{verdict.disclosure()}" + (f"\n\n{scope_text}" if scope_text else ""), (), False, {}),
                     external_citations=(source,), provider_called=False, egress_authorization=egress_authorization,
                     context_mode=context_mode, context_sources=sources, request_fingerprint=request_fingerprint,
                     **access_options,
@@ -2018,6 +2082,8 @@ class QuestionAnsweringService:
         looked_up = bool(external) or bool(getattr(external, "mcp_used", False))  # MCP 결과가 모두 빠졌어도 답 형식 규칙과 다시 만들기는 같다
         if looked_up:
             prepared = replace(prepared, provider_payload=self._knowledge_answer_payload(prepared.provider_payload, bool(local_evidence), external))
+        if self._limited_scope(external) is None and self._copied_partial(search_trace):
+            prepared = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, COVERAGE_RULE))
         original_format = prepared.provider_payload.get("format")
         prepared = self._prepare_qa_structured_payload(context, prepared)
         process_draft["model"] = self._process_model(selection, prepared.provider_payload)
@@ -2152,10 +2218,32 @@ class QuestionAnsweringService:
             generated = replace(generated, answer=GUARD_FAILED_NOTICE + (f"\n\n{notice}" if notice else ""), cited_chunk_ids=(), insufficient=True)
         elif verdict is not None and verdict.disclosure():
             generated = replace(generated, answer=f"{generated.answer}\n\n{verdict.disclosure()}")
+        limited = self._limited_scope(external)
+        if limited is not None:
+            text = without_absence(generated.answer)
+            generated = replace(generated, answer=text, insufficient=generated.insufficient or only_refusal(text)) if text != generated.answer or only_refusal(text) else generated
+            unanswered = verdict is not None and bool(verdict.unanswered)
+            if generated.insufficient and not unanswered and not generated.answer.startswith(GUARD_FAILED_NOTICE):
+                generated = replace(generated, answer=refusal(limited), cited_chunk_ids=())
+            else:
+                # 답하지 않은 부분이 있으면 어느 쪽이 빠졌는지 모두, 아니면 답이 인용한 문서의 범위만 적는다.
+                cited = set(generated.cited_chunk_ids)
+                used = None if unanswered or CANNOT_ANSWER in generated.answer else {item.document_id for item in external if item.chunk.chunk_id in cited}
+                scope_text = scope_note(limited, used)
+                if scope_text:
+                    generated = replace(generated, answer=f"{generated.answer}\n\n{scope_text}")
+        elif copied := self._copied_partial(search_trace):
+            text = without_absence(generated.answer)
+            if (generated.insufficient or only_refusal(text)) and (verdict is None or not verdict.unanswered) and not generated.answer.startswith(GUARD_FAILED_NOTICE):
+                generated = replace(generated, answer=copied_refusal(copied), cited_chunk_ids=(), insufficient=True)
+            elif CANNOT_ANSWER in text:
+                generated = replace(generated, answer=f"{text}\n\n{copied_note(copied)}")
         note = self._mcp_failure_note(external)
         if note:
             generated = replace(generated, answer=f"{generated.answer}\n\n{note}")
         evidence_ids = {item.chunk_id for item in evidence}
+        cited_now = set(generated.cited_chunk_ids)
+        process_draft["coverage"] = self._process_coverage(external, tuple(chunk for chunk in evidence if chunk.chunk_id in cited_now))  # 끝낸 답이 인용한 문서로 맞춘다
         process = self._answer_process(process_draft, self._process_egress(selection, egress_authorization), {
             "citations": len(generated.cited_chunk_ids),
             "valid": all(chunk_id in evidence_ids for chunk_id in generated.cited_chunk_ids),

@@ -3,6 +3,7 @@
 // 모델의 생각을 흉내 낸 문장은 만들지 않는다. 문구는 notebook-messages.ko.js의 notebook.process.* 키만 쓴다.
 import { useId, useState } from "react";
 import { numberDuplicateLabels } from "./answer-presentation.js";
+import { InfoTip } from "./info-tip.jsx";
 import { msg } from "./studio-messages.ko.js";
 import "./answer-process.css";
 
@@ -55,6 +56,46 @@ export function AnswerProcess({ process, onOpenEvidence, canOpenEvidence, defaul
             : <p className="answer-process-none">{msg("notebook.process.none")}</p>}
         </div>
       ) : null}
+    </section>
+  );
+}
+
+const pageRange = ({ from, to }) => (from === to ? msg("notebook.process.coverage.page", { page: from }) : msg("notebook.process.coverage.pages", { from, to }));
+
+/** 사유가 같은 쪽을 묶는다: 「3–4쪽, 7쪽(표 확인 못함)」 */
+function excludedText(ranges) {
+  const grouped = new Map();
+  for (const part of ranges) grouped.set(part.reason, [...(grouped.get(part.reason) ?? []), pageRange(part)]);
+  return [...grouped].map(([reason, pages]) => `${pages.join(", ")}(${msg(`notebook.process.coverage.reason.${reason}`)})`).join(", ");
+}
+
+/** 답변이 쓴 승인 문서와 부분 승인 문서의 승인 범위. 범위를 주지 않는 연결이면 아무것도 보이지 않는다(전체 승인으로 보이지 않게). */
+export function AnswerCoverage({ process }) {
+  const rows = isRecord(process) && process.version === 1 && Array.isArray(process.coverage) ? process.coverage.filter(isRecord) : [];
+  if (!rows.length) return null;
+  return (
+    <section className="answer-coverage" aria-label={msg("notebook.process.coverage.title")}>
+      <strong className="answer-coverage-title">{msg("notebook.process.coverage.title")}
+        <InfoTip label={msg("notebook.process.coverage.title")}>{msg("notebook.process.coverage.help")}</InfoTip></strong>
+      <ul>
+        {rows.map((row, index) => {
+          const partial = row.approval === "partial";
+          const excluded = Array.isArray(row.excluded) ? row.excluded : [];
+          return (
+            <li key={`${row.version_id ?? "none"}:${index}`} data-approval={row.approval} data-used={row.used ? "true" : "false"}>
+              <span className="answer-coverage-name">{text(row.title) ?? msg("notebook.process.evidence.untitled")}</span>
+              <span className="answer-coverage-state">{msg(partial ? "notebook.process.coverage.partial" : "notebook.process.coverage.full")}</span>
+              <span>{msg("notebook.process.coverage.confirmed", { count: count(row.total) - count(row.excluded_pages), total: count(row.total) })}</span>
+              {row.used ? null : <span className="answer-process-muted">{msg("notebook.process.coverage.unused")}</span>}
+              {partial ? (
+                <span className="answer-coverage-excluded">{msg("notebook.process.coverage.excluded", { count: count(row.excluded_pages) })}{" "}
+                  {excludedText(excluded)}
+                  {row.truncated ? ` ${msg("notebook.process.coverage.more")}` : ""}</span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }

@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence
 
+from .document_coverage import PARTIAL_MARK, SCHEMA as COVERAGE_SCHEMA, CoverageInvalid, DocumentScope, parse_coverage
 from .document_index_postgres import IndexedEvidenceChunk
 from .knowledge_connector_service import ConnectorError
 from .knowledge_scope_service import KnowledgeScopeContext, KnowledgeScopeError
@@ -48,6 +49,10 @@ KNOWLEDGE_KINDS: Mapping[str, str] = {
     "approved": "전문가가 게시한 승인 지식 자산(정리된 안내·답변)을 찾는다.",
     "judgment": "질문의 상황이 승인된 업무 규칙을 충족하는지 판정한다. '~이면 되나요', '~해도 되나요'처럼 판단을 묻는 질문에 쓴다. 검색어에는 판단할 상황을 쓴다.",
 }
+DOCUMENT_LIST_SECONDS, DOCUMENT_LISTS_KEPT = 60.0, 200  # 절마다 찾는 문서 작성이 목록을 되풀이해 읽지 않게 잠시 쓴다. 검색 결과에 붙은 범위가 늘 먼저다
+DOCUMENT_LIST_PAGE, DOCUMENT_LIST_PAGES = 50, 4  # 질문마다 읽는 승인 문서 목록(승인 범위 확인). 더 많으면 「목록에 없음」으로 거르지 않는다
+DIRECT_RULE_CHECKS = 5  # 되묻기 전에 근거 쪽을 확인할 규칙 수
+OUTSIDE_SCOPE = "OUTSIDE_APPROVED_PAGES"  # 제외 쪽에서 나온 게시 지식에 붙여 승인 확인에서 떨어지게 한다
 DAON2_ITEM_LIMIT = 2
 MAX_CONCEPT_QUERIES = 8
 MAX_CONCEPT_CALLS = 20
@@ -166,6 +171,12 @@ class ExternalEvidence:
     document_name: str | None
     text: str
     origin: str = RAG_ORIGIN
+    partial: bool = False  # 일부 쪽이 승인에서 제외된 문서의 근거
+
+    @property
+    def shown_name(self) -> str:
+        """질문 화면 밖(작성·산출물)에 남기는 문서 이름. 부분 승인임을 함께 적는다."""
+        return (self.document_name or "문서") + (PARTIAL_MARK if self.partial else "")
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +188,8 @@ class EvidenceTarget:
     daon2_connector_id: str | None = None
     answerability: bool = False  # 이 연결에서 answerability_check를 쓸 수 있는가(WO-N13, 질문 화면 경로만 읽는다)
     direct: bool = False  # 고른 규칙을 ruleset_evaluate로 바로 판정할 수 있는가(F8-06 답변 속도)
+    listing: bool = False  # 승인 문서 목록을 읽을 수 있는가(승인 범위 확인)
+    documents: DocumentScope | None = None  # 승인 문서와 그 승인 범위(with_documents가 채운다)
 
     @property
     def kinds(self) -> tuple[str, ...]:
@@ -384,6 +397,9 @@ def run_planned(finder: Any, target: EvidenceTarget, requests: Sequence[tuple[st
 
     with_documents: 찾은 것이 온톨로지 요약뿐이면 문서도 찾아 함께 준다. 요약은 짧아 묻는 내용이 빠져 있을 수 있다(질문 화면 경로만 켠다).
     """
+    bind = getattr(finder, "with_documents", None)
+    if requests and callable(bind) and isinstance(target, EvidenceTarget):
+        target = bind(target)
     asked_documents = any(len(item) == 2 for item in requests)
     join = with_documents and any(item[2:] == ("ontology",) for item in requests)
     reserved = 0
@@ -435,6 +451,7 @@ class NotebookKnowledgeEvidence:
     def __init__(self, scopes: Any, connectors: Any) -> None:
         self._scopes = scopes
         self._connectors = connectors
+        self._listed: dict[tuple[Any, ...], tuple[float, DocumentScope]] = {}
 
     def prepare(self, context: Any, disabled_connectors: frozenset[str] = frozenset()) -> EvidenceTarget | None:
         """지금 쓸 수 있는 업무 패키지를 확정한다. 승인 조건에서 벗어난 것은 LLM에게도 보이지 않는다.
@@ -464,7 +481,86 @@ class NotebookKnowledgeEvidence:
             with _knowledge_errors():
                 answerability = bool(allows(scope_context, daon2[1], "answerability_check"))
                 direct = answerability and bool(allows(scope_context, daon2[1], "ruleset_evaluate"))
-        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)), answerability, direct)
+        listing = False
+        if callable(allows):
+            with _knowledge_errors():
+                listing = bool(allows(scope_context, connector_id, "list_approved_documents"))
+        return EvidenceTarget(connector_context, connector_id, packages, *(daon2 or (None, None)), answerability, direct, listing)
+
+    def with_documents(self, target: EvidenceTarget) -> EvidenceTarget:
+        """고른 업무 패키지의 승인 문서와 승인 범위를 함께 들고 다니게 한다. 0건이어도 범위를 알리고, 게시된 규칙의 근거 쪽과 견준다.
+
+        목록을 읽지 못하면 범위를 모르는 것으로 두고 진행한다(검색 결과에 붙어 오는 범위로 거른다)."""
+        if target.documents is not None:
+            return target
+        context = target.connector_context
+        key = (getattr(context, "tenant_id", None), getattr(context, "workspace_id", None), getattr(context, "actor_id", None), target.connector_id,
+               tuple((package["project_id"], package["work_package_id"]) for package in target.packages))
+        kept = self._listed.get(key)
+        if kept is not None and time.monotonic() - kept[0] < DOCUMENT_LIST_SECONDS:
+            return replace(target, documents=kept[1].copy())
+        scope = DocumentScope()
+        for package in target.packages if target.listing else ():
+            cursor: Any = None
+            try:
+                for _ in range(DOCUMENT_LIST_PAGES):
+                    page = self._connectors.call(target.connector_context, target.connector_id, "list_approved_documents", {
+                        "project_id": package["project_id"], "work_package_id": package["work_package_id"], "limit": DOCUMENT_LIST_PAGE, **({"cursor": cursor} if cursor else {})}).structured
+                    rows = page["documents"]
+                    for row in rows:
+                        self._note_document(scope, row)
+                    cursor = page.get("next_cursor")
+                    if not cursor or not scope.supported:
+                        break
+            except McpError as error:
+                if error.code == REJECTED_CONNECTION:
+                    raise _connection_rejected() from None
+                scope.complete = False
+            except (ConnectorError, KeyError, TypeError, AttributeError):
+                scope.complete = False
+            scope.complete = scope.complete and not cursor
+        scope.complete = scope.complete and target.listing
+        if scope.complete:
+            if len(self._listed) >= DOCUMENT_LISTS_KEPT:
+                self._listed.clear()
+            self._listed[key] = (time.monotonic(), scope.copy())
+        return replace(target, documents=scope)
+
+    @staticmethod
+    def _note_document(scope: DocumentScope, row: Mapping[str, Any]) -> None:
+        """목록의 한 문서를 범위에 넣는다. 범위 형식이 틀린 문서는 쓰지 않는 문서로 둔다."""
+        document_id = row.get("document_id")
+        if not isinstance(document_id, str) or not document_id:
+            return
+        scope.supported = scope.supported or row.get("coverage") is not None
+        try:
+            scope.add(row.get("document_name"), parse_coverage(row.get("coverage"), document_id, row.get("version_id"), row.get("run_id")), document_id)
+        except CoverageInvalid:
+            scope.refuse(row.get("document_name"), document_id)
+
+    def _within_scope(self, scope: DocumentScope, row: Mapping[str, Any]) -> bool:
+        """검색 결과 한 건이 확인된 쪽인가. 결과에 붙은 범위가 목록보다 새것이므로 그것을 먼저 쓴다."""
+        document_id = row["document_id"]
+        known = scope.coverage(document_id)
+        if row.get("coverage") is not None:
+            self._note_document(scope, row)
+            known = scope.coverage(document_id)
+        elif document_id in scope.unreadable:
+            return False
+        elif scope.supported:
+            if known is None or known.run_id != row["run_id"]:
+                return document_id not in scope.documents and not scope.complete
+        return document_id not in scope.unreadable and (known is None or known.allows(row["page_no"]))
+
+    @staticmethod
+    def _note_search_scope(scope: DocumentScope, found: Any) -> None:
+        """검색 응답의 search_scope(0건에도 있음). 목록을 읽지 못했을 때도 부분 승인 문서를 알게 한다."""
+        rows = found.get("partial") if isinstance(found, Mapping) else None
+        for row in rows if isinstance(rows, list) else []:
+            value = row.get("coverage") if isinstance(row, Mapping) else None
+            if isinstance(value, Mapping) and value.get("schema") == COVERAGE_SCHEMA and isinstance(value.get("document_id"), str):
+                NotebookKnowledgeEvidence._note_document(scope, {"document_id": value["document_id"], "document_name": row.get("document_name"), "version_id": value.get("version_id"),
+                                                                 "run_id": value.get("run_id"), "coverage": value})
 
     @staticmethod
     def _source_tenant(row: Mapping[str, Any]) -> Mapping[str, str]:
@@ -481,6 +577,7 @@ class NotebookKnowledgeEvidence:
         packages = {package["alias"]: package for package in target.packages}
         by_query: dict[tuple[str, str], list[ExternalEvidence]] = {}
         counter = calls if calls is not None else [0]  # 호출할 때마다 바로 센다(예외로 끝나도 맞게 남는다)
+        documents = target.documents if target.documents is not None else DocumentScope(complete=False)
         with _knowledge_errors():
             for request in requests[:MAX_PLAN_CALLS]:
                 budget = MAX_PLAN_CALLS - counter[0]
@@ -500,13 +597,16 @@ class NotebookKnowledgeEvidence:
                 rows = result.structured.get("result") if isinstance(result.structured, Mapping) and not result.is_error else None
                 if not isinstance(rows, list):
                     raise _unavailable()
-                by_query.setdefault((kind, query), []).extend(self._evidence(target.connector_id, package, row, similarity) for row, similarity in map(_parsed, rows))
+                self._note_search_scope(documents, result.structured.get("search_scope"))
+                by_query.setdefault((kind, query), []).extend(replace(self._evidence(target.connector_id, package, row, similarity), partial=documents.is_partial(row["document_id"]))
+                                                             for row, similarity in map(_parsed, rows) if self._within_scope(documents, row))
         return _select_evidence(by_query.values(), limit)
 
     def concepts(self, target: EvidenceTarget, queries: Sequence[str]) -> list[dict[str, Any]]:
         """용어 점검용 승인 개념을 찾는다. 작성은 끝난 뒤이므로 지식이 준비되지 않았거나 호출에 실패하면 빈 목록을 돌려준다."""
         found: dict[str, dict[str, Any]] = {}
         budget = MAX_CONCEPT_CALLS
+        documents = self.with_documents(target).documents if target.daon2_connector_id is not None else None
         for package in target.packages:
             if not package.get("tenant_id") or target.daon2_connector_id is None:
                 continue
@@ -522,7 +622,7 @@ class NotebookKnowledgeEvidence:
                             continue
                         budget -= 1
                         concept = self._connectors.call(target.daon2_context, target.daon2_connector_id, "ontology_get_concept", {"scope": scope, "concept_id": row["concept_id"], "snapshot_id": row["snapshot_id"]}).structured
-                        if concept.get("provenance") == DAON2_APPROVED and isinstance(concept.get("label"), str):
+                        if concept.get("provenance") == DAON2_APPROVED and isinstance(concept.get("label"), str) and (documents is None or documents.trusts(concept)):
                             synonyms = concept.get("synonyms")
                             found[row["concept_id"]] = {"concept_id": row["concept_id"], "label": concept["label"], "synonyms": [s for s in synonyms if isinstance(s, str)] if isinstance(synonyms, list) else []}
                 except (McpError, ConnectorError, AttributeError):
@@ -584,7 +684,10 @@ class NotebookKnowledgeEvidence:
             if not isinstance(rows, list):
                 raise _unavailable()
             evidence = []
+            documents = target.documents if target.documents is not None else DocumentScope(complete=False)
             for row, similarity in map(_parsed, rows):
+                if not self._within_scope(documents, row):
+                    continue
                 key = (row["version_id"], row["block_id"], row["page_no"])
                 if row["document_id"] != document or key not in locators:
                     continue
@@ -610,10 +713,46 @@ class NotebookKnowledgeEvidence:
 
             try:
                 initial_rules = (rule_lists or {}).get((package["tenant_id"], package["project_id"], package["work_package_id"]))
-                verdicts.append(check_package(lambda tool, arguments, package=package: self.daon2_call(target, package, tool, arguments, waited), make, extraction, message, ask, budget, initial_rules, target.direct))
+                rules: dict[str, bool] = {}  # 읽은 규칙의 근거가 지금 승인된 쪽에 있는가
+                judged: list[str] = []  # 마지막 판정에 든 규칙
+
+                def call(tool: str, arguments: Mapping[str, Any], package: Mapping[str, str] = package, rules: dict[str, bool] = rules, judged: list[str] = judged) -> Mapping[str, Any]:
+                    detail = self.daon2_call(target, package, tool, arguments, waited)
+                    if tool == "ruleset_get" and target.documents is not None:
+                        rules[str(arguments.get("ruleset_id"))] = target.documents.trusts(detail)
+                    if tool == "answerability_check" and isinstance(detail.get("rulesets"), list):
+                        judged[:] = [str(row["ruleset_id"]) for row in detail["rulesets"] if isinstance(row, Mapping) and row.get("ruleset_id")]
+                    return detail
+
+                verdicts.append(self._within_approved_pages(target, check_package(call, make, extraction, message, ask, budget, initial_rules, target.direct), rules, call, judged))
             except McpError:
                 raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
         return combine(verdicts)
+
+    @staticmethod
+    def _within_approved_pages(target: EvidenceTarget, verdict: Any, rules: Mapping[str, bool], call: Any, judged: Sequence[str] = ()) -> Any:
+        """판정에 쓴 규칙의 근거가 제외 쪽이거나 더는 승인되지 않은 문서면 그 판정을 쓰지 않는다(승인 규칙 없음과 같이 문서에서 찾는다)."""
+        from .question_answerability import ANSWERABLE, MISSING, NO_BASIS, Verdict, failed
+
+        if target.documents is None or not target.documents.supported or verdict.state not in {ANSWERABLE, MISSING}:
+            return verdict
+        criteria = [item for item in verdict.evidence if item.document_version_id.startswith("criterion-")]
+        trusted = not (criteria and target.documents.limited)  # 판단 기준은 근거 쪽을 알려 주지 않는다
+        wanted = [item.document_id for item in verdict.evidence if item not in criteria]
+        if verdict.state == MISSING:  # 되묻는 조건도 제외 쪽의 규칙에서 나온 것이면 묻지 않는다. 걸린 규칙이 많으면(되물을 것을 못 정함) 읽은 것만 본다
+            wanted = list(rules) + (list(judged) if len(set(judged)) <= DIRECT_RULE_CHECKS else [])
+        for ruleset_id in dict.fromkeys(wanted):
+            if ruleset_id not in rules:
+                try:
+                    call("ruleset_get", {"ruleset_id": ruleset_id})
+                except (McpError, ConnectorError, ExternalEvidenceError) as error:
+                    if getattr(error, "code", "") == REJECTED_CONNECTION:
+                        raise
+                    if not target.documents.limited:
+                        continue  # 모두 전체 승인이면 다시 읽지 못한 것 때문에 답을 막지 않는다
+                    return failed("invalid")
+            trusted = trusted and rules[ruleset_id]
+        return verdict if trusted else Verdict(NO_BASIS, trace={**verdict.trace, "state": NO_BASIS, "reason": "outside_approved_pages"})
 
     def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any], waited: list[int] | None = None) -> Mapping[str, Any]:
         """업무 패키지 범위(tenant·project·work_package)를 붙여 Daon2 도구를 한 번 호출한다. 실패한 응답은 ExternalEvidenceError, McpError는 그대로 올린다.
@@ -643,7 +782,9 @@ class NotebookKnowledgeEvidence:
 
         def call(tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
             used[0] += 1
-            return self.daon2_call(target, package, tool, arguments, waited)
+            found = self.daon2_call(target, package, tool, arguments, waited)
+            # 게시된 지식의 근거가 제외 쪽이면 승인 표시를 지워, 아래의 승인 확인에서 쓰이지 않게 한다.
+            return found if target.documents is None or target.documents.trusts(found) else {**found, "provenance": OUTSIDE_SCOPE}
 
         def remaining() -> int:
             return budget - used[0]

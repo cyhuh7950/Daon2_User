@@ -134,4 +134,4 @@ def next_knowledge_ref(knowledge: Sequence[Mapping[str, Any]]) -> str:
 
 def knowledge_row(item: ExternalEvidence, ref: str) -> dict[str, Any]:
     return {"ref": ref, "connector_id": item.connector_id, "document_id": item.document_id, "version_id": item.document_version_id, "block_id": item.block_id, "page": item.page,
-            "project_id": item.project_id, "work_package_id": item.work_package_id, "heading": item.document_name or "문서", "text": item.text[:1200], "resource_uri": "", "tool": "search_document_evidence"}
+            "project_id": item.project_id, "work_package_id": item.work_package_id, "heading": item.shown_name, "text": item.text[:1200], "resource_uri": "", "tool": "search_document_evidence"}
