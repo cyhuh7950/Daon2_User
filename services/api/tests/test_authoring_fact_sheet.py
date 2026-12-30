@@ -213,3 +213,20 @@ def test_a_section_without_its_own_fact_gets_the_fact_that_answers_it():
 def test_a_reference_line_that_stays_untranslated_is_left_out():
     assert build_facts(ctx(), Model({}), [("reference", [passage("S2", OLD)])]) == []
     assert [f["text"] for f in build_facts(ctx(), Model({}), [("rfp", [passage("S1", OLD)])])] == [OLD]
+
+
+def test_a_section_whose_facts_do_not_answer_its_title_also_gets_the_one_that_does():
+    class Answers(Model):
+        def generate(self, context, prompt, cancel_check=None):
+            if prompt.schema_name == "authoring_fact_answers":
+                return reply({"rows": [{"section": "a", "facts": ["F2"]}, {"section": "b", "facts": ["F2"]}]})
+            return super().generate(context, prompt, cancel_check)
+
+    facts = made(Model(GOOD))
+    sheet = assign_facts(ctx(), Answers(assign=lambda body: {"sections": [{"key": "a", "facts": ["F1"]}, {"key": "b", "facts": [row["id"] for row in body["facts"] if row["id"] != "F1"]}]}), UNITS, facts)
+    assert sheet["assigned"]["a"] == ["F1", "F2"] and sheet["assigned"]["b"].count("F2") == 1 and sheet["answers"] == {}
+
+
+def test_the_proposal_as_the_doer_is_dropped_from_a_fact():
+    facts = build_facts(ctx(), Model({"weekly": [fact("method", "제안서는 주간 시연을 진행한다.")]}), [("rfp", [passage("S2", OLD)])])
+    assert facts[0]["text"] == "주간 시연을 진행한다."

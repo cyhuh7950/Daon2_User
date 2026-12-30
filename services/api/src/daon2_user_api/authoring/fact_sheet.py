@@ -112,8 +112,8 @@ def _chunks(rows: Sequence[Any], size: int) -> list[Sequence[Any]]:
 _STAGES = re.compile(r"단계|phase|stage|step", re.IGNORECASE)
 _COUNTED = re.compile(r"(?:두|세|네|다섯|여섯|\d+)\s*(?:개\s*)?단계(?:로|의|\s*구[조성])|\b(?:two|three|four|five|six|\d+)[- ](?:phase|stage|step)", re.IGNORECASE)
 _ABOUT = re.compile(r"참고\s*(?:제안서|자료)|예시\s*계획|원문(?:은|는|에)|이\s*문서")
-_PARTS = re.compile(r"제안서(?:에는|에|는)\s.*(?:항목|목차|부분|장|절)[을를]?\s*(?:포함|담|둔|구성)|제안서의\s*(?:항목|목차|부분|장|절|구성)")
-_LEAD = re.compile(r"^(?:예시\s*계획|참고\s*(?:제안서|자료)|원문|이\s*문서)(?:에서는|에는|은|는)?\s*[:,]?\s*")  # 자료를 가리키는 앞말
+_PARTS = re.compile(r"제안서(?:에는|에|는)\s.*(?:항목|목차|부분|장|절)[을를]?\s*(?:포함|담|둔|구성)|제안서(?:의)?\s*(?:항목|목차|부분|장|절|구성)|제안서는\s(?!.*않).*구성(?:한다|된다|합니다|됩니다)")
+_LEAD = re.compile(r"^제안서(?:에서는|는)\s+(?!.*(?:포함|담|구성|작성|제출|적는|적습))|^(?:예시\s*계획|참고\s*(?:제안서|자료)|원문|이\s*문서)(?:에서는|에는|은|는)?\s*[:,]?\s*")  # 자료를 가리키는 앞말
 _LEFT_OPEN = re.compile(r"미결|쓰지\s*(?:않|말)|적지\s*(?:않|말)|작성하지\s*(?:않|말)|남겨\s*(?:둔|두|주)")
 _GOAL = re.compile(r"^(.{4,200}?)(?:을|를)?\s*위한\s*제안서(?:를|을)?\s*(?:작성|써|만들)[^.]*\.?$")  # 「…을 위한 제안서를 작성해 주세요」는 목적을 말한 것이다
 _SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
@@ -332,11 +332,16 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
         size = -(-len(mine) // len(keys)) if mine else 1
         for at, key in enumerate(keys):
             assigned[key] = mine[at * size:(at + 1) * size]
-    empty = [row for row in sections if not assigned[row["key"]]]
-    found = _ask_all(ctx, llm, [_prompt(_ANSWER_SYSTEM, {"sections": empty, "facts": [{"id": fact["id"], "text": fact["text"]} for fact in rows][:ASSIGN_BATCH]}, _ANSWER_SCHEMA,
-                                        300 + 60 * len(empty), "authoring_fact_answers")]) if empty and rows else []
+    # 사실이 없거나, 배정된 사실이 제목에 답하지 않는 소목차(「팀 배정」에 검색 요구만)에는 제목에 답하는 사실을 더한다
+    found = _ask_all(ctx, llm, [_prompt(_ANSWER_SYSTEM, {"sections": sections, "facts": [{"id": fact["id"], "text": fact["text"]} for fact in rows][:ASSIGN_BATCH]}, _ANSWER_SCHEMA,
+                                        300 + 60 * len(sections), "authoring_fact_answers")]) if sections and rows else []
     answers = {row["section"]: [one for one in row["facts"] if one in known][:ANSWERS] for data in found for row in (data or {}).get("rows") or []
-               if isinstance(row, Mapping) and row.get("section") in {unit["key"] for unit in empty} and isinstance(row.get("facts"), list)}
+               if isinstance(row, Mapping) and row.get("section") in parts and isinstance(row.get("facts"), list)}
+    for key, given in list(answers.items()):
+        if assigned[key]:
+            mine = {one for part in parts[key] for one in assigned[part]}
+            assigned[key] += [] if mine & set(given) else given
+            del answers[key]
     return {"version": VERSION, "answers": answers, "facts": [dict(fact) for fact in facts_all], "assigned": assigned, "missed": missed,
             "support": {unit["key"]: _support(unit, [fact for fact in facts_all if fact["kind"] != INSTRUCTION], assigned[unit["key"]], texts) for unit in every}}
 

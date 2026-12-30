@@ -207,10 +207,13 @@ class FixtureModel:
         self.unmatched_review_quotes = 0
         self.split_payment = False
         self.repeat_chapter_heading = False
+        self.facts_unavailable = False  # 사실 목록을 만들지 못해 앞선 방식(authoring_unit)으로 쓰는 경우
 
     def generate(self, context, prompt, cancel_check=None):
         self.prompts.append(prompt)
         name = prompt.schema_name
+        if name == "authoring_facts" and self.facts_unavailable:
+            raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
         if name == "authoring_outline":
             data = {"sections": [{"key": "payment", "title": "보험금의 지급", "subsections": [
                 {"title": "청구 절차", "purpose": "청구 서류 심사"},
@@ -447,6 +450,7 @@ def _declined_extension(prompt, result) -> bool:
 ])
 def test_proposal_grounding_requires_correction_before_resume(writing, monkeypatch, claim, warning):
     client, repo, model, worker = writing
+    model.facts_unavailable = True
     generate = model.generate
     calls = []
 
@@ -513,6 +517,7 @@ def test_proposal_grounding_requires_correction_before_resume(writing, monkeypat
 @pytest.mark.parametrize("invalid_attempts", [1, 2])
 def test_proposal_automatically_repairs_grounding_before_storing_a_unit(writing, monkeypatch, template, invalid_attempts):
     client, repo, model, worker = writing
+    model.facts_unavailable = True
     generate = model.generate
     prompts = []
 
@@ -618,6 +623,7 @@ def test_cross_language_rfp_coverage_links_only_paragraphs_present_in_cited_body
 @pytest.mark.parametrize("invalid", ["unknown_selection", "unknown_citation", "verbatim", "unsupported_number"])
 def test_proposal_last_recovery_rejects_unverified_prose(writing, monkeypatch, invalid):
     client, repo, model, worker = writing
+    model.facts_unavailable = True
     generate = model.generate
 
     def non_excerpt(context, prompt, cancel_check=None):
@@ -751,6 +757,7 @@ def test_skipped_proposal_price_remains_open_when_automatic_grounding_fails(writ
 
 def test_proposal_keeps_grounded_body_and_moves_unreferenced_unknowns_to_open_items(writing, monkeypatch):
     client, repo, model, worker = writing
+    model.facts_unavailable = True
     generate = model.generate
 
     def with_pending(context, prompt, cancel_check=None):
@@ -1303,3 +1310,30 @@ def test_mixed_question_selection_uses_only_non_template_source():
     service.prepare_authorization(context, source_id="tpl-1", source_version_id="tpl-v1", question="공고 마감일은?",
                                   context_sources=mixed)
     assert searched == ["pdf-v1"]
+
+
+def test_a_proposal_written_from_facts_can_be_reopened_edited_and_finished(writing):
+    """새 방식(WO-N16)도 화면 경로에서 근거 문장을 쓰고, 다시 열어 고친 문단을 지킨 채 끝낸다."""
+    client, repo, model, worker = writing
+    opened = client.post(PATH, json={"template_id": "rfp_response_proposal"}).json()["data"]
+    output = PATH + "/" + opened["output_id"]
+    client.post(output + "/answers", json={"expected_revision": 1, "skip_remaining": True, "answers": [
+        {"key": "rfp_document", "source_version_ids": ["rfp-v1"]}, {"key": "reference_proposals", "source_version_ids": ["proposal-v1"]}]})
+    worker._process(repo.jobs.pop())
+    review = client.get(output).json()["data"]
+    chapters = [{**item, "pages": 1} for item in review["outline"] if item["level"] == 1][:2]
+    assert client.put(output + "/review", json={"expected_revision": review["revision_no"], "confirm": True, "outline": chapters}).status_code == 202
+    worker._process(repo.jobs.pop())
+    current = client.get(output).json()["data"]
+    names = [prompt.schema_name for prompt in model.prompts]
+    assert current["state"] == "completed" and "authoring_fact_unit" in names and "authoring_unit" not in names
+    unit = next(unit for unit in current["units"] if unit["paragraphs"] and unit["paragraphs"][0]["refs"])
+    assert client.post(output + "/control", json={"action": "reopen", "expected_revision": current["revision_no"]}).status_code == 202
+    current = client.get(output).json()["data"]
+    assert client.put(output + "/units/" + unit["key"], json={"expected_revision": current["revision_no"], "paragraphs": ["직접 고친 문단"]}).status_code == 202
+    edited = client.get(output).json()["data"]
+    assert client.post(output + "/control", json={"action": "resume", "expected_revision": edited["revision_no"]}).status_code == 202
+    worker._process(repo.jobs.pop())
+    final = client.get(output).json()["data"]
+    assert final["state"] == "completed"
+    assert next(row for row in final["units"] if row["key"] == unit["key"])["paragraphs"][0]["text"] == "직접 고친 문단"

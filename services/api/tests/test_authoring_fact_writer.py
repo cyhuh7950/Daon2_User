@@ -22,6 +22,7 @@ def line(text, *facts, kind="fact"):
 
 
 class Model:
+    open_items = ()
     extra = ()  # 분량이 모자랄 때 더할 문장
     loose = False  # 참이면 사실이 본문에 있는지 묻는 물음에 늘 있다고 답한다
     """drafts: 쓰기 답(부를 때마다 하나씩). wrong: 문장 조각 → 근거에 없는 부분. gone: 본문에 없다고 할 사실 글 조각."""
@@ -36,7 +37,7 @@ class Model:
             draft = self.drafts.pop(0)
             if isinstance(draft, Exception):
                 raise draft
-            data = {"paragraphs": [{"sentences": rows} for rows in draft], "open_items": [], "summary": "요약", "terms": []}
+            data = {"paragraphs": [{"sentences": rows} for rows in draft], "open_items": list(self.open_items), "summary": "요약", "terms": []}
         elif prompt.schema_name == "authoring_meaning_check":
             rows, out = json.loads(prompt.user.split("[확인할 문장]\n")[1]), []
             for row in rows:
@@ -260,3 +261,27 @@ def test_the_same_fact_in_other_words_is_said_once():
     steps = fact(7, "구성 단계는 목록 검토, 시범 운영, 검증, 최종 인수이다.")
     result = write(Model([[line(steps["text"], "F7"), line("구성 단계는 목록 검토와 시범 운영, 검증, 최종 인수로 이루어진다.", "F7")]]), facts=[steps])
     assert texts(result) == [steps["text"]]
+
+
+def test_a_fact_carried_as_a_heading_is_not_repeated():
+    """앞 문장의 사실을 머리말처럼 다시 붙인 문장은 빼고, 새 사실만 제 문장으로 쓴다."""
+    work, first, second = fact(1, "작업 내용은 가상 도서관의 목록 검색과 내보내기이다."), fact(2, "1단계는 기존 자료를 검토한다."), fact(3, "주간 시연을 진행한다.")
+    result = write(Model([[line("작업 내용은 가상 도서관의 목록 검색과 내보내기이며 1단계는 기존 자료를 검토한다.", "F1", "F2"),
+                           line("작업 내용은 가상 도서관의 목록 검색과 내보내기이며 주간 시연을 진행한다.", "F1", "F3")]]), facts=[work, first, second])
+    assert texts(result) == ["작업 내용은 가상 도서관의 목록 검색과 내보내기이며 1단계는 기존 자료를 검토한다.", "주간 시연을 진행한다."]
+
+
+def test_an_extension_that_says_nothing_new_is_dropped():
+    model = Model(FULL)
+    model.extra = [line("제목으로 검색하고 카탈로그 기록 240건을 전산화할 계획이다.", kind="plan")]
+    assert texts(write(model)) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+def test_the_proposal_is_not_the_one_who_works():
+    assert texts(write(Model([[line("제안서는 제목으로 검색한다.", "F2")]]), facts=[SEARCH])) == ["제목으로 검색한다."]
+
+
+def test_a_field_name_does_not_leak_into_the_open_items():
+    model = Model(FULL)
+    model.open_items = ["수용 기준을 정리해야 하면 open_items 항목으로 둔다.", "사업비 금액"]
+    assert write(model)["open_items"] == ["사업비 금액"]

@@ -33,6 +33,7 @@ ADDED = 9999  # 고치기 답에서 빠진 사실을 담은 줄의 번호
 WHOLE = 0.95  # 사실의 글자 묶음이 한 문장에 이만큼 있으면 그 사실을 온전히 쓴 것이다
 SHORT = 0.7  # 본문이 목표 분량의 이만큼보다 짧으면 제안을 더 받는다
 EXTRA_CHARS = 70
+CARRIED = 15  # 이보다 짧은 사실은 여러 문장에 함께 나와도 되풀이로 보지 않는다
 MAX_EXTRA = 8
 RESTATED = 0.6  # 제안 문장의 글자 묶음이 사실에 이만큼 있으면 사실을 바꿔 말한 것이다
 KNOWN_WORDS = 0.45  # 사실 문장의 글자 묶음이 댄 사실에 이만큼도 없으면 다른 내용이다
@@ -40,8 +41,8 @@ EMPTY_PLANS = 3  # 쓸 사실이 없는 소목차의 제안 문장 수
 PREMISE = "사실에 없는 전제"
 SAID_BEFORE = "앞에서 이미 쓴 문장"
 _SOURCE = re.compile(r"제안\s*요청|(?<![A-Za-z0-9])RFP(?![A-Za-z0-9])|발주처|발주\s*기관", re.IGNORECASE)
-_WRITING = re.compile(r"본문|핵심\s*내용[을에]|한\s*(?:화면|장|눈)에|문서\s*전체|(?:제안|사업)\s*개요")
-_RFP_ACTS = re.compile(r"(?:제안\s*요청서|RFP)(?:[은는이가]|에는|에서는)\s")
+_WRITING = re.compile(r"본문|핵심\s*내용[을에]|한\s*(?:화면|장|눈)에|문서\s*전체|(?:제안|사업)\s*개요|(?:별도의|각각의)\s*장|장으로\s*(?:구분|나누)|제안서\s*(?:의\s*)?(?:각\s*)?(?:항목|목차|장|절)")
+_RFP_ACTS = re.compile(r"(?:제안\s*요청서|RFP|제안서)(?:[은는이가]|에는|에서는)\s")
 _RFP_ASKS = re.compile(r"요구|명시|규정|정하|정한|제시|요청(?!서)|포함|지정")
 _PLAN = re.compile(r"(?:제안한다|제안합니다|제안함|계획이다|계획입니다|계획임|예정이다|예정입니다|예정임|하겠습니다|하겠다|겠습니다|겠다)[.!]?$")
 _ABOUT = re.compile(r"(?:참고|기존|이전|지난)\s*(?:제안서|계획)|참고\s*자료|예시\s*계획|소목차|이\s*(?:절|장)(?:은|는|에서)|작성\s*시점|제안서\s*(?:를|항목|목차|구성)")
@@ -212,11 +213,17 @@ def _examine(ctx: GenerationContext, llm: StudioTextGenerator, lines: Sequence[_
                 other not in problems and lines[other].kind == "fact" and set(line.facts) <= set(lines[other].facts)
                 and shared(line.text, lines[other].text) >= RESTATED for other in range(at)):
             problems[at] = SAID_BEFORE  # 같은 사실을 낱말만 바꿔 한 번 더 말함
+        elif at not in problems and line.kind == "fact" and len(line.facts) > 1 and any(
+                len(core := _ending(str(known[one]["text"]))) >= CARRIED and shared(core, line.text) >= SAME
+                and any(other not in problems and shared(core, lines[other].text) >= SAME for other in range(at)) for one in line.facts):
+            problems[at] = SAID_BEFORE  # 앞 문장의 사실을 머리말처럼 다시 붙임. 새 사실은 아래에서 제 문장으로 되살린다
     asked = [at for at, line in enumerate(lines) if line.kind == "fact" and not line.checked and at not in problems
              and normalize(line.text) not in {normalize(known[one]["text"]) for one in line.facts}]
     body = " ".join(line.text for at, line in enumerate(lines) if at not in problems)
-    written = [line.text for at, line in enumerate(lines) if at not in problems]
-    absent = [fact for fact in wanted if not any(shared(fact["text"], text) >= WHOLE and not differs(fact["text"], [text]) for text in written)]
+    written = [line for at, line in enumerate(lines) if at not in problems]
+    # 「…하고」로 이어 쓴 사실도 온전히 쓴 것이다. 제안 말투로 바꾼 사실은 아니다
+    absent = [fact for fact in wanted if not any(shared(_ending(str(fact["text"])) if line.kind == "fact" else fact["text"], line.text) >= WHOLE
+                                                 and not differs(fact["text"], [line.text]) for line in written)]
     said = absent if body else []
     found = confirm_sentences(ctx, llm, [*((lines[at].text, {one: known[one]["text"] for one in lines[at].facts}) for at in asked),
                                          *((fact["text"], {BODY: body}) for fact in said)], CHECK_CHARS)
@@ -290,7 +297,7 @@ def write_facts(ctx: GenerationContext, llm: StudioTextGenerator, task: FactTask
         kept += _extended(ctx, llm, task, known, kept)
     kept = kept or [_Line("fact", str(fact["text"]), (fact["id"],), 0, True) for fact in task.answers]
     open_items = [text for item in data.get("open_items") or [] if (text := text_field(item, 300) if isinstance(item, str) else "")
-                  and len(normalize(text)) >= 2 and not any(normalize(text) in normalize(old) or overlap(text, old) >= 0.6 for old in task.opened)]
+                  and len(normalize(text)) >= 2 and not re.search(r"[a-z]+_[a-z]+", text) and not any(normalize(text) in normalize(old) or overlap(text, old) >= 0.6 for old in task.opened)]
     if not kept:
         open_items.append(f"{task.title}: 확인된 자료가 없습니다.")
     kept = [replace(line, facts=_basis(line, known)) for line in kept]
@@ -330,7 +337,8 @@ def _extended(ctx: GenerationContext, llm: StudioTextGenerator, task: FactTask, 
         return []
     every = [*(replace(line, checked=True) for line in lines), *more]
     problems, _ = _examine(ctx, llm, every, task, known, [])
-    return [line for at, line in enumerate(every) if at >= len(lines) and at not in problems]
+    body = " ".join(line.text for line in lines)  # 이미 쓴 낱말만으로 된 제안은 새 내용이 아니다
+    return [line for at, line in enumerate(every) if at >= len(lines) and at not in problems and shared(_core(line.text), body) < RESTATED]
 
 
 def _repaired(ctx: GenerationContext, llm: StudioTextGenerator, lines: Sequence[_Line], problems: Mapping[int, str], known: Mapping[str, Mapping[str, Any]],
