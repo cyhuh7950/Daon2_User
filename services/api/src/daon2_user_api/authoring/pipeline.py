@@ -53,8 +53,8 @@ from .sheet_catalog import SheetBook, read_book
 from .sheet_evidence import is_past_proposal, with_kinds
 from .sheet_outline import add_matrix, promised, template_books
 from .slide_check import confirm_slides, drop_reasons
-from .fact_sheet import assign_facts, build_facts, facts_of, sheet_digest
-from .fact_writer import FactTask, write_facts
+from .fact_sheet import INSTRUCTION, assign_facts, build_facts, facts_of, sheet_digest
+from .fact_writer import FactTask, settle_plan, write_facts
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
@@ -1133,14 +1133,17 @@ class AuthoringPipeline:
         done = [other for other in session["units"] if other["status"] in ("done", "needs_review", "flagged") and other["key"] != unit["key"]]
         sources = _current_texts(session, template, pack.passages, [*knowledge, *material]) + [fact["text"] for fact in [*facts, *support, *more]]
         profile = session.get("style_profile")
+        if profile:  # 문체만 따른다. 보기 문장과 따옴표로 옮긴 표현은 지난 제안서의 내용이라 본문으로 새어 나온다
+            profile = {**profile, "examples": [], "guide_lines": [row for row in profile.get("guide_lines") or [] if not re.search("[\"'“‘「]|문장을", str(row))]}
         rendered = render_style_block(profile) if profile else ""
         made = write_facts(ctx, self._llm, FactTask(
             title=unit["title"], place=place, purpose=numbers.without(purpose), target_chars=unit["target_chars"], facts=facts, support=[*support, *more],
-            inputs=[fact for fact in sheet["facts"] if fact["role"] == "input"],
+            inputs=[fact for fact in sheet["facts"] if fact["kind"] == INSTRUCTION],
             outline=f"\n[전체 목차]\n{_outline_lines(session.get('outline') or [], str(unit['outline_key']))}",
             summaries="\n".join(f"- {other['title']}: {other.get('summary') or ''}" for other in done[-6:]),
             terms=", ".join(grounded_terms(list(dict.fromkeys(term for other in done for term in other.get("terms", []))), sources)),
-            style=f"{STYLE_SYSTEM_SENTENCE}\n{rendered}" if rendered else "", earlier=self._earlier_texts(session, unit), guard=guard))
+            style=f"{STYLE_SYSTEM_SENTENCE}\n{rendered}" if rendered else "", opened=[item for other in done for item in other.get("open_items") or []][-20:],
+            earlier=self._earlier_texts(session, unit), written=[p["text"] for other in done for p in other.get("paragraphs") or []], guard=guard))
         if made is None:
             return None
         used = [*facts, *support, *more]
@@ -2481,6 +2484,9 @@ class AuthoringPipeline:
                 author = plan_author(data, proposer)
             if numbers is not None:
                 plan = ground_plan(plan, numbers)
+            if session.get("fact_sheet"):
+                plan = settle_plan(plan, {str(chapter["key"]): [text for section in chapter["sections"] for row in section.get("paragraphs") or []
+                                                                for text in split_sentences(str(row.get("text") or ""))] for chapter in chapters})
         today = _today()
         business = _business_name(str(session.get("request_text") or ""),
                                   self._name_sources(ctx, session, template, document, pack, knowledge))

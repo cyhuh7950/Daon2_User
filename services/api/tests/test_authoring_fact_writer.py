@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daon2_user_api.authoring.fact_writer import FactTask, write_facts
+from daon2_user_api.authoring.fact_writer import FactTask, settle_plan, write_facts
 from daon2_user_api.studio_workspace import StudioError
 from test_authoring_outline_deck import ctx
 
@@ -22,9 +22,11 @@ def line(text, *facts, kind="fact"):
 
 
 class Model:
+    loose = False  # 참이면 사실이 본문에 있는지 묻는 물음에 늘 있다고 답한다
     """drafts: 쓰기 답(부를 때마다 하나씩). wrong: 문장 조각 → 근거에 없는 부분. gone: 본문에 없다고 할 사실 글 조각."""
 
-    def __init__(self, *drafts, wrong=None, gone=(), repair=None):
+    def __init__(self, *drafts, wrong=None, gone=(), repair=None, premises=None):
+        self.premises = premises or {}
         self.drafts, self.wrong, self.gone, self.repair, self.prompts = list(drafts), wrong or {}, gone, repair, []
 
     def generate(self, context, prompt, cancel_check=None):
@@ -38,10 +40,15 @@ class Model:
             rows, out = json.loads(prompt.user.split("[확인할 문장]\n")[1]), []
             for row in rows:
                 missing = next((v for k, v in self.wrong.items() if k in row["text"]), "")
+                said = prompt.user.split(f'<source id="{row["refs"][0]}">\n')[1].split("\n</source>")[0]
+                missing = missing or ("빠짐" if "본문" in row["refs"] and row["text"][:-1] not in said and not self.loose else "")
                 missing = missing or next(("빠짐" for part in self.gone if part in row["text"] and "본문" in row["refs"]), "")
                 source = prompt.user.split(f'<source id="{row["refs"][0]}">\n')[1].split("\n</source>")[0]
                 out.append({"no": row["no"], "quotes": [source], "missing": missing, "verdict": "partial" if missing else "supported"})
             data = {"results": out}
+        elif prompt.schema_name == "authoring_fact_premise":
+            rows = json.loads(prompt.user.split("[제안 문장]\n")[1])
+            data = {"results": [{"no": row["no"], "kind": "problem", "claim": next((v for k, v in self.premises.items() if k in row["text"]), "")} for row in rows]}
         else:
             data = {"sentences": self.repair(json.loads(prompt.user.split("[고칠 문장]\n")[1])) if self.repair else []}
         return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="F", connection_short_code="F")
@@ -89,7 +96,9 @@ def test_a_number_the_fact_does_not_have_never_stays(text):
 def test_only_the_rfp_can_be_named_as_the_source_of_a_demand():
     result = write(Model([[line("제안요청서는 주간 시연을 요구한다.", "F3")]]), facts=[WEEKLY])
     assert texts(result) == ["주간 시연을 진행한다."]
-    kept = write(Model([[line("제안요청서는 카탈로그 기록 240건의 전산화를 요구한다.", "F1")]]), facts=[SCAN])
+    model = Model([[line("제안요청서는 카탈로그 기록 240건의 전산화를 요구한다.", "F1")]])
+    model.loose = True
+    kept = write(model, facts=[SCAN])
     assert texts(kept) == ["제안요청서는 카탈로그 기록 240건의 전산화를 요구한다."]
 
 
@@ -114,7 +123,7 @@ def test_a_new_plan_must_read_as_a_proposal():
     assert texts(write(model))[-1] == "검토팀이 결과를 확인할 것을 제안한다."
     dropped = write(Model([[*FULL[0], line("검토팀이 매일 결과를 확인한다.", kind="plan")]]))
     assert texts(dropped) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
-    assert dropped["open_items"] == ["확인 필요: 검토팀이 매일 결과를 확인한다."]
+    assert dropped["open_items"] == []
 
 
 def test_a_plan_does_not_bring_new_numbers():
@@ -124,7 +133,7 @@ def test_a_plan_does_not_bring_new_numbers():
 
 def test_a_sentence_already_written_in_an_earlier_section_is_not_repeated():
     said = "카탈로그 기록을 검토한 뒤 검색 기능과 내보내기 기능을 차례로 구현하고 표본으로 인수를 확인할 것을 제안한다."
-    result = write(Model([[*FULL[0], line(said, kind="plan")]]), earlier=[said])
+    result = write(Model([[*FULL[0], line(said, kind="plan")]]), written=[said])
     assert said not in texts(result) and result["open_items"] == []
 
 
@@ -135,3 +144,69 @@ def test_a_section_without_facts_is_open_instead_of_invented():
 
 def test_a_failed_call_returns_nothing_so_the_old_way_is_used():
     assert write(Model(StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503), StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503))) is None
+
+
+def test_a_plan_does_not_assume_a_problem_nobody_stated():
+    plan = "처리 지연을 줄이도록 색인을 고칠 것을 제안한다."
+    model = Model([[*FULL[0], line(plan, kind="plan")]], premises={"처리 지연": "처리 지연"},
+                  repair=lambda rows: [{"no": rows[0]["no"], "parts": [line("색인을 고칠 것을 제안한다.", kind="plan")]}])
+    assert texts(write(model))[-1] == "색인을 고칠 것을 제안한다."
+
+
+def test_the_body_does_not_talk_about_its_sources():
+    result = write(Model([[line("참고 제안서는 주간 시연을 진행한다.", "F3")]]), facts=[WEEKLY])
+    assert texts(result) == ["주간 시연을 진행한다."]
+
+
+def test_left_out_facts_are_first_asked_for_as_one_sentence():
+    both = "카탈로그 기록 240건을 전산화하고 제목으로 검색한다."
+    model = Model([[line("작업 범위를 정할 것을 제안한다.", kind="plan")]], repair=lambda rows: [{"no": 9999, "parts": [line(both, "F1", "F2")]}])
+    model.loose = True
+    assert texts(write(model)) == ["작업 범위를 정할 것을 제안한다.", both]
+
+
+def test_a_section_without_facts_is_not_padded_with_plans():
+    plans = [line(f"{name} 확인할 것을 제안한다.", kind="plan") for name in ("범위를", "화면을", "자료를", "절차를", "양식을")]
+    assert len(texts(write(Model([plans]), facts=[]))) == 3
+
+
+def test_an_open_item_is_listed_once_in_the_document():
+    model = Model(FULL)
+    real = model.generate
+
+    def generate(context, prompt, cancel_check=None):
+        made = real(context, prompt)
+        if prompt.schema_name == "authoring_fact_unit":
+            made.data["open_items"] = ["사업비 금액", "교육 인원"]
+        return made
+    model.generate = generate
+    assert write(model, opened=["사업비 금액"])["open_items"] == ["교육 인원"]
+
+
+def test_a_sentence_mostly_about_something_else_is_not_backed_by_the_fact():
+    """확인 모델이 통과시켜도, 댄 사실에 없는 말이 대부분이면 남기지 않는다."""
+    result = write(Model([[line("데이터베이스는 허구 자료로만 구성하고 개인 데이터와 상업적 약속은 포함하지 않는다.", "F2")]]), facts=[SEARCH])
+    assert texts(result) == ["제목으로 검색한다."]
+
+
+def test_a_plan_does_not_promise_an_effect():
+    result = write(Model([[*FULL[0], line("검색 절차를 정리해 찾는 시간을 줄일 것을 제안한다.", kind="plan")]]))
+    assert texts(result) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+@pytest.mark.parametrize("text", ["제안요청서는 제목으로 검색한다.", "제목으로 검색疒한다."])
+def test_a_wrong_subject_or_broken_letter_is_replaced(text):
+    assert texts(write(Model([[line(text, "F2")]]), facts=[SEARCH])) == ["제목으로 검색한다."]
+
+
+def test_a_plan_to_write_the_section_is_not_a_plan():
+    assert texts(write(Model([[*FULL[0], line("추진 범위를 정리할 것을 제안한다.", kind="plan")]]))) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+def test_the_word_summary_goes_back_to_checked_sentences():
+    body = ["카탈로그 기록 240건을 전산화한다.", "검토 책임자를 둘 것을 제안한다."]
+    table = {"type": "table", "text": None, "items": None, "table": {"columns": ["구분", "내용"], "rows": [["보안 관제", "전담 인력 상주 운영"]]}}
+    plan = {"chapters": [{"chapter_key": "o1", "summary": ["검토 책임자가 품질을 검토한다(S1)."], "refs": [], "blocks": [
+        {"type": "callout", "text": "검토 책임자를 두어 운영한다.", "items": None, "table": None}, {"type": "callout", "text": "기록 240건 전산화", "items": None, "table": None}, table]}]}
+    chapter = settle_plan(plan, {"o1": body})["chapters"][0]
+    assert chapter["summary"] == [body[1]] and [row["text"] for row in chapter["blocks"]] == [body[0]]

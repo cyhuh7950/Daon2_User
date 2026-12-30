@@ -35,7 +35,7 @@ class Model:
                                    if (found := next((v for k, v in self.facts.items() if k in row["text"]), None)) is not None]})
         if prompt.schema_name == "authoring_fact_check":
             return reply({"wrong": [{"no": row["no"], "why": "기간"} for row in body["rows"] if self.wrong & set(row["facts"])]})
-        return reply(self.assign(body))
+        return reply({"facts": [{"id": one, "section": row["key"]} for row in self.assign(body)["sections"] for one in row["facts"]]})
 
 
 def fact(kind, text, **more):
@@ -90,9 +90,13 @@ def test_a_sentence_that_only_groups_confirmed_requirements_is_not_a_new_fact():
     assert [(f["requirement_id"], f["ref"]) for f in facts] == [("REQ-1", "S1"), ("REQ-2", "S1")]
 
 
-def test_user_input_is_a_fact_without_asking_the_model():
-    facts = made(Model(GOOD), inputs={"purpose": "검색을 개선한다. 가격은 미결로 둔다."})
-    assert [(f["role"], f["text"]) for f in facts if f["role"] == "input"] == [("input", "검색을 개선한다."), ("input", "가격은 미결로 둔다.")]
+def test_user_input_becomes_a_goal_and_instructions():
+    said = {"가격": [fact("instruction", "가격은 미결로 둔다.")]}
+    facts = made(Model({**GOOD, **said}), inputs={"purpose": "검색 개선을 위한 제안서를 작성해 주세요. 가격은 미결로 둔다. 짧게 써 주세요."})
+    assert [(f["kind"], f["text"]) for f in facts if f["role"] == "input"] == [
+        ("background", "이 제안의 목적은 검색 개선이다."), ("instruction", "가격은 미결로 둔다."), ("instruction", "짧게 써 주세요.")]
+    sheet = assign_facts(ctx(), Model(assign=lambda body: {"sections": []}), UNITS, facts)
+    assert not {f["id"] for f in facts if f["kind"] == "instruction"} & set(sheet["assigned"]["a"] + sheet["assigned"]["b"])
 
 
 def test_when_the_model_cannot_answer_there_is_no_sheet():
@@ -105,13 +109,13 @@ UNITS = [{"key": "a", "outline_key": "o1", "title": "사업 범위", "section_ti
 
 def test_every_fact_goes_to_one_section_and_missed_ones_are_counted():
     facts = made(Model(GOOD))
-    model = Model(assign=lambda body: {"sections": [{"key": "a", "facts": ["F1", "F3", "F99"]}, {"key": "b", "facts": ["F1", "F2"], "support": ["F1"]}]})
+    model = Model(assign=lambda body: {"sections": [{"key": "a", "facts": ["F1", "F3", "F99"]}, {"key": "b", "facts": ["F1", "F2"]}]})
     sheet = assign_facts(ctx(), model, UNITS, facts)
     assert sheet["assigned"]["a"][:2] == ["F1", "F3"]
     assert sheet["missed"] == ["F4"]  # 모델이 빠뜨린 것
     given = sheet["assigned"]["a"] + sheet["assigned"]["b"]
     assert sorted(given) == ["F1", "F2", "F3", "F4"]
-    assert sheet["support"]["b"] == ["F1"]
+    assert set(sheet["support"]["b"]) == {"F1", "F2", "F3", "F4"} - set(sheet["assigned"]["b"])
     assert [f["id"] for f in facts_of(sheet, "b")] == sheet["assigned"]["b"]
 
 
@@ -127,3 +131,49 @@ def test_assignment_still_happens_when_the_model_fails():
         raise StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)
     sheet = assign_facts(ctx(), Model(assign=fail), UNITS, made(Model(GOOD)))
     assert sorted(sheet["assigned"]["a"] + sheet["assigned"]["b"]) == ["F1", "F2", "F3", "F4"] and len(sheet["missed"]) == 4
+
+
+def test_a_grouping_sentence_is_dropped_even_when_the_model_does_not_link_it():
+    rows = [{"id": "REQ-1", "text": "search by title", "mandatory": True}, {"id": "REQ-2", "text": "search by author", "mandatory": True}]
+    grouped = {"Mandatory": [fact("requirement", "필수 범위는 제목 검색과 저자 검색이다.")], "Extra": [fact("requirement", "제목 검색과 색인을 제공한다.")]}
+    source = "Mandatory scope: search by title and author.\nExtra: search by title and rebuild index."
+    facts = build_facts(ctx(), Model(grouped), [("rfp", [passage("S1", source)])], requirements=rows)
+    assert [f["requirement_id"] for f in facts] == ["REQ-1", "REQ-2", None] and "색인" in facts[2]["text"]
+
+
+def test_steps_stay_together_in_one_section():
+    steps = [{"id": f"F{n}", "kind": "schedule", "text": f"{n}단계는 일을 한다.", "quote": "q", "ref": "S2", "role": "reference", "mandatory": False, "requirement_id": None} for n in (1, 2, 3)]
+    model = Model(assign=lambda body: {"sections": [{"key": "a", "facts": ["F1"]}, {"key": "b", "facts": ["F2", "F3"]}]})
+    assert assign_facts(ctx(), model, UNITS, steps)["assigned"] == {"a": [], "b": ["F1", "F2", "F3"]}
+
+
+def test_facts_already_written_stay_where_they_were():
+    facts = made(Model(GOOD))
+    before = {"facts": facts, "assigned": {"a": ["F1"], "b": []}}
+    model = Model(assign=lambda body: {"sections": [{"key": "b", "facts": [row["id"] for row in body["facts"]]}]})
+    sheet = assign_facts(ctx(), model, UNITS, facts, before=before, written={"a"})
+    assert sheet["assigned"] == {"a": ["F1"], "b": ["F2", "F3", "F4"]}
+
+
+def test_a_skipped_sentence_is_asked_again_before_the_original_is_kept():
+    model = Model({**GOOD, "eight": None})
+    real = model.generate
+
+    def generate(context, prompt, cancel_check=None):
+        if sum(p.schema_name == "authoring_facts" for p in model.prompts) == 2:
+            model.facts = GOOD
+        return real(context, prompt)
+    model.generate = generate
+    assert made(model)[1]["text"] == "8주 안에 최종 인계를 마친다."
+
+
+def test_stages_the_sentence_does_not_mention_are_not_added():
+    wrong = {"weekly": [fact("method", "1단계에서 주간 시연을 한다.")], "Phase": [fact("schedule", "두 단계로 진행한다.")]}
+    facts = build_facts(ctx(), Model(wrong), [("reference", [passage("S2", OLD + "\nPhase one: review data.")])])
+    assert [f["text"] for f in facts] == ["Example plan: weekly demonstrations and document decisions.", "Phase one: review data."]
+
+
+def test_step_words_without_a_number_and_request_endings_are_fine():
+    rows = [{"id": "REQ-1", "text": "inventory review, pilot, and final handover", "mandatory": True}, {"id": "REQ-2", "text": "search by title", "mandatory": True}]
+    said = {"inventory": [fact("requirement", "재고 검토, 시범 운영, 최종 인계 단계로 진행한다.")], "title": [fact("requirement", "제목으로 검색할 것.")]}
+    assert [f["text"] for f in build_facts(ctx(), Model(said), [], requirements=rows)] == ["재고 검토, 시범 운영, 최종 인계 단계로 진행한다.", "제목으로 검색한다."]
