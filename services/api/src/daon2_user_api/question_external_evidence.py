@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence
 
-from .document_coverage import PARTIAL_MARK, SCHEMA as COVERAGE_SCHEMA, CoverageInvalid, DocumentScope, parse_coverage
+from .document_coverage import PARTIAL_MARK, SCHEMA as COVERAGE_SCHEMA, CoverageInvalid, DocumentScope, parse_coverage, usable
 from .document_index_postgres import IndexedEvidenceChunk
 from .knowledge_connector_service import ConnectorError
 from .knowledge_scope_service import KnowledgeScopeContext, KnowledgeScopeError
@@ -622,7 +622,7 @@ class NotebookKnowledgeEvidence:
                             continue
                         budget -= 1
                         concept = self._connectors.call(target.daon2_context, target.daon2_connector_id, "ontology_get_concept", {"scope": scope, "concept_id": row["concept_id"], "snapshot_id": row["snapshot_id"]}).structured
-                        if concept.get("provenance") == DAON2_APPROVED and isinstance(concept.get("label"), str) and (documents is None or documents.trusts(concept)):
+                        if concept.get("provenance") == DAON2_APPROVED and isinstance(concept.get("label"), str) and usable(documents, concept):
                             synonyms = concept.get("synonyms")
                             found[row["concept_id"]] = {"concept_id": row["concept_id"], "label": concept["label"], "synonyms": [s for s in synonyms if isinstance(s, str)] if isinstance(synonyms, list) else []}
                 except (McpError, ConnectorError, AttributeError):
@@ -718,8 +718,8 @@ class NotebookKnowledgeEvidence:
 
                 def call(tool: str, arguments: Mapping[str, Any], package: Mapping[str, str] = package, rules: dict[str, bool] = rules, judged: list[str] = judged) -> Mapping[str, Any]:
                     detail = self.daon2_call(target, package, tool, arguments, waited)
-                    if tool == "ruleset_get" and target.documents is not None:
-                        rules[str(arguments.get("ruleset_id"))] = target.documents.trusts(detail)
+                    if tool == "ruleset_get":
+                        rules[str(arguments.get("ruleset_id"))] = usable(target.documents, detail)
                     if tool == "answerability_check" and isinstance(detail.get("rulesets"), list):
                         judged[:] = [str(row["ruleset_id"]) for row in detail["rulesets"] if isinstance(row, Mapping) and row.get("ruleset_id")]
                     return detail
@@ -734,8 +734,11 @@ class NotebookKnowledgeEvidence:
         """판정에 쓴 규칙의 근거가 제외 쪽이거나 더는 승인되지 않은 문서면 그 판정을 쓰지 않는다(승인 규칙 없음과 같이 문서에서 찾는다)."""
         from .question_answerability import ANSWERABLE, MISSING, NO_BASIS, Verdict, failed
 
-        if target.documents is None or not target.documents.supported or verdict.state not in {ANSWERABLE, MISSING}:
+        if verdict.state not in {ANSWERABLE, MISSING}:
             return verdict
+        if target.documents is None or not target.documents.supported:  # 승인 범위를 모르면 이미 읽은 규칙만 본다
+            used = rules if verdict.state == MISSING else [item.document_id for item in verdict.evidence]
+            return verdict if all(rules.get(one, True) for one in used) else Verdict(NO_BASIS, trace={**verdict.trace, "state": NO_BASIS, "reason": "outside_approved_pages"})
         criteria = [item for item in verdict.evidence if item.document_version_id.startswith("criterion-")]
         trusted = not (criteria and target.documents.limited)  # 판단 기준은 근거 쪽을 알려 주지 않는다
         wanted = [item.document_id for item in verdict.evidence if item not in criteria]
@@ -784,7 +787,7 @@ class NotebookKnowledgeEvidence:
             used[0] += 1
             found = self.daon2_call(target, package, tool, arguments, waited)
             # 게시된 지식의 근거가 제외 쪽이면 승인 표시를 지워, 아래의 승인 확인에서 쓰이지 않게 한다.
-            return found if target.documents is None or target.documents.trusts(found) else {**found, "provenance": OUTSIDE_SCOPE}
+            return found if usable(target.documents, found) else {**found, "provenance": OUTSIDE_SCOPE}
 
         def remaining() -> int:
             return budget - used[0]

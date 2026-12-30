@@ -9,7 +9,7 @@ from daon2_user_api.question_answerability import ANSWERABLE, MISSING, NO_BASIS,
 from daon2_user_api.question_answering_service import QuestionAnsweringService
 from daon2_user_api.question_external_evidence import NotebookKnowledgeEvidence
 from test_question_answering_service import FakeCredential, FakeIndex, FakeProviderSettings
-from test_question_coverage_evidence import _Allowing, _Tools, cov, listed, row
+from test_question_coverage_evidence import gather, _Allowing, _Tools, cov, listed, row
 from test_question_external_evidence import CTX, _PlanEgress, _Repository, _SequenceTransport
 
 PLAN = json.dumps({"requests": [{"knowledge": "rag", "package": "all", "query": "내용"}]}, ensure_ascii=False)
@@ -158,6 +158,26 @@ class JudgedAnswerTests(unittest.TestCase):
         self.assertEqual(self.verdict(2).state, ANSWERABLE)
         out = self.verdict(3)
         self.assertEqual((out.state, out.evidence), (NO_BASIS, ()))
+
+    def test_knowledge_from_a_processing_that_lost_approval_is_not_used(self):
+        """새 처리분이 전체 승인된 문서라도, 승인이 취소된 옛 처리분에서 만든 GraphRAG 답·규칙 판정은 쓰지 않는다."""
+        from unittest.mock import patch
+        fresh = {"document_id": "doc-1", "document_version": "v1", "page_no": 1}
+        stale = {"document_id": "doc-1", "document_version": "v1", "resolved": False, "source_approved": False}
+        renewed = {"list_approved_documents": listed(("doc-1", "run-2", cov(run="run-2", excluded=())))}
+        for listing, evidence, used in ((renewed, [fresh], True), (renewed, [fresh, stale], False), ({}, [fresh, stale], False)):  # {}: 목록을 받지 못함
+            graph = {"provenance": "EXPERT_APPROVED", "answer": "답", "snapshot_id": "s", "evidence": evidence}
+            self.assertEqual(len(gather(_Tools(**listing, graphrag_query=graph), _Allowing(True), (("P1", "기간", "graphrag"),))[0]), int(used))
+            planner = NotebookKnowledgeEvidence(_Allowing(True), _Tools(**listing, ruleset_get={"evidence": evidence}))
+            target = planner.with_documents(planner.prepare(CTX))
+
+            def check(call, make, *_rest):
+                call("ruleset_get", {"ruleset_id": "r1"})
+                return Verdict(ANSWERABLE, judged=1, evidence=(make("규칙 판정 · 기간", "r1", "answerability-rev-1", "결과: 충족", 0.9),))
+
+            with patch("daon2_user_api.question_answerability.check_package", check):
+                state = planner.answerability(target, Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None).state
+            self.assertEqual(state, ANSWERABLE if used else NO_BASIS)
 
     def test_missing_facts_of_a_rule_on_an_excluded_page_are_not_asked(self):
         from unittest.mock import patch
