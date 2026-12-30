@@ -64,6 +64,7 @@ _CHECK_SYSTEM = """당신은 옮긴 문장이 원문과 같은 뜻인지 확인�
 facts를 모두 합친 것이 original과 같은 내용이어야 합니다. 다음이면 그 no와 이유(why, 20자 이내)를 wrong에 넣습니다.
 - original에 없는 내용을 더했거나, 대상·수치·기간·차례·역할을 다르게 말합니다.
 - original의 일·대상·수치·조건이 facts 어디에도 없습니다.
+- 글자가 빠지거나 덧붙은 깨진 낱말, 우리말로 뜻이 통하지 않는 말이 있습니다.
 자연스럽게 바꿔 말한 것은 틀린 것이 아닙니다. 「이전 이름 제외」와 자료 자체의 안내는 옮기지 않아도 됩니다. 틀린 것이 없으면 빈 배열입니다."""
 
 _ASSIGN_SCHEMA = {"type": "object", "required": ["facts"], "properties": {"facts": {"type": "array", "items": {
