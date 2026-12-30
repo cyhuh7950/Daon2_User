@@ -1137,7 +1137,7 @@ class AuthoringPipeline:
             profile = {**profile, "examples": [], "guide_lines": [row for row in profile.get("guide_lines") or [] if not re.search("[\"'“‘「]|문장을", str(row))]}
         rendered = render_style_block(profile) if profile else ""
         made = write_facts(ctx, self._llm, FactTask(
-            title=unit["title"], place=place, purpose=numbers.without(purpose), target_chars=unit["target_chars"], facts=facts, support=[*support, *more],
+            title=unit["title"], place=place, purpose=numbers.without(purpose), target_chars=unit["target_chars"], facts=facts, support=[*support, *more], answers=[fact for fact in facts_of(sheet, unit["key"], "answers") if chosen(fact)],
             inputs=[fact for fact in sheet["facts"] if fact["kind"] == INSTRUCTION],
             outline=f"\n[전체 목차]\n{_outline_lines(session.get('outline') or [], str(unit['outline_key']))}",
             summaries="\n".join(f"- {other['title']}: {other.get('summary') or ''}" for other in done[-6:]),
@@ -1146,7 +1146,7 @@ class AuthoringPipeline:
             earlier=self._earlier_texts(session, unit), written=[p["text"] for other in done for p in other.get("paragraphs") or []], guard=guard))
         if made is None:
             return None
-        used = [*facts, *support, *more]
+        used = [*facts, *support, *more, *facts_of(sheet, unit["key"], "answers")]
         open_items = made["open_items"]
         warnings, pending = Warnings(), []
         if made["paragraphs"]:

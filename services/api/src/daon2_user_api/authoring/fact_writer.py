@@ -31,6 +31,7 @@ MAX_SENTENCES = 60
 BODY = "본문"
 ADDED = 9999  # 고치기 답에서 빠진 사실을 담은 줄의 번호
 WHOLE = 0.95  # 사실의 글자 묶음이 한 문장에 이만큼 있으면 그 사실을 온전히 쓴 것이다
+RESTATED = 0.6  # 제안 문장의 글자 묶음이 사실에 이만큼 있으면 사실을 바꿔 말한 것이다
 KNOWN_WORDS = 0.45  # 사실 문장의 글자 묶음이 댄 사실에 이만큼도 없으면 다른 내용이다
 EMPTY_PLANS = 3  # 쓸 사실이 없는 소목차의 제안 문장 수
 PREMISE = "사실에 없는 전제"
@@ -91,6 +92,7 @@ class FactTask:
     facts: Sequence[Mapping[str, Any]]
     support: Sequence[Mapping[str, Any]] = ()
     inputs: Sequence[Mapping[str, Any]] = ()  # 사용자의 작성 지시. 지킬 것이지 본문에 옮길 사실이 아니다
+    answers: Sequence[Mapping[str, Any]] = ()  # 자기 사실이 없는 소목차의 제목에 답하는 사실. 쓸 문장이 하나도 남지 않았을 때만 되풀이한다
     outline: str = ""
     summaries: str = ""
     terms: str = ""
@@ -230,7 +232,7 @@ def _premises(ctx: GenerationContext, llm: StudioTextGenerator, plans: Sequence[
 def write_facts(ctx: GenerationContext, llm: StudioTextGenerator, task: FactTask) -> dict[str, Any] | None:
     """소목차 하나. 쓰기 호출이 두 번 다 실패하면 None(부르는 쪽이 앞선 방식으로 쓴다).
     paragraphs: text·refs(구간 번호)·sentences(kind·text·facts), open_items, terms, generation(쓴 응답)."""
-    known = {fact["id"]: fact for fact in [*task.facts, *task.support]}
+    known = {fact["id"]: fact for fact in [*task.facts, *task.support, *task.answers]}
     user = (f"[소목차] {task.title}\n[위치] {task.place}\n[목적] {task.purpose or '제목이 묻는 것'}\n[분량] 약 {task.target_chars}자. 쓸 내용이 적으면 짧아도 됩니다.\n"
             f"[이 소목차에서 쓸 사실]\n{_shown(task.facts)}\n[다른 소목차의 사실]\n{_shown(task.support)}\n[사용자의 작성 지시]\n{_shown(task.inputs)}\n"
             f"[앞 소목차 요약]\n{task.summaries or '없음'}\n[정해진 용어] {task.terms or '없음'}\n[이미 적은 미결] {', '.join(task.opened) or '없음'}{task.outline}\n{task.style}")
@@ -263,9 +265,13 @@ def write_facts(ctx: GenerationContext, llm: StudioTextGenerator, task: FactTask
         problems.update(dict.fromkeys(extra, SAID_BEFORE))
     spots.update({one: (lines[at].paragraph, sum(1 for other in range(at) if other not in problems)) for at in problems for one in lines[at].facts if lines[at].kind == "fact"})
     kept = [line for at, line in enumerate(lines) if at not in problems]
+    # 빠짐 확인은 뺄 문장까지 있는 본문으로 했다. 뺀 문장에만 있던 사실은 본문에 없는 것이다
+    gone = {one for at in problems for one in lines[at].facts} - {one for line in kept for one in line.facts}
+    absent = [fact["id"] for fact in wanted if fact["id"] in absent or fact["id"] in gone]
     if fixable:
         _LOG.warning("AUTHORING_FACT_LINES checked=%d fixed=%d removed=%d restored=%d", len(lines), len(fixable), len(problems), len(absent))
-    kept = _filled(kept, [known[one] for one in absent], spots)
+    kept = _filled(*_settled(kept, [known[one] for one in absent], spots))
+    kept = kept or [_Line("fact", str(fact["text"]), (fact["id"],), 0, True) for fact in task.answers]
     open_items = [text for item in data.get("open_items") or [] if (text := text_field(item, 300) if isinstance(item, str) else "")
                   and len(normalize(text)) >= 2 and not any(normalize(text) in normalize(old) or overlap(text, old) >= 0.6 for old in task.opened)]
     if not kept:
@@ -302,6 +308,20 @@ def _spots(lines: Sequence[_Line], problems: Mapping[int, str], merged: Sequence
         after = next((texts.index(line.text) for line in lines[at + 1:] if line.text in texts), len(texts))
         out.update({one: (lines[at].paragraph, after) for one in lines[at].facts if lines[at].kind == "fact"})
     return out
+
+
+def _settled(lines: Sequence[_Line], absent: Sequence[Mapping[str, Any]], spots: Mapping[str, tuple[int, int]]) \
+        -> tuple[list[_Line], Sequence[Mapping[str, Any]], dict[str, tuple[int, int]]]:
+    """넣을 사실을 제안 말투로 바꿔 쓰기만 한 문장은 뺀다. 그 자리에 사실을 넣는다(둘 다 두면 같은 말이 두 번 나온다)."""
+    missing, spots = {str(fact["id"]): str(fact["text"]) for fact in absent}, dict(spots)
+    out: list[_Line] = []
+    for line in lines:
+        if line.kind == "plan" and line.facts and all(one in missing for one in line.facts) \
+                and shared(_core(line.text), " ".join(missing[one] for one in line.facts)) >= RESTATED:
+            spots.update({one: (line.paragraph, len(out)) for one in line.facts})
+        else:
+            out.append(line)
+    return out, absent, spots
 
 
 def _filled(lines: Sequence[_Line], absent: Sequence[Mapping[str, Any]], spots: Mapping[str, tuple[int, int]]) -> list[_Line]:

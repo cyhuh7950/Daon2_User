@@ -169,7 +169,7 @@ def test_a_skipped_sentence_is_asked_again_before_the_original_is_kept():
 
 def test_stages_the_sentence_does_not_mention_are_not_added():
     wrong = {"weekly": [fact("method", "1단계에서 주간 시연을 한다.")], "Phase": [fact("schedule", "두 단계로 진행한다.")]}
-    facts = build_facts(ctx(), Model(wrong), [("reference", [passage("S2", OLD + "\nPhase one: review data.")])])
+    facts = build_facts(ctx(), Model(wrong), [("rfp", [passage("S2", OLD + "\nPhase one: review data.")])])
     assert [f["text"] for f in facts] == ["Example plan: weekly demonstrations and document decisions.", "Phase one: review data."]
 
 
@@ -177,3 +177,39 @@ def test_step_words_without_a_number_and_request_endings_are_fine():
     rows = [{"id": "REQ-1", "text": "inventory review, pilot, and final handover", "mandatory": True}, {"id": "REQ-2", "text": "search by title", "mandatory": True}]
     said = {"inventory": [fact("requirement", "재고 검토, 시범 운영, 최종 인계 단계로 진행한다.")], "title": [fact("requirement", "제목으로 검색할 것.")]}
     assert [f["text"] for f in build_facts(ctx(), Model(said), [], requirements=rows)] == ["재고 검토, 시범 운영, 최종 인계 단계로 진행한다.", "제목으로 검색한다."]
+
+
+def test_a_fact_talks_about_the_work_not_about_the_document():
+    facts = build_facts(ctx(), Model({"weekly": [fact("method", "참고 제안서는 주간 시연을 다룬다.")]}), [("reference", [passage("S2", OLD)])])
+    assert "참고 제안서" not in facts[0]["text"]
+
+
+def test_a_left_over_foreign_word_is_named_when_asking_again():
+    model = Model({"weekly": [fact("role", "Delivery owner를 둔다.")]})
+    build_facts(ctx(), model, [("reference", [passage("S2", OLD)])])
+    again = [json.loads(p.user.split("[자료]\n")[1])["sentences"][0] for p in model.prompts if p.schema_name == "authoring_facts"][1]
+    assert "Delivery" in again["before"]["why"]
+
+
+def test_the_list_of_chapters_is_not_a_fact_and_a_cut_ending_is_refused():
+    facts = build_facts(ctx(), Model({"weekly": [fact("deliverable", "제안서에는 접근 방식, 납기 계획의 항목을 포함한다.")]}), [("reference", [passage("S2", OLD)])])
+    assert facts == []
+    cut = build_facts(ctx(), Model({"weekly": [fact("method", "주간 시연을 진행한.")]}), [("rfp", [passage("S2", OLD)])])
+    assert cut[0]["text"] == OLD
+
+
+def test_a_section_without_its_own_fact_gets_the_fact_that_answers_it():
+    class Answers(Model):
+        def generate(self, context, prompt, cancel_check=None):
+            if prompt.schema_name == "authoring_fact_answers":
+                return reply({"rows": [{"section": "b", "facts": ["F2", "F9"]}, {"section": "a", "facts": ["F1"]}]})
+            return super().generate(context, prompt, cancel_check)
+
+    facts = made(Model(GOOD))
+    sheet = assign_facts(ctx(), Answers(assign=lambda body: {"sections": [{"key": "a", "facts": [row["id"] for row in body["facts"]]}]}), UNITS, facts)
+    assert sheet["answers"] == {"b": ["F2"]}
+
+
+def test_a_reference_line_that_stays_untranslated_is_left_out():
+    assert build_facts(ctx(), Model({}), [("reference", [passage("S2", OLD)])]) == []
+    assert [f["text"] for f in build_facts(ctx(), Model({}), [("rfp", [passage("S1", OLD)])])] == [OLD]

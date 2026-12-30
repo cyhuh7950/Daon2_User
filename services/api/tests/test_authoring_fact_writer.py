@@ -210,3 +210,21 @@ def test_the_word_summary_goes_back_to_checked_sentences():
         {"type": "callout", "text": "검토 책임자를 두어 운영한다.", "items": None, "table": None}, {"type": "callout", "text": "기록 240건 전산화", "items": None, "table": None}, table]}]}
     chapter = settle_plan(plan, {"o1": body})["chapters"][0]
     assert chapter["summary"] == [body[1]] and [row["text"] for row in chapter["blocks"]] == [body[0]]
+
+
+def test_a_fact_reworded_as_a_plan_is_put_back_only_once():
+    model = Model([[line("제목으로 검색할 것을 제안한다.", "F2", kind="plan"), line("카탈로그 기록 240건을 전산화한다.", "F1")]], gone=["제목으로"])
+    assert texts(write(model)) == ["제목으로 검색한다.", "카탈로그 기록 240건을 전산화한다."]
+
+
+def test_a_fact_whose_only_sentence_is_removed_is_put_back():
+    """빠짐 확인 때는 본문에 있었지만 그 문장이 근거 확인에서 떨어지면, 사실을 확인된 문장으로 되돌린다."""
+    model = Model([[line("모든 이용자가 제목으로 검색한다.", "F2"), line("카탈로그 기록 240건을 전산화한다.", "F1")]], wrong={"모든 이용자": "모든 이용자가"},
+                  repair=lambda rows: [{"no": row["no"], "parts": [line("모든 이용자가 늘 제목으로 검색한다.", "F2")]} for row in rows])
+    model.loose = True
+    assert texts(write(model)) == ["제목으로 검색한다.", "카탈로그 기록 240건을 전산화한다."]
+
+
+def test_an_empty_section_repeats_the_fact_that_answers_its_title():
+    result = write(Model([[line("추진 범위를 정리할 것을 제안한다.", kind="plan")]]), facts=[], answers=[SCAN])
+    assert texts(result) == [SCAN["text"]] and result["paragraphs"][0]["refs"] == ["S1"]
