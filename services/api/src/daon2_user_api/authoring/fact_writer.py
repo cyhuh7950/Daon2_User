@@ -33,6 +33,7 @@ ADDED = 9999  # 고치기 답에서 빠진 사실을 담은 줄의 번호
 WHOLE = 0.95  # 사실의 글자 묶음이 한 문장에 이만큼 있으면 그 사실을 온전히 쓴 것이다
 SHORT = 0.7  # 본문이 목표 분량의 이만큼보다 짧으면 제안을 더 받는다
 EXTRA_CHARS = 70
+SUMMARY_EVERY = 6  # 장 요약은 본문 여섯 문장에 한 문장까지. 그보다 짧은 장은 요약·강조 상자를 두지 않는다
 CARRIED = 15  # 이보다 짧은 사실은 여러 문장에 함께 나와도 되풀이로 보지 않는다
 MAX_EXTRA = 4  # 더 받으면 뜻 없는 문장이 늘어난다(실제 모델)
 RESTATED = 0.6  # 제안 문장의 글자 묶음이 사실에 이만큼 있으면 사실을 바꿔 말한 것이다
@@ -408,9 +409,13 @@ def settle_plan(plan: Mapping[str, Any], bodies: Mapping[str, Sequence[str]]) ->
             return list(dict.fromkeys(found))
 
         summary = list(dict.fromkeys(own for text in item["summary"] for own in nearest(str(text)))) if body else list(item["summary"])
+        if body:  # 짧은 장에 본문 문장을 요약으로 올리면 같은 글이 바로 아래에 되풀이된다(실제 Word에서 확인)
+            summary = summary[:len(body) // SUMMARY_EVERY]
         blocks = []
         for block in item["blocks"]:
             if block.get("text"):
+                if len(body) < SUMMARY_EVERY:
+                    continue
                 text = " ".join(nearest(str(block["text"])))
                 if not text or text in [row.get("text") for row in blocks] or all(own in summary for own in nearest(str(block["text"]))):
                     continue  # 바로 위 요약에 있는 말을 상자로 되풀이하지 않는다

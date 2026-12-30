@@ -212,7 +212,10 @@ def test_the_word_summary_goes_back_to_checked_sentences():
     table = {"type": "table", "text": None, "items": None, "table": {"columns": ["구분", "내용"], "rows": [["보안 관제", "전담 인력 상주 운영"]]}}
     plan = {"chapters": [{"chapter_key": "o1", "summary": ["검토 책임자가 품질을 검토한다(S1)."], "refs": [], "blocks": [
         {"type": "callout", "text": "검토 책임자를 두어 운영한다.", "items": None, "table": None}, {"type": "callout", "text": "기록 240건 전산화", "items": None, "table": None}, table]}]}
-    chapter = settle_plan(plan, {"o1": body})["chapters"][0]
+    short = settle_plan(plan, {"o1": body})["chapters"][0]
+    assert short["summary"] == [] and short["blocks"] == []  # 두 문장뿐인 장에 같은 문장을 요약으로 되풀이하지 않는다
+    rest = ["제목으로 검색한다.", "저자로 검색한다.", "8주 안에 납품한다.", "주간 시연을 한다."]
+    chapter = settle_plan(plan, {"o1": [*body, *rest]})["chapters"][0]
     assert chapter["summary"] == [body[1]] and [row["text"] for row in chapter["blocks"]] == [body[0]]
 
 
