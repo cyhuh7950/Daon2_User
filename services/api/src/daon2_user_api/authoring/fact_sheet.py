@@ -372,5 +372,3 @@ def _support(unit: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], mine: S
 def facts_of(sheet: Mapping[str, Any], key: str, field: str = "assigned") -> list[dict[str, Any]]:
     known = {fact["id"]: fact for fact in sheet["facts"]}
     return [known[fact_id] for fact_id in (sheet.get(field) or {}).get(key) or [] if fact_id in known]
-
-
