@@ -1,0 +1,312 @@
+"""제안서 소목차 작성(WO-N16): 문장마다 사실·제안을 나누고, 사실은 근거와 대조하고, 배정한 사실은 빠지지 않는다."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from daon2_user_api.authoring.fact_writer import FactTask, settle_plan, write_facts
+from daon2_user_api.studio_workspace import StudioError
+from test_authoring_outline_deck import ctx
+
+
+def fact(number, text, role="rfp", **more):
+    return {"id": f"F{number}", "kind": "requirement", "text": text, "quote": text, "ref": {"rfp": "S1", "reference": "S2"}.get(role), "role": role, "mandatory": role == "rfp",
+            "requirement_id": None, **more}
+
+
+SCAN, SEARCH, WEEKLY = fact(1, "카탈로그 기록 240건을 전산화한다."), fact(2, "제목으로 검색한다."), fact(3, "주간 시연을 진행한다.", "reference")
+
+
+def line(text, *facts, kind="fact"):
+    return {"kind": kind, "text": text, "facts": list(facts)}
+
+
+class Model:
+    open_items = ()
+    extra = ()  # 분량이 모자랄 때 더할 문장
+    loose = False  # 참이면 사실이 본문에 있는지 묻는 물음에 늘 있다고 답한다
+    """drafts: 쓰기 답(부를 때마다 하나씩). wrong: 문장 조각 → 근거에 없는 부분. gone: 본문에 없다고 할 사실 글 조각."""
+
+    def __init__(self, *drafts, wrong=None, gone=(), repair=None, premises=None):
+        self.premises = premises or {}
+        self.drafts, self.wrong, self.gone, self.repair, self.prompts = list(drafts), wrong or {}, gone, repair, []
+
+    def generate(self, context, prompt, cancel_check=None):
+        self.prompts.append(prompt)
+        if prompt.schema_name == "authoring_fact_unit":
+            draft = self.drafts.pop(0)
+            if isinstance(draft, Exception):
+                raise draft
+            data = {"paragraphs": [{"sentences": rows} for rows in draft], "open_items": list(self.open_items), "summary": "요약", "terms": []}
+        elif prompt.schema_name == "authoring_meaning_check":
+            rows, out = json.loads(prompt.user.split("[확인할 문장]\n")[1]), []
+            for row in rows:
+                missing = next((v for k, v in self.wrong.items() if k in row["text"]), "")
+                said = prompt.user.split(f'<source id="{row["refs"][0]}">\n')[1].split("\n</source>")[0]
+                missing = missing or ("빠짐" if "본문" in row["refs"] and row["text"][:-1] not in said and not self.loose else "")
+                missing = missing or next(("빠짐" for part in self.gone if part in row["text"] and "본문" in row["refs"]), "")
+                source = prompt.user.split(f'<source id="{row["refs"][0]}">\n')[1].split("\n</source>")[0]
+                out.append({"no": row["no"], "quotes": [source], "missing": missing, "verdict": "partial" if missing else "supported"})
+            data = {"results": out}
+        elif prompt.schema_name == "authoring_fact_premise":
+            rows = json.loads(prompt.user.split("[제안 문장]\n")[1])
+            data = {"results": [{"no": row["no"], "kind": "problem", "claim": next((v for k, v in self.premises.items() if k in row["text"]), "")} for row in rows]}
+        elif prompt.schema_name == "authoring_fact_extend":
+            data = {"sentences": self.extra}
+        else:
+            data = {"sentences": self.repair(json.loads(prompt.user.split("[고칠 문장]\n")[1])) if self.repair else []}
+        return SimpleNamespace(data=data, usage={}, model_id="m", provider_code="F", connection_short_code="F")
+
+
+def write(model, facts=(SCAN, SEARCH), **more):
+    task = FactTask(title="추진 범위", place="사업 개요", purpose="", target_chars=400, facts=list(facts), **more)
+    return write_facts(ctx(), model, task)
+
+
+def texts(result):
+    return [s["text"] for p in result["paragraphs"] for s in p["sentences"]]
+
+
+FULL = [[line("카탈로그 기록 240건을 전산화한다.", "F1"), line("제목으로 검색한다.", "F2")]]
+
+
+def test_sentences_keep_their_kind_and_the_paragraph_carries_the_source():
+    result = write(Model([[*FULL[0], line("전산화한 기록은 표본을 뽑아 다시 확인할 것을 제안한다.", "F1", kind="plan")]]))
+    assert result["paragraphs"] == [{"text": "카탈로그 기록 240건을 전산화한다. 제목으로 검색한다. 전산화한 기록은 표본을 뽑아 다시 확인할 것을 제안한다.", "refs": ["S1"],
+                                     "sentences": [{"kind": "fact", "text": "카탈로그 기록 240건을 전산화한다.", "facts": ["F1"]}, {"kind": "fact", "text": "제목으로 검색한다.", "facts": ["F2"]},
+                                                   {"kind": "plan", "text": "전산화한 기록은 표본을 뽑아 다시 확인할 것을 제안한다.", "facts": ["F1"]}]}]
+    assert result["open_items"] == []
+
+
+def test_a_sentence_with_something_the_source_does_not_say_is_rewritten():
+    model = Model([[line("전문 사서 팀이 카탈로그 기록 240건을 전산화한다.", "F1"), line("제목으로 검색한다.", "F2")]], wrong={"전문 사서": "전문 사서 팀이"},
+                  repair=lambda rows: [{"no": row["no"], "parts": [line("카탈로그 기록 240건을 전산화한다.", "F1")]} for row in rows])
+    result = write(model)
+    assert texts(result) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+    asked = json.loads(next(p for p in model.prompts if p.schema_name == "authoring_fact_repair").user.split("[고칠 문장]\n")[1])
+    assert len(asked) == 1 and "전문 사서 팀이" in asked[0]["why"]
+
+
+def test_a_sentence_that_stays_wrong_is_replaced_by_the_checked_fact():
+    model = Model([[line("전문 사서 팀이 카탈로그 기록 240건을 전산화한다.", "F1"), line("제목으로 검색한다.", "F2")]], wrong={"전문 사서": "전문 사서 팀이"})
+    assert texts(write(model)) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+@pytest.mark.parametrize("text", ["카탈로그 기록 250건을 전산화한다.", "카탈로그 기록 240건을 3일 안에 전산화한다."])
+def test_a_number_the_fact_does_not_have_never_stays(text):
+    assert texts(write(Model([[line(text, "F1"), line("제목으로 검색한다.", "F2")]]))) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+def test_only_the_rfp_can_be_named_as_the_source_of_a_demand():
+    result = write(Model([[line("제안요청서는 주간 시연을 요구한다.", "F3")]]), facts=[WEEKLY])
+    assert texts(result) == ["주간 시연을 진행한다."]
+    model = Model([[line("제안요청서는 카탈로그 기록 240건의 전산화를 요구한다.", "F1")]])
+    model.loose = True
+    kept = write(model, facts=[SCAN])
+    assert texts(kept) == ["제안요청서는 카탈로그 기록 240건의 전산화를 요구한다."]
+
+
+def test_facts_from_different_sources_are_not_joined_in_one_sentence():
+    model = Model([[line("카탈로그 기록 240건을 전산화하고 주간 시연을 진행한다.", "F1", "F3")]])
+    assert texts(write(model, facts=[SCAN, WEEKLY])) == ["카탈로그 기록 240건을 전산화한다.", "주간 시연을 진행한다."]
+
+
+def test_an_assigned_fact_left_out_is_put_back():
+    assert "제목으로 검색한다." in texts(write(Model([[line("카탈로그 기록 240건을 전산화한다.", "F1")]])))
+
+
+def test_a_requirement_said_only_in_part_is_put_back_whole():
+    """「240건」만 말하고 전산화를 빠뜨린 문장은 필수 요구를 반영한 것이 아니다."""
+    model = Model([[line("작업 대상은 카탈로그 기록 240건이다.", "F1"), line("제목으로 검색한다.", "F2")]], gone=["전산화한다"])
+    assert texts(write(model)) == ["작업 대상은 카탈로그 기록 240건이다.", "카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+def test_a_new_plan_must_read_as_a_proposal():
+    model = Model([[*FULL[0], line("검토팀이 매일 결과를 확인한다.", kind="plan")]],
+                  repair=lambda rows: [{"no": rows[0]["no"], "parts": [line("검토팀이 결과를 확인할 것을 제안한다.", kind="plan")]}])
+    assert texts(write(model))[-1] == "검토팀이 결과를 확인할 것을 제안한다."
+    dropped = write(Model([[*FULL[0], line("검토팀이 매일 결과를 확인한다.", kind="plan")]]))
+    assert texts(dropped) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+    assert dropped["open_items"] == []
+
+
+def test_a_plan_does_not_bring_new_numbers():
+    result = write(Model([[*FULL[0], line("표본 50건을 다시 확인할 것을 제안한다.", kind="plan")]]))
+    assert "50" not in " ".join(texts(result))
+
+
+def test_a_sentence_already_written_in_an_earlier_section_is_not_repeated():
+    said = "카탈로그 기록을 검토한 뒤 검색 기능과 내보내기 기능을 차례로 구현하고 표본으로 인수를 확인할 것을 제안한다."
+    result = write(Model([[*FULL[0], line(said, kind="plan")]]), written=[said])
+    assert said not in texts(result) and result["open_items"] == []
+
+
+def test_a_section_without_facts_is_open_instead_of_invented():
+    result = write(Model([[]]), facts=[])
+    assert result["paragraphs"] == [] and result["open_items"] == ["추진 범위: 확인된 자료가 없습니다."]
+
+
+def test_a_failed_call_returns_nothing_so_the_old_way_is_used():
+    assert write(Model(StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503), StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503))) is None
+
+
+def test_a_plan_does_not_assume_a_problem_nobody_stated():
+    plan = "처리 지연을 줄이도록 색인을 고칠 것을 제안한다."
+    model = Model([[*FULL[0], line(plan, kind="plan")]], premises={"처리 지연": "처리 지연"},
+                  repair=lambda rows: [{"no": rows[0]["no"], "parts": [line("색인을 고칠 것을 제안한다.", kind="plan")]}])
+    assert texts(write(model))[-1] == "색인을 고칠 것을 제안한다."
+
+
+def test_the_body_does_not_talk_about_its_sources():
+    result = write(Model([[line("참고 제안서는 주간 시연을 진행한다.", "F3")]]), facts=[WEEKLY])
+    assert texts(result) == ["주간 시연을 진행한다."]
+
+
+def test_left_out_facts_are_first_asked_for_as_one_sentence():
+    both = "카탈로그 기록 240건을 전산화하고 제목으로 검색한다."
+    model = Model([[line("작업 범위를 정할 것을 제안한다.", kind="plan")]], repair=lambda rows: [{"no": 9999, "parts": [line(both, "F1", "F2")]}])
+    model.loose = True
+    assert texts(write(model)) == ["작업 범위를 정할 것을 제안한다.", both]
+
+
+def test_a_section_without_facts_is_not_padded_with_plans():
+    plans = [line(f"{name} 확인할 것을 제안한다.", kind="plan") for name in ("범위를", "화면을", "자료를", "절차를", "양식을")]
+    assert len(texts(write(Model([plans]), facts=[]))) == 3
+
+
+def test_an_open_item_is_listed_once_in_the_document():
+    model = Model(FULL)
+    real = model.generate
+
+    def generate(context, prompt, cancel_check=None):
+        made = real(context, prompt)
+        if prompt.schema_name == "authoring_fact_unit":
+            made.data["open_items"] = ["사업비 금액", "교육 인원"]
+        return made
+    model.generate = generate
+    assert write(model, opened=["사업비 금액"])["open_items"] == ["교육 인원"]
+
+
+def test_a_sentence_mostly_about_something_else_is_not_backed_by_the_fact():
+    """확인 모델이 통과시켜도, 댄 사실에 없는 말이 대부분이면 남기지 않는다."""
+    result = write(Model([[line("데이터베이스는 허구 자료로만 구성하고 개인 데이터와 상업적 약속은 포함하지 않는다.", "F2")]]), facts=[SEARCH])
+    assert texts(result) == ["제목으로 검색한다."]
+
+
+def test_a_plan_does_not_promise_an_effect():
+    result = write(Model([[*FULL[0], line("검색 절차를 정리해 찾는 시간을 줄일 것을 제안한다.", kind="plan")]]))
+    assert texts(result) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+@pytest.mark.parametrize("text", ["제안요청서는 제목으로 검색한다.", "제목으로 검색疒한다."])
+def test_a_wrong_subject_or_broken_letter_is_replaced(text):
+    assert texts(write(Model([[line(text, "F2")]]), facts=[SEARCH])) == ["제목으로 검색한다."]
+
+
+def test_a_plan_to_write_the_section_is_not_a_plan():
+    assert texts(write(Model([[*FULL[0], line("추진 범위를 정리할 것을 제안한다.", kind="plan")]]))) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+def test_the_word_summary_goes_back_to_checked_sentences():
+    body = ["카탈로그 기록 240건을 전산화한다.", "검토 책임자를 둘 것을 제안한다."]
+    table = {"type": "table", "text": None, "items": None, "table": {"columns": ["구분", "내용"], "rows": [["보안 관제", "전담 인력 상주 운영"]]}}
+    plan = {"chapters": [{"chapter_key": "o1", "summary": ["검토 책임자가 품질을 검토한다(S1)."], "refs": [], "blocks": [
+        {"type": "callout", "text": "검토 책임자를 두어 운영한다.", "items": None, "table": None}, {"type": "callout", "text": "기록 240건 전산화", "items": None, "table": None}, table]}]}
+    short = settle_plan(plan, {"o1": body})["chapters"][0]
+    assert short["summary"] == [] and short["blocks"] == []  # 두 문장뿐인 장에 같은 문장을 요약으로 되풀이하지 않는다
+    rest = ["제목으로 검색한다.", "저자로 검색한다.", "8주 안에 납품한다.", "주간 시연을 한다."]
+    chapter = settle_plan(plan, {"o1": [*body, *rest]})["chapters"][0]
+    assert chapter["summary"] == [body[1]] and [row["text"] for row in chapter["blocks"]] == [body[0]]
+
+
+def test_a_fact_reworded_as_a_plan_is_put_back_only_once():
+    model = Model([[line("제목으로 검색할 것을 제안한다.", "F2", kind="plan"), line("카탈로그 기록 240건을 전산화한다.", "F1")]], gone=["제목으로"])
+    assert texts(write(model)) == ["제목으로 검색한다.", "카탈로그 기록 240건을 전산화한다."]
+
+
+def test_a_fact_whose_only_sentence_is_removed_is_put_back():
+    """빠짐 확인 때는 본문에 있었지만 그 문장이 근거 확인에서 떨어지면, 사실을 확인된 문장으로 되돌린다."""
+    model = Model([[line("모든 이용자가 제목으로 검색한다.", "F2"), line("카탈로그 기록 240건을 전산화한다.", "F1")]], wrong={"모든 이용자": "모든 이용자가"},
+                  repair=lambda rows: [{"no": row["no"], "parts": [line("모든 이용자가 늘 제목으로 검색한다.", "F2")]} for row in rows])
+    model.loose = True
+    assert texts(write(model)) == ["제목으로 검색한다.", "카탈로그 기록 240건을 전산화한다."]
+
+
+def test_an_empty_section_repeats_the_fact_that_answers_its_title():
+    result = write(Model([[line("추진 범위를 정리할 것을 제안한다.", kind="plan")]]), facts=[], answers=[SCAN])
+    assert texts(result) == [SCAN["text"]] and result["paragraphs"][0]["refs"] == ["S1"]
+
+
+def test_a_thin_section_gets_more_plans_that_pass_the_same_checks():
+    model = Model(FULL, premises={"지연": "처리 지연"})
+    model.extra = [line("담당자를 정해 매주 표본을 대조할 것을 제안한다.", kind="plan"), line("처리 지연을 막도록 순서를 조정할 계획이다.", kind="plan"),
+                   line("본문에 일정을 정리할 계획이다.", kind="plan"), line("기록 500건을 더 옮길 계획이다.", kind="plan"), line("늘 검색한다.", "F2")]
+    assert texts(write(model)) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다.", "담당자를 정해 매주 표본을 대조할 것을 제안한다."]
+
+
+def test_a_long_enough_section_is_not_extended():
+    model = Model(FULL)
+    write_facts(ctx(), model, FactTask(title="추진 범위", place="", purpose="", target_chars=30, facts=[SCAN, SEARCH]))
+    assert "authoring_fact_extend" not in [p.schema_name for p in model.prompts]
+
+
+def test_a_plan_that_restates_a_fact_carries_its_source():
+    """모델이 번호를 빠뜨려도, 다른 원문의 사실을 말한 제안 문장 때문에 문단의 출처가 틀리지 않게 한다."""
+    result = write(Model([[line("주간 시연을 진행한다.", "F3"), line("제목으로 검색할 것을 제안한다.", kind="plan")]]), facts=[WEEKLY], support=[SEARCH])
+    assert result["paragraphs"][0]["refs"] == ["S2", "S1"]
+
+
+def test_a_broken_quote_of_the_rfp_is_replaced():
+    assert texts(write(Model([[line("제안요청서에는 제목으로 검색한다.", "F2")]]), facts=[SEARCH])) == ["제목으로 검색한다."]
+
+
+def test_the_same_fact_in_other_words_is_said_once():
+    steps = fact(7, "구성 단계는 목록 검토, 시범 운영, 검증, 최종 인수이다.")
+    result = write(Model([[line(steps["text"], "F7"), line("구성 단계는 목록 검토와 시범 운영, 검증, 최종 인수로 이루어진다.", "F7")]]), facts=[steps])
+    assert texts(result) == [steps["text"]]
+
+
+def test_a_fact_carried_as_a_heading_is_not_repeated():
+    """앞 문장의 사실을 머리말처럼 다시 붙인 문장은 빼고, 새 사실만 제 문장으로 쓴다."""
+    work, first, second = fact(1, "작업 내용은 가상 도서관의 목록 검색과 내보내기이다."), fact(2, "1단계는 기존 자료를 검토한다."), fact(3, "주간 시연을 진행한다.")
+    result = write(Model([[line("작업 내용은 가상 도서관의 목록 검색과 내보내기이며 1단계는 기존 자료를 검토한다.", "F1", "F2"),
+                           line("작업 내용은 가상 도서관의 목록 검색과 내보내기이며 주간 시연을 진행한다.", "F1", "F3")]]), facts=[work, first, second])
+    assert texts(result) == ["작업 내용은 가상 도서관의 목록 검색과 내보내기이며 1단계는 기존 자료를 검토한다.", "주간 시연을 진행한다."]
+
+
+def test_an_extension_that_says_nothing_new_is_dropped():
+    model = Model(FULL)
+    model.extra = [line("제목으로 검색하고 카탈로그 기록 240건을 전산화할 계획이다.", kind="plan")]
+    assert texts(write(model)) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
+
+
+def test_the_proposal_is_not_the_one_who_works():
+    assert texts(write(Model([[line("제안서는 제목으로 검색한다.", "F2")]]), facts=[SEARCH])) == ["제목으로 검색한다."]
+
+
+def test_a_field_name_does_not_leak_into_the_open_items():
+    model = Model(FULL)
+    model.open_items = ["수용 기준을 정리해야 하면 open_items 항목으로 둔다.", "사업비 금액"]
+    assert write(model)["open_items"] == ["사업비 금액"]
+
+
+def test_a_fact_number_is_removed_from_an_open_item():
+    model = Model(FULL)
+    model.open_items = ["사업비 금액은 미결로 둔다 (F13)"]
+    assert write(model)["open_items"] == ["사업비 금액은 미결로 둔다"]
+
+
+def test_a_section_left_without_sentences_tells_the_fact_that_answers_it():
+    model = Model([[line("본문에 핵심 내용을 정리할 계획이다.", kind="plan")]])
+    result = write_facts(ctx(), model, FactTask(title="제안 핵심", place="", purpose="", target_chars=10, facts=[], answers=[SEARCH], earlier=["제목으로 검색한다."]))
+    assert texts(result) == ["제목으로 검색한다."] and result["open_items"] == []
+
+
+def test_a_fact_told_without_its_step_is_replaced_by_the_whole_fact():
+    step = fact(4, "3단계는 승인 표본을 실행하고 도서관 직원을 교육한다.")
+    assert texts(write(Model([[line("승인 표본을 실행하고 도서관 직원을 교육한다.", "F4")]]), facts=[step])) == [step["text"]]
+
+
+@pytest.mark.parametrize("text", ["표본을 실제 운영 데이터에서 고를 것을 제안한다.", "차별점은 제시하지 않을 계획이다.", "산출물 제목은 미결로 둘 계획이다."])
+def test_a_plan_that_brings_real_data_or_only_declines_is_dropped(text):
+    assert texts(write(Model([[*FULL[0], line(text, kind="plan")]]))) == ["카탈로그 기록 240건을 전산화한다.", "제목으로 검색한다."]
