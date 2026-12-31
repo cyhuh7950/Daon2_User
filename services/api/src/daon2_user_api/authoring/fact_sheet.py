@@ -43,6 +43,9 @@ ROLE_NAMES = {"rfp": "제안요청서", "reference": "참고 제안서", "input"
 _ORDINALS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 _NAMED_STEP = re.compile(rf"\b(?:phase|stage|step)\s+({'|'.join(_ORDINALS)}|\d+)\b", re.I)
 _STEP = re.compile(r"\s*(?:제\s*)?\d+\s*단계")
+_TWICE_NAMED = re.compile(r"^(?:첫|둘|셋|넷|다섯|여섯|두|세|네)\s*(?:번)?\s*(?:째)?\s*단계(?:에서는|에서|에는|는|에)?\s+")  # 「1단계는 첫 단계에서 …」
+_LABEL = re.compile(r"^\s*(?:제\s*)?\d+\s*단계(?:에서는|에서|에는|는|은|에)?\s*[:,]?\s*")
+_RFP_STEPS = re.compile(r"단계|시범|\bphase|\bpilot|\bstage", re.IGNORECASE)
 _FRAME = re.compile(r"\d+\s*단계\s*(?:구조|구성|체계)")  # 참고 제안서의 짜임을 말하는 글
 _WHY = re.compile(r"배경|목적|필요성|background|purpose", re.IGNORECASE)
 FOREIGN = re.compile(r"(?<![A-Za-z])[A-Za-z]*[a-z]{3,}[A-Za-z]*(?![A-Za-z])")
@@ -131,7 +134,7 @@ def stray(text: str, given: str) -> list[str]:
 
 def _usable(text: Any, original: str) -> str:
     text = re.sub(r"할\s*것\.?$", "한다.", " ".join(text.split())) if isinstance(text, str) else ""
-    text = _LEAD.sub("", text)
+    text = re.sub(r"([을를]) 내보내기(?:를)?\s*한다", r"\1 내보낸다", _LEAD.sub("", text))
     if not text or len(text) > FACT_CHARS or (re.search(r"[가-힣]", text) is None) or differs(text, [original]) or stray(text, original) or re.search(r"[한할는될된]\.?$", text) or _ABOUT.search(text) and not _ABOUT.search(original) \
             or re.search(r"\d\s*단계", text) and not _STAGES.search(original) or _COUNTED.search(text) and not _COUNTED.search(original):
         return ""
@@ -214,7 +217,7 @@ def _stepped(rows: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
     steps = [int(word) if word.isdigit() else _ORDINALS.index(word.lower()) + 1 for word in _NAMED_STEP.findall(source)]
     if len(steps) != len(rows) or any(_STEP.match(row["text"]) and int(re.search(r"\d+", row["text"])[0]) != step for row, step in zip(rows, steps)):
         return rows
-    return [row if _STEP.match(row["text"]) else {**row, "text": f"{step}단계는 {row['text']}"} for row, step in zip(rows, steps)]
+    return [row if _STEP.match(row["text"]) else {**row, "text": f"{step}단계는 {_TWICE_NAMED.sub('', row['text'])}"} for row, step in zip(rows, steps)]
 
 
 def _drafts(line: Mapping[str, Any], items: Sequence[Mapping[str, Any]], requirements: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -304,6 +307,8 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
                  before: Mapping[str, Any] | None = None, written: Collection[str] = ()) -> dict[str, Any]:
     """사실마다 주된 소목차 하나. missed: 모델이 배정하지 않아 낱말로 고른 사실. 사용자의 작성 지시는 모든 소목차가 함께 본다.
     before·written: 앞선 목록과 이미 쓴 소목차. 이미 쓴 소목차에는 거기 쓰인 사실만 두고, 새 사실은 아직 쓰지 않은 소목차에 배정한다."""
+    if any(fact["role"] == "rfp" and _RFP_STEPS.search(f"{fact['text']} {fact['quote']}") for fact in facts):  # 단계는 제안요청서의 것 하나다. 참고 제안서의 단계는 하는 일로 남긴다
+        facts = [{**fact, "text": _TWICE_NAMED.sub("", _LABEL.sub("", fact["text"]))} if fact["role"] == "reference" and not _FRAME.search(fact["text"]) and _LABEL.sub("", fact["text"]) else fact for fact in facts]
     first: dict[str, str] = {}  # 목차 잎 → 첫 작성 단위
     parts: dict[str, list[str]] = {}
     kept = {(fact["role"], normalize(fact["text"])): key for key in written for fact in (facts_of(before, key) if before else [])}

@@ -106,7 +106,7 @@ def test_an_item_the_section_of_the_same_name_answers_is_not_open():
 
 def test_the_same_money_or_bidder_item_is_listed_once():
     items = ["사업비 금액 미결", "제안사 정보 미결", "제안사 정보와 가격"]
-    assert settled(ctx(), Model(), items, FACTS[:1], kept=["가격과 일정 정보: [작성 필요]"]) == ["제안사 정보와 가격", "가격과 일정 정보"]
+    assert settled(ctx(), Model(), items, FACTS[:1], kept=["가격과 일정 정보: [작성 필요]"]) == ["제안사 정보와 가격", "일정 정보"]
 
 
 def test_the_period_of_each_step_is_open_when_only_the_whole_period_is_told():
@@ -114,3 +114,33 @@ def test_the_period_of_each_step_is_open_when_only_the_whole_period_is_told():
     assert settled(ctx(), Model(), [], [*FACTS[:3], steps]) == ["단계별 기간과 시작일"]
     assert settled(ctx(), Model(), ["단계별 시작일"], [*FACTS[:3], steps]) == ["단계별 시작일"]
     assert settled(ctx(), Model(), [], [*FACTS[:3], steps, {"id": "F6", "kind": "schedule", "text": "1단계는 2주, 2단계는 6주 동안 한다.", "quote": ""}]) == []
+
+
+BAN = {"id": "F8", "kind": "instruction", "text": "기존 자료에 없는 운영 현황은 쓰지 않는다.", "quote": ""}
+
+
+@pytest.mark.parametrize("item", ["기존 자료에 없는 운영 현황", "운영 현황은 기존 자료에 있는 경우에만 다룬다", "운영 현황 관련 항목"])
+def test_what_the_user_told_not_to_write_is_not_an_open_item(item):
+    assert settled(ctx(), Model(), [item, "접근성 점검 기준서"], [*FACTS[:1], BAN]) == ["접근성 점검 기준서"]
+
+
+def test_what_the_user_told_to_leave_open_stays_open():
+    assert settled(ctx(), Model(), ["수행 인력의 이름"], [FACTS[0], BAN, FACTS[3]]) == ["수행 인력의 이름"]
+
+
+SAMPLE = {"id": "F7", "kind": "requirement", "text": "표본 30건을 확인한다.", "quote": "verify 30 samples"}
+
+
+def test_a_check_without_a_pass_mark_leaves_the_mark_open():
+    """본문은 합격 기준을 지어내지 않는다. 원문에 없으면 미결로 밝힌다."""
+    assert settled(ctx(), Model(), [], [SAMPLE]) == ["표본의 합격 기준"]
+    assert settled(ctx(), Model(), ["표본 확인의 합격 기준"], [SAMPLE]) == ["표본 확인의 합격 기준"]
+    assert settled(ctx(), Model(), [], [SAMPLE, {"id": "F9", "kind": "condition", "text": "오류가 2% 이하면 합격으로 본다.", "quote": ""}]) == []
+    assert settled(ctx(), Model(), [], [{**SAMPLE, "text": "인수 시험 표본을 실행한다.", "quote": "run an acceptance sample"}]) == ["표본의 수량과 합격 기준"]
+
+
+def test_a_team_section_without_names_leaves_the_people_open():
+    lead = [{**FACTS[2], "text": "납품 책임자를 둔다."}]
+    assert settled(ctx(), Model(), [], lead, told=["team assignments"]) == ["역할별 담당자와 인원"]
+    assert settled(ctx(), Model(), ["담당자 이름"], lead, told=["수행 조직 및 역할"]) == ["담당자 이름"]
+    assert settled(ctx(), Model(), [], lead, told=["추진 일정"]) == []

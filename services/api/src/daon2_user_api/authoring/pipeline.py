@@ -58,6 +58,7 @@ from .sheet_evidence import is_past_proposal, with_kinds
 from .sheet_outline import add_matrix, promised, template_books
 from .slide_check import confirm_slides, drop_reasons
 from .fact_sheet import INSTRUCTION, assign_facts, build_facts, facts_of, sheet_digest
+from .work_design import design as design_work
 from .fact_writer import SUMMARY_EVERY, groups_of, PARALLEL as FACT_GROUPS, FactTask, settle_plan, write_units
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
@@ -1094,6 +1095,7 @@ class AuthoringPipeline:
             return session
         written = {unit["key"] for unit in units if unit.get("status") != "pending"}
         made = {**assign_facts(ctx, self._llm, units, facts, before=sheet, written=written), "of": digest}
+        made["methods"] = design_work(ctx, self._llm, [unit for unit in units if unit["key"] not in written], made["facts"])
         _LOG.warning("AUTHORING_FACT_SHEET facts=%d missed=%d", len(facts), len(made["missed"]))
 
         def merge(content: dict[str, Any]) -> dict[str, Any]:
@@ -1184,7 +1186,10 @@ class AuthoringPipeline:
         if profile:  # 문체만 따른다. 보기 문장과 따옴표로 옮긴 표현은 지난 제안서의 내용이라 본문으로 새어 나온다
             profile = {**profile, "examples": [], "guide_lines": [row for row in profile.get("guide_lines") or [] if not re.search("[\"'“‘「]|문장을", str(row))]}
         rendered = render_style_block(profile) if profile else ""
+        methods = [row for row in sheet.get("methods") or [] if row["section"] == unit["key"]]
+        method_facts = [fact for fact in sheet["facts"] if any(fact["id"] in row["facts"] for row in methods) and chosen(fact)]
         task = FactTask(
+            methods=methods, method_facts=method_facts,
             title=unit["title"], place=place, purpose=numbers.without(purpose), target_chars=_writing_room(session, unit), facts=facts, support=support, found=more,
             role=role_of(unit["title"]) or role_of(unit["section_title"]), leaf=str(unit.get("outline_key") or ""), stages=self._writes_stages(session, unit), answers=[fact for fact in facts_of(sheet, unit["key"], "answers") if chosen(fact)],
             inputs=[fact for fact in sheet["facts"] if fact["kind"] == INSTRUCTION],
@@ -1201,7 +1206,8 @@ class AuthoringPipeline:
         """쓴 소목차를 저장할 값으로 바꾼다. 제품의 근거·숫자 검사를 한 번 더 거친다."""
         sheet = session["fact_sheet"]
         facts, support = facts_of(sheet, unit["key"]), facts_of(sheet, unit["key"], "support")
-        used = [*facts, *support, *more, *facts_of(sheet, unit["key"], "answers")]
+        rested = {one for row in sheet.get("methods") or [] if row["section"] == unit["key"] for one in row["facts"]}
+        used = [*facts, *support, *more, *facts_of(sheet, unit["key"], "answers"), *(fact for fact in sheet["facts"] if fact["id"] in rested)]
         open_items = made["open_items"]
         warnings, pending = Warnings(), []
         if made["paragraphs"]:

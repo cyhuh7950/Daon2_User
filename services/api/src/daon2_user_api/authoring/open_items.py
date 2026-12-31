@@ -27,6 +27,10 @@ _NOTHING = re.compile(r"(?:해당\s*(?:사항\s*)?)?없(?:음|습니다|다)\.?"
 _TOLD_TO = re.compile(r"^(.{2,40}?)(?:은|는|을|를)?\s*미결로\s*\S*(?:다|요|시오)\.?$")  # 「…은 미결로 남긴다」: 지시문을 그대로 옮긴 것
 _RULE = re.compile(r"(?:쓰|적|넣|다루|정하)지\s*(?:않|말)|(?:남긴|남겨|표시한|작성한)다\.?$")
 _STEPS, _STEP_PERIOD = re.compile(r"단계|시범|(?:[^,]{2,20},\s*){2}"), "단계별 기간과 시작일"
+_OPEN_RULE = re.compile(r"미결|비워|남겨|남긴|빈칸|미정")
+_CHECKED, _PASS, _HAS_COUNT = re.compile(r"표본|인수\s*시험|샘플"), re.compile(r"합격|불합격|통과|허용|오류율|판정|\d\s*(?:%|퍼센트)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|%)")
+_TEAM, _PEOPLE = re.compile(r"조직|인력|담당|팀\s*(?:배정|구성)|투입|team|staff|assign", re.IGNORECASE), re.compile(r"담당자|인원|인력|이름|성명|투입")
+_NOT_NAMES = {"기존", "없는", "있는", "경우", "경우에만", "쓰지", "않는다", "다룬다", "현재"}
 _SCHEMA = {"type": "object", "required": ["answered", "left_out"], "properties": {
     "answered": {"type": "array", "items": {"type": "object", "required": ["no", "fact"], "properties": {"no": {"type": "integer"}, "fact": {"type": "string"}}}},
     "left_out": {"type": "array", "items": {"type": "string"}}}}
@@ -49,6 +53,24 @@ def _named(item: str) -> str:
     if told := _TOLD_TO.match(text):
         return told[1].strip()
     return "" if _RULE.search(text) else text
+
+
+def _banned(item: str, rules: Sequence[str]) -> bool:
+    """쓰지 말라고 한 것을 미결로 옮겨 적은 항목인가. 비워 두라고 한 것은 아니다."""
+    names = lambda text: {re.sub(r"(?<=[가-힣]{2})[은는이가을를에의]$", "", word) for word in _WORD.findall(text)} - _FILLER - _NOT_NAMES  # noqa: E731
+    mine = names(item)
+    return bool(mine) and any(not _OPEN_RULE.search(rule) and mine <= names(rule) for rule in rules)
+
+
+def _gaps(said: Sequence[Mapping[str, Any]], titles: Sequence[str], rows: Sequence[str]) -> list[str]:
+    """제안서에 있어야 하는데 원문에도 미결 목록에도 없는 값. 본문이 지어내지 않으므로 미결로 밝힌다."""
+    texts, out = [f"{fact.get('text')} {fact.get('quote') or ''}" for fact in said], []
+    checks = [text for text in texts if _CHECKED.search(text)]
+    if checks and not any(_PASS.search(text) for text in [*texts, *rows]):
+        out.append("표본의 합격 기준" if any(_HAS_COUNT.search(text) for text in checks) else "표본의 수량과 합격 기준")
+    if any(_TEAM.search(title) for title in titles) and any(fact.get("kind") == "role" for fact in said) and not any(_PEOPLE.search(row) for row in rows):
+        out.append("역할별 담당자와 인원")
+    return out
 
 
 def _distinct(rows: Sequence[str], kept: Sequence[str]) -> list[str]:
@@ -102,7 +124,7 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
     rules = [str(fact.get("text")) for fact in facts if fact.get("kind") == "instruction"]
     kept = ["가격 정보" if cleaned(name) == "가격과 일정 정보" and any(_PERIOD_VALUE.search(str(fact.get("text"))) for fact in said) else cleaned(name) for name in kept]
     written = {normalize(title) for title in told if not (_MONEY.search(title) and not re.search(r"방식|방법|기준", title)) and not _DATE.search(title)}
-    items = [name for item in items if (name := _named(item)) and normalize(name) not in written]
+    items = [name for item in items if (name := _named(item)) and normalize(name) not in written and not _banned(name, rules)]
     rows = merged([item for item in items if not any(normalize(cleaned(item)) == normalize(name) for name in [*kept, "가격과 일정 정보"])])
     if rows or rules:
         data = _asked(ctx, llm, rows, said, rules)
@@ -118,7 +140,10 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
     periods = [value for text in texts for value in _PERIOD_VALUE.findall(text)]
     if len(periods) == 1 and any(_STEPS.search(text) for text in texts) and not any(_DATE.search(row) for row in rows):
         rows.append(_STEP_PERIOD)  # 전체 기간만 정해져 있다. 단계마다의 기간은 본문이 짐작하지 않으므로 미결로 밝힌다
-    return merged([*_distinct(rows, kept), *kept])
+    rows = _distinct([*rows, *_gaps(said, told, [*rows, *kept])], kept)
+    if any(_MONEY.search(row) for row in rows):  # 「제안사 정보와 가격」과 「가격과 일정 정보」가 나란히 있으면 가격이 두 번이다
+        kept = ["일정 정보" if name == "가격과 일정 정보" else name for name in kept]
+    return merged([*rows, *kept])
 
 
 def _heads(item: str) -> list[str]:

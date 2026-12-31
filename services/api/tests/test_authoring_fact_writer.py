@@ -449,10 +449,67 @@ def test_a_group_answer_numbered_by_the_outline_is_read_in_order(labels):
 
 
 def test_facts_put_back_one_by_one_read_as_joined_sentences():
-    facts = [fact(1, "제목으로 검색한다."), fact(2, "납품 책임자를 둔다."), fact(3, "검색 안내서를 만든다."), fact(4, "문제 기록을 남긴다."), fact(5, "주간 시연을 한다.", "reference")]
+    said = "원문의 한 문장"  # 잇는 것은 원문의 같은 문장에서 나온 사실뿐이다
+    facts = [fact(1, "제목으로 검색한다.", quote=said), fact(2, "납품 책임자를 둔다.", quote=said), fact(3, "검색 안내서를 만든다.", quote=said), fact(4, "문제 기록을 남긴다.", quote=said), fact(5, "주간 시연을 한다.", "reference")]
     result = write(Model([[]], repair=lambda rows: []), facts=facts)
     assert texts(result) == ["제목으로 검색하고, 납품 책임자를 두고, 검색 안내서를 만든다.", "문제 기록을 남긴다.", "주간 시연을 한다."]
     assert result["paragraphs"][0]["sentences"][0]["facts"] == ["F1", "F2", "F3"]
+
+
+def test_facts_of_different_source_sentences_are_not_run_together():
+    """실제 결과의 「8주 안에 납품하고, 제목으로 검색하고, 개인 데이터는 포함하지 않는다」. 출처와 문단이 같아도 원문의 다른 문장이면 잇지 않는다."""
+    facts = [fact(1, "8주 안에 납품한다."), fact(2, "제목으로 검색한다.", quote="검색"), fact(3, "목록을 내보낸다.", quote="검색"), fact(4, "개인 데이터는 포함하지 않는다.")]
+    assert texts(write(Model([[]], repair=lambda rows: []), facts=facts)) == ["8주 안에 납품한다.", "제목으로 검색하고, 목록을 내보낸다.", "개인 데이터는 포함하지 않는다."]
+
+
+METHOD = {"id": "M1", "facts": ["F2"], "text": "제목 일부만 넣어도 찾는지 표본 검색어로 대조할 것을 제안한다."}
+
+
+def test_a_designed_method_the_draft_left_out_follows_its_fact():
+    model = Model(FULL)
+    result = write(model, methods=[METHOD])
+    assert texts(result) == [SCAN["text"], SEARCH["text"], METHOD["text"]]
+    assert result["paragraphs"][0]["sentences"][2] == {"kind": "plan", "text": METHOD["text"], "facts": ["F2"]}
+    assert METHOD["text"] in model.prompts[0].user
+
+
+def test_a_designed_method_the_draft_used_is_not_repeated():
+    used = "제목 일부만 넣어도 찾는지를 표본 검색어로 대조할 계획이다."
+    assert texts(write(Model([[*FULL[0], line(used, "F2", kind="plan")]]), methods=[METHOD])) == [SCAN["text"], SEARCH["text"], used]
+
+
+def test_a_designed_method_is_checked_like_any_other_plan():
+    assert texts(write(Model(FULL, premises={"표본 검색어": "표본 검색어"}), methods=[METHOD])) == [SCAN["text"], SEARCH["text"]]
+
+
+def test_a_method_can_rest_on_a_fact_told_elsewhere():
+    away = fact(9, "저자로 검색한다.", ref="S7")
+    result = write(Model(FULL), methods=[{**METHOD, "facts": ["F9"]}], method_facts=[away])
+    assert texts(result)[-1] == METHOD["text"] and result["paragraphs"][0]["refs"] == ["S1", "S7"]
+
+
+@pytest.mark.parametrize("claim, kept", [("검색 화면", True), ("검색 결과 목록", True), ("회원 관리 화면", False), ("통계 기능", False)])
+def test_a_part_needed_for_the_stated_work_is_not_a_made_up_thing(claim, kept):
+    """「제목으로 검색한다」를 하려면 검색 화면이 있어야 한다. 사실에 없는 업무의 화면은 그대로 막는다."""
+    text = f"{claim}에 넣을 항목을 견본으로 먼저 보여 줄 것을 제안한다."
+
+    class Thing(Model):
+        def generate(self, context, prompt, cancel_check=None):
+            made = super().generate(context, prompt, cancel_check)
+            for row in made.data.get("results") or [] if prompt.schema_name == "authoring_fact_premise" else []:
+                row["kind"] = "thing"
+            return made
+
+    assert (text in texts(write(Thing([[*FULL[0], line(text, "F2", kind="plan")]], premises={claim: claim})))) is kept
+
+
+def test_a_proposal_does_not_say_that_the_proposal_proposes():
+    assert texts(write(Model([[*FULL[0], line("이 제안은 검색어 표본을 먼저 정할 것을 제안한다.", "F2", kind="plan")]])))[-1] == "검색어 표본을 먼저 정할 것을 제안한다."
+
+
+def test_two_related_short_facts_read_as_one_sentence():
+    leads = [fact(1, "납품 책임자를 둔다.", kind="role"), fact(2, "검토 책임자를 둔다.", kind="role")]
+    assert texts(write(Model([[line(row["text"], row["id"]) for row in leads]]), facts=leads)) == ["납품 책임자를 두고, 검토 책임자를 둔다."]
 
 
 def test_one_line_paragraphs_become_one_paragraph():

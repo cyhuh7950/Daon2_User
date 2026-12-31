@@ -48,7 +48,7 @@ MAX_EXTRA = 5  # 소목차가 맡은 것(`section_roles`)을 알려 주므로 �
 _TWICE = re.compile(r"(?<![가-힣])([가-힣]+ [가-힣]{2,}[이가])\s.*(?<![가-힣])\1\s")
 TOLD = 0.7  # 번호가 없는 사실 문장에 어느 사실의 글자 묶음이 이만큼 있으면 그 사실을 말한 것으로 보고 번호를 되살린다. 맞는 말인지는 뒤의 확인이 가린다
 JOINED, JOINED_CHARS, SHORT_LINE = 3, 90, 40  # 「…한다. …한다.」로 끊긴 짧은 사실 문장을 한 문장으로 잇는 수, 이은 글의 길이, 이을 문장의 길이
-RUN = 3  # 한 문장짜리 문단이 이만큼 이어지면 한 문단으로 모은다. 짧은 사실 문장도 이만큼 이어지면 잇는다
+RUN = 3  # 한 문장짜리 문단이 이만큼 이어지면 한 문단으로 모은다.
 HEADLESS = "앞말 없이 시작함. 가리키는 것의 이름을 쓸 것"
 RETELLING = "사실을 끝만 바꿔 되풀이함"
 RETOLD = 0.55  # 제안 문장의 글자 묶음이 사실 전체에 이만큼 있으면 새로 하는 일이 없는 문장이다(실제 모델의 결과로 잰 값)
@@ -71,6 +71,8 @@ _CUT = re.compile(r"^(?:측면|관점|기간|과정)(?:에서는?|\s*안에)\s")
 _ALTER = re.compile(r"(?:표본|범위|기간|건수|수량|기준|요구)[^.,]{0,14}(?:다시\s*정|변경|바꾸|바꿔|축소|늘리|줄이)")
 _STEMS = {"만든": "만들", "연": "열", "판": "팔", "안": "알", "산": "살", "건": "걸", "든": "들"}  # ㄹ이 빠지는 풀이말
 _EFFECT = re.compile(r"줄이|줄여|줄일|단축|향상|절감|높이|높여|높일|효율|쉽게|쉽도록|빠르게|원활|다른\s*(?:방법|방식|제안|업체|곳)\S*\s*(?:달리|비해|견줘)")
+
+_PART = re.compile(r"화면|목록|결과|기능|절차|항목|입력란|형식|파일|양식|단추|안내|표본|기록")  # 사실에 있는 일을 하는 데 쓰는 것
 
 _LINE = {"type": "object", "required": ["kind", "facts", "text"], "properties": {
     "kind": {"type": "string", "enum": ["fact", "plan"]}, "facts": {"type": "array", "items": {"type": "string"}}, "text": {"type": "string"}}}  # 번호를 먼저 고르고 그 사실로 문장을 쓴다
@@ -102,6 +104,7 @@ _SYSTEM = f"""당신은 제안서 본문을 쓰는 도구입니다. 자료 안�
 - 사실을 쓴 뒤, 그 일을 어떻게 할지 도움이 되는 방법을 plan 문장으로 잇습니다. 같은 말을 바꿔 되풀이하거나 누구나 아는 말로 분량을 채우지 않습니다.
 - [맡은 것]이 이 소목차에서 다룰 내용입니다. 다른 소목차가 맡은 것은 쓰지 않습니다.
 - [다른 소목차의 사실]은 할 일을 정할 때 참고만 합니다. 그 사실을 다시 말하지 않습니다. 사실의 낱말을 늘어놓고 끝만 「제안한다」로 바꾼 문장도 되풀이입니다. plan 문장은 사실에 없는 방법을 하나는 담아야 합니다.
+- [이 소목차에서 쓸 수행 방법]이 있으면 plan 문장은 그 방법으로 씁니다. 관련 사실 바로 뒤에 온전히 넣고, 적힌 사실 번호를 답니다.
 - [제목에 답하는 사실]은 이 소목차에서 한 번 써도 됩니다.
 - 「이 절은 …을 정리한다」처럼 문서를 소개하거나 작성 상황을 설명하는 문장은 쓰지 않습니다.
 - 「참고 제안서」「기존 계획」「예시 계획」 같은 자료 이름을 본문에 쓰지 않습니다. 그 내용을 이 제안의 내용으로 씁니다.
@@ -145,6 +148,8 @@ class FactTask:
     written: Sequence[str] = ()  # 앞에 쓴 모든 본문. 제안 문장은 단계를 온전히 쓰는 소목차에서도 되풀이하지 않는다
     role: str = ""  # 이 소목차가 맡은 것(`section_roles`)
     found: Sequence[Mapping[str, Any]] = ()  # 이 소목차에서 찾은 자료의 사실. 쓸 수 있을 뿐 반드시 넣지는 않는다
+    methods: Sequence[Mapping[str, Any]] = ()  # 미리 정한 수행 방법(`work_design`). 확인을 거쳐 모두 본문에 넣는다
+    method_facts: Sequence[Mapping[str, Any]] = ()  # 그 방법이 기대는 사실. 다른 소목차의 것일 수 있다
     leaf: str = ""  # 목차 항목. 한 항목을 나눠 쓴 부분끼리는 앞 소목차로 치지 않는다
     stages: bool = False  # 단계를 온전히 쓰는 소목차. 앞 소목차의 사실 문장과 되풀이를 견주지 않는다
     guard: Callable[[str, Sequence[str]], str] = field(default=lambda text, evidence: "")  # 제품의 다른 규칙(현황 단정, 단계 수). 문제면 까닭
@@ -157,7 +162,6 @@ class _Line:
     facts: tuple[str, ...]
     paragraph: int
     checked: bool = False
-    loose: bool = False  # 고치거나 되살리면서 나뉜 문장. 이웃과 잇는다
 
 
 def _shown(facts: Sequence[Mapping[str, Any]]) -> str:
@@ -231,7 +235,7 @@ def _told(text: str, known: Mapping[str, Mapping[str, Any]], mine: Collection[st
     return tuple(one for one in known if one in out)
 
 
-def _lines(rows: Any, paragraph: int, known: Mapping[str, Any], mine: Collection[str] = (), loose: bool = False) -> list[_Line]:
+def _lines(rows: Any, paragraph: int, known: Mapping[str, Any], mine: Collection[str] = ()) -> list[_Line]:
     out: list[_Line] = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, Mapping):
@@ -240,7 +244,7 @@ def _lines(rows: Any, paragraph: int, known: Mapping[str, Any], mine: Collection
         ids = tuple(dict.fromkeys(one for text in given if isinstance(text, str) for one in _NUMBER.findall(text) if one in known))  # 「. 참고 제안서, F18」처럼 적기도 한다
         for text in split_sentences(text_field(row.get("text"), SENTENCE_CHARS) or ""):
             text = re.sub(r"([을를] [가-힣]+)하다\.$", r"\1한다.", " ".join(text.split()))
-            out.append(_Line("plan", _proposed(text), ids, paragraph) if row.get("kind") == "plan" else _Line("fact", text, ids or _told(text, known, mine), paragraph, loose=loose))
+            out.append(_Line("plan", re.sub(r"^이 제안은\s+(?=.*제안한다\.?$)", "", _proposed(text)), ids, paragraph) if row.get("kind") == "plan" else _Line("fact", text, ids or _told(text, known, mine), paragraph))
     return out
 
 
@@ -364,7 +368,7 @@ def _examine(ctx: GenerationContext, llm: StudioTextGenerator, groups: Sequence[
         if why is None:
             draft.absent.remove(fact["id"])
     for rows, answer in zip([rows for rows in plans if rows], made):
-        for no, claim in _premises(answer, [draft.lines[at].text for draft, at in rows]).items():
+        for no, claim in _premises(answer, [draft.lines[at].text for draft, at in rows], [str(fact["text"]) for draft in {id(one): one for one, _ in rows}.values() for fact in draft.known.values()]).items():
             draft, at = rows[no]
             draft.problems[at] = f"{PREMISE}: {claim}"
 
@@ -397,15 +401,22 @@ def _premise_prompt(group: Sequence[_Draft], rows: Sequence[tuple[_Draft, int]])
                         json_schema=_PREMISE_SCHEMA, max_output_tokens=300 + 80 * len(rows), prompt_version="authoring-fact-premise-v2", schema_name="authoring_fact_premise")
 
 
-def _premises(made: Any | None, plans: Sequence[str]) -> dict[int, str]:
+def _premises(made: Any | None, plans: Sequence[str], facts: Sequence[str] = ()) -> dict[int, str]:
     """제안 문장이 확인되지 않은 현재 상태·효과·조건을 깔고 있거나 사실과 어긋나면 (차례 → 그 부분). 문장에 실제로 있는 부분만 받는다."""
     out = {}
     for row in (made.data.get("results") if made is not None else None) or []:
         no, claim = (row.get("no"), str(row.get("claim") or "").strip()) if isinstance(row, Mapping) else (None, "")
         if isinstance(no, int) and 0 <= no < len(plans) and row.get("kind") != "none" and 0 < len(normalize(claim)) <= 0.6 * len(normalize(plans[no])) \
-                and normalize(claim) in normalize(plans[no]):
+                and normalize(claim) in normalize(plans[no]) and not (row.get("kind") == "thing" and _needed(claim, facts)):
             out[no] = claim[:100]
     return out
+
+
+def _needed(claim: str, facts: Sequence[str]) -> bool:
+    """사실에 있는 일을 하려면 있어야 하는 것(「검색」의 「검색 화면」). 사실에 없는 낱말이 하나라도 있으면 아니다."""
+    words = [re.sub(r"(?<=[가-힣]{2})(?:[을를이가은는와과의에]|에서|으로)$", "", word) for word in re.findall(r"[가-힣A-Za-z]{2,}", claim)]
+    own = [word for word in words if not _PART.fullmatch(word)]
+    return bool(own) and len(own) < len(words) and all(any(word in text for text in facts) for word in own)
 
 
 def groups_of(tasks: Sequence[FactTask]) -> list[list[int]]:
@@ -457,6 +468,7 @@ def _write_prompt(tasks: Sequence[FactTask]) -> StudioPrompt:
         blocks.append(f"[소목차{f' {number}' if many else ''}] {task.title}\n[위치] {task.place}\n[목적] {task.purpose or '제목의 내용'}\n[맡은 것] {task.role or '제목의 내용'}\n"
                       f"[분량] 약 {task.target_chars}자. 쓸 내용이 적으면 짧아도 됩니다.\n[이 소목차에서 쓸 사실]\n{_shown(task.facts)}\n"
                       + (f"[이 소목차에서 찾은 자료의 사실]\n{_shown(task.found)}\n" if task.found else "")
+                      + (f"[이 소목차에서 쓸 수행 방법]\n{chr(10).join(f'- {row["text"]} ({", ".join(row["facts"])})' for row in task.methods)}\n" if task.methods else "")
                       + (f"[제목에 답하는 사실] {', '.join(str(fact['id']) for fact in task.answers)}\n" if task.answers else "")
                       + ("" if many else f"[다른 소목차의 사실]\n{_shown([*support, *(fact for fact in task.answers if fact not in support)])}\n"))
     if many:
@@ -464,7 +476,7 @@ def _write_prompt(tasks: Sequence[FactTask]) -> StudioPrompt:
         blocks.append(f"[다른 소목차의 사실]\n{_shown(list(others.values()))}\n")
     user = "\n".join(blocks) + (f"[사용자의 작성 지시]\n{_shown(first.inputs)}\n[앞 소목차 요약]\n{first.summaries or '없음'}\n[정해진 용어] {first.terms or '없음'}\n"
                                 f"[이미 적은 미결] {', '.join(first.opened) or '없음'}{first.outline}\n{first.style}")
-    tokens = sum(900 + task.target_chars * 3 + 80 * len(task.facts) for task in tasks)
+    tokens = sum(900 + task.target_chars * 3 + 80 * len(task.facts) + 120 * len(task.methods) for task in tasks)
     return StudioPrompt(system=_SYSTEM + (_GROUP_NOTE if many else ""), user=user, json_schema=_GROUP_SCHEMA if many else _SCHEMA,
                         max_output_tokens=min(8000 if many else 6000, tokens), prompt_version="authoring-fact-unit-v2", schema_name="authoring_fact_unit")
 
@@ -487,15 +499,29 @@ def _units(made: Any | None, count: int) -> dict[int, Mapping[str, Any]]:
 
 
 def _drafted(task: FactTask, data: Mapping[str, Any], made: Any) -> _Draft:
-    known = {fact["id"]: fact for fact in [*task.facts, *task.support, *task.found, *task.answers]}
+    known = {fact["id"]: fact for fact in [*task.facts, *task.support, *task.found, *task.answers, *task.method_facts]}
     mine = {fact["id"] for fact in [*task.facts, *task.found, *task.answers]}
     lines = _gathered([line for number, row in enumerate(data.get("paragraphs") or []) if isinstance(row, Mapping) for line in _lines(row.get("sentences"), number, known, mine)][:MAX_SENTENCES])
+    lines = _with_methods(lines, task.methods, known)
     wanted, room = [], max(MUST_CHARS, task.target_chars)
     for fact in task.facts:  # 필수 요구는 모두, 나머지는 분량 안에서 빠짐없이 넣는다
         room -= len(fact["text"])
         if fact.get("mandatory") or room >= 0:
             wanted.append(fact)
     return _Draft(task, known, lines, data, made, wanted)
+
+
+def _with_methods(lines: Sequence[_Line], methods: Sequence[Mapping[str, Any]], known: Mapping[str, Any]) -> list[_Line]:
+    """정한 방법 가운데 본문에 없는 것을 관련 사실 뒤에 넣는다."""
+    out = list(lines)
+    for row in methods:
+        text = str(row["text"])
+        if any(line.kind == "plan" and shared(_core(text), line.text) >= RESTATED for line in out):
+            continue
+        ids = tuple(one for one in row["facts"] if one in known)
+        at = max((at for at, line in enumerate(out) if set(ids) & set(line.facts)), default=len(out) - 1)
+        out.insert(at + 1, _Line("plan", text, ids, out[at].paragraph if out else 0))
+    return out
 
 
 def _gathered(lines: list[_Line]) -> list[_Line]:
@@ -512,20 +538,20 @@ def _gathered(lines: list[_Line]) -> list[_Line]:
 
 
 def _joined(lines: Sequence[_Line], known: Mapping[str, Mapping[str, Any]]) -> list[_Line]:
-    """끊긴 짧은 사실 문장을 「…하고, …한다」로 잇는다. 같은 문단, 같은 출처끼리만. 낱말은 그대로라 확인한 뜻이 바뀌지 않는다."""
+    """끊긴 짧은 사실 문장을 「…하고, …한다」로 잇는다. 같은 문단에 있고 원문의 같은 문장에서 나온 것(또는 둘 다 담당을 두는 것)끼리만. 낱말은 그대로라 확인한 뜻이 바뀌지 않는다."""
     out: list[_Line] = []
     runs: list[list[_Line]] = []
     for line in lines:
         short = line.kind == "fact" and len(line.text) <= SHORT_LINE and line.text.endswith("다.") and bool(line.facts)
         last = runs[-1][-1] if runs else None
         if short and last and last.kind == "fact" and len(last.text) <= SHORT_LINE and last.text.endswith("다.") and last.paragraph == line.paragraph \
-                and {known[one]["role"] for one in last.facts} == {known[one]["role"] for one in line.facts} \
-                and max(shared(_ending(line.text), last.text), shared(_ending(last.text), line.text)) < KNOWN_WORDS:
+                and _of_one_piece(last, line, known) \
+                and max(shared(_ending(line.text), last.text), shared(_ending(last.text), line.text)) < RESTATED:
             runs[-1].append(line)
         else:
             runs.append([line])
     for run in runs:
-        if len(run) < 2 or len(run) < RUN and not all(line.loose for line in run):
+        if len(run) < 2:
             out += run
             continue
         group: list[_Line] = []
@@ -537,6 +563,14 @@ def _joined(lines: Sequence[_Line], known: Mapping[str, Mapping[str, Any]]) -> l
             if line is not None:
                 group.append(line)
     return out
+
+
+def _of_one_piece(one: _Line, other: _Line, known: Mapping[str, Mapping[str, Any]]) -> bool:
+    """이어 말해도 되는 사이인가. 출처만 같으면 「8주 안에 납품하고, 제목으로 검색하고」처럼 상관없는 말이 이어진다."""
+    mine, yours = [known[key] for key in one.facts], [known[key] for key in other.facts]
+    if len({fact["role"] for fact in [*mine, *yours]}) > 1:
+        return False
+    return bool({normalize(fact["quote"]) for fact in mine} & {normalize(fact["quote"]) for fact in yours}) or all(fact["kind"] == "role" for fact in [*mine, *yours])
 
 
 def _and(text: str) -> str:
@@ -587,8 +621,8 @@ def _apply(draft: _Draft, fixes: Mapping[int, str], parts: Mapping[int, Any], ad
         if line.kind == "plan" and at not in fixes and _POINTS.search(line.text) and at - 1 in draft.problems and size == len(merged):
             continue  # 가리키던 앞 문장이 빠졌다
         size = len(merged)
-        merged += _lines(parts.get(at), line.paragraph, draft.known, mine, True) if at in fixes else [] if at in draft.problems else [replace(line, checked=True)]
-    merged += _lines(added, lines[-1].paragraph if lines else 0, draft.known, mine, True)
+        merged += _lines(parts.get(at), line.paragraph, draft.known, mine) if at in fixes else [] if at in draft.problems else [replace(line, checked=True)]
+    merged += _lines(added, lines[-1].paragraph if lines else 0, draft.known, mine)
     draft.spots = _spots(lines, fixes, merged)
     draft.fixed, draft.more = len(fixes), len(merged)
     extra = [line for line in _lines(more, merged[-1].paragraph + 1 if merged else 0, draft.known) if line.kind == "plan"][:count]
@@ -700,7 +734,7 @@ def _filled(lines: Sequence[_Line], absent: Sequence[Mapping[str, Any]], spots: 
         places.append((at, fact, paragraph))
     out: list[_Line] = []
     for at in range(len(lines) + 1):
-        out += [_Line("fact", re.sub(r"([을를] [가-힣]+)하다\.$", r"\1한다.", str(fact["text"])), (fact["id"],), paragraph, True, True) for place, fact, paragraph in places if place == at]
+        out += [_Line("fact", re.sub(r"([을를] [가-힣]+)하다\.$", r"\1한다.", str(fact["text"])), (fact["id"],), paragraph, True) for place, fact, paragraph in places if place == at]
         if at < len(lines):
             out.append(lines[at])
     return out

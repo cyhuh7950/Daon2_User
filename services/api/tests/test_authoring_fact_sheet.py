@@ -273,3 +273,24 @@ def test_a_background_section_is_answered_by_the_purpose_the_user_gave():
     goal = _row(2, "이 제안의 목적은 검색 개선이다.", "input", kind="background")
     sheet = assign_facts(ctx(), Model(assign=lambda body: {"sections": [{"key": "b", "facts": [row["id"] for row in body["facts"]]}]}), units, [_row(1, "제목으로 검색한다.", "reference"), goal])
     assert sheet["answers"]["a"] == ["F2"]
+
+
+def test_a_step_is_not_named_twice():
+    source = "Phase one: review existing data; phase two: implement search and CSV export."
+    rows = [fact("schedule", "첫 단계에서 기존 자료를 검토한다."), fact("method", "둘째 단계에서는 검색과 CSV 내보내기를 구현한다.")]
+    facts = build_facts(ctx(), Model({"Phase one": rows}), [("reference", [passage("S2", source)])])
+    assert [f["text"] for f in facts] == ["1단계는 기존 자료를 검토한다.", "2단계는 검색과 CSV 내보내기를 구현한다."]
+
+
+def test_an_export_is_told_in_plain_korean():
+    facts = build_facts(ctx(), Model({"Export": [fact("requirement", "목록 CSV를 내보내기 한다.")]}), [("rfp", [passage("S1", "Export the catalogue CSV.")])])
+    assert facts[0]["text"] == "목록 CSV를 내보낸다."
+
+
+def test_the_steps_of_the_old_proposal_become_work_under_the_steps_of_the_rfp():
+    """RFP의 네 단계와 참고 제안서의 「1·2·3단계」가 나란히 놓이면 단계가 둘이 된다. 하는 일은 남기고 이름표만 뗀다."""
+    everything = lambda body: {"sections": [{"key": "a", "facts": [row["id"] for row in body["facts"]]}]}  # noqa: E731
+    old = _row(2, "1단계에서는 기존 자료를 검토한다.", "reference")
+    texts = lambda rows: [row["text"] for row in assign_facts(ctx(), Model(assign=everything), UNITS, rows)["facts"]]  # noqa: E731
+    assert texts([_row(1, "재고 검토, 시범 운영, 검증, 최종 인수인계를 진행한다.", "rfp"), old])[1] == "기존 자료를 검토한다."
+    assert texts([_row(1, "제목으로 검색한다.", "rfp"), old])[1] == old["text"] and texts([old]) == [old["text"]]

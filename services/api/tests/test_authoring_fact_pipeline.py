@@ -169,3 +169,23 @@ def test_the_same_material_is_analysed_once():
     pipeline._gather_unit = gather
     pipeline.generate_units(ctx(), store.session)
     assert sum("점검 결과를 표로" in p.user for p in llm.prompts if p.schema_name == "authoring_facts") == 1
+
+
+def test_designed_methods_reach_the_document_and_a_failed_design_stops_nothing():
+    text = "보안 대책마다 점검할 항목을 표로 만들어 하나씩 대조할 것을 제안한다."
+
+    class Designing(FactLlm):
+        def generate(self, context, prompt, cancel_check=None):
+            made = super().generate(context, prompt, cancel_check)
+            if prompt.schema_name == "authoring_fact_design":
+                key = json.loads(prompt.user.split("[자료]\n")[1])["sections"][0]["key"]
+                made.data["works"] = [{"fact": "F1", "methods": [{"section": key, "text": text}]}]
+            return made
+
+    _, session = outline_session(OUTLINE[:3])
+    session["units"][1]["title"] = "수행 방법"
+    llm = Designing()
+    content, _ = run(session, llm)
+    assert content["state"] == "completed" and text in str(content["document"]["sections"]) and llm.names().count("authoring_fact_design") == 1
+    content, _ = run(outline_session(OUTLINE[:3])[1], FactLlm(fail=("authoring_fact_design",)))
+    assert content["state"] == "completed" and content["fact_sheet"]["methods"] == []
