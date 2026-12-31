@@ -24,6 +24,7 @@ from .document_processing import DocumentProcessingContext
 from .question_answerability import (
     ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXCLUDED_PAGE_REASON, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_closing_evidence_list, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
 )
+from .question_parts import PART_RULE, confirmed_part_answer, covered_parts, evidence_lines, quoted_evidence
 from .question_external_evidence import (
     ANSWER_FORMAT_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, answer_retry_rule, append_system_rule, build_plan_prompt, run_planned, system_text,
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
@@ -41,7 +42,7 @@ from .question_answering import (
     AnthropicMessagesTextGenerationAdapter, EoulGatewayTextGenerationAdapter,
     GeneralConversationRequest, GroundedQuestionRequest, GroundedTextResult, TextGenerationTransport,
     OllamaTextGenerationAdapter, OpenAICompatibleTextGenerationAdapter,
-    TextModelSelection,
+    TextModelSelection, UnsupportedValues,
     _append_provider_path, cited_anchors, drop_leaked_fields, name_leaked_ids,
 )
 from .question_answering_postgres import (
@@ -610,6 +611,15 @@ class _FinalQuestionFailure:
     actual_context_mode: str
 
 
+def _with_both_costs(chosen: GroundedTextResult, first: GroundedTextResult, again: GroundedTextResult) -> GroundedTextResult:
+    """어느 답을 쓰든 두 호출의 토큰과 공급자가 알려 준 비용을 합쳐 남긴다. 한쪽 비용을 모르면 비용은 모름으로 둔다."""
+    usage = {key: first.usage.get(key, 0) + again.usage.get(key, 0) for key in {**first.usage, **again.usage}}
+    costs, cost = (first.reported_cost, again.reported_cost), None
+    if all(costs) and costs[0].currency == costs[1].currency:
+        cost = reported_cost_from_usage({**usage, "cost": format(costs[0].amount + costs[1].amount, "f"), "currency": costs[0].currency})
+    return replace(chosen, usage=usage, reported_cost=cost)
+
+
 class QuestionAnsweringService:
     def __init__(
         self, model_resolver: WorkspaceModelResolver,
@@ -931,7 +941,7 @@ class QuestionAnsweringService:
             earlier = self._external_plan_calls[key][1] if key in self._external_plan_calls else ()
             self._external_plan_calls[key] = (now + EXTERNAL_EVIDENCE_REUSE_SECONDS, (*earlier, call))
 
-    def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None, verdict=None, recheck=None, timing: AnswerTiming | None = None):  # type: ignore[no-untyped-def]
+    def _generate_answer(self, context, prepared, cost_session, uses_knowledge: bool, trace=None, verdict=None, recheck=None, timing: AnswerTiming | None = None, limited: bool = False):  # type: ignore[no-untyped-def]
         """승인 지식 답변이 검증에 걸리면 같은 근거로 1회만 다시 요청한다. 검증 기준은 바꾸지 않는다."""
         timing = timing or AnswerTiming(_answer_clock)
         deadline = min(_answer_clock() + ANSWER_TOTAL_SECONDS, timing.started + REQUEST_TOTAL_SECONDS)
@@ -947,8 +957,56 @@ class QuestionAnsweringService:
                 raise
             if trace is not None:
                 trace["retried"] = True
-            return timing.run(REWRITE, lambda: self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None))
-        return generated if cost_session is not None else self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck, deadline=deadline, timing=timing)
+            try:
+                generated = timing.run(REWRITE, lambda: self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None))
+            except UnsupportedValues as second:
+                if isinstance(error, UnsupportedValues):  # 두 답이 고른 근거를 모두 보인다
+                    second.confirmed, second.cited = second.confirmed | error.confirmed, tuple(dict.fromkeys((*second.cited, *error.cited)))
+                raise
+            return self._answer_confirmed_parts(context, prepared, generated, trace, recheck, deadline=deadline, timing=timing, again=False) if limited else generated
+        if cost_session is None:
+            generated = self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck, deadline=deadline, timing=timing)
+        if limited:
+            again = cost_session is None and not (trace or {}).get("retried")
+            generated = self._answer_confirmed_parts(context, prepared, generated, trace, recheck, deadline=deadline, timing=timing, again=again)
+        return generated
+
+    def _answer_confirmed_parts(self, context, prepared, generated, trace, recheck, *, deadline: float, timing: AnswerTiming, again: bool):  # type: ignore[no-untyped-def]
+        """부분 승인 문서에 여러 가지를 함께 물었을 때 확인된 부분까지 거절하지 않게 한다.
+
+        근거 부족으로 표시한 답에 확인된 부분이 있으면 그 답을 쓰고, 없는데 확인된 근거에 그대로 적힌 부분이 있으면 같은 근거로 1회만 다시 묻는다.
+        새 답도 확인된 부분만 답했을 때만 쓴다. 아니면 첫 답대로 거절한다."""
+        if not (generated.insufficient or generated.repaired):
+            return generated
+        question, texts = prepared.request.question, {item.chunk_id: item.text for item in prepared.request.evidence}
+
+        def kept(result):  # type: ignore[no-untyped-def]
+            answer = confirmed_part_answer(question, result.answer, [texts[chunk_id] for chunk_id in result.cited_chunk_ids if chunk_id in texts])
+            return replace(result, answer=answer, insufficient=False, repaired=False) if answer else None
+
+        if (first := kept(generated)) is not None:
+            return first
+        parts = covered_parts(question, tuple(texts.values())) if again else ()
+        if not parts:
+            return generated
+        outcome = "not_allowed"
+        try:
+            if recheck is not None:
+                recheck()  # 첫 호출 중에 소스 권한이 풀렸으면 근거를 다시 보내지 않는다
+            retry = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, PART_RULE.format(parts=", ".join(f"「{part}」" for part in parts))))
+            authorize = getattr(self._egress, "authorize_plan", None)
+            if callable(authorize) and authorize(context, prepared.selection, canonical_json_bytes(retry.provider_payload)):
+                if trace is not None:
+                    trace["retried"] = True
+                before, generated = generated, replace(generated, reported_cost=None)  # 두 번째 호출이 실패하면 전체 비용을 알 수 없다
+                second = timing.run(REWRITE, lambda: self._generate_with_run_cost(_within_answer_time(retry, deadline), general=False, session=None))
+                better = kept(second)
+                outcome = "answered" if better is not None else "not_better"
+                generated = _with_both_costs(better or before, before, second)
+        except Exception as error:  # noqa: BLE001 — 첫 답(거절)이 있으므로 다시 묻기 실패로 질문을 실패시키지 않는다
+            outcome = f"error_{type(error).__name__}"
+        logging.getLogger(__name__).warning("answer_confirmed_parts outcome=%s", outcome)  # 결과 종류만 남긴다
+        return generated
 
     def _rewrite_broken_words(self, context, prepared, generated, trace=None, verdict=None, recheck=None, *, deadline: float, timing: AnswerTiming):  # type: ignore[no-untyped-def]
         """깨진 낱말이 있는 답은 같은 근거로 1회만 다시 받는다. 새 답이 더 낫지 않거나 받지 못하면 이미 검증된 첫 답을 쓴다."""
@@ -972,12 +1030,7 @@ class QuestionAnsweringService:
                           and not (verdict is not None and answer_guard(strip_dangling_citation_key(again.answer), searched=verdict.searched))
                           and (again.insufficient, again.repaired) == (first.insufficient, first.repaired))
                 outcome = "rewritten" if better else "not_better"
-                # 어느 답을 쓰든 두 호출의 토큰과 공급자가 알려 준 비용을 합쳐 남긴다. 한쪽 비용을 모르면 비용은 모름으로 둔다.
-                usage = {key: first.usage.get(key, 0) + again.usage.get(key, 0) for key in {**first.usage, **again.usage}}
-                costs, cost = (first.reported_cost, again.reported_cost), None
-                if all(costs) and costs[0].currency == costs[1].currency:
-                    cost = reported_cost_from_usage({**usage, "cost": format(costs[0].amount + costs[1].amount, "f"), "currency": costs[0].currency})
-                generated = replace(again if better else first, usage=usage, reported_cost=cost)
+                generated = _with_both_costs(again if better else first, first, again)
         except Exception as error:  # noqa: BLE001 — 이미 받은 답이 있으므로 다시 쓰기 실패로 질문을 실패시키지 않는다
             outcome = f"error_{type(error).__name__}"
         # 결과 종류만 남긴다. 답 글과 낱말은 남기지 않는다.
@@ -2141,7 +2194,8 @@ class QuestionAnsweringService:
             self._charge_plan_call(context, selection, run_id, question)
             generate_trace: dict[str, object] = {}
             generated = self._generate_answer(context, prepared, cost_session, looked_up, generate_trace,
-                                              getattr(external, "verdict", None), recheck, timing)
+                                              getattr(external, "verdict", None), recheck, timing,
+                                              limited=self._limited_scope(external) is not None)
         except (ValueError, DocumentUnderstandingError) as error:
             stopped = getattr(external, "verdict", None)
             asks = stopped is not None and stopped.reason == DOCUMENT_REASON and cost_session is None  # 문서로 답하지 못했을 뿐 물을 사실은 이미 안다
@@ -2174,13 +2228,23 @@ class QuestionAnsweringService:
                     raw_code, safe_selection, dict(egress_authorization), sources,"raw_only",
                 ))
             unanswered = getattr(getattr(external, "verdict", None), "unanswered", "")
+            texts = {item.chunk_id: item.text for item in evidence}
+            # 승인 지식 답이 값 검사에 두 번 걸리면 오류로 끝내지 않고 근거 문장을 그대로 보인다. 규칙 판정 답과 비용 장부를 쓰는 실행은 그대로 둔다.
+            quoted = (quoted_evidence(question, error.confirmed, [texts[chunk_id] for chunk_id in error.cited if chunk_id in texts])
+                      if isinstance(error, UnsupportedValues) and looked_up and cost_session is None and not asks and not unanswered
+                      and (stopped is None or stopped.searched) else "")
             # 비용 장부를 쓰는 실행은 실패한 호출의 비용 처리를 바꾸지 않도록 기존대로 오류로 끝낸다.
-            if not asks and (not unanswered or cost_session is not None or raw_code not in {"TEXT_GENERATION_RESPONSE_INVALID", "TEXT_GENERATION_GROUNDING_INVALID"}):
+            if not quoted and not asks and (not unanswered or cost_session is not None or raw_code not in {"TEXT_GENERATION_RESPONSE_INVALID", "TEXT_GENERATION_GROUNDING_INVALID"}):
                 raise QuestionAnsweringError(
                     code if code.startswith("TEXT_") else "TEXT_GENERATION_FAILED",
                     status=503 if retryable else 502, retryable=retryable,
                 ) from None
-            generated = GroundedTextResult(unanswered, (), True, {})  # 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
+            if quoted:  # 인용은 옮긴 문장이 실제로 있는 근거만 남긴다
+                shown = quoted.split("\n")
+                generated = GroundedTextResult(quoted, tuple(chunk_id for chunk_id in error.cited if any(
+                    line.endswith(sentence) for _heading, sentence in evidence_lines(texts.get(chunk_id, "")) for line in shown)), False, {})
+            else:
+                generated = GroundedTextResult(unanswered, (), True, {})  # 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
         recheck()
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
