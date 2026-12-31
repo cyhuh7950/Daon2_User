@@ -263,6 +263,24 @@ def only_refusal(answer: str) -> bool:
     return not answer.replace(CANNOT_ANSWER, "").strip(" .\n-")
 
 
+_REFUSED_LABEL = re.compile(rf"(?m)(?:(?<=^)|(?<=[.。] ))[^.。\n]{{0,80}}(?:[:：|]|[은는도]|대해서는)[ \t]*{CANNOT_ANSWER}[.。]?")
+
+
+def without_refused_labels(answer: str, question: str) -> str:
+    """답에서 「120회 지급금: (정해진 안내)」처럼 답하지 않은 항목의 이름을 뺀 글. 이름에 옮겨 적은 질문의 숫자는 주장이 아니다.
+    이름의 모든 말이 질문에 있을 때만 뺀다. 「번호는 60번이며 …」처럼 다른 말이 섞이면 그대로 두어 숫자를 검사한다."""
+    said = re.sub(r"\s+", "", unicodedata.normalize("NFKC", question)).casefold()
+
+    def named(match: re.Match[str]) -> str:
+        label = re.sub(r"에 대해서는", "", match[0].replace(CANNOT_ANSWER, ""))
+        words = [re.sub(r"[은는도]$", "", word) for word in re.findall(r"[\w,.]+", unicodedata.normalize("NFKC", label).casefold())]
+        if re.search(r",(?!\d)|[은는]\s+\w", label.strip()):
+            return match[0]  # 「연체료는 5,000원, 상한은 …」처럼 다른 주장이 함께 있다
+        return CANNOT_ANSWER if all(word.strip(".,") in said for word in words) else match[0]
+
+    return _REFUSED_LABEL.sub(named, answer)
+
+
 _SAME_PAGE = re.compile(r"^(?:그|이|해당|위|방금|앞)\s?(?:쪽|페이지|내용|표|부분|범위)")
 
 
