@@ -170,6 +170,8 @@ class DocumentScope:
         게시된 지식은 원본을 다시 처리하거나 쪽을 빼도 저절로 내려가지 않는다. 한 근거라도 제외 쪽이면 전체를 쓰지 않는다.
         쪽을 알 수 없는 근거는 부분 승인 문서가 있을 때만 쓰지 않는다."""
         rows = detail.get("evidence")
+        if lost_approval(detail):
+            return False
         if not self.supported or not isinstance(rows, list):
             return True
         for row in rows:
@@ -185,6 +187,17 @@ class DocumentScope:
             if coverage is not None and (not coverage.allows(page) if type(page) is int else coverage.partial):
                 return False
         return True
+
+
+def lost_approval(detail: Mapping[str, Any]) -> bool:
+    """근거를 만든 문서 처리분이 지금 승인된 것이 아니다(승인 취소·재처리). 같은 문서의 새 처리분이 승인돼 있어도 쓰지 않는다. 항목이 없으면(이전 판) 거짓."""
+    rows = detail.get("evidence")
+    return isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("source_approved") is False for row in rows)
+
+
+def usable(scope: DocumentScope | None, detail: Mapping[str, Any]) -> bool:
+    """게시된 지식을 근거로 써도 되는가. 승인 문서 목록을 받지 못했어도 승인이 사라진 근거는 쓰지 않는다."""
+    return not lost_approval(detail) if scope is None else scope.trusts(detail)
 
 
 def titled(name: str, coverage: Coverage | None) -> str:
@@ -291,7 +304,7 @@ def points_at_same_page(question: str) -> bool:
 
 def within_scope(scope: DocumentScope | None, detail: Mapping[str, Any]) -> Mapping[str, Any]:
     """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다."""
-    return detail if scope is None or scope.trusts(detail) else {**detail, "evidence": [], "outside_scope": True}
+    return detail if usable(scope, detail) else {**detail, "evidence": [], "outside_scope": True}
 
 
 _PAGE = re.compile(r"(?:제\s*)?(\d{1,4})\s*(?:[~∼〜–-]\s*(\d{1,4})\s*)?(?:쪽|페이지)(?!(?:으로|로)|\s*[은는을를]?\s*(?:짜리|이내|이하|이상|정도|분량|내외|안팎|안으로|까지|부터|말고|빼|제외|이외|외에|보고서|요약본))|\bp\.?\s*(\d{1,4})\b", re.IGNORECASE)
