@@ -13,7 +13,7 @@ from typing import Any
 from ..studio_text_generation import StudioTextGenerator
 from ..studio_v2_generation import GenerationContext
 from ..studio_validation import text_field
-from .diff import normalize
+from .diff import normalize, rows_of
 from .fact_sheet import INSTRUCTION, NOTICE, SAME, _ask_all, _prompt, is_frame, led_by_rfp, shared
 from .fact_writer import _ALTER, _EFFECT, _PLAN, _WRITING, RETOLD, _core, _proposed
 from .number_check import differs
@@ -57,7 +57,7 @@ def design(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequence[Map
     usual = next((unit["key"] for unit in heads if _HOW.search(unit["title"])), heads[0]["key"])
     room = {unit["key"]: min(MOST, max(PER_SECTION, int(unit.get("target_chars") or 0) // METHOD_ROOM)) for unit in heads}
     asked: list[tuple[int, str | None, Any]] = []  # 그 할 일의 몇째 방법인지, 할 일, 방법
-    for work in answer.get("works") or []:
+    for work in rows_of(answer, "works"):
         rows, fact = (work.get("methods"), _work_id(work.get("fact"), known)) if isinstance(work, Mapping) else (None, None)
         for row in rows if isinstance(rows, list) else []:
             asked.append((sum(other == fact for _, other, _ in asked), fact, row))
@@ -72,7 +72,7 @@ def design(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequence[Map
             unusable += 1
             continue
         name = row.get("section")
-        section = name if name in keys else titles.get(normalize(name) if isinstance(name, str) else "", usual)
+        section = name if isinstance(name, str) and name in keys else titles.get(normalize(name) if isinstance(name, str) else "", usual)
         if sum(old["section"] == section for old in out) < room[section]:
             out.append({"id": f"M{len(out) + 1}", "section": section, "facts": [fact], "text": text})
         else:

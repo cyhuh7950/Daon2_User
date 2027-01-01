@@ -302,3 +302,12 @@ def test_a_fact_about_the_reference_keeps_its_beginning():
     assert _usable("참고 제안서가 다루는 작업은 목록 검색이다.", "Proposed work: catalogue search.") == "다루는 작업은 목록 검색이다."
     assert _usable("참고 제안서의 작업은 목록 검색이다.", "Proposed work: catalogue search.") == "작업은 목록 검색이다."
     assert _usable("참고 제안서: 목록을 검색한다.", "Proposed work: catalogue search.") == "목록을 검색한다."
+
+
+def test_a_step_count_inside_a_name_is_kept():
+    from daon2_user_api.authoring.fact_sheet import _LABEL, _TWICE_NAMED, is_frame
+
+    assert _LABEL.sub("", "2단계 인증을 적용한다.") == "2단계 인증을 적용한다." and _LABEL.sub("", "2단계는 검색을 만든다.") == _LABEL.sub("", "2단계: 검색을 만든다.") == "검색을 만든다."
+    assert _TWICE_NAMED.sub("", "두 단계 승인을 거친다.") == "두 단계 승인을 거친다." and _TWICE_NAMED.sub("", "두 번째 단계에서 승인한다.") == "승인한다."
+    assert not is_frame({"role": "reference", "text": "장애 대응은 3단계로 구성한다.", "quote": ""})
+    assert is_frame({"role": "reference", "text": "사업은 3단계로 구성한다.", "quote": "사업은 3단계로 나눈다"})

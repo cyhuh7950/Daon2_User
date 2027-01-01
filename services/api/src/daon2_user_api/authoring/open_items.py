@@ -12,7 +12,7 @@ from typing import Any
 from ..studio_text_generation import StudioPrompt, StudioTextGenerator
 from ..studio_v2_generation import GenerationContext
 from ..studio_workspace import StudioError
-from .diff import normalize
+from .diff import normalize, rows_of
 from .rfp import overlap
 
 MARK = "[작성 필요]"
@@ -24,12 +24,17 @@ _PERIOD, _COUNT, _MONEY = re.compile(r"기간|일정|납기|기한"), re.compile
 _PERIOD_VALUE, _COUNT_VALUE, _MONEY_VALUE = re.compile(r"\d+\s*(?:주|일|개월|월|년)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|식|대|회|점)"), re.compile(r"\d[\d,.]*\s*(?:만|억|천)?\s*원|\d+\s*달러")
 _DATE = re.compile(r"(?:시작|종료|착수|완료|마감|단계별|세부|개시)\S*\s*(?:일|날짜|일자|시점|일정|기간)|날짜|일자")
 _NOTHING = re.compile(r"(?:해당\s*(?:사항\s*)?)?없(?:음|습니다|다)\.?")
-_TOLD_TO = re.compile(r"^(.{2,40}?)(?:은|는|을|를)?\s*미결로\s*\S*(?:다|요|시오)\.?$")  # 「…은 미결로 남긴다」: 지시문을 그대로 옮긴 것
-_RULE = re.compile(r"(?:쓰|적|넣|다루|정하)지\s*(?:않|말)|(?:남긴|남겨|표시한|작성한)다\.?$")
-_STEPS, _STEP_PERIOD = re.compile(r"단계|시범|(?:[^,]{2,20},\s*){2}"), "단계별 기간과 시작일"
+_TOLD_TO = re.compile(r"^(.{2,40}?)(?:은|는|을|를)?\s*(?:미결로\s*\S*|정하지\s*않는)(?:다|요|시오)\.?$")  # 「…은 미결로 남긴다」: 지시문을 그대로 옮긴 것
+_RULE = re.compile(r"(?:쓰|적|넣|다루)지\s*(?:않는다|않습니다|않음|않도록.*|마\S*|말\S*(?:\s*\S+)?)\.?$|(?:남긴|남겨|표시한|작성한)다\.?$")
+_BAN = re.compile(r"(?:쓰|적|넣|다루|포함하|언급하|기재하|작성하)지\s*(?:않|마|말)")  # 쓰지 말라는 지시. 「…을 써 주세요」는 아니다
+_STEPS, _STEP_PERIOD = re.compile(r"단계|시범|(?:[^,]{2,20},\s*){2}.*(?:진행|순서|차례|거쳐|거친)"), "단계별 기간과 시작일"
 _OPEN_RULE = re.compile(r"미결|비워|남겨|남긴|빈칸|미정")
 _CHECKED, _PASS, _HAS_COUNT = re.compile(r"표본|인수\s*시험|샘플"), re.compile(r"합격|불합격|통과|허용|오류율|판정|\d\s*(?:%|퍼센트)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|%)")
 _TEAM, _PEOPLE = re.compile(r"조직|인력|담당|팀\s*(?:배정|구성)|투입|team|staff|assign", re.IGNORECASE), re.compile(r"담당자|인원|인력|이름|성명|투입")
+_HOW = re.compile(r"방식|방법|방안|절차|형식|양식|기준")  # 값이 아니라 어떻게 할지를 묻는다
+_LATER = re.compile(r"(?:협의|논의|합의|확정|결정)(?:할|해|하여)|(?<![가-힣])정할\s*(?:것|계획|예정)|(?:발주|추후|착수\s*후)[^.]*확인할")  # 나중에 정하자는 제안은 답이 아니다
+_COMMON = {"전체", "대상", "수행", "추진", "완료", "납품", "용역", "계약", "프로젝트", "구축", "개발", "이행", "예정", "총"}  # 무엇의 값인지 가리지 못하는 낱말
+_CLAUSE = re.compile(r"(?<=[가-힣])(?:고|며|되)[,\s]+|(?<=[다요])\.\s*")
 _ARRANGED = re.compile(r"구분|분담|범위|방법|방식|항목|절차")  # 이 제안이 정할 수 있는 것
 _GIVEN = re.compile(r"금액|단가|견적|인원|인력|이름|성명|실적|현황|기존|현재|합격|개수|수량")
 _NOT_NAMES = {"기존", "없는", "있는", "경우", "경우에만", "쓰지", "않는다", "다룬다", "현재"}
@@ -61,16 +66,28 @@ def _banned(item: str, rules: Sequence[str]) -> bool:
     """쓰지 말라고 한 것을 미결로 옮겨 적은 항목인가. 비워 두라고 한 것은 아니다."""
     names = lambda text: {re.sub(r"(?<=[가-힣]{2})[은는이가을를에의]$", "", word) for word in _WORD.findall(text)} - _FILLER - _NOT_NAMES  # noqa: E731
     mine = names(item)
-    return bool(mine) and any(not _OPEN_RULE.search(rule) and mine <= names(rule) for rule in rules)
+    return bool(mine) and any(_BAN.search(rule) and not _OPEN_RULE.search(rule) and mine <= names(rule) for rule in rules)
+
+
+def _reserved(item: str, rules: Sequence[str]) -> bool:
+    """사용자가 미결로 두라고 한 항목인가. 본문이나 제안이 비슷한 말을 해도 지우지 않는다."""
+    stems = [word[:max(2, len(word) - 1)] for word in _WORD.findall(item)]
+    return bool(stems) and any(_OPEN_RULE.search(part) and all(stem in part for stem in stems) for rule in rules for part in _CLAUSE.split(rule))
+
+
+def _by_title(title: str) -> bool:
+    """이 이름의 소목차를 쓴 것이 같은 이름의 미결에 대한 답이 되는가. 금액·날짜·인원·실적 같은 값은 제목만으로 답했다고 볼 수 없다."""
+    return not _DATE.search(title) and "합격" not in title and (not (_MONEY.search(title) or _GIVEN.search(title)) or bool(_HOW.search(title)))
 
 
 def _gaps(said: Sequence[Mapping[str, Any]], titles: Sequence[str], rows: Sequence[str]) -> list[str]:
     """제안서에 있어야 하는데 원문에도 미결 목록에도 없는 값. 본문이 지어내지 않으므로 미결로 밝힌다."""
     texts, out = [f"{fact.get('text')} {fact.get('quote') or ''}" for fact in said], []
     checks = [text for text in texts if _CHECKED.search(text)]
+    named = any(re.search(r"\d+\s*(?:명|인)(?![가-힣])", text) for fact, text in zip(said, texts) if fact.get("kind") == "role")
     if checks and not any(_PASS.search(text) for text in [*texts, *rows]):
         out.append("표본의 합격 기준" if any(_HAS_COUNT.search(text) for text in checks) else "표본의 수량과 합격 기준")
-    if any(_TEAM.search(title) for title in titles) and any(fact.get("kind") == "role" for fact in said) and not any(_PEOPLE.search(row) for row in rows):
+    if not named and any(_TEAM.search(title) for title in titles) and any(fact.get("kind") == "role" for fact in said) and not any(_PEOPLE.search(row) for row in rows):
         out.append("역할별 담당자와 인원")
     return out
 
@@ -80,9 +97,14 @@ def _distinct(rows: Sequence[str], kept: Sequence[str]) -> list[str]:
     out = list(rows)
     for item in list(out):
         mine = set(_heads(item))
-        if mine and any(other is not item and mine <= set(_heads(other)) for other in [*out, *kept]):
+        if mine and any(other is not item and _same_ask(item, other) and mine <= set(_heads(other)) for other in [*out, *kept]):
             out.remove(item)
     return out
+
+
+def _same_ask(one: str, other: str) -> bool:
+    """「사업비 금액」과 「견적 제출 방식」은 낱말이 겹쳐도 다른 것을 묻는다."""
+    return bool(_HOW.search(one)) == bool(_HOW.search(other))
 
 
 def finished_text(text: str) -> str:
@@ -99,7 +121,7 @@ def merged(items: Sequence[str]) -> list[str]:
     """같은 것을 가리키는 항목은 하나만. 더 자세한 쪽을 남기고, 자리는 먼저 나온 쪽이다."""
     out: list[str] = []
     for item in filter(None, map(cleaned, items)):
-        same = next((at for at, old in enumerate(out) if normalize(item) in normalize(old) or normalize(old) in normalize(item) or min(overlap(item, old), overlap(old, item)) >= 0.75), None)
+        same = next((at for at, old in enumerate(out) if _same_ask(item, old) and (normalize(item) in normalize(old) or normalize(old) in normalize(item) or min(overlap(item, old), overlap(old, item)) >= 0.75)), None)
         if same is None:
             out.append(item)
         elif len(normalize(item)) > len(normalize(out[same])):
@@ -112,7 +134,8 @@ def _answers(item: str, fact: Mapping[str, Any]) -> bool:
     text = f"{fact.get('text')} {fact.get('quote')}"
     kinds = [(ask, value) for ask, value in ((_PERIOD, _PERIOD_VALUE), (_COUNT, _COUNT_VALUE), (_MONEY, _MONEY_VALUE)) if ask.search(item)]
     if kinds:
-        return all(value.search(text) for _, value in kinds) and not (_PERIOD.search(item) and _DATE.search(item))
+        about = [word[:max(2, len(word) - 1)] for word in _WORD.findall(item) if word not in _FILLER | _COMMON and not any(ask.search(word) for ask in (_PERIOD, _COUNT, _MONEY))]
+        return all(stem in text for stem in about) and all(value.search(text) for _, value in kinds) and not (_PERIOD.search(item) and _DATE.search(item))
     if _DATE.search(item):
         return False
     words = [word for word in _WORD.findall(item) if word not in _FILLER]
@@ -124,6 +147,8 @@ def _proposes(plan: str, item: str) -> bool:
     """미결로 적은 「…의 구분」「…하는 방법」을 본문이 이미 제안했는가. 값(금액·날짜·수·이름)과 현재 상태는 제안으로 답할 수 없다."""
     if not _ARRANGED.search(item) or _GIVEN.search(item) or _DATE.search(item) or _PERIOD.search(item):
         return False
+    if _LATER.search(plan):
+        return False
     stems = [word[:max(2, len(word) - 1)] for word in dict.fromkeys(_WORD.findall(item)) if word not in {"세부", "구체적", "구체적인", "관련"}]
     return len(stems) >= 2 and sum(stem in plan for stem in stems) >= 0.7 * len(stems)
 
@@ -133,20 +158,20 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
     said = [fact for fact in facts if fact.get("kind") != "instruction"]
     rules = [str(fact.get("text")) for fact in facts if fact.get("kind") == "instruction"]
     kept = ["가격 정보" if cleaned(name) == "가격과 일정 정보" and any(_PERIOD_VALUE.search(str(fact.get("text"))) for fact in said) else cleaned(name) for name in kept]
-    written = {normalize(cleaned(title)) for title in told if not (_MONEY.search(title) and not re.search(r"방식|방법|기준", title)) and not _DATE.search(title)}
-    items = [name for item in items if (name := _named(item)) and normalize(name) not in written and not _banned(name, rules)]
+    written = {normalize(cleaned(title)) for title in told if _by_title(title)}
+    items = [name for item in items if (name := _named(item)) and (_reserved(name, rules) or normalize(name) not in written and not _banned(name, rules))]
     rows = merged([item for item in items if not any(normalize(cleaned(item)) == normalize(name) for name in [*kept, "가격과 일정 정보"])])
     if rows or rules:
         data = _asked(ctx, llm, rows, said, rules)
         known = {str(fact["id"]): fact for fact in said}
-        done = {row["no"] for row in data.get("answered") or [] if isinstance(row, Mapping) and isinstance(row.get("no"), int) and 0 <= row["no"] < len(rows)
+        done = {row["no"] for row in rows_of(data, "answered") if isinstance(row, Mapping) and isinstance(row.get("no"), int) and 0 <= row["no"] < len(rows)
                 and str(row.get("fact")) in known and _answers(rows[row["no"]], known[str(row["fact"])])}
-        rows = [item for at, item in enumerate(rows) if at not in done]
-        for name in data.get("left_out") or []:
+        rows = [item for at, item in enumerate(rows) if at not in done or _reserved(item, rules)]
+        for name in rows_of(data, "left_out"):
             words = _WORD.findall(name) if isinstance(name, str) and len(name) <= 60 else []
             if words and all(any(word[:max(2, len(word) - 1)] in rule for rule in rules) for word in words) and not any(set(_heads(name)) & set(_heads(row)) for row in [*rows, *kept]):
                 rows.append(cleaned(name))
-    rows = [item for item in rows if not any(_proposes(text, item) for text in proposed)]
+    rows = [item for item in rows if _reserved(item, rules) or not any(_proposes(text, item) for text in proposed)]
     texts = [str(fact.get("text")) for fact in said]
     periods = [value for text in texts for value in _PERIOD_VALUE.findall(text)]
     if len(periods) == 1 and any(_STEPS.search(text) for text in texts) and not any(_DATE.search(row) for row in rows):

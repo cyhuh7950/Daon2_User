@@ -425,3 +425,11 @@ def test_company_is_known_only_when_the_author_names_it():
         assert not company_known(session), session
     for session in ({"request_text": "회사명: 한결소프트"}, {"request_text": "우리 회사는 ㈜한결입니다"}, {"inputs": {"proposer_profile": "한결, 2010년 설립"}}):
         assert company_known(session), session
+
+
+def test_a_deck_is_made_from_what_was_written_not_from_the_word_wording(monkeypatch):
+    """작성 표시를 읽는 말로 바꾸는 일은 워드의 것이다. 장표에 하면 안내 문장이 카드에 실리고 노트의 미결이 사라진다."""
+    asked = []
+    monkeypatch.setattr(pipeline_module, "finished_document", lambda document: asked.append(1) or document)
+    content, _, _ = generate(session_of())
+    assert content["document"]["sheet_deck"] and not asked

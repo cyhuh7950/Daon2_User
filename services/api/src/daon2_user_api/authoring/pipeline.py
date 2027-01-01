@@ -2231,7 +2231,8 @@ class AuthoringPipeline:
                     "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}
         if session.get("fact_sheet"):
             document["open_items_settled"] = True
-        document = finished_document(document)
+        if session.get("output_formats") != ["pptx"]:  # 장표는 아래에서 따로 만든다. 안내 문장이 카드에 실리거나 노트의 미결이 사라지지 않게 그대로 넘긴다
+            document = finished_document(document)
         if outline_meta:  # 목차 세션: 렌더러(작성 단계 점검·내보내기 공용)가 1·2·3단계를 제목 1·2·3으로 그린다
             outline = session.get("outline") or []
             document["outline"] = [{"key": item["key"], "level": item["level"], "title": without_marks(item["title"]) if template.style == "proposal" else item["title"]} for item in outline]

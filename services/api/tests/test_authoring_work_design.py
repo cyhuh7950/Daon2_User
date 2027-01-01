@@ -91,3 +91,9 @@ def test_the_frame_of_the_old_proposal_is_not_designed_next_to_the_steps_of_the_
     method = "단계마다 들어올 파일과 나갈 파일의 이름을 표에 적을 것을 제안한다."
     assert design(ctx(), Model(("F8", "b", method)), UNITS, [*FACTS, rfp, frame]) == []
     assert len(design(ctx(), Model(("F8", "b", method)), UNITS, [*FACTS, frame])) == 1
+
+
+def test_an_answer_of_the_wrong_shape_designs_nothing():
+    for data in ({"works": "없음"}, {"works": 3}, {"works": [{"fact": "F1", "methods": [{"section": ["b"], "text": 3}]}]}, ["works"], None):
+        model = SimpleNamespace(generate=lambda *_args, data=data, **_options: SimpleNamespace(data=data, usage={}, model_id="m"))
+        assert design(ctx(), model, UNITS, FACTS) == []

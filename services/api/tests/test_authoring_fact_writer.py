@@ -561,3 +561,12 @@ def test_a_value_for_the_whole_is_not_told_as_a_value_for_each():
     assert texts(made) == ["8주 안에 납품한다."]
     each = fact(1, "각 단계는 2주 안에 마친다.")
     assert texts(write(Model([[line("각 단계는 2주 안에 마친다.", "F1")]]), facts=[each])) == ["각 단계는 2주 안에 마친다."]
+
+
+def test_answers_of_the_wrong_shape_count_as_missing():
+    from daon2_user_api.authoring.fact_writer import _premises, _units
+
+    for data in ({"units": "없음"}, {"units": 3}, ["units"], {"units": [3, {"section": 1, "paragraphs": "글"}]}):
+        assert _units(SimpleNamespace(data=data), 2) == {}
+    assert _units(SimpleNamespace(data=["units"]), 1) == {0: {}}
+    assert _premises(SimpleNamespace(data={"results": "없음"}), ["제안"]) == _premises(SimpleNamespace(data=[1]), ["제안"]) == _premises(None, ["제안"]) == {}

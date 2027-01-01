@@ -154,3 +154,53 @@ def test_what_the_body_already_proposes_is_not_open():
 
 def test_a_written_section_is_not_open_even_when_its_title_carries_a_mark():
     assert settled(ctx(), Model(), ["수행 조직 구성 및 역할", "사업비 금액"], FACTS, told=["[작성 필요] 수행 조직 구성 및 역할"]) == ["사업비 금액", "역할별 담당자와 인원"]
+
+
+# 독립 검토에서 나온 것(2027-01-02)
+def _told(text):
+    return {"id": "F8", "kind": "instruction", "text": text, "quote": ""}
+
+
+def test_a_request_to_write_something_is_not_a_ban():
+    assert settled(ctx(), Model(), ["운영 현황"], [FACTS[0], _told("운영 현황을 써 주세요.")]) == ["운영 현황"]
+
+
+@pytest.mark.parametrize("item, shown", [("정하지 않은 유지보수 범위", "정하지 않은 유지보수 범위"), ("착수일은 정하지 않는다.", "착수일"), ("운영 현황은 쓰지 않는다.", None)])
+def test_an_item_named_as_undecided_stays(item, shown):
+    assert settled(ctx(), Model(), [item], FACTS[:1]) == ([shown] if shown else [])
+
+
+@pytest.mark.parametrize("title, open_", [("투입 인력", True), ("제안사 실적", True), ("표본 합격 기준", True), ("사업비 산정 방식", False), ("수행 조직 구성 및 역할", False)])
+def test_a_section_title_does_not_answer_a_value(title, open_):
+    assert settled(ctx(), Model(), [title], FACTS[:1], told=[title]) == ([title] if open_ else [])
+
+
+def test_items_that_ask_different_things_are_both_listed():
+    items = ["사업비 금액", "견적 제출 방식"]
+    assert settled(ctx(), Model(), items, FACTS[:1]) == items and merged(["사업비", "사업비 산정 방식"]) == ["사업비", "사업비 산정 방식"]
+
+
+def test_what_the_user_left_open_survives_a_similar_proposal():
+    plan = ["검토 방법과 담당 범위를 결과 확인으로 구분할 것을 제안한다."]
+    assert settled(ctx(), Model(), ["담당 범위 구분"], FACTS[:1], proposed=plan) == []
+    assert settled(ctx(), Model(), ["담당 범위 구분"], [FACTS[0], _told("담당 범위 구분은 미결로 둔다.")], proposed=plan) == ["담당 범위 구분"]
+
+
+def test_a_proposal_to_decide_later_is_not_an_answer():
+    assert settled(ctx(), Model(), ["검토 책임자 담당 범위"], FACTS[:1], proposed=["검토 책임자의 담당 범위를 발주처와 협의해 정할 것을 제안한다."]) == ["검토 책임자 담당 범위"]
+
+
+def test_a_value_of_something_else_is_not_an_answer():
+    assert settled(ctx(), Model([(0, "F2")]), ["하자보수 기간"], FACTS[:2]) == ["하자보수 기간"]
+
+
+def test_a_list_of_things_is_not_a_list_of_steps():
+    fields = {"id": "F5", "kind": "requirement", "text": "제목, 저자, 연도로 검색한다.", "quote": ""}
+    assert settled(ctx(), Model(), [], [*FACTS[:2], fields]) == []
+
+
+@pytest.mark.parametrize("data", [{"answered": 3, "left_out": 1}, {"answered": [{"no": [0], "fact": ["F1"]}], "left_out": {"a": 1}}, {"answered": "x", "left_out": [None, ["a"]]}])
+def test_an_answer_of_the_wrong_shape_loses_nothing(data):
+    model = Model()
+    model.data = data
+    assert settled(ctx(), model, ["사업 기간"], FACTS[:2]) == ["사업 기간"]

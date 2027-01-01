@@ -18,7 +18,7 @@ from ..studio_text_generation import StudioPrompt, StudioTextGenerator
 from ..studio_v2_generation import GenerationContext
 from ..studio_workspace import StudioError
 from .glossary import terms_in, unused
-from .diff import normalize, split_sentences
+from .diff import normalize, rows_of, split_sentences
 from .number_check import differs
 from .rfp import overlap
 
@@ -43,10 +43,11 @@ ROLE_NAMES = {"rfp": "제안요청서", "reference": "참고 제안서", "input"
 _ORDINALS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 _NAMED_STEP = re.compile(rf"\b(?:phase|stage|step)\s+({'|'.join(_ORDINALS)}|\d+)\b", re.I)
 _STEP = re.compile(r"\s*(?:제\s*)?\d+\s*단계")
-_TWICE_NAMED = re.compile(r"^(?:첫|둘|셋|넷|다섯|여섯|두|세|네)\s*(?:번)?\s*(?:째)?\s*단계(?:에서는|에서|에는|는|에)?\s+")  # 「1단계는 첫 단계에서 …」
-_LABEL = re.compile(r"^\s*(?:제\s*)?\d+\s*단계(?:에서는|에서|에는|는|은|에)?\s*[:,]?\s*")
+_TWICE_NAMED = re.compile(r"^(?:첫|둘|셋|넷|다섯|여섯|두|세|네)\s*(?:번)?\s*(?:째)?\s*단계(?:에서는|에서|에는|는|에)\s+")  # 「1단계는 첫 단계에서 …」
+_LABEL = re.compile(r"^\s*(?:제\s*)?\d+\s*단계(?:(?:에서는|에서|에는|는|은|에)(?:\s*[:,]\s*|\s+)|\s*[:,]\s*)")  # 「2단계 인증」은 이름표가 아니다
 _RFP_STEPS = re.compile(r"단계|시범|\bphase|\bpilot|\bstage", re.IGNORECASE)
 _FRAME = re.compile(r"\d+\s*단계\s*(?:구조|구성|체계)")  # 참고 제안서의 짜임을 말하는 글
+_WHOLE = re.compile(r"제안|사업|수행|추진|계획|과업|프로젝트|일정|단계|구조|구성|체계")
 _WHY = re.compile(r"배경|목적|필요성|background|purpose", re.IGNORECASE)
 FOREIGN = re.compile(r"(?<![A-Za-z])[A-Za-z]*[a-z]{3,}[A-Za-z]*(?![A-Za-z])")
 _WORD = re.compile(r"[A-Za-z가-힣]{2,}|\d+")
@@ -201,8 +202,8 @@ def _extract(ctx: GenerationContext, llm: StudioTextGenerator, lines: Sequence[M
         return None
     found: dict[int, list[Mapping[str, Any]]] = {}
     for data in answers:
-        for row in (data or {}).get("rows") or []:
-            if isinstance(row, Mapping) and row.get("no") in asked and isinstance(row.get("facts"), list):
+        for row in rows_of(data, "rows"):
+            if isinstance(row, Mapping) and isinstance(row.get("no"), int) and row["no"] in asked and isinstance(row.get("facts"), list):
                 found.setdefault(row["no"], [item for item in row["facts"] if isinstance(item, Mapping)])
     return found
 
@@ -249,7 +250,7 @@ def _wrong(ctx: GenerationContext, llm: StudioTextGenerator, lines: Sequence[Map
     moved = [at for at, rows in drafts.items() if rows and any(normalize(row["text"]) != normalize(row["quote"]) for row in rows)]
     answers = _ask_all(ctx, llm, [_prompt(_CHECK_SYSTEM, {"rows": [{"no": at, "original": lines[at]["text"], "facts": [row["text"] for row in drafts[at]]} for at in batch]},
                                          _CHECK_SCHEMA, 800, "authoring_fact_check") for batch in _chunks(moved, CHECK_BATCH)]) if moved else []
-    return {row["no"]: str(row.get("why") or "")[:60] for data in answers for row in (data or {}).get("wrong") or [] if isinstance(row, Mapping) and row.get("no") in moved}
+    return {row["no"]: str(row.get("why") or "")[:60] for data in answers for row in rows_of(data, "wrong") if isinstance(row, Mapping) and row.get("no") in moved}
 
 
 def shared(text: str, source: str) -> float:
@@ -310,6 +311,9 @@ def led_by_rfp(facts: Iterable[Mapping[str, Any]]) -> bool:
 
 def is_frame(fact: Mapping[str, Any]) -> bool:
     """참고 제안서의 짜임(「3단계 구조를 유지한다」)을 말하는 사실. 단계 수는 원문에만 남아 있기도 하다."""
+    topic = re.match(r"(.{1,40}?)(?:은|는|이|가)\s", fact["text"])
+    if topic and not _WHOLE.search(topic[1]):  # 「장애 대응은 3단계로 구성한다」는 하는 일이다
+        return False
     return fact["role"] == "reference" and bool(_FRAME.search(fact["text"]) or re.search(r"구조|구성|체계", fact["text"]) and _COUNTED.search(str(fact.get("quote") or "")))
 
 
@@ -351,8 +355,8 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
             {"id": fact["id"], "source": ROLE_NAMES[fact["role"]], "text": fact["text"]} for fact in batch]}, _ASSIGN_SCHEMA, 300 + 40 * len(batch),
             "authoring_fact_assign") for batch in _chunks(left, ASSIGN_BATCH)])
         for data in answers:
-            for row in (data or {}).get("facts") or []:
-                if isinstance(row, Mapping) and row.get("id") in known and (key := section_of(row.get("section"))):
+            for row in rows_of(data, "facts"):
+                if isinstance(row, Mapping) and isinstance(row.get("id"), str) and row["id"] in known and (key := section_of(row.get("section"))):
                     placed.setdefault(row["id"], key)
         if not any(answers):
             break
@@ -373,7 +377,7 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     # 사실이 없거나, 배정된 사실이 제목에 답하지 않는 소목차(「팀 배정」에 검색 요구만)에는 제목에 답하는 사실을 더한다
     found = _ask_all(ctx, llm, [_prompt(_ANSWER_SYSTEM, {"sections": sections, "facts": [{"id": fact["id"], "text": fact["text"]} for fact in rows][:ASSIGN_BATCH]}, _ANSWER_SCHEMA,
                                         300 + 60 * len(sections), "authoring_fact_answers")]) if sections and rows else []
-    answers = {key: [one for one in row["facts"] if one in known][:ANSWERS] for data in found for row in (data or {}).get("rows") or []
+    answers = {key: [one for one in row["facts"] if isinstance(one, str) and one in known][:ANSWERS] for data in found for row in rows_of(data, "rows")
                if isinstance(row, Mapping) and (key := section_of(row.get("section"))) and isinstance(row.get("facts"), list)}
     goals = [fact["id"] for fact in rows if fact["role"] == "input" and fact["kind"] == "background"][:ANSWERS]
     answers.update({row["key"]: goals for row in sections if goals and _WHY.search(row["title"]) and not answers.get(row["key"])})

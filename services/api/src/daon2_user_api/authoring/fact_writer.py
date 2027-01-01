@@ -21,7 +21,7 @@ from ..studio_v2_generation import GenerationContext
 from ..studio_validation import text_field
 from ..studio_workspace import StudioError
 from .call_log import note
-from .diff import normalize, split_sentences
+from .diff import normalize, rows_of, split_sentences
 from .fact_sheet import FOREIGN, ROLE_NAMES, SAME, shared, stray
 from .number_check import differs
 from .rfp import overlap
@@ -415,7 +415,7 @@ def _premise_prompt(group: Sequence[_Draft], rows: Sequence[tuple[_Draft, int]])
 def _premises(made: Any | None, plans: Sequence[str], facts: Sequence[str] = ()) -> dict[int, str]:
     """제안 문장이 확인되지 않은 현재 상태·효과·조건을 깔고 있거나 사실과 어긋나면 (차례 → 그 부분). 문장에 실제로 있는 부분만 받는다."""
     out = {}
-    for row in (made.data.get("results") if made is not None else None) or []:
+    for row in rows_of(made and made.data, "results"):
         no, claim = (row.get("no"), str(row.get("claim") or "").strip()) if isinstance(row, Mapping) else (None, "")
         if isinstance(no, int) and 0 <= no < len(plans) and row.get("kind") != "none" and 0 < len(normalize(claim)) <= 0.6 * len(normalize(plans[no])) \
                 and normalize(claim) in normalize(plans[no]) and not (row.get("kind") == "thing" and _needed(claim, facts)):
@@ -498,15 +498,15 @@ def _units(made: Any | None, count: int) -> dict[int, Mapping[str, Any]]:
     """묶음 안 차례 → 그 소목차의 답. 문장이 하나도 없는 답은 빠진 것으로 본다(하나만 쓸 때는 그대로 받는다)."""
     if made is None:
         return {}
-    if count == 1 and not isinstance(made.data.get("units"), list):
-        return {0: made.data}
+    if count == 1 and not rows_of(made.data, "units"):
+        return {0: made.data if isinstance(made.data, Mapping) else {}}
     out: dict[int, Mapping[str, Any]] = {}
-    units = [row for row in made.data.get("units") or [] if isinstance(row, Mapping)]
+    units = [row for row in rows_of(made.data, "units") if isinstance(row, Mapping)]
     if len(units) == count and sorted(str(row.get("section")) for row in units) != sorted(str(number) for number in range(1, count + 1)):
         units = [{**row, "section": number} for number, row in enumerate(units, 1)]  # 목차 번호를 적었다. 수가 맞으면 물은 차례다
     for row in units:
         if isinstance(row, Mapping) and isinstance(row.get("section"), int) and 1 <= row["section"] <= count \
-                and any(isinstance(one, Mapping) and one.get("sentences") for one in row.get("paragraphs") or []):
+                and any(isinstance(one, Mapping) and one.get("sentences") for one in rows_of(row, "paragraphs")):
             out.setdefault(row["section"] - 1, row)
     return out
 
@@ -514,7 +514,7 @@ def _units(made: Any | None, count: int) -> dict[int, Mapping[str, Any]]:
 def _drafted(task: FactTask, data: Mapping[str, Any], made: Any) -> _Draft:
     known = {fact["id"]: fact for fact in [*task.facts, *task.support, *task.found, *task.answers, *task.method_facts]}
     mine = {fact["id"] for fact in [*task.facts, *task.found, *task.answers]}
-    lines = _gathered([line for number, row in enumerate(data.get("paragraphs") or []) if isinstance(row, Mapping) for line in _lines(row.get("sentences"), number, known, mine)][:MAX_SENTENCES])
+    lines = _gathered([line for number, row in enumerate(rows_of(data, "paragraphs")) if isinstance(row, Mapping) for line in _lines(row.get("sentences"), number, known, mine)][:MAX_SENTENCES])
     lines = _with_methods(lines, task.methods, known)
     wanted, room = [], max(MUST_CHARS, task.target_chars)
     for fact in task.facts:  # 필수 요구는 모두, 나머지는 분량 안에서 빠짐없이 넣는다
@@ -615,7 +615,7 @@ def _mended(ctx: GenerationContext, llm: StudioTextGenerator, groups: Sequence[S
         reasons.update({"빠진 사실": sum(len(draft.absent) for draft in group), "분량 모자람": sum(1 for count in counts if count)})
     note(llm, ctx.context, "authoring_fact_repair", {reason: count for reason, count in reasons.items() if count})
     for (group, fixable, counts), made in zip(jobs, _together(ctx, llm, prompts)[0]):
-        rows = {row["no"]: row.get("parts") for row in (made.data.get("sentences") if made is not None else None) or [] if isinstance(row, Mapping) and isinstance(row.get("no"), int)}
+        rows = {row["no"]: row.get("parts") for row in rows_of(made and made.data, "sentences") if isinstance(row, Mapping) and isinstance(row.get("no"), int)}
         start = 0
         for number, (draft, fixes, count) in enumerate(zip(group, fixable, counts)):
             lines, size = draft.lines, len(draft.lines)
@@ -684,7 +684,7 @@ def _finished(draft: _Draft) -> dict[str, Any]:
     told = [line.text for line in kept if line.kind == "fact"]  # 사실 문장이 이미 한 말을 제안 말투로 한 번 더 하지 않는다
     kept = [line for line in kept if line.kind == "fact" or not any(shared(_core(line.text), text) >= SAME for text in told)]
     kept = kept or [_Line("fact", str(fact["text"]), (fact["id"],), 0, True) for fact in task.answers]
-    open_items = [text for item in draft.data.get("open_items") or [] if (text := re.sub(r"\s*\((?:F\d+[,\s]*)+\)", "", text_field(item, 300) or "") if isinstance(item, str) else "")
+    open_items = [text for item in rows_of(draft.data, "open_items") if (text := re.sub(r"\s*\((?:F\d+[,\s]*)+\)", "", text_field(item, 300) or "") if isinstance(item, str) else "")
                   and len(normalize(text)) >= 2 and not re.search(r"[a-z]+_[a-z]+", text) and not any(normalize(text) in normalize(old) or overlap(text, old) >= 0.6 for old in task.opened)]
     if not kept:
         open_items.append(f"{task.title}: 확인된 자료가 없습니다.")
@@ -695,7 +695,7 @@ def _finished(draft: _Draft) -> dict[str, Any]:
         refs = list(dict.fromkeys(ref for line in rows for one in line.facts if (ref := known[one].get("ref"))))
         paragraphs.append({"text": " ".join(line.text for line in rows), "refs": refs,
                            "sentences": [{"kind": line.kind, "text": line.text, "facts": list(line.facts)} for line in rows]})
-    return {"paragraphs": paragraphs, "open_items": list(dict.fromkeys(open_items)), "terms": draft.data.get("terms") or [], "generation": draft.made}
+    return {"paragraphs": paragraphs, "open_items": list(dict.fromkeys(open_items)), "terms": rows_of(draft.data, "terms"), "generation": draft.made}
 
 
 def _basis(line: _Line, known: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:
