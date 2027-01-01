@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
-from ..document_coverage import lost_approval
+from ..document_coverage import approval_lost
 from ..knowledge_connector_service import ConnectorError
 from ..mcp_client import McpError
 from ..question_external_evidence import DAON2_APPROVED, ExternalEvidenceError
@@ -436,16 +436,16 @@ def _list_rules(packages: Sequence[Mapping[str, str]], run: _Run) -> tuple[list[
     return rules, failed
 
 
-def _lost_approval(rule: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], run: _Run, known: dict[tuple[str, ...], bool]) -> bool:
+def _lost_approval(rule: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], run: _Run, known: dict[tuple[str, ...], bool | None]) -> bool | None:
     """규칙을 만든 문서의 승인이 취소됐는가. 취소는 지식 판본 단위라 판본마다 규칙 하나만 읽는다.
 
-    근거 위치를 모르는 규칙은 알려 주는 것이 없어 같은 판본의 다른 규칙을 읽는다(최대 LOST_CHECKS개). 읽지 못하면 아니라고 본다."""
+    근거 위치를 모르는 규칙은 알려 주는 것이 없어 같은 판본의 다른 규칙을 읽는다(최대 LOST_CHECKS개). 하나도 읽지 못하면 None."""
     def edition(item: Mapping[str, Any]) -> tuple[str, ...]:
         return str(item["package"]["work_package_id"]), str(item["package_id"]), str(item["package_version"])
 
     key = edition(rule)
     if key not in known:
-        known[key] = False
+        known[key] = None
         same = [other for other in rules if edition(other) == key]
         same.sort(key=lambda item: (key[0], item["ruleset_id"]) not in run.details)  # 이미 읽은 규칙부터
         for item in same[:LOST_CHECKS]:
@@ -453,11 +453,9 @@ def _lost_approval(rule: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], 
                 detail = run.rule(item["package"], item["ruleset_id"])
             except _FAILURES:
                 continue
-            if detail.get("lost_approval") or lost_approval(detail):
-                known[key] = True
-                break
-            evidence = detail.get("evidence")
-            if detail.get("outside_scope") or any(isinstance(row, Mapping) and row.get("resolved") is True for row in (evidence if isinstance(evidence, list) else [])):
+            lost = detail["lost_approval"] if "lost_approval" in detail else approval_lost(detail)  # 제외 쪽 규칙은 근거를 뺀 채 온다
+            known[key] = bool(lost)
+            if lost is not None:
                 break
     return known[key]
 
@@ -467,9 +465,9 @@ def published_rules(packages: Sequence[Mapping[str, str]], daon2: Daon2Call, pro
     run = _Run(daon2, lambda _prompt: {}, progress)
     run.waited = MAX_THROTTLE_WAIT_SECONDS
     rules, failed = _list_rules(packages, run)
-    known: dict[tuple[str, ...], bool] = {}
+    known: dict[tuple[str, ...], bool | None] = {}
     live = [rule for rule in rules if not _lost_approval(rule, rules, run, known)]
-    return live, failed or (len(live) < len(rules) >= MAX_RULES_LISTED)
+    return live, failed or None in known.values() or (len(live) < len(rules) >= MAX_RULES_LISTED)  # 승인 여부를 읽지 못한 것도 덜 읽은 것이다
 
 
 def _conditions(formal: Any) -> tuple[list[Mapping[str, Any]], list[list[Mapping[str, Any]]]]:
@@ -609,7 +607,7 @@ def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequen
                 results.append(_row(rule, "undetermined", section, state, undetermined.reason))
             except _FAILURES:
                 results.append(_row(rule, "undetermined", section, state, "호출 실패"))
-    known: dict[tuple[str, ...], bool] = {}
+    known: dict[tuple[str, ...], bool | None] = {}
     for index, rule in enumerate(rules):  # 승인이 취소된 규칙을 초안이 빠뜨린 것처럼 보이지 않는다
         if results[index]["verdict"] == "no_clause" and results[index]["section_key"] is None and _lost_approval(rule, rules, run, known):
             results[index] = _row(rule, "undetermined", None, {}, LOST_REASON)

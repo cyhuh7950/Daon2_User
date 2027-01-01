@@ -209,22 +209,32 @@ class JudgedAnswerTests(unittest.TestCase):
             with patch("daon2_user_api.question_answerability.check_package", check):
                 self.assertEqual(planner.answerability(target, Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None).state, state)
 
-    def missing_state(self, listing, count, details, editions=None):
+    def missing_state(self, listing, count, details, editions=None, asked=("r1",)):
         """규칙을 읽지 않고 「사실 부족」으로 끝난 판정(규칙을 하나로 못 정함). 상태와 읽은 규칙 수를 돌려준다."""
         from unittest.mock import patch
         ids = [f"r{i}" for i in range(1, count + 1)]
-        tools = _Tools(**listing, ruleset_get=details, answerability_check={"rulesets": [
-            {"ruleset_id": one, "package_id": (editions or {}).get(one, "k1"), "package_version": 1} for one in ids]})
+        tools = _Tools(**listing, answerability_check={"rulesets": [
+            {"ruleset_id": one, "package_id": "k", "package_version": (editions or {}).get(one, 1)} for one in ids]})
+        reads, plain = [], tools.call
+
+        def read(context, connector, tool, arguments):
+            if tool != "ruleset_get":
+                return plain(context, connector, tool, arguments)
+            reads.append(arguments["ruleset_id"])
+            tools.answers[tool] = details.get(arguments["ruleset_id"], details["*"]) if isinstance(details, dict) and "*" in details else details
+            return plain(context, connector, tool, arguments)
+
+        tools.call = read
         planner = NotebookKnowledgeEvidence(_Allowing(True), tools)
         target = planner.with_documents(planner.prepare(CTX))
 
         def check(call, *_rest):
             call("answerability_check", {})
-            return Verdict(MISSING, missing=("경과 일수",), judged=count)
+            return Verdict(MISSING, missing=("경과 일수",), asked=asked, judged=count)
 
         with patch("daon2_user_api.question_answerability.check_package", check):
             state = planner.answerability(target, Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None).state
-        return state, sum(1 for call in tools.calls if "ruleset_get" in str(call))
+        return state, len(reads)
 
     def test_conditions_of_a_rule_that_lost_approval_are_not_asked_back(self):
         """규칙을 읽지 않고 끝난 되묻기도 확인한다. 승인 문서 목록이 없거나(유일한 문서가 취소됨) 걸린 규칙이 많아도 같다."""
@@ -237,11 +247,18 @@ class JudgedAnswerTests(unittest.TestCase):
                 with self.subTest(listing=str(listing)[:30], count=count):
                     self.assertEqual(self.missing_state(listing, count, stale), (NO_BASIS, reads))
                     self.assertEqual(self.missing_state(listing, count, fresh), (MISSING, reads))
-            self.assertEqual(self.missing_state(listing, 9, fresh, {"r9": "k2"}), (MISSING, 2))
+            unknown = {"evidence": [{"evidence_id": "e1", "resolved": False}]}
+            # 되묻는 조건과 무관한 판본의 취소는 되묻기를 막지 않는다. 위치를 모르는 규칙이면 같은 판본의 다음 규칙을 읽는다
+            self.assertEqual(self.missing_state(listing, 9, {"*": fresh, "r9": stale}, {"r9": 2}), (MISSING, 1))
+            self.assertEqual(self.missing_state(listing, 9, {"*": fresh, "r9": stale}, {"r9": 2}, asked=("r1", "r9")), (NO_BASIS, 2))
+            self.assertEqual(self.missing_state(listing, 9, {"*": stale, "r1": unknown}), (NO_BASIS, 2))
+            self.assertEqual(self.missing_state(listing, 9, unknown), (MISSING, 3))
+            self.assertEqual(self.missing_state(listing, 9, stale, asked=()), (MISSING, 0))
             self.assertEqual(self.missing_state(listing, 1, ConnectorError("UPSTREAM_UNAVAILABLE", status=502))[0], MISSING)
         partial = {"list_approved_documents": listed(("doc-1", "run-1", cov()))}
         excluded = {"evidence": [{"document_id": "doc-1", "resolved": True, "page_no": 3}]}
-        self.assertEqual(self.missing_state(partial, 9, excluded)[0], MISSING)  # 대표로 읽은 규칙의 제외 쪽은 다른 규칙과 무관하다
+        self.assertEqual(self.missing_state(partial, 9, excluded)[0], MISSING)  # 걸린 규칙이 많으면 승인 취소만 본다
+        self.assertEqual(self.missing_state(partial, 9, ConnectorError("UPSTREAM_UNAVAILABLE", status=502))[0], MISSING)
 
     def test_names_of_concepts_that_lost_approval_are_not_used(self):
         """규칙은 승인분이어도 조건·결과가 가리키는 개념의 근거가 취소분이면 그 이름을 쓰지 않는다."""

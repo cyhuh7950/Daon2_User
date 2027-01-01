@@ -195,6 +195,14 @@ def lost_approval(detail: Mapping[str, Any]) -> bool:
     return isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("source_approved") is False for row in rows)
 
 
+def approval_lost(detail: Mapping[str, Any]) -> bool | None:
+    """lost_approval과 같되, 위치를 아는 근거가 하나도 없어 승인 여부를 알려 주지 않으면 None."""
+    if lost_approval(detail):
+        return True
+    rows = detail.get("evidence")
+    return False if isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("resolved", "document_id" in row) is True for row in rows) else None
+
+
 def usable(scope: DocumentScope | None, detail: Mapping[str, Any]) -> bool:
     """게시된 지식을 근거로 써도 되는가. 승인 문서 목록을 받지 못했어도 승인이 사라진 근거는 쓰지 않는다."""
     return not lost_approval(detail) if scope is None else scope.trusts(detail)
@@ -303,8 +311,8 @@ def points_at_same_page(question: str) -> bool:
 
 
 def within_scope(scope: DocumentScope | None, detail: Mapping[str, Any]) -> Mapping[str, Any]:
-    """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다. 승인이 취소된 것이면 그것도 알린다."""
-    return detail if usable(scope, detail) else {**detail, "evidence": [], "outside_scope": True, "lost_approval": lost_approval(detail)}
+    """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다. 근거를 빼므로 승인 취소 여부를 함께 알린다."""
+    return detail if usable(scope, detail) else {**detail, "evidence": [], "outside_scope": True, "lost_approval": approval_lost(detail)}
 
 
 _PAGE = re.compile(r"(?:제\s*)?(\d{1,4})\s*(?:[~∼〜–-]\s*(\d{1,4})\s*)?(?:쪽|페이지)(?!(?:으로|로)|\s*[은는을를]?\s*(?:짜리|이내|이하|이상|정도|분량|내외|안팎|안으로|까지|부터|말고|빼|제외|이외|외에|보고서|요약본))|\bp\.?\s*(\d{1,4})\b", re.IGNORECASE)
