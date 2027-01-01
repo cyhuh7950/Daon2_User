@@ -55,6 +55,8 @@ test("답변 비교는 API와 작업자에만 켜지며 기본은 꺼짐이고, 
       assert.equal(service.environment.DAON_SYSTEM_ADMIN_USER_IDS, document.services.api.environment.DAON_SYSTEM_ADMIN_USER_IDS, name);
     } else assert.equal(Object.hasOwn(service.environment || {}, flag), false, name);
   }
+  const ysna = parse(await readFile(new URL("compose.ysna.yaml", composeUrl), "utf8"));
+  assert.deepEqual(Object.entries(ysna.services).filter(([, service]) => service.environment?.[flag] === "true").map(([name]) => name).sort(), ["api", "studio-v2-worker"]);
 });
 
 test("S39 적용 flag는 API에만 전달하며 미설정 false·명시 true 계약을 보존한다", async () => {
