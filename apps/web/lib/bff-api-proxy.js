@@ -73,6 +73,7 @@ const STUDIO_NOTICE_QUERY = new Set(["notebook_id"]);
 const STUDIO_LIFECYCLE_EMPTY_QUERY = new Set();
 const RESTORE_ACTIONS = new Set(["execute", "cancel"]);
 const GROUNDED_QUESTION_TIMEOUT_MS = null;
+const COMPARISON_SET_REQUEST_BYTES = 1_200_000;
 
 export class BffConfigurationError extends Error {
   constructor(code) {
@@ -293,6 +294,30 @@ function mcpConnectionRoute(method, segments) {
   return ["credential", "tools"].includes(segments[2]) ? make(`${path}/${segments[2]}`, ["PUT"]) : null;
 }
 
+// 답변 비교(WO-N18): 서버가 시스템 관리자만 허용한다. 지금 연 작업공간을 workspace_id로 꼭 보낸다.
+// 사례 세트는 1MB 파일까지 받고, 지식 서버를 읽는 길은 오래 기다린다.
+function answerComparisonRoute(method, segments) {
+  const rest = segments.slice(2);
+  const make = (path, methods, extra = {}) => methods.includes(method)
+    ? { path: `/api/v1/admin/answer-comparison${path}`, query: new Set(["workspace_id"]), strictQuery: true, csrfProvenanceRequired: method !== "GET", maxRequestBytes: 32 * 1024, ...extra } : { methodRejected: true };
+  const write = method !== "GET";
+  const set = write ? { timeoutMs: 60_000, maxRequestBytes: COMPARISON_SET_REQUEST_BYTES } : {};
+  if (rest.length === 1 && rest[0] === "options") return make("/options", ["GET"], { timeoutMs: 60_000 });
+  if (rest.length === 1 && rest[0] === "sets") return make("/sets", ["GET", "POST"], set);
+  if (rest.length === 2 && rest[0] === "sets" && /^acs-[0-9a-f]{32}$/u.test(rest[1])) return make(`/sets/${rest[1]}`, ["GET", "PUT", "DELETE"], set);
+  if (rest.length === 1 && rest[0] === "runs") return make("/runs", ["GET", "POST"], write ? { timeoutMs: 60_000 } : {});
+  if (rest[0] !== "runs" || !/^acr-[0-9a-f]{32}$/u.test(rest[1] ?? "")) return null;
+  const run = `/runs/${rest[1]}`;
+  if (rest.length === 2) return make(run, ["GET", "DELETE"]);
+  if (rest.length === 3 && ["stop", "resume", "retry"].includes(rest[2])) return make(`${run}/${rest[2]}`, ["POST"]);
+  if (rest.length === 3 && rest[2] === "compare") return make(`${run}/compare`, ["GET"], { query: new Set(["workspace_id", "with"]) });
+  if (rest.length === 3 && rest[2] === "export") return make(`${run}/export`, ["GET"], { timeoutMs: 60_000 });
+  if (rest[2] !== "cases" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/u.test(rest[3] ?? "") || !/^[1-3]$/u.test(rest[4] ?? "")) return null;
+  const pair = `${run}/cases/${rest[3]}/${rest[4]}`;
+  if (rest.length === 5) return make(pair, ["GET"]);
+  return rest.length === 6 && rest[5] === "marks" ? make(`${pair}/marks`, ["POST"]) : null;
+}
+
 // TTS 엔진 관리(WO-F7T): 관리 작업은 서버가 시스템 관리자만 허용한다. 요청 본문에는 API 키가 있을 수 있어 응답·로그에 남기지 않는다.
 function ttsEngineRoute(method, segments) {
   const write = method !== "GET";
@@ -355,6 +380,10 @@ function routeFor(method, segments) {
   if (segments.length === 2 && segments[0] === "admin" && segments[1] === "export-policy") {
     return method === "GET" || method === "PUT"
       ? { path: "/api/v1/admin/export-policy", query: new Set(), strictQuery: true, csrfProvenanceRequired: method === "PUT" } : { methodRejected: true };
+  }
+  if (segments[0] === "admin" && segments[1] === "answer-comparison") {
+    const comparison = answerComparisonRoute(method, segments);
+    if (comparison) return comparison;
   }
   if (segments[0] === "admin" && segments[1] === "tts-engines") {
     const engine = ttsEngineRoute(method, segments);

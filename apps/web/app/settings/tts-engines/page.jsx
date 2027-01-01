@@ -15,7 +15,7 @@ const api = {
 
 export default function TtsEnginesPage() {
   return <main className="knowledge-connectors-page">
-    <nav className="organization-settings-navigation"><a href="/notebooks">Notebook으로</a> · <a href="/settings/model-connections">모델 연결</a> · <a href="/settings/knowledge-connectors">지식 연결</a> · <a href="/settings/authoring-templates">작성 템플릿</a></nav>
+    <nav className="organization-settings-navigation"><a href="/notebooks">Notebook으로</a> · <a href="/settings/model-connections">모델 연결</a> · <a href="/settings/knowledge-connectors">지식 연결</a> · <a href="/settings/authoring-templates">작성 템플릿</a> · <a href="/settings/answer-comparison">답변 비교</a></nav>
     <TtsEnginesPane api={api} />
   </main>;
 }
