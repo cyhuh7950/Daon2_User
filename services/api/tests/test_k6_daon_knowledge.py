@@ -28,9 +28,9 @@ class SlowToolTimeoutTests(unittest.TestCase):
     def test_service_passes_the_longer_timeout_only_for_slow_tools(self):
         calls = []
         client = SimpleNamespace(_connection=object(), call_tool=lambda name, arguments, **kw: calls.append((name, kw)) or "ok")
-        view = {"status": "verified", "allowed_scopes": [], "virtual": True, "limits": {}}
+        view = {"kind": "daon2", "endpoint_url": "https://example.test/mcp", "status": "verified", "allowed_scopes": [], "virtual": True, "limits": {}}
         service = KnowledgeConnectorService.__new__(KnowledgeConnectorService)
-        service._egress_gate = None
+        service._egress_gate, service._allow_private, service._private_approved_endpoint = None, False, None
         with patch.object(KnowledgeConnectorService, "_client", return_value=(client, view)):
             ctx = ConnectorContext("t", "a")
             service.call(ctx, "kc", "graphrag_query", {"scope": {}, "mode": "local", "query": "q"})
@@ -531,11 +531,12 @@ class VerifyNarrowingTests(unittest.TestCase):
     def service(self, narrow_error=None):
         from contextlib import contextmanager
         svc = KnowledgeConnectorService.__new__(KnowledgeConnectorService)
+        svc._allow_private, svc._private_approved_endpoint = False, None
         self.updates = []
         test = self
         client = SimpleNamespace(connect=lambda: SimpleNamespace(protocol_version="2026-07-28"),
                                  list_tools=lambda: [{"name": n} for n in ("search_document_evidence", "list_knowledge_scopes", "get_document_text")])
-        view = {"kind": "daon2_rag", "allowed_tools": sorted(KIND_TOOLS["daon2_rag"]), "version": 1}
+        view = {"kind": "daon2_rag", "endpoint_url": "https://example.test/mcp", "allowed_tools": sorted(KIND_TOOLS["daon2_rag"]), "version": 1}
         svc._client = lambda context, cid: (client, view)
 
         def set_tools(context, cid, tools, version):
