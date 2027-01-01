@@ -746,6 +746,30 @@ def test_rule_without_located_evidence_does_not_settle_the_edition(unreadable):
     assert by_id(result)["r2"]["reason"] == "승인이 취소된 문서의 규칙" and result["summary"]["undetermined"] == 2
 
 
+@pytest.mark.parametrize(("interpretation", "before"), [(answers(("applies", Q_APPLY), ("not_applies", Q_DENY)), "match"),
+                                                        (answers(("not_stated", ""), ("not_stated", "")), "no_clause")])
+def test_rule_with_a_section_is_not_judged_when_its_edition_lost_approval(interpretation, before):
+    """근거 위치를 모르는 규칙은 스스로 취소를 알려 주지 않는다. 같은 판본의 다른 규칙이 알려 준다."""
+    def check(*rules):
+        return by_id(run_rule_consistency([WP], SECTIONS, FakeDaon2({"wp-a": list(rules)}), FakeModel(map_all(none=("R2",)), interpretation)))["r1"]
+
+    first = {**spec("r1"), "evidence": UNKNOWN}
+    assert check(first)["verdict"] == before
+    row = check(first, {**spec("r2"), "evidence": LOST})
+    assert (row["verdict"], row.get("reason"), row["scenarios"], row["evidence"]) == ("undetermined", "승인이 취소된 문서의 규칙", [], []) and row["section_key"]
+
+
+def test_edition_check_reads_few_rules_and_tells_unknown_from_unread():
+    from daon2_user_api.authoring.rule_consistency import published_rules
+    daon2 = FakeDaon2({"wp-a": [{**spec(f"r{i}"), "evidence": UNKNOWN} for i in range(6)]})
+    rules, incomplete = published_rules([WP], daon2)
+    assert (len(rules), incomplete, daon2.count("ruleset_get")) == (6, False, 3)  # 모두 읽었지만 알려 주는 것이 없다
+    daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": UNKNOWN}, {**spec("r2"), "evidence": LOST}]})
+    daon2.fail[("ruleset_get", "r2")] = McpError("LIMIT_EXCEEDED", status=429)
+    rules, incomplete = published_rules([WP], daon2)
+    assert (len(rules), incomplete) == (2, True)
+
+
 def test_plan_list_says_when_it_was_not_fully_read():
     from daon2_user_api.authoring.rule_consistency import MAX_RULES_LISTED, published_rules
     daon2 = FakeDaon2({"wp-a": [spec("r1")]})

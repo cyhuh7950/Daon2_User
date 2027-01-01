@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from daon2_user_api.mcp_client import McpError
 from daon2_user_api.answer_process import safe_answer_process
 from daon2_user_api.document_coverage import CANNOT_ANSWER, COVERAGE_RULE
 from daon2_user_api.knowledge_connector_service import ConnectorError
@@ -209,12 +210,12 @@ class JudgedAnswerTests(unittest.TestCase):
             with patch("daon2_user_api.question_answerability.check_package", check):
                 self.assertEqual(planner.answerability(target, Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None).state, state)
 
-    def missing_state(self, listing, count, details, editions=None, asked=("r1",)):
+    def missing_state(self, listing, count, details, editions=None, asked=("r1",), via="answerability_check"):
         """규칙을 읽지 않고 「사실 부족」으로 끝난 판정(규칙을 하나로 못 정함). 상태와 읽은 규칙 수를 돌려준다."""
         from unittest.mock import patch
         ids = [f"r{i}" for i in range(1, count + 1)]
-        tools = _Tools(**listing, answerability_check={"rulesets": [
-            {"ruleset_id": one, "package_id": "k", "package_version": (editions or {}).get(one, 1)} for one in ids]})
+        tools = _Tools(**listing, **{via: {"rulesets": [
+            {"ruleset_id": one, "package_id": "k", "package_version": (editions or {}).get(one, 1)} for one in ids]}})
         reads, plain = [], tools.call
 
         def read(context, connector, tool, arguments):
@@ -229,7 +230,7 @@ class JudgedAnswerTests(unittest.TestCase):
         target = planner.with_documents(planner.prepare(CTX))
 
         def check(call, *_rest):
-            call("answerability_check", {})
+            call(via, {})
             return Verdict(MISSING, missing=("경과 일수",), asked=asked, judged=count)
 
         with patch("daon2_user_api.question_answerability.check_package", check):
@@ -238,6 +239,7 @@ class JudgedAnswerTests(unittest.TestCase):
 
     def test_conditions_of_a_rule_that_lost_approval_are_not_asked_back(self):
         """규칙을 읽지 않고 끝난 되묻기도 확인한다. 승인 문서 목록이 없거나(유일한 문서가 취소됨) 걸린 규칙이 많아도 같다."""
+        from unittest.mock import patch
         stale = {"evidence": [{"document_id": "doc-1", "resolved": False, "source_approved": False}]}
         fresh = {"evidence": [{"document_id": "doc-1", "resolved": True, "page_no": 1}]}
         full = {"list_approved_documents": listed(("doc-1", "run-2", cov(run="run-2", excluded=())))}
@@ -254,6 +256,12 @@ class JudgedAnswerTests(unittest.TestCase):
             self.assertEqual(self.missing_state(listing, 9, {"*": stale, "r1": unknown}), (NO_BASIS, 2))
             self.assertEqual(self.missing_state(listing, 9, unknown), (MISSING, 3))
             self.assertEqual(self.missing_state(listing, 9, stale, asked=()), (MISSING, 0))
+            # 고른 규칙만 바로 판정하면 같은 판본의 다른 규칙은 규칙 목록으로 안다
+            self.assertEqual(self.missing_state(listing, 3, {"*": stale, "r1": unknown}, via="ruleset_list"), (NO_BASIS, 2))
+            self.assertEqual(self.missing_state(listing, 3, {"*": stale, "r1": unknown}, {"r1": 2}, via="ruleset_list"), (MISSING, 1))
+            with patch("daon2_user_api.question_external_evidence.time.sleep") as pause:  # 한도가 차 있어도 통틀어 한 번만 기다린다
+                self.assertEqual(self.missing_state(listing, 9, McpError("LIMIT_EXCEEDED", status=429))[0], MISSING)
+            self.assertEqual(pause.call_count, 1)
             self.assertEqual(self.missing_state(listing, 1, ConnectorError("UPSTREAM_UNAVAILABLE", status=502))[0], MISSING)
         partial = {"list_approved_documents": listed(("doc-1", "run-1", cov()))}
         excluded = {"evidence": [{"document_id": "doc-1", "resolved": True, "page_no": 3}]}

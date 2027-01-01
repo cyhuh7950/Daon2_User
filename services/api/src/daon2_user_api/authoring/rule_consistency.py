@@ -439,23 +439,25 @@ def _list_rules(packages: Sequence[Mapping[str, str]], run: _Run) -> tuple[list[
 def _lost_approval(rule: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], run: _Run, known: dict[tuple[str, ...], bool | None]) -> bool | None:
     """규칙을 만든 문서의 승인이 취소됐는가. 취소는 지식 판본 단위라 판본마다 규칙 하나만 읽는다.
 
-    근거 위치를 모르는 규칙은 알려 주는 것이 없어 같은 판본의 다른 규칙을 읽는다(최대 LOST_CHECKS개). 하나도 읽지 못하면 None."""
+    근거 위치를 모르는 규칙은 알려 주는 것이 없어 같은 판본의 다른 규칙을 읽는다(새로 읽는 것은 최대 LOST_CHECKS개).
+    읽지 못한 것이 있어 알 수 없으면 None."""
     def edition(item: Mapping[str, Any]) -> tuple[str, ...]:
         return str(item["package"]["work_package_id"]), str(item["package_id"]), str(item["package_version"])
 
     key = edition(rule)
     if key not in known:
-        known[key] = None
+        known[key] = False
         same = [other for other in rules if edition(other) == key]
-        same.sort(key=lambda item: (key[0], item["ruleset_id"]) not in run.details)  # 이미 읽은 규칙부터
-        for item in same[:LOST_CHECKS]:
+        read = [item for item in same if (key[0], item["ruleset_id"]) in run.details]
+        for item in [*read, *[item for item in same if item not in read][:LOST_CHECKS]]:  # 이미 읽은 규칙부터
             try:
                 detail = run.rule(item["package"], item["ruleset_id"])
             except _FAILURES:
+                known[key] = None
                 continue
             lost = detail["lost_approval"] if "lost_approval" in detail else approval_lost(detail)  # 제외 쪽 규칙은 근거를 뺀 채 온다
-            known[key] = bool(lost)
             if lost is not None:
+                known[key] = lost
                 break
     return known[key]
 
@@ -608,9 +610,9 @@ def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequen
             except _FAILURES:
                 results.append(_row(rule, "undetermined", section, state, "호출 실패"))
     known: dict[tuple[str, ...], bool | None] = {}
-    for index, rule in enumerate(rules):  # 승인이 취소된 규칙을 초안이 빠뜨린 것처럼 보이지 않는다
-        if results[index]["verdict"] == "no_clause" and results[index]["section_key"] is None and _lost_approval(rule, rules, run, known):
-            results[index] = _row(rule, "undetermined", None, {}, LOST_REASON)
+    for index, rule in enumerate(rules):  # 승인이 취소된 규칙으로 판정하거나, 초안이 빠뜨린 것처럼 보이지 않는다
+        if results[index]["verdict"] != "undetermined" and _lost_approval(rule, rules, run, known):
+            results[index] = _row(rule, "undetermined", by_key.get(results[index]["section_key"]), {}, LOST_REASON)
     results.sort(key=lambda row: _VERDICT_ORDER[row["verdict"]])
     summary = {name: sum(1 for row in results if row["verdict"] == name) for name in ("match", "mismatch", "no_clause", "undetermined")}
     seen: dict[str, dict[str, Any]] = {}
