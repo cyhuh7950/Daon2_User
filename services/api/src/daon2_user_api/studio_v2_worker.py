@@ -444,6 +444,8 @@ def main() -> None:
                                        settings.worker_id)
     try:
         worker.release_own_leases(exclusive=identity is not None)
+        from .answer_comparison_worker import start as start_answer_comparison
+        start_answer_comparison(cloud_store, worker_id=settings.worker_id, database_dsn=settings.database_dsn, shutdown=stop, exclusive=identity is not None)
         worker.run_forever(stop, poll_seconds=settings.poll_seconds)
     finally:
         if identity is not None:

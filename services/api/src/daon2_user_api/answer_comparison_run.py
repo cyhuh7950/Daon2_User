@@ -14,7 +14,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
@@ -28,13 +28,38 @@ _PAGES = 40
 _BUSY = {"LIMIT_EXCEEDED", "MCP_RATE_LIMITED"}  # 지식 서버의 분당 한도. 잠시 기다리면 풀린다
 _WAITS = (10, 20, 30, 30)
 _WINDOW = 61.0
+DEADLINE = "DEADLINE"  # 한 갈래가 정한 시간을 넘김. 멈추는 것이 아니라 그 답의 실패로 적는다
+
+
+class Halted(BaseException):
+    """더 부르지 말라는 뜻. 질문 처리의 오류 처리에 잡히지 않아야 하므로 Exception이 아니다."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class OpenGate:
+    """모델과 지식 연결을 부르기 직전에 거치는 문. 막을 것이 없으면 그냥 지나간다."""
+
+    def begin(self) -> None:
+        """한 갈래의 답이나 판본 읽기를 시작한다."""
+
+    def model(self) -> None:
+        """모델 호출 직전. 막으려면 Halted를 던진다."""
+
+    def knowledge(self) -> None:
+        """지식 연결 호출 직전."""
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
 
 
 class RecordingTransport:
     """모델 호출마다 응답이 밝힌 모델 이름을 적는다. 보낸 글은 원문 질문이 들어 있는지만 보고 남기지 않는다."""
 
-    def __init__(self, transport: Any, question: str) -> None:
-        self._transport, self._question = transport, question
+    def __init__(self, transport: Any, question: str, gate: Any = OpenGate()) -> None:
+        self._transport, self._question, self._gate = transport, question, gate
         self.calls: list[ModelCall] = []
         self.question_sent = False
 
@@ -44,6 +69,7 @@ class RecordingTransport:
         self.question_sent |= any(self._question in text or quoted in text for text in texts)
         settings = tuple((name, str(payload[name])) for name in _SETTINGS if name in payload)
         step = "answer" if any(text.startswith("{") and '"evidence"' in text for text in texts) else "prepare"
+        self._gate.model()
         at = len(self.calls)
         self.calls.append(ModelCall(urlsplit(url).hostname or "", str(payload.get("model") or ""), None, settings, step))  # 답이 오지 않으면 확인하지 못한 것이다
         response = send()
@@ -62,11 +88,14 @@ class RecordingTransport:
 
 
 class RecordingConnectors:
-    """지식 연결 호출을 그대로 넘기고, 온톨로지 쪽 도구 이름과 찾은 문서의 판본만 적는다."""
+    """지식 연결 호출을 그대로 넘기고, 온톨로지 쪽 도구 이름과 찾은 문서의 판본만 적는다.
 
-    def __init__(self, connectors: Any, daon2_id: str | None) -> None:
-        self._connectors, self._daon2_id = connectors, daon2_id
+    문서 연결(document_ids)이 아니면 모두 온톨로지 쪽으로 적는다. 도중에 새로 생긴 연결을 부른 것도 놓치지 않는다."""
+
+    def __init__(self, connectors: Any, document_ids: Collection[str], gate: Any = OpenGate()) -> None:
+        self._connectors, self._document_ids, self._gate = connectors, frozenset(document_ids), gate
         self.tools: list[str] = []
+        self.used: list[tuple[str, str, bool, int]] = []
         self.documents: set[tuple[str, str]] = set()
         self.failures: list[str] = []
 
@@ -74,34 +103,43 @@ class RecordingConnectors:
         return getattr(self._connectors, name)
 
     def call(self, context: Any, connector_id: str, tool: str, arguments: Mapping[str, Any]) -> Any:
-        if connector_id == self._daon2_id:
+        self._gate.knowledge()
+        kind = DOCUMENTS if connector_id in self._document_ids else ONTOLOGY
+        if kind == ONTOLOGY:
             self.tools.append(tool)
         try:
             result = self._connectors.call(context, connector_id, tool, arguments)
         except Exception as failure:
             self.failures.append(str(getattr(failure, "code", type(failure).__name__)))
+            self.used.append((kind, tool, False, 0))
             raise
+        self.used.append((kind, tool, True, _count(result.structured)))
         rows = result.structured.get("result") if tool == "search_document_evidence" and isinstance(result.structured, Mapping) else None
         self.documents |= {_document(row) for row in rows or []}
         return result
 
 
-def _patient(read: Callable[[], Any]) -> Any:
+def _count(page: Any) -> int:
+    """응답에 든 첫 목록의 길이. 목록이 없는 답(판정 하나 따위)은 1건으로 센다."""
+    return next((len(value) for value in page.values() if isinstance(value, list)), 1) if isinstance(page, Mapping) else 0
+
+
+def _patient(read: Callable[[], Any], sleep: Callable[[float], None] = lambda seconds: time.sleep(seconds)) -> Any:
     for wait in (*_WAITS, None):
         try:
             return read()
         except Exception as failure:  # noqa: BLE001
             if wait is None or getattr(failure, "code", "") not in _BUSY:
                 raise
-            time.sleep(wait)
+            sleep(wait)
 
 
-def _all(name: str, read: Callable[[dict[str, Any]], Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def _all(name: str, read: Callable[[dict[str, Any]], Mapping[str, Any]], sleep: Callable[[float], None] = lambda seconds: time.sleep(seconds)) -> list[Mapping[str, Any]]:
     """목록을 끝까지 읽는다. 끝에 닿지 못하면 실패다(일부만 보고 판본이 같다고 하지 않는다)."""
     rows: list[Mapping[str, Any]] = []
     asked: dict[str, Any] = {"limit": 50}
     for _ in range(_PAGES):
-        page = _patient(lambda: read(asked))
+        page = _patient(lambda: read(asked), sleep)
         rows += page[name]
         if not page.get("next_cursor"):
             return rows
@@ -153,7 +191,12 @@ def outcome_of(state: str | None, result: Any) -> str:
 
 
 class Runner:
-    def __init__(self, workspace: str, notebook: str, actor: str = "admin", tenant: str = "admin") -> None:
+    """package를 주면 노트북의 선택 대신 그 업무 패키지로 답한다. 그때 notebook은 DB에 없는 형식만 맞는 값이다.
+
+    model은 직접 고른 모델({connection_id, model_id, reasoning_level})이고, 없으면 운영처럼 작업공간 기본 모델과 그 추론 수준 규칙을 탄다."""
+
+    def __init__(self, workspace: str, notebook: str, actor: str = "admin", tenant: str = "admin", *, store: Any = None,
+                 package: Mapping[str, str] | None = None, model: Mapping[str, Any] | None = None, gate: Any = OpenGate(), settings: Any = None) -> None:
         from .cloud_storage import PostgresCloudStore
         from .document_understanding_adapter import UrlLibDocumentUnderstandingTransport
         from .egress_policy import EgressPolicyService
@@ -167,10 +210,10 @@ class Runner:
         from .runtime import RuntimeSettings
         from .workspace_model_defaults import PostgresWorkspaceModelResolver
 
-        settings = RuntimeSettings.from_env()
+        settings = settings or RuntimeSettings.from_env()
         if settings.provider_credential_key_file is None or settings.cloud_database_dsn is None:
             raise SystemExit("RUNTIME_NOT_CONFIGURED")
-        store = PostgresCloudStore(settings.cloud_database_dsn)
+        store = store or PostgresCloudStore(settings.cloud_database_dsn)
         cipher = ProviderCredentialCipher(settings.provider_credential_key_file.read_bytes(), encryption_key_version=1)
         policy = EgressPolicyService(PostgresEgressPolicyRepository(store))
         self._store, self._transport = store, UrlLibDocumentUnderstandingTransport()
@@ -181,53 +224,100 @@ class Runner:
         self._scope = KnowledgeScopeContext(tenant, workspace, actor, "answer-comparison", settings.policy_version)
         self._context = lambda: QuestionContext(tenant, workspace, actor, f"cmp-{uuid4().hex}", settings.policy_version, notebook)
         self._notebook = notebook
-        found = self._scopes(self._connectors).daon2_target(self._scope)
-        self._daon2_id = found[1] if found else None
+        self._package, self._model, self._gate = package, model, gate
         self._last_call = -_WINDOW
 
     def _scopes(self, connectors: Any) -> Any:
         from .knowledge_scope_service import KnowledgeScopeService
 
-        return KnowledgeScopeService(self._store, connectors, self._shared)
+        scopes = KnowledgeScopeService(self._store, connectors, self._shared)
+        if self._package is not None:  # 승인 목록 확인(evidence_target)은 그대로 거친다
+            scopes.selection = lambda _context, _notebook: {"items": [dict(self._package)]}  # type: ignore[method-assign]
+        return scopes
+
+    def _connections(self) -> tuple[frozenset[str], frozenset[str]]:
+        """(문서 연결, 온톨로지 연결)의 식별값. 갈래마다 새로 읽는다. 온톨로지 연결이 둘이면 하나만 빼서는 다음 것을 쓴다."""
+        from .knowledge_connector_service import ConnectorContext
+
+        scope = self._scope
+        rows = self._connectors.list(ConnectorContext(scope.tenant_id, scope.actor_id, scope.trace_id, scope.workspace_id, scope.policy_version, self._shared))
+        return tuple(frozenset(row["connector_id"] for row in rows if row["kind"] == kind) for kind in ("daon2_rag", "daon2"))  # type: ignore[return-value]
+
+    def model_in_use(self) -> tuple[str, str] | None:
+        """지금 답할 모델(연결, 모델). 쓸 수 없으면 None."""
+        from .workspace_model_defaults import WorkspaceModelContext, WorkspaceModelUnavailable
+
+        scope, chosen = self._scope, self._model or {}
+        try:
+            with self._resolver.resolve(WorkspaceModelContext(scope.tenant_id, scope.workspace_id, scope.actor_id), "text_generation",
+                                        connection_id=chosen.get("connection_id"), model_id=chosen.get("model_id")) as resolved:
+                self._allowed = self._egress.authorize_plan(self._context(), resolved, b"{}")
+                return resolved.connection_id, resolved.model_id
+        except WorkspaceModelUnavailable:
+            return None
+
+    def blocked(self) -> str | None:
+        """시작할 수 없는 이유. 운영과 같은 모델·전송 정책·승인 목록·온톨로지 연결을 실제로 확인한다."""
+        from .question_external_evidence import NotebookKnowledgeEvidence
+
+        if self.model_in_use() is None:
+            return "MODEL_UNAVAILABLE"
+        if not self._allowed:
+            return "EGRESS_NOT_ALLOWED"
+        target = _patient(lambda: NotebookKnowledgeEvidence(self._scopes(self._connectors), self._connectors).prepare(self._context()), self._gate.sleep)
+        if target is None:
+            return "PACKAGE_UNAVAILABLE"
+        return None if target.daon2_connector_id is not None and target.answerability else "ONTOLOGY_UNAVAILABLE"
 
     def _rest(self) -> None:
         """판본을 읽느라 쓴 분당 한도가 답의 온톨로지 호출을 막지 않게, 마지막 호출에서 1분이 지나기를 기다린다."""
-        time.sleep(max(0.0, self._last_call + _WINDOW - time.monotonic()))
+        self._gate.sleep(max(0.0, self._last_call + _WINDOW - time.monotonic()))
 
     def ask(self, question: str, arm: str) -> ArmRun:
         from .question_answering_service import QuestionAnsweringService
         from .question_external_evidence import NotebookKnowledgeEvidence
         from .question_tools import QuestionToolState
 
-        transport, connectors = RecordingTransport(self._transport, question), RecordingConnectors(self._connectors, self._daon2_id)
+        self._gate.begin()
+        documents, ontology = self._connections()
+        transport, connectors = RecordingTransport(self._transport, question, self._gate), RecordingConnectors(self._connectors, documents, self._gate)
         if arm == ONTOLOGY:
             self._rest()
         states: list[str] = []
         service = QuestionAnsweringService(self._resolver, _NoStore(), None, None, transport, self._egress)  # type: ignore[arg-type]
         planner = NotebookKnowledgeEvidence(self._scopes(connectors), connectors)
         service.set_external_evidence(planner.search, planner=planner, answerability_audit=lambda _context, trace: states.append(str(trace.get("state"))))
-        without = frozenset({self._daon2_id} if arm == DOCUMENTS and self._daon2_id else ())
+        without = ontology if arm == DOCUMENTS else frozenset()
+        if self._model is not None:
+            service.set_model_selection_reader(lambda *_args: dict(self._model or {}))
         service.set_question_tools_reader(lambda *_args, **_options: QuestionToolState(True, without, ()))
         fresh = service._all_history is None and service._external_history is None and not service._external_cache  # noqa: SLF001
         started, result, error = time.monotonic(), None, None
         try:
             result = service.ask(self._context(), run_id=f"cmp-{uuid4().hex}", source_id=None, source_version_id=None, question=question, context_mode="general_ungrounded")
+        except Halted as halted:
+            if halted.code != DEADLINE:
+                raise
+            error = halted.code
         except Exception as failure:  # noqa: BLE001 - 한 사례의 실패가 나머지를 멈추지 않는다. 코드만 남긴다
             error = str(getattr(failure, "code", type(failure).__name__))
         self._last_call = time.monotonic() if connectors.tools else self._last_call
         state = states[-1] if states else None
         if error is None and connectors.failures and outcome_of(state, result) == FAILED:
             error = connectors.failures[-1]  # 연결·한도 때문에 확인하지 못한 것은 답의 잘못이 아니다
+        cited = tuple(getattr(result, "external_citations", ()) or ())
         return ArmRun(arm, FAILED if result is None else outcome_of(state, result), "" if result is None else result.result.answer, tuple(transport.calls),
                       tuple(connectors.tools), frozenset(connectors.documents), transport.question_sent, fresh, state is not None, error, round(time.monotonic() - started, 1),
-                      () if result is None else tuple(item.chunk.text for item in getattr(result, "external_citations", ())))
+                      tuple(item.chunk.text for item in cited), tuple((str(item.document_name or ""), int(item.page)) for item in cited), tuple(connectors.used))
 
     def edition(self) -> Edition | None:
         """업무 패키지마다 승인 문서의 판본, 게시 규칙의 개정, 온톨로지 스냅샷을 끝까지 읽는다. 하나라도 읽지 못하면 None."""
         from .question_external_evidence import NotebookKnowledgeEvidence
 
+        self._gate.begin()
         try:
-            planner = NotebookKnowledgeEvidence(self._scopes(self._connectors), self._connectors)
+            connectors = RecordingConnectors(self._connectors, self._connections()[0], self._gate)
+            planner = NotebookKnowledgeEvidence(self._scopes(connectors), connectors)
             target = planner.prepare(self._context())
             if target is None:
                 return None
@@ -235,18 +325,22 @@ class Runner:
             knowledge: set[tuple[str, ...]] = set()
             for package in target.packages:
                 scope = {"project_id": package["project_id"], "work_package_id": package["work_package_id"]}
-                documents |= {(row["document_id"], row["version_id"], row["run_id"]) for row in _all("documents", lambda page, scope=scope: self._connectors.call(
-                    target.connector_context, target.connector_id, "list_approved_documents", {**scope, **page}).structured)}
-                if self._daon2_id is not None:
+                documents |= {(row["document_id"], row["version_id"], row["run_id"]) for row in _all("documents", lambda page, scope=scope: connectors.call(
+                    target.connector_context, target.connector_id, "list_approved_documents", {**scope, **page}).structured, self._gate.sleep)}
+                if target.daon2_connector_id is not None:
                     def call(tool: str, arguments: Mapping[str, Any], package: Mapping[str, str] = package) -> Mapping[str, Any]:
-                        return _patient(lambda: planner.daon2_call(target, package, tool, arguments))
+                        return _patient(lambda: planner.daon2_call(target, package, tool, arguments), self._gate.sleep)
 
                     knowledge |= {("rule", row["ruleset_id"], str(row["revision"]), row["package_id"], str(row["package_version"]))
-                                  for row in _all("rulesets", lambda page, call=call: call("ruleset_list", page))}
+                                  for row in _all("rulesets", lambda page, call=call: call("ruleset_list", page), self._gate.sleep)}
                     concepts = call("ontology_search_concepts", {"query": "계약", "limit": 1}).get("concepts") or []
                     knowledge |= {("ontology", str(row["snapshot_id"]), str(row["package_version"])) for row in concepts}
             self._last_call = time.monotonic()
             return Edition(frozenset(documents), frozenset(knowledge))
+        except Halted as halted:
+            if halted.code != DEADLINE:
+                raise
+            return None
         except Exception as failure:  # noqa: BLE001 - 읽지 못했으면 같다고 보지 않는다
             print("edition", getattr(failure, "code", type(failure).__name__), file=sys.stderr, flush=True)
             return None
