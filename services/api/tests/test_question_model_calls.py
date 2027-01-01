@@ -125,6 +125,19 @@ class ModelCallTests(unittest.TestCase):
             self.assertEqual((context, record["run_id"], record["result"], record["model_calls"]["search"]["calls"]), (CTX, "run-a", "QUESTION_NOT_CONTINUED", 1))
             _validate_projection(record, "metadata")
 
+    def test_calls_survive_a_second_request_that_fails_before_searching(self):
+        records, planned = [], external_base.PlannedServiceTests()
+        service = planned.service()
+        service.set_timing_audit(lambda _context, record: records.append(record))
+
+        def approve():
+            service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=external_base.QUESTION, context_mode="general_ungrounded", run_id="run-a")
+        approve()
+        with mock.patch.object(service, "_question_tools", side_effect=service_module.QuestionAnsweringError("QUESTION_TOOLS_UNAVAILABLE")):
+            with self.assertRaises(service_module.QuestionAnsweringError):
+                approve()
+        self.assertEqual([(record["result"], record["model_calls"]["search"]["calls"]) for record in records], [("QUESTION_TOOLS_UNAVAILABLE", 1)])
+
     def test_overlapping_approval_checks_share_their_calls(self):
         first = AnswerTiming(lambda: 1.0)
         second = AnswerTiming(lambda: 1.0, None, first)

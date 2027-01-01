@@ -687,7 +687,7 @@ class QuestionAnsweringService:
         self._timing_audit = audit
 
     def _record_timing(self, context: QuestionContext, run_id: str, timing: AnswerTiming, error: Exception | None = None) -> None:
-        if self._timing_audit is None or not timing.stages:  # 저장된 답을 다시 주는 등 찾거나 쓰지 않은 질문
+        if self._timing_audit is None or not (timing.stages or timing._calls):  # 저장된 답을 다시 주는 등 찾거나 쓰지 않은 질문
             return
         try:
             self._timing_audit(context, timing.record(run_id, "completed" if error is None else error_code(error)))
