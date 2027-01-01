@@ -144,7 +144,8 @@ export function NotebookTools({ studio, title = "", counts = {}, onCreateNoteboo
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState(null);
   const anchorRef = useRef(null);
-  const closeDialog = () => { setDialog(null); setTimeout(() => anchorRef.current?.querySelector?.("button")?.focus?.(), 0); };
+  const shareRef = useRef(null);
+  const closeDialog = () => { const opener = dialog === "share" ? shareRef.current : anchorRef.current?.querySelector?.("button"); setDialog(null); setTimeout(() => opener?.focus?.(), 0); };
   useEffect(() => {
     if (!menuOpen) return undefined;
     const close = (event) => { if (!anchorRef.current?.contains(event.target)) setMenuOpen(false); };
@@ -153,7 +154,7 @@ export function NotebookTools({ studio, title = "", counts = {}, onCreateNoteboo
   }, [menuOpen]);
   return <div className="notebook-tools">
     <button type="button" className="notebook-create" aria-label={msg("notebook.create")} title={msg("notebook.create")} onClick={onCreateNotebook}><StudioIcon name="add" size={18} className="app-action-icon" /><span className="app-action-label">{msg("notebook.create")}</span></button>
-    <button type="button" className="notebook-share" aria-label={msg("notebook.share")} title={msg("notebook.share.title")} onClick={() => setDialog("share")}><StudioIcon name="share" size={18} className="app-action-icon" /><span className="app-action-label">{msg("notebook.share")}</span></button>
+    <button ref={shareRef} type="button" className="notebook-share" aria-label={msg("notebook.share")} title={msg("notebook.share.title")} onClick={() => setDialog("share")}><StudioIcon name="share" size={18} className="app-action-icon" /><span className="app-action-label">{msg("notebook.share")}</span></button>
     <div className="settings-menu-anchor" ref={anchorRef}>
       <button type="button" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={msg("notebook.menu")} onClick={() => setMenuOpen((open) => !open)}><StudioIcon name="more_vertical" size={18} /></button>
       {menuOpen ? <div className="settings-menu" role="menu" aria-label={msg("notebook.menu")}>
