@@ -119,7 +119,7 @@ def test_an_answer_that_hid_a_passing_failure_carries_the_error(monkeypatch, los
                 self._transport.broken.append("DATABASE_UNAVAILABLE")
             else:
                 seen[0].unanswered["물음"] = "MCP_TIMEOUT"
-            return SimpleNamespace(result=SimpleNamespace(answer="답"), external_citations=(), insufficient_evidence=False, provider_called=True)
+            return SimpleNamespace(result=SimpleNamespace(answer="답", insufficient=False), external_citations=(), provider_called=True)
     seen = []
     monkeypatch.setattr(question_answering_service, "QuestionAnsweringService", Service)
     monkeypatch.setattr(question_external_evidence, "NotebookKnowledgeEvidence", lambda _scopes, connectors: seen.append(connectors) or SimpleNamespace(search=None))
