@@ -111,7 +111,7 @@ function SetDialog({ initial, packages, onSave, onClose }) {
       {current ? <div className="comparison-fields">
         <div className="comparison-row">{field("id", 0, 40)}{field("group", 0, 40)}</div>
         {field("question", 3, 4000)}{field("answer", 4, 4000)}{field("condition", 2, 2000)}
-        <label>근거<InfoTip label="근거">한 줄에 하나씩, 10개까지 적습니다.</InfoTip><textarea aria-label="근거" rows={2} value={(Array.isArray(current.sources) ? current.sources : []).join("\n")} onChange={(event) => change({ sources: event.target.value.split("\n") })} /></label>
+        <label><span>근거<InfoTip label="근거">한 줄에 하나씩, 10개까지 적습니다.</InfoTip></span><textarea aria-label="근거" rows={2} value={(Array.isArray(current.sources) ? current.sources : []).join("\n")} onChange={(event) => change({ sources: event.target.value.split("\n") })} /></label>
       </div> : <p>사례 없음</p>}
     </div>
     {error ? <p role="alert" className="inline-alert">{error}</p> : null}
@@ -138,7 +138,7 @@ function StartDialog({ set, model, rounds, last, onStart, onClose }) {
       <div><dt>세트</dt><dd>{set.name} · {set.case_count}건</dd></div><div><dt>업무 패키지</dt><dd>{packageName(set.package)}</dd></div>
       <div><dt>모델</dt><dd>{model}</dd></div><div><dt>반복</dt><dd>{rounds}회</dd></div><div><dt>예상 시간</dt><dd>{minutes}</dd></div>
     </dl>
-    <label>모델 호출 상한<InfoTip label="모델 호출 상한">모델을 이 횟수까지만 부릅니다. 닿으면 멈추고, 이어 돌릴 수 있습니다. 유료 모델이면 요금이 나옵니다.</InfoTip><input type="number" aria-label="모델 호출 상한" min={1} max={MAX_CALLS} value={limit} onChange={(event) => setLimit(event.target.value)} /></label>
+    <label><span>모델 호출 상한<InfoTip label="모델 호출 상한">모델을 이 횟수까지만 부릅니다. 닿으면 멈추고, 이어 돌릴 수 있습니다. 유료 모델이면 요금이 나옵니다.</InfoTip></span><input type="number" aria-label="모델 호출 상한" min={1} max={MAX_CALLS} value={limit} onChange={(event) => setLimit(event.target.value)} /></label>
     {error ? <p role="alert" className="inline-alert">{error}</p> : null}
     <div className="connector-dialog-actions"><button type="button" disabled={pending} onClick={onClose}>취소</button>
       <button type="button" disabled={pending || !/^[1-9]\d{0,3}$/u.test(limit) || Number(limit) > MAX_CALLS} onClick={() => void submit(() => onStart(Number(limit)))}>{pending ? "시작하는 중…" : "시작"}</button></div>
@@ -386,7 +386,7 @@ export function AnswerComparisonPane({ api }) {
       <label>사례 세트<select aria-label="사례 세트" value={setId} disabled={!sets.length} onChange={(event) => setSetId(event.target.value)}>{sets.length ? sets.map((item) => <option key={item.set_id} value={item.set_id}>{item.name} · {item.case_count}건</option>) : <option value="">없음</option>}</select></label>
       <label>모델<select aria-label="모델" value={model} onChange={(event) => { setModel(event.target.value); setLevel(""); }}><option value="">{defaultText}</option>{options.models.map((item) => <option key={modelId(item)} value={modelId(item)}>{modelName(item)}</option>)}</select></label>
       {chosenModel?.reasoning_levels?.length ? <label>추론<select aria-label="추론" value={level} onChange={(event) => setLevel(event.target.value)}><option value="">모델 기본값</option>{chosenModel.reasoning_levels.map((item) => <option key={item} value={item}>{item}</option>)}</select></label> : null}
-      <label>반복<InfoTip label="반복">같은 사례를 여러 번 돌려 우연한 차이를 줄입니다. 요약에서는 사례마다 하나로 모아 셉니다.</InfoTip><select aria-label="반복" value={rounds} onChange={(event) => setRounds(Number(event.target.value))}>{[1, 2, 3].map((count) => <option key={count} value={count}>{count}회</option>)}</select></label>
+      <label><span>반복<InfoTip label="반복">같은 사례를 여러 번 돌려 우연한 차이를 줄입니다. 요약에서는 사례마다 하나로 모아 셉니다.</InfoTip></span><select aria-label="반복" value={rounds} onChange={(event) => setRounds(Number(event.target.value))}>{[1, 2, 3].map((count) => <option key={count} value={count}>{count}회</option>)}</select></label>
       <div className="comparison-actions">
         <button type="button" disabled={!chosenSet} onClick={() => void editSet()}>사례 고치기</button>
         <button type="button" disabled={!chosenSet} onClick={() => confirm("세트를 지울까요?", `「${chosenSet.name}」 세트를 지웁니다. 지난 실행과 결과는 남습니다.`, "지우기", () => api.deleteSet(setId), "세트를 지웠습니다.")}>세트 지우기</button>

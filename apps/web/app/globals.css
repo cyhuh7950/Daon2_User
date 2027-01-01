@@ -366,7 +366,7 @@ select, select option, select optgroup { background-color: var(--daon-color-surf
 .comparison-scroll { overflow-x: auto; }
 .comparison-table th, .comparison-table td { padding: 8px; }
 .comparison-table th, .comparison-table td:not(.comparison-question) { white-space: nowrap; }
-.comparison-table th[scope="row"] { min-width: 220px; white-space: normal; }
+.comparison-table th[scope="row"] { min-width: 220px; white-space: normal; border-bottom-width: 1px; color: inherit; }
 .comparison-table td:last-child { min-width: 0; }
 .comparison-table small { display: block; font-weight: 400; }
 .comparison-question { min-width: 240px; overflow-wrap: anywhere; }
