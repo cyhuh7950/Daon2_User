@@ -14,6 +14,7 @@ from typing import Iterable, Mapping, Protocol, cast
 from urllib.parse import urlsplit
 
 from .document_index_postgres import IndexedEvidenceChunk
+from .document_coverage import without_refused_labels
 from .document_understanding_adapter import _evidence_anchors, source_anchors
 from .provider_settings import ProviderSettingsSnapshot
 from .operations_telemetry import CostReceipt,ReportedCost,reported_cost_from_usage
@@ -299,8 +300,9 @@ class UnsupportedValues(ValueError):
 
     LIMIT = 8
 
-    def __init__(self, missing: Iterable[str], uncited: Iterable[str]) -> None:
+    def __init__(self, missing: Iterable[str], uncited: Iterable[str], confirmed: Iterable[str] = (), cited: Iterable[str] = ()) -> None:
         super().__init__("TEXT_GENERATION_GROUNDING_INVALID")
+        self.confirmed, self.cited = frozenset(confirmed), tuple(cited)  # 같은 답에서 근거에 있던 값과 인용한 근거. 답을 만들지 못하면 그 근거 문장을 보인다
         elsewhere = set(uncited)
         self.absent = self._shown(set(missing) - elsewhere)
         self.uncited = self._shown(elsewhere)
@@ -544,7 +546,9 @@ class OpenAICompatibleTextGenerationAdapter:
         if not has_words(answer):
             answer = ""  # 빈 답과 같게 다룬다(다시 쓰기 1회)
         supported = cited_anchors(item.text for item in request.evidence if item.chunk_id in set(cited))
-        material_anchors_supported = _evidence_anchors(answer).issubset(supported)
+        # 답하지 않은 항목의 이름에 옮겨 적은 질문의 숫자(「120회 …: 답변할 수 없습니다」)는 주장이 아니다. 질문에 없던 숫자는 그대로 본다.
+        claimed = _evidence_anchors(without_refused_labels(answer, request.question))
+        material_anchors_supported = claimed.issubset(supported)
         if insufficient and not cited and answer and not material_anchors_supported:
             # 인용 없는 근거 없음 답변은 사실을 주장하지 않는다. 설명에 섞인 숫자 때문에 질문 전체를
             # 실패시키지 않고, 근거에 없는 값을 버린 표준 안내로 바꾼다(NB1-I1).
@@ -571,15 +575,15 @@ class OpenAICompatibleTextGenerationAdapter:
             detail = ""
             if reason == "anchors_unsupported":
                 # N1-B14: 막힌 값의 종류별 개수와, 그 값이 인용하지 않은 다른 근거에 있는지(인용 누락)만 남긴다. 값은 남기지 않는다.
-                missing = _evidence_anchors(answer) - supported
+                missing = claimed - supported
                 everywhere = cited_anchors(item.text for item in request.evidence)
-                kinds = {kind: sum(1 for anchor in missing if anchor.startswith(kind + ":")) for kind in ("date", "identifier", "quantity")}
+                kinds = {kind: sum(1 for anchor in missing if anchor.startswith(kind + ":")) for kind in ("date", "identifier", "quantity", "number")}
                 detail = (" " + " ".join(f"missing_{kind}={count}" for kind, count in kinds.items())
                           + f" missing_in_uncited={len(missing & everywhere)}")
             logging.getLogger(__name__).warning(
                 "text_grounding_failure reason=%s cited_count=%d evidence_count=%d%s", reason, len(cited), len(request.evidence), detail)
             if reason == "anchors_unsupported":
-                raise UnsupportedValues(missing, missing & everywhere)
+                raise UnsupportedValues(missing, missing & everywhere, claimed & supported, cited)
             raise ValueError("TEXT_GENERATION_GROUNDING_INVALID")
         return GroundedTextResult(answer, cited, insufficient, usage, reported_cost_from_usage(raw_usage), repaired=repaired)
 
