@@ -43,6 +43,7 @@ CREATE TABLE public.answer_comparison_runs (
   lease_token text,
   lease_until timestamptz,
   stalls integer NOT NULL DEFAULT 0 CHECK (stalls>=0),
+  opened jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(opened)='array'),
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   started_at timestamptz,

@@ -16,7 +16,7 @@ from statistics import median
 from typing import Any
 
 from .answer_comparison import (
-    _COUNTED, COMPARABLE, DOCUMENTS, IMPROVED, ITEMS, NOT_COMPARABLE, ONTOLOGY, REASON_LABEL, SAME_RIGHT, SAME_SHORT, SCORE, UNGRADED, UNMEASURED, WORSE,
+    _COUNTED, ASKED, COMPARABLE, DOCUMENTS, FAILED, IMPROVED, ITEMS, NOT_COMPARABLE, ONTOLOGY, REASON_LABEL, SAME_RIGHT, SAME_SHORT, SCORE, UNGRADED, UNMEASURED, WORSE,
     ArmRun, Case, Compared, Edition, is_router_name, total, verdict,
 )
 from .cloud_storage import CloudAccessContext, CloudDatabaseError
@@ -35,7 +35,7 @@ _CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 ANSWER_COMPARISON_PUBLIC_CODES = frozenset({
     "COMPARISON_NOT_FOUND", "COMPARISON_CASES_INVALID", "COMPARISON_NAME_INVALID", "COMPARISON_VERSION_CONFLICT", "COMPARISON_BUSY", "COMPARISON_MODEL_UNAVAILABLE",
     "COMPARISON_PACKAGE_UNAVAILABLE", "COMPARISON_ONTOLOGY_UNAVAILABLE", "COMPARISON_LIMIT_INVALID", "COMPARISON_STATE_INVALID", "COMPARISON_TOO_MANY_RUNS", "COMPARISON_MARKS_INVALID",
-    "COMPARISON_NOTHING_TO_RETRY", "COMPARISON_NOT_COMPARABLE_SETS", "COMPARISON_UNAVAILABLE",
+    "COMPARISON_NOTHING_TO_RETRY", "COMPARISON_REQUEST_REUSED", "COMPARISON_NOT_COMPARABLE_SETS", "COMPARISON_UNAVAILABLE",
 })
 
 
@@ -112,7 +112,11 @@ def _is_rule(title: str) -> bool:
 
 
 def guessable(run: ArmRun) -> bool:
-    """읽는 사람이 어느 갈래인지 짐작할 수 있는 답인가: 모델이 답을 쓰지 않았거나 규칙·온톨로지 근거가 붙었다."""
+    """읽는 사람이 어느 갈래인지 짐작할 수 있는 답인가: 모델이 답을 쓰지 않았거나, 되묻거나 정해진 안내로 끝났거나, 규칙·온톨로지 근거가 붙었다."""
+    from .question_answerability import FAILED_NOTICE, GUARD_FAILED_NOTICE, MISSING_PREFIX, NO_BASIS_NOTICE
+
+    if run.outcome in (ASKED, FAILED) or run.answer.startswith((MISSING_PREFIX, NO_BASIS_NOTICE, FAILED_NOTICE, GUARD_FAILED_NOTICE)):
+        return True
     return not any(call.step == "answer" for call in run.calls) or any(_is_rule(title) for title, _page in run.sources)
 
 
@@ -136,10 +140,11 @@ def edition_digest(edition: Edition | None) -> str | None:
 def neutral_answer(answer: str) -> str:
     """답에서 갈래가 드러나는 안내를 지운다. 답을 못 했다는 고정 안내들은 모두 같은 글로 바꾼다."""
     from .answer_comparison_run import neutral
-    from .question_answerability import FAILED_NOTICE, GUARD_FAILED_NOTICE
+    from .question_answerability import FAILED_DEFAULT_HINT, FAILED_HINTS, FAILED_NOTICE, GUARD_FAILED_NOTICE
     from .question_answering_service import QuestionAnsweringService
 
-    for notice in (FAILED_NOTICE, GUARD_FAILED_NOTICE, QuestionAnsweringService.NO_KNOWLEDGE_ANSWER):
+    hinted = (f"{FAILED_NOTICE} {hint}" for hint in (*FAILED_HINTS.values(), FAILED_DEFAULT_HINT))  # 뒤에 붙는 말에도 규칙 이야기가 있다
+    for notice in (*hinted, FAILED_NOTICE, GUARD_FAILED_NOTICE, QuestionAnsweringService.NO_KNOWLEDGE_ANSWER):
         answer = answer.replace(notice, NOTHING)
     return neutral(answer)
 
@@ -153,8 +158,11 @@ def neutral_title(title: str) -> str:
 def neutral_text(text: str) -> str:
     """규칙 근거의 본문에서 갈래가 드러나는 표지를 중립 글로 바꾼다. 내용은 그대로 둔다."""
     from .question_answerability import JUDGMENT_GUIDE
+    from .question_external_evidence import JUDGMENT_MEANING
 
-    for mark, plain in (("승인 규칙 판정: ", "내용: "), ("승인 판단 기준: ", "내용: "), ("질문에서 확인한 내용: ", "질문의 내용: "), (JUDGMENT_GUIDE, "")):
+    meanings = ((f"결과: {said}", "결과: " + said.replace("이 규칙의 ", "").replace("규칙이 적용", "적용")) for said in JUDGMENT_MEANING.values())
+    for mark, plain in (("승인 규칙 판정: ", "내용: "), ("승인 판단 기준: ", "내용: "), ("질문에서 확인한 내용: ", "질문의 내용: "), ("규칙 목적: ", "목적: "), ("규칙이 정한 결과: ", "내용: "),
+                        (JUDGMENT_GUIDE, ""), *meanings):
         text = text.replace(mark, plain)
     return text.strip()
 
@@ -235,7 +243,7 @@ def summarize(cases: Sequence[Mapping[str, str]], rows: Sequence[Mapping[str, An
     judged = [row for row in rows if row["case_id"] in shown and row.get("marks")]
     editions = Counter(row["edition"] for row in rows if row["edition"])
     return {"groups": groups, "cases": table,
-            "blind": sum(not row["guessable"] for row in judged), "guessable": sum(bool(row["guessable"]) for row in judged),
+            "blind": sum(not row["guessable"] and not row.get("unblinded") for row in judged), "guessable": sum(bool(row["guessable"]) for row in judged),
             "unblinded": sum(bool(row.get("unblinded")) for row in judged),
             "waiting": sum(row["status"] == COMPARABLE and not row.get("marks") for row in rows),
             "retryable": sum(bool(set(row["reasons"]) & set(RETRYABLE)) for row in rows),
@@ -248,7 +256,10 @@ _RUN = ("run_id,set_id,set_version,cases,package,model,rounds,state,reason,calls
         "(SELECT s.name FROM answer_comparison_sets s WHERE s.tenant_id=r.tenant_id AND s.workspace_id=r.workspace_id AND s.set_id=r.set_id AND s.version=r.set_version),"
         "(SELECT count(*) FROM answer_comparison_results x WHERE x.tenant_id=r.tenant_id AND x.workspace_id=r.workspace_id AND x.run_id=r.run_id),"
         "(SELECT count(DISTINCT (m.case_id,m.round)) FROM answer_comparison_marks m WHERE m.tenant_id=r.tenant_id AND m.workspace_id=r.workspace_id AND m.run_id=r.run_id),"
-        "r.state='queued' AND r.updated_at<now()-interval '2 minutes'")
+        "r.state='queued' AND r.updated_at<now()-interval '2 minutes',"
+        # 쌍 하나에 걸린 시간의 가운데 값. 멈춰 있던 시간이 끼어도 흔들리지 않는다
+        "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) FROM (SELECT extract(epoch FROM x.created_at-lag(x.created_at) OVER (ORDER BY x.created_at)) AS gap FROM answer_comparison_results x "
+        "WHERE x.tenant_id=r.tenant_id AND x.workspace_id=r.workspace_id AND x.run_id=r.run_id) g WHERE gap IS NOT NULL)")
 _ROWS = ("SELECT x.case_id,x.round,x.status,x.reasons,x.side_a,x.guessable,x.edition,(x.documents_arm->>'seconds')::float,(x.ontology_arm->>'seconds')::float,m.marks,m.unblinded "
          "FROM answer_comparison_results x LEFT JOIN LATERAL (SELECT marks,unblinded FROM answer_comparison_marks m WHERE m.tenant_id=x.tenant_id AND m.workspace_id=x.workspace_id "
          "AND m.run_id=x.run_id AND m.case_id=x.case_id AND m.round=x.round ORDER BY created_at DESC LIMIT 1) m ON true WHERE x.tenant_id=%s AND x.workspace_id=%s AND x.run_id=%s")
@@ -311,6 +322,11 @@ class AnswerComparisonStore:
                               "ON CONFLICT DO NOTHING RETURNING version", (ctx.tenant_id, ctx.workspace_id, target, version + 1, name, _json(chosen), _json(rows), ctx.actor_id)).fetchone()
             if made is None and set_id is not None:
                 raise AnswerComparisonError("COMPARISON_VERSION_CONFLICT", 409)
+            if made is None:  # 같은 요청 키로 이미 만들었다. 내용이 다르면 바뀐 내용이 저장된 것처럼 답하지 않는다
+                first = db.execute("SELECT name,package,cases FROM answer_comparison_sets WHERE tenant_id=%s AND workspace_id=%s AND set_id=%s AND version=1",
+                                   (ctx.tenant_id, ctx.workspace_id, target)).fetchone()
+                if first is None or (first[0], first[1], first[2]) != (name, chosen, rows):
+                    raise AnswerComparisonError("COMPARISON_REQUEST_REUSED", 409)
         return self.read_set(ctx, target)
 
     def delete_set(self, ctx: ComparisonContext, set_id: str) -> None:
@@ -323,7 +339,8 @@ class AnswerComparisonStore:
     def _view(row: Sequence[Any]) -> dict[str, Any]:
         return {"run_id": row[0], "set_id": row[1], "set_version": row[2], "package": row[4], "model": row[5], "rounds": row[6], "state": row[7], "reason": row[8],
                 "calls": row[9], "call_limit": row[10], "created_by": row[11], "created_at": _when(row[12]), "started_at": _when(row[13]), "finished_at": _when(row[14]),
-                "name": row[15], "total": len(row[3]) * row[6], "done": row[16], "marked": row[17], "waiting_for_worker": bool(row[18])}
+                "name": row[15], "total": len(row[3]) * row[6], "done": row[16], "marked": row[17], "waiting_for_worker": bool(row[18]),
+                "pair_seconds": None if row[19] is None else round(float(row[19]), 1)}
 
     def _run(self, db: Any, ctx: ComparisonContext, run_id: str) -> Any:
         row = db.execute(f"SELECT {_RUN} FROM answer_comparison_runs r WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s", (ctx.tenant_id, ctx.workspace_id, run_id)).fetchone()
@@ -353,7 +370,10 @@ class AnswerComparisonStore:
             raise AnswerComparisonError("COMPARISON_LIMIT_INVALID")
         run_id = _id("acr-", ctx.tenant_id, ctx.workspace_id, ctx.actor_id, "run", key)
         with self._open(ctx) as db:
-            if db.execute("SELECT 1 FROM answer_comparison_runs WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s", (ctx.tenant_id, ctx.workspace_id, run_id)).fetchone() is None:
+            made = db.execute("SELECT set_id,rounds,model,call_limit FROM answer_comparison_runs WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s", (ctx.tenant_id, ctx.workspace_id, run_id)).fetchone()
+            if made is not None and ((made[0], made[1], _settings(made[2])) != (set_id, rounds, _settings(model)) or call_limit not in (None, made[3])):
+                raise AnswerComparisonError("COMPARISON_REQUEST_REUSED", 409)
+            if made is None:
                 version, _name, package, cases = self._latest(db, ctx, set_id)
                 limit = _limit(call_limit, len(cases) * rounds)
                 if db.execute("SELECT count(*) FROM answer_comparison_runs WHERE tenant_id=%s AND workspace_id=%s", (ctx.tenant_id, ctx.workspace_id)).fetchone()[0] >= MAX_RUNS:
@@ -409,6 +429,12 @@ class AnswerComparisonStore:
                 raise AnswerComparisonError("COMPARISON_STATE_INVALID", 409)
 
     # 판정
+    @staticmethod
+    def _saw(db: Any, ctx: ComparisonContext, run_id: str, case_id: str) -> None:
+        """갈래를 내보낸 사례를 적어 둔다. 이어 돌리거나 다시 돌린 뒤의 판정을 「가린 채 판정함」으로 세지 않기 위해서다."""
+        db.execute("UPDATE answer_comparison_runs SET opened=opened||jsonb_build_array(%s::text) WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s AND NOT opened ? %s",
+                   (case_id, ctx.tenant_id, ctx.workspace_id, run_id, case_id))
+
     def _shown(self, db: Any, ctx: ComparisonContext, run: Any, case_id: str) -> bool:
         return case_id in revealed([row for row in self._rows(db, ctx, run[0]) if row["case_id"] == case_id], run[6], run[7])
 
@@ -432,8 +458,10 @@ class AnswerComparisonStore:
         out = {"case_id": case_id, "round": number, "group": case["group"], "question": case["question"], "answer": case["answer"], "condition": case["condition"], "sources": case["sources"],
                "status": status, "reasons": [REASON_LABEL.get(reason, reason) for reason in reasons], "revealed": shown and status == COMPARABLE,
                "marks": last[0] if last else None, "note": last[1] if last else "", "marked_by": last[3] if last else None, "marked_at": _when(last[4]) if last else None}
-        if status != COMPARABLE:  # 판정하지 않는 쌍이라 가릴 것이 없다. 왜 견줄 수 없는지 보인다
-            return {**out, "arms": arms, "first_arm": first}
+        if shown:
+            self._saw(db, ctx, run[0], case_id)
+        if status != COMPARABLE:  # 같은 사례의 다른 회차를 아직 판정하지 않았으면 이유만 보인다. 답을 보이면 그 회차의 갈래가 짐작된다
+            return {**out, **({"arms": arms, "first_arm": first} if shown else {})}
         out["sides"] = {side: {"answer": neutral_answer(arms[arm]["answer"]),
                                "cited": [{"title": neutral_title(item["title"]), "page": item["page"], "text": neutral_text(item["text"]), "cut": item["cut"]} for item in arms[arm]["cited"]]}
                         for side, arm in sides_of(side_a).items()}
@@ -450,14 +478,20 @@ class AnswerComparisonStore:
         with self._open(ctx) as db:
             run = self._run(db, ctx, run_id)
             db.execute("SELECT 1 FROM answer_comparison_runs WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s FOR UPDATE", (ctx.tenant_id, ctx.workspace_id, run_id))  # 판정과 공개의 차례를 지킨다
+            seen = self._shown(db, ctx, run, case_id) or bool(db.execute("SELECT opened ? %s FROM answer_comparison_runs WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s",
+                                                                       (case_id, ctx.tenant_id, ctx.workspace_id, run_id)).fetchone()[0])
             row = db.execute("SELECT status FROM answer_comparison_results WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s AND case_id=%s AND round=%s",
                              (ctx.tenant_id, ctx.workspace_id, run_id, case_id, number)).fetchone()
             if row is None:
                 raise AnswerComparisonError("COMPARISON_NOT_FOUND", 404)
             if row[0] != COMPARABLE:
                 raise AnswerComparisonError("COMPARISON_STATE_INVALID", 409)
+            last = db.execute("SELECT marks,note FROM answer_comparison_marks WHERE tenant_id=%s AND workspace_id=%s AND run_id=%s AND case_id=%s AND round=%s ORDER BY created_at DESC LIMIT 1",
+                              (ctx.tenant_id, ctx.workspace_id, run_id, case_id, number)).fetchone()
+            if last is not None and (last[0], last[1]) == (checked, note):  # 저장된 줄 모르고 다시 누른 것이다
+                return self._pair(db, ctx, run, case_id, number)
             db.execute("INSERT INTO answer_comparison_marks(tenant_id,workspace_id,mark_id,run_id,case_id,round,marks,note,unblinded,marked_by) VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s)",
-                       (ctx.tenant_id, ctx.workspace_id, "acm-" + secrets.token_hex(16), run_id, case_id, number, _json(checked), note, self._shown(db, ctx, run, case_id), ctx.actor_id))
+                       (ctx.tenant_id, ctx.workspace_id, "acm-" + secrets.token_hex(16), run_id, case_id, number, _json(checked), note, seen, ctx.actor_id))
             return self._pair(db, ctx, run, case_id, number)
 
     # 앞 실행과 견주기, 내려받기
@@ -476,19 +510,27 @@ class AnswerComparisonStore:
         (old_cases, old), (new_cases, new) = sides
         rows = [{"case_id": key, "group": case["group"], "question": case["question"], "before": old.get(key), "after": new.get(key),
                  "changed_case": key in old_cases and {**old_cases[key], "group": ""} != {**case, "group": ""}} for key, case in new_cases.items() if key in old_cases]
-        return {"rows": rows, "same_model": {k: v for k, v in runs[0][5].items() if k != "label"} == {k: v for k, v in runs[1][5].items() if k != "label"},
+        packages = [(run[4]["project_id"], run[4]["work_package_id"]) for run in runs]
+        return {"rows": rows, "same_model": _settings(runs[0][5]) == _settings(runs[1][5]), "same_package": packages[0] == packages[1],
                 "added": [key for key in new_cases if key not in old_cases], "removed": [key for key in old_cases if key not in new_cases]}
 
     def export(self, ctx: ComparisonContext, run_id: str) -> dict[str, Any]:
-        """내려받을 한 파일. 아직 갈래를 보이지 않은 쌍은 화면과 똑같이 가린 채 담는다."""
+        """내려받을 한 파일. 아직 갈래를 보이지 않은 쌍은 화면과 똑같이 가린 채 담고, 정답표(정답·조건·근거)는 넣지 않는다."""
         with self._open(ctx) as db:
             run = self._run(db, ctx, run_id)
             pairs = [self._pair(db, ctx, run, row["case_id"], row["round"]) for row in sorted(self._rows(db, ctx, run_id), key=lambda row: (row["case_id"], row["round"]))]
             body = summarize(run[3], self._rows(db, ctx, run_id), run[6], run[7])
         for pair in pairs:  # 근거는 제목·쪽만 담는다
+            for field in ("answer", "condition", "sources"):
+                del pair[field]
             for holder in (*pair.get("sides", {}).values(), *pair.get("arms", {}).values()):
                 holder["cited"] = [{"title": item["title"], "page": item["page"]} for item in holder["cited"]]
         return {**self._view(run), "summary": body, "pairs": pairs}
+
+
+def _settings(model: Mapping[str, Any]) -> dict[str, Any]:
+    """이름표를 뺀 모델 설정. 연결 이름이 바뀌어도 같은 모델이다."""
+    return {name: value for name, value in model.items() if name != "label"}
 
 
 def _limit(given: int | None, pairs: int, used: int = 0) -> int:

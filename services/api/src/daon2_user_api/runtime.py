@@ -337,6 +337,9 @@ def request_timeout_for_path(settings: "RuntimeSettings", path: str, *, method: 
         return 20.0
     if method == 'POST' and re.fullmatch(r"/api/v1/workspaces/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/questions", path):
         return _QUESTION_REQUEST_TIMEOUT_SECONDS
+    # 답변 비교: 지식 서버의 승인 목록을 읽는 길. BFF는 60초를 기다린다.
+    if method == 'GET' and path == '/api/v1/admin/answer-comparison/options' or method in {'POST', 'PUT'} and re.fullmatch(r'/api/v1/admin/answer-comparison/(?:runs|sets(?:/acs-[0-9a-f]{32})?)', path):
+        return 55.0
     return settings.request_timeout_seconds
 
 

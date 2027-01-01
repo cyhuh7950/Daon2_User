@@ -101,6 +101,7 @@ def test_a_run_goes_to_the_end_and_is_judged_blind(world):
     assert [name for _q, name in runner.asked[:4]] == [ONTOLOGY, DOCUMENTS, DOCUMENTS, ONTOLOGY] and len(runner.asked) == 12
     done = store.read_run(ctx, run)
     assert (done["state"], done["done"], done["total"], done["calls"], done["summary"]["waiting"]) == ("done", 6, 6, 12, 6)
+    assert done["pair_seconds"] >= 0
     hidden = store.pair(ctx, run, "A1", 1)
     text = json.dumps(hidden, ensure_ascii=False)
     assert hidden["revealed"] is False and not any(word in text for word in ("arms", "first_arm", "guessable", "seconds", "outcome", "calls", "tools", "side_arms", "\"rule\"", DOCUMENTS, "규칙"))
@@ -222,6 +223,7 @@ def test_sets_keep_their_old_version_and_runs_are_compared_by_case(world):
     after = begin(store, ctx, set_id)
     work(cloud)
     found = store.changes(ctx, after, before)
+    assert found["same_package"] is True
     assert [(row["case_id"], row["changed_case"]) for row in found["rows"]] == [("A1", False), ("A2", True)] and (found["added"], found["removed"]) == (["A9"], ["A3"]) and found["same_model"]
     store.delete_set(ctx, set_id)
     assert set_id not in [row["set_id"] for row in store.sets(ctx)] and store.pair(ctx, after, "A1", 1)["answer"] == "비밀정답1"
@@ -249,3 +251,71 @@ def test_the_database_itself_keeps_others_out(world):
     store.delete_run(ctx, run)
     assert counts(ctx.tenant_id, ADMIN)[1:] == [0, 0, 0]
 
+
+def test_a_round_that_cannot_be_compared_says_nothing_before_the_others_are_judged(world):
+    store, cloud, ctx, set_id = world
+    run, turns = begin(store, ctx, set_id, rounds=2), []
+
+    def arms(name):
+        turns.append(name)
+        return arm(name, answer=f"{name}의 답", calls=()) if len(turns) <= 6 else arm(name)  # 첫 회차만 모델을 부르지 않았다
+    work(cloud, arms=arms)
+    hidden = store.pair(ctx, run, "A1", 1)
+    text = json.dumps([hidden, store.pair(ctx, run, "A1", 2), store.export(ctx, run)["pairs"], store.read_run(ctx, run)["summary"]["cases"]], ensure_ascii=False)
+    assert hidden["status"] == "not_comparable" and hidden["reasons"] and not any(word in text for word in ("arms", "first_arm", "seconds", "tools", "의 답", f'"{DOCUMENTS}"', f'"{ONTOLOGY}"'))
+    store.mark(ctx, run, "A1", 2, {"가": ALL, "나": ALL}, "")
+    assert store.pair(ctx, run, "A1", 1)["arms"][DOCUMENTS]["answer"] == "documents의 답"
+
+
+def test_judging_after_seeing_the_arms_is_remembered_across_a_retry(world):
+    store, cloud, ctx, set_id = world
+    run = begin(store, ctx, set_id)
+    work(cloud, arms=lambda name: arm(name, error="MCP_TIMEOUT"))
+    assert "arms" in store.pair(ctx, run, "A1", 1)  # 재지 못한 답을 갈래와 함께 보았다
+    store.resume(ctx, run, retry=True)
+    work(cloud)
+    assert "arms" not in store.pair(ctx, run, "A1", 1)
+    store.mark(ctx, run, "A1", 1, {"가": ALL, "나": ALL}, "")
+    store.mark(ctx, run, "A2", 1, {"가": ALL, "나": ALL}, "")
+    summary = store.read_run(ctx, run)["summary"]
+    assert (summary["unblinded"], summary["blind"]) == (1, 1)
+
+
+def test_pressing_save_again_does_not_count_as_a_change(world):
+    store, cloud, ctx, set_id = world
+    run = begin(store, ctx, set_id)
+    work(cloud)
+    for _ in range(2):
+        assert store.mark(ctx, run, "A1", 1, {"가": ALL, "나": ALL}, " 메모 ")["unblinded"] is False
+    with cloud._transaction(scope_of(ctx)) as db:
+        assert db.execute("SELECT count(*) FROM answer_comparison_marks WHERE run_id=%s", (run,)).fetchone()[0] == 1
+    assert store.mark(ctx, run, "A1", 1, {"가": ALL, "나": ALL}, "다른 메모")["unblinded"] is True
+
+
+def test_the_same_key_with_other_contents_is_refused(world):
+    store, cloud, ctx, set_id = world
+    assert store.save_set(ctx, name="세트", package=PACKAGE, cases=CASES, key="k" * 16)["set_id"] == set_id
+    assert code(lambda: store.save_set(ctx, name="고친 이름", package=PACKAGE, cases=CASES, key="k" * 16)) == "COMPARISON_REQUEST_REUSED"
+    begin(store, ctx, set_id, limit=30, key="same" * 4)
+    assert code(lambda: begin(store, ctx, set_id, limit=40, key="same" * 4)) == "COMPARISON_REQUEST_REUSED"
+    assert code(lambda: begin(store, ctx, set_id, rounds=2, limit=30, key="same" * 4)) == "COMPARISON_REQUEST_REUSED"
+
+
+def test_the_download_has_no_answer_sheet(world):
+    store, cloud, ctx, set_id = world
+    run = begin(store, ctx, set_id)
+    work(cloud)
+    store.mark(ctx, run, "A1", 1, {"가": ALL, "나": ALL}, "")
+    assert "비밀" not in json.dumps(store.export(ctx, run), ensure_ascii=False)
+
+
+def test_a_run_with_nothing_left_is_done_without_asking_again(world):
+    store, cloud, ctx, set_id = world
+    run = begin(store, ctx, set_id)
+    queue = AnswerComparisonQueue(cloud, "w1")
+    job = queue.claim()
+    for row in CASES:
+        assert queue.save(job, 1, Compared(Case(row["id"], row["group"], row["question"]), {DOCUMENTS: arm(DOCUMENTS), ONTOLOGY: arm(ONTOLOGY)}, "comparable"), DOCUMENTS, ED)
+    queue.release_own()  # 마지막 쌍을 적고 죽었다
+    AnswerComparisonWorker(AnswerComparisonQueue(cloud, "w1"), None, lambda _job: False, threading.Event()).run_once()
+    assert store.read_run(ctx, run)["state"] == "done"

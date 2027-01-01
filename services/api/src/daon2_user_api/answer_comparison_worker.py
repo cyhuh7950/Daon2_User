@@ -15,10 +15,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
 
+import psycopg
+
 from .answer_comparison import DOCUMENTS, ONTOLOGY, Case, compare_one
 from .answer_comparison_run import DEADLINE, Halted, OpenGate, Runner
 from .answer_comparison_store import TRANSIENT, AnswerComparisonQueue, ComparisonJob, explained
 from .cloud_storage import CloudDatabaseError
+from .identity import IdentityError
 
 _LOGGER = logging.getLogger(__name__)
 NOTEBOOK = "answer-comparison"  # DB에 없는 노트북. 형식만 맞으면 된다
@@ -126,13 +129,16 @@ class AnswerComparisonWorker:
 
     def _process(self, job: ComparisonJob, gate: JobGate) -> str | None:
         """끝까지 돌았으면 None, 더 할 수 없으면 이유."""
+        finished = self._queue.finished(job)
+        if len(finished) >= job.rounds * len(job.cases):  # 마지막 쌍을 적고 끝내기 전에 끊겼다
+            return None
         if not self._allowed(job):
             return "ADMIN_LOST"
         runner = self._runner(job, gate)
         blocked = runner.blocked()
         if blocked is not None:
             return blocked
-        finished, chosen = self._queue.finished(job), (job.model["connection_id"], job.model["model_id"])
+        chosen = (job.model["connection_id"], job.model["model_id"])
         streak, last = 0, None
         for number in range(1, job.rounds + 1):
             for at, row in enumerate(job.cases):
@@ -169,17 +175,19 @@ def _admin_check(dsn: str) -> Callable[[ComparisonJob], bool]:
     def allowed(job: ComparisonJob) -> bool:
         if job.actor_id not in admins:
             return False
-        with users.transaction() as connection:
-            row = connection.execute("SELECT state FROM users WHERE user_id=?", (job.actor_id,)).fetchone()
-        if row is None or str(row["state"]) != "active":
-            return False
         try:
+            with users.transaction() as connection:
+                row = connection.execute("SELECT state FROM users WHERE user_id=?", (job.actor_id,)).fetchone()
+            if row is None or str(row["state"]) != "active":
+                return False
             service.authorize_action(principal=IdentityPrincipal(job.actor_id, NOTEBOOK, NOTEBOOK, job.tenant_id), workspace_id=job.workspace_id, action=Action.VIEW,
                                      trace_id=NOTEBOOK, policy_version=_policy_version())
         except AuthorizationError as error:
             if error.status >= 500:
                 raise CloudDatabaseError("DATABASE_UNAVAILABLE", retryable=True) from None
             return False
+        except (psycopg.Error, IdentityError):  # 확인하지 못한 것은 관리자가 아닌 것이 아니다
+            raise CloudDatabaseError("DATABASE_UNAVAILABLE", retryable=True) from None
         return True
 
     return allowed
@@ -194,11 +202,7 @@ def start(store: Any, *, worker_id: str, database_dsn: str, shutdown: threading.
     if not enabled():
         return None
     try:
-        queue = AnswerComparisonQueue(store, worker_id)
-        allowed = _admin_check(database_dsn)
         settings = SimpleNamespace(provider_credential_key_file=Path(os.environ["DAON_PROVIDER_CREDENTIAL_KEY_FILE"]), cloud_database_dsn=database_dsn, policy_version=_policy_version())
-        if exclusive:
-            queue.release_own()
     except Exception as error:  # noqa: BLE001
         _LOGGER.warning("ANSWER_COMPARISON_NOT_STARTED code=%s", getattr(error, "code", type(error).__name__))
         return None
@@ -207,6 +211,20 @@ def start(store: Any, *, worker_id: str, database_dsn: str, shutdown: threading.
         model = None if job.model["mode"] == "default" else {name: job.model.get(name) for name in ("connection_id", "model_id", "reasoning_level")}
         return Runner(job.workspace_id, NOTEBOOK, job.actor_id, job.tenant_id, store=store, package=job.package, model=model, gate=gate, settings=settings)
 
-    thread = threading.Thread(target=AnswerComparisonWorker(queue, runner, allowed, shutdown).run_forever, name="answer-comparison", daemon=True)
+    def serve() -> None:
+        """DB가 늦게 떠도 기다렸다 시작한다."""
+        queue = AnswerComparisonQueue(store, worker_id)
+        while not shutdown.is_set():
+            try:
+                worker = AnswerComparisonWorker(queue, runner, _admin_check(database_dsn), shutdown)
+                if exclusive:
+                    queue.release_own()
+            except Exception as error:  # noqa: BLE001
+                _LOGGER.warning("ANSWER_COMPARISON_START_DELAYED code=%s", getattr(error, "code", type(error).__name__))
+                shutdown.wait(POLL_SECONDS)
+            else:
+                return worker.run_forever()
+
+    thread = threading.Thread(target=serve, name="answer-comparison", daemon=True)
     thread.start()
     return thread

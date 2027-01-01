@@ -3,20 +3,27 @@ import importlib.util
 import json
 import threading
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from daon2_user_api import answer_comparison_worker, question_answerability
 from daon2_user_api.answer_comparison import DOCUMENTS, ONTOLOGY, ArmRun, Case, Compared, ModelCall
-from daon2_user_api.answer_comparison_run import DEADLINE, Halted, OpenGate, RecordingConnectors, Runner
+from daon2_user_api.answer_comparison_run import DEADLINE, Halted, OpenGate, RecordingConnectors, RecordingTransport, Runner, WatchedResolver
 from daon2_user_api.answer_comparison_store import (
     NOTHING, AnswerComparisonError, ComparisonJob, arm_record, case_status, check_marks, explained, guessable, neutral_answer, neutral_text, neutral_title, parse_cases, summarize,
 )
 from daon2_user_api.answer_comparison_worker import ARM_SECONDS, JobGate, enabled
 from daon2_user_api.question_answerability import FAILED_NOTICE, GUARD_FAILED_NOTICE, JUDGMENT_GUIDE, MISSING_PREFIX, NO_BASIS_NOTICE
+from daon2_user_api.cloud_storage import CloudDatabaseError
+from daon2_user_api.identity import IdentityError
 from daon2_user_api.question_answering_service import QuestionAnsweringService
+from daon2_user_api.question_external_evidence import ExternalEvidenceError
+from daon2_user_api.runtime import request_timeout_for_path
+from daon2_user_api.workspace_model_defaults import WorkspaceModelUnavailable
 
 ROW = {"id": "A01", "group": "가능", "question": " 질문 "}
 CALL = ModelCall("h", "m", "m")
@@ -41,10 +48,153 @@ def test_every_fixed_notice_reads_the_same():
 
 
 def test_what_a_reader_could_guess_is_marked():
-    plain = ArmRun(DOCUMENTS, calls=(CALL,), sources=(("약관", 1),))
+    plain = ArmRun(DOCUMENTS, "answered", "답", calls=(CALL,), sources=(("약관", 1),))
     assert not guessable(plain)
-    assert guessable(ArmRun(ONTOLOGY)) and guessable(ArmRun(ONTOLOGY, calls=(ModelCall("h", "m", "m", (), "prepare"),)))
-    assert guessable(ArmRun(ONTOLOGY, calls=(CALL,), sources=(("온톨로지 · 낱말", 1),)))
+    assert guessable(ArmRun(ONTOLOGY, "answered")) and guessable(ArmRun(ONTOLOGY, "answered", calls=(ModelCall("h", "m", "m", (), "prepare"),)))
+    for outcome, answer in (("asked", MISSING_PREFIX), ("failed", ""), ("no_basis", NO_BASIS_NOTICE), ("answered", GUARD_FAILED_NOTICE + "\n\n안내"), ("no_basis", FAILED_NOTICE)):  # 모델을 불렀어도 안내로 끝났다
+        assert guessable(ArmRun(ONTOLOGY, outcome, answer, calls=(CALL,)))
+    assert guessable(ArmRun(ONTOLOGY, "answered", calls=(CALL,), sources=(("온톨로지 · 낱말", 1),)))
+
+
+def test_what_the_real_judgment_writes_carries_no_rule_words():
+    """시험용 글이 아니라 실제 흐름이 만든 근거 글과 안내로 본다."""
+    rule = {"provenance": question_answerability.DAON2_APPROVED, "published": True, "revision": 1, "purpose": "보장 범위를 정한다"}
+    for result, exceptions in (("satisfied", []), ("not_satisfied", []), ("not_satisfied", ["e"]), ("not_satisfied", None), ("needs_review", [])):
+        made = question_answerability._evidence(lambda _tool, _arguments: rule, lambda title, _id, _version, text, _score: (title, text),
+                                                {"rulesets": [{"ruleset_id": "r", "name": "지급 기준", "revision": 1, "result": result, "applied_exception_ids": exceptions}], "criteria": []}, "나이는 40")
+        text = neutral_text(made[0][1])
+        assert "규칙" not in text and "판정" not in text and "보장 범위를 정한다" in text and "나이는 40" in text, text
+    for reason in (*question_answerability.FAILED_HINTS, None):
+        said = neutral_answer(question_answerability.Verdict(question_answerability.FAILED, reason=reason).notice())
+        assert said == NOTHING, said
+
+
+def test_an_answer_made_without_a_failed_call_is_not_measured():
+    class Down(Exception):
+        code, retryable = "MCP_UNAVAILABLE", True
+
+    class Refused(Exception):
+        code, retryable = "NOT_READY", True
+
+    replies = []
+
+    def call(*_args):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(structured={})
+    seen = RecordingConnectors(SimpleNamespace(call=call), {"rag"})
+    for reply in (Refused(), Down()):
+        replies.append(reply)
+        with pytest.raises(type(reply)):
+            seen.call(None, "o", "ruleset_list", {"n": type(reply).__name__})
+    assert list(seen.unanswered.values()) == ["MCP_UNAVAILABLE"]  # 늘 같은 거절은 운영에서도 건너뛰고 답한다
+    replies.append("답")
+    seen.call(None, "o", "ruleset_list", {"n": "Down"})
+    assert not seen.unanswered and len(seen.failures) == 2  # 같은 것을 다시 불러 답을 받았다
+
+
+def test_a_passing_model_failure_is_recorded_even_when_swallowed():
+    broken = []
+
+    class Resolver:
+        flag = True
+
+        @contextmanager
+        def resolve(self, retryable):
+            if retryable is not None:
+                raise WorkspaceModelUnavailable("X", retryable=retryable)
+            yield "모델"
+    watched = WatchedResolver(Resolver(), broken)
+    for retryable in (False, True):
+        with pytest.raises(WorkspaceModelUnavailable), watched.resolve(retryable):
+            pass
+    assert broken == ["X"] and watched.flag
+    with pytest.raises(WorkspaceModelUnavailable), watched.resolve(None):
+        raise WorkspaceModelUnavailable("Y", retryable=True)  # 고른 뒤의 오류는 고르기 오류가 아니다
+    assert broken == ["X"]
+    gate = OpenGate()
+
+    def lost():
+        raise CloudDatabaseError("DATABASE_UNAVAILABLE", retryable=True)
+    gate.model = lost
+    transport = RecordingTransport(SimpleNamespace(post_json=lambda **_options: {}), "질문", gate)
+    with pytest.raises(CloudDatabaseError):
+        transport.post_json(url="https://h/x", payload={})
+    assert transport.broken == ["DATABASE_UNAVAILABLE"] and not transport.calls
+
+
+def test_a_database_that_does_not_answer_is_not_a_verdict(monkeypatch):
+    class Resolver:
+        @contextmanager
+        def resolve(self, *_args, **_options):
+            raise WorkspaceModelUnavailable("X", retryable=self.passing)
+            yield
+    runner = Runner.__new__(Runner)
+    runner._scope, runner._model, runner._resolver = SimpleNamespace(tenant_id="t", actor_id="a", workspace_id="w"), None, Resolver()
+    runner._resolver.passing = True
+    with pytest.raises(CloudDatabaseError):
+        runner.model_in_use()
+    runner._resolver.passing = False
+    assert runner.model_in_use() is None
+
+    class Users:
+        def __init__(self, _dsn):
+            pass
+
+        def transaction(self):
+            raise IdentityError("PERSISTENCE_UNAVAILABLE", 503)
+    monkeypatch.setattr("daon2_user_api.identity_postgres.PostgresIdentityRepository", Users)
+    monkeypatch.setattr("daon2_user_api.postgres_adapters.PostgresAuthorizationRepository", Users)
+    with pytest.raises(CloudDatabaseError):
+        answer_comparison_worker._admin_check("dsn")(SimpleNamespace(actor_id="admin"))
+
+
+def test_the_start_check_waits_for_a_busy_knowledge_server(monkeypatch):
+    tries, naps = [], []
+
+    class Evidence:
+        def __init__(self, *_args):
+            pass
+
+        def prepare(self, _context):
+            tries.append(1)
+            if len(tries) < 3 or len(naps) > 4:
+                raise ExternalEvidenceError("KNOWLEDGE_EVIDENCE_UNAVAILABLE", 503, True)
+            return SimpleNamespace(daon2_connector_id="o", answerability=True)
+    monkeypatch.setattr("daon2_user_api.question_external_evidence.NotebookKnowledgeEvidence", Evidence)
+    runner = Runner.__new__(Runner)
+    runner._allowed, runner.model_in_use, runner._scopes, runner._connectors, runner._context = True, lambda: ("c", "m"), lambda _c: None, None, lambda: None
+    runner._gate = SimpleNamespace(sleep=naps.append)
+    assert runner.blocked() is None and naps == [10, 20]
+    naps[:] = [0] * 5
+    assert runner.blocked() == "KNOWLEDGE_UNAVAILABLE"
+
+
+def test_the_worker_starts_late_when_the_database_is_late(monkeypatch, tmp_path):
+    for name in ("DAON_ANSWER_COMPARISON_ENABLED", "DAON_KNOWLEDGE_CONNECTORS_ENABLED"):
+        monkeypatch.setenv(name, "true")
+    monkeypatch.setenv("DAON_PROVIDER_CREDENTIAL_KEY_FILE", str(tmp_path / "file"))
+    monkeypatch.setattr(answer_comparison_worker, "POLL_SECONDS", 0.01)
+    tries, began, stop = [], threading.Event(), threading.Event()
+
+    def check(_dsn):
+        tries.append(1)
+        if len(tries) < 3:
+            raise CloudDatabaseError("DATABASE_UNAVAILABLE", retryable=True)
+    monkeypatch.setattr(answer_comparison_worker, "_admin_check", check)
+    monkeypatch.setattr(answer_comparison_worker.AnswerComparisonWorker, "run_forever", lambda _self: began.set())
+    thread = answer_comparison_worker.start(None, worker_id="w", database_dsn="dsn", shutdown=stop, exclusive=False)
+    assert began.wait(5) and len(tries) == 3
+    thread.join(5)
+
+
+def test_reading_the_knowledge_server_gets_more_time():
+    settings = SimpleNamespace(request_timeout_seconds=30.0)
+    base = "/api/v1/admin/answer-comparison"
+    set_id = "acs-" + "a" * 32
+    assert [request_timeout_for_path(settings, base + path, method=method) for method, path in
+            (("GET", "/options"), ("POST", "/runs"), ("POST", "/sets"), ("PUT", f"/sets/{set_id}"), ("GET", "/runs"), ("DELETE", f"/sets/{set_id}"))] == [55.0, 55.0, 55.0, 55.0, 30.0, 30.0]
 
 
 def test_no_model_is_told_apart_from_an_unknown_model():
@@ -79,6 +229,8 @@ def test_the_summary_has_no_total_and_keeps_unjudged_cases_closed():
     first = found["groups"][0]
     assert (first["improved"], first["ungraded"]) == (1, 1) and "느림" in first["verdict"]
     assert found["cases"][0]["status"] == "ungraded" and [row["status"] for row in found["cases"][0]["rounds"]] == ["ungraded", "ungraded"]  # 판정했어도 아직 밝히지 않는다
+    counted = summarize(cases, [_row("A1", 1, better, guessable=True), _row("A2", 1, better, unblinded=True), _row("N1", 1, better)], 1, "done")
+    assert (counted["blind"], counted["guessable"], counted["unblinded"]) == (1, 1, 1)
     assert found["groups"][1]["verdict"] is None and found["groups"][1]["excluded"] == {"오류나 시간 초과로 답을 얻지 못함": 1} and found["retryable"] == 1
 
 

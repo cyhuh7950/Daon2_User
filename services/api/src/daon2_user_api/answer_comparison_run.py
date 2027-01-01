@@ -14,7 +14,8 @@ import json
 import os
 import sys
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ _SETTINGS = ("reasoning_effort", "temperature", "top_p")
 _PAGES = 40
 _BUSY = {"LIMIT_EXCEEDED", "MCP_RATE_LIMITED"}  # 지식 서버의 분당 한도. 잠시 기다리면 풀린다
 _WAITS = (10, 20, 30, 30)
+_SETTLED = {"NOT_READY", "SCOPE_FORBIDDEN", "MCP_FORBIDDEN", "MCP_TOOL_NOT_ALLOWED"}  # 다시 물어도 같은 거절. 운영에서도 건너뛰고 답한다
 _WINDOW = 61.0
 DEADLINE = "DEADLINE"  # 한 갈래가 정한 시간을 넘김. 멈추는 것이 아니라 그 답의 실패로 적는다
 
@@ -55,6 +57,34 @@ class OpenGate:
         time.sleep(seconds)
 
 
+def _passing(failure: Exception) -> bool:
+    """잠시 뒤 다시 하면 달라질 수 있는 실패인가(시간 초과·한도·서버 오류)."""
+    code = getattr(failure, "code", "")
+    return code not in _SETTLED and (bool(getattr(failure, "retryable", False)) or code in _BUSY or code == "CONNECTOR_UNAVAILABLE")
+
+
+class WatchedResolver:
+    """모델을 고르다 난 일시 오류를 적는다. 질문 처리가 이 오류를 삼키고 다른 길로 답하면 그 답은 잰 것이 아니다."""
+
+    def __init__(self, resolver: Any, broken: list[str]) -> None:
+        self._resolver, self._broken = resolver, broken
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._resolver, name)
+
+    @contextmanager
+    def resolve(self, *args: Any, **options: Any) -> Iterator[Any]:
+        chosen = False
+        try:
+            with self._resolver.resolve(*args, **options) as resolved:
+                chosen = True
+                yield resolved
+        except Exception as failure:
+            if not chosen and _passing(failure):
+                self._broken.append(str(getattr(failure, "code", type(failure).__name__)))
+            raise
+
+
 class RecordingTransport:
     """모델 호출마다 응답이 밝힌 모델 이름을 적는다. 보낸 글은 원문 질문이 들어 있는지만 보고 남기지 않는다."""
 
@@ -62,6 +92,7 @@ class RecordingTransport:
         self._transport, self._question, self._gate = transport, question, gate
         self.calls: list[ModelCall] = []
         self.question_sent = False
+        self.broken: list[str] = []
 
     def _seen(self, url: str, payload: Mapping[str, Any], send: Callable[[], Any]) -> Any:
         quoted = json.dumps(self._question, ensure_ascii=False)[1:-1]
@@ -69,7 +100,11 @@ class RecordingTransport:
         self.question_sent |= any(self._question in text or quoted in text for text in texts)
         settings = tuple((name, str(payload[name])) for name in _SETTINGS if name in payload)
         step = "answer" if any(text.startswith("{") and '"evidence"' in text for text in texts) else "prepare"
-        self._gate.model()
+        try:
+            self._gate.model()
+        except Exception as failure:  # 호출 수를 적지 못했다(DB). 질문 처리가 이것을 모델 오류로 보고 넘어가도 남는다
+            self.broken.append(str(getattr(failure, "code", type(failure).__name__)))
+            raise
         at = len(self.calls)
         self.calls.append(ModelCall(urlsplit(url).hostname or "", str(payload.get("model") or ""), None, settings, step))  # 답이 오지 않으면 확인하지 못한 것이다
         response = send()
@@ -98,6 +133,7 @@ class RecordingConnectors:
         self.used: list[tuple[str, str, bool, int]] = []
         self.documents: set[tuple[str, str]] = set()
         self.failures: list[str] = []
+        self.unanswered: dict[str, str] = {}  # 일시 오류로 끝내 답을 받지 못한 호출
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._connectors, name)
@@ -107,12 +143,16 @@ class RecordingConnectors:
         kind = DOCUMENTS if connector_id in self._document_ids else ONTOLOGY
         if kind == ONTOLOGY:
             self.tools.append(tool)
+        asked = json.dumps([connector_id, tool, arguments], ensure_ascii=False, sort_keys=True, default=str)
         try:
             result = self._connectors.call(context, connector_id, tool, arguments)
         except Exception as failure:
             self.failures.append(str(getattr(failure, "code", type(failure).__name__)))
             self.used.append((kind, tool, False, 0))
+            if _passing(failure):
+                self.unanswered[asked] = self.failures[-1]
             raise
+        self.unanswered.pop(asked, None)
         self.used.append((kind, tool, True, _count(result.structured)))
         rows = result.structured.get("result") if tool == "search_document_evidence" and isinstance(result.structured, Mapping) else None
         self.documents |= {_document(row) for row in rows or []}
@@ -124,12 +164,13 @@ def _count(page: Any) -> int:
     return next((len(value) for value in page.values() if isinstance(value, list)), 1) if isinstance(page, Mapping) else 0
 
 
-def _patient(read: Callable[[], Any], sleep: Callable[[float], None] = lambda seconds: time.sleep(seconds)) -> Any:
+def _patient(read: Callable[[], Any], sleep: Callable[[float], None] = lambda seconds: time.sleep(seconds),
+             again: Callable[[Exception], bool] = lambda failure: getattr(failure, "code", "") in _BUSY) -> Any:
     for wait in (*_WAITS, None):
         try:
             return read()
         except Exception as failure:  # noqa: BLE001
-            if wait is None or getattr(failure, "code", "") not in _BUSY:
+            if wait is None or not again(failure):
                 raise
             sleep(wait)
 
@@ -244,7 +285,8 @@ class Runner:
         return tuple(frozenset(row["connector_id"] for row in rows if row["kind"] == kind) for kind in ("daon2_rag", "daon2"))  # type: ignore[return-value]
 
     def model_in_use(self) -> tuple[str, str] | None:
-        """지금 답할 모델(연결, 모델). 쓸 수 없으면 None."""
+        """지금 답할 모델(연결, 모델). 쓸 수 없으면 None. DB가 잠시 닿지 않은 것은 쓸 수 없는 것이 아니라 CloudDatabaseError로 올린다."""
+        from .cloud_storage import CloudDatabaseError
         from .workspace_model_defaults import WorkspaceModelContext, WorkspaceModelUnavailable
 
         scope, chosen = self._scope, self._model or {}
@@ -253,18 +295,23 @@ class Runner:
                                         connection_id=chosen.get("connection_id"), model_id=chosen.get("model_id")) as resolved:
                 self._allowed = self._egress.authorize_plan(self._context(), resolved, b"{}")
                 return resolved.connection_id, resolved.model_id
-        except WorkspaceModelUnavailable:
+        except WorkspaceModelUnavailable as error:
+            if error.retryable:
+                raise CloudDatabaseError("DATABASE_UNAVAILABLE", retryable=True) from None
             return None
 
     def blocked(self) -> str | None:
         """시작할 수 없는 이유. 운영과 같은 모델·전송 정책·승인 목록·온톨로지 연결을 실제로 확인한다."""
-        from .question_external_evidence import NotebookKnowledgeEvidence
+        from .question_external_evidence import ExternalEvidenceError, NotebookKnowledgeEvidence
 
         if self.model_in_use() is None:
             return "MODEL_UNAVAILABLE"
         if not self._allowed:
             return "EGRESS_NOT_ALLOWED"
-        target = _patient(lambda: NotebookKnowledgeEvidence(self._scopes(self._connectors), self._connectors).prepare(self._context()), self._gate.sleep)
+        try:
+            target = _patient(lambda: NotebookKnowledgeEvidence(self._scopes(self._connectors), self._connectors).prepare(self._context()), self._gate.sleep, _passing)
+        except ExternalEvidenceError:
+            return "KNOWLEDGE_UNAVAILABLE"
         if target is None:
             return "PACKAGE_UNAVAILABLE"
         return None if target.daon2_connector_id is not None and target.answerability else "ONTOLOGY_UNAVAILABLE"
@@ -284,7 +331,7 @@ class Runner:
         if arm == ONTOLOGY:
             self._rest()
         states: list[str] = []
-        service = QuestionAnsweringService(self._resolver, _NoStore(), None, None, transport, self._egress)  # type: ignore[arg-type]
+        service = QuestionAnsweringService(WatchedResolver(self._resolver, transport.broken), _NoStore(), None, None, transport, self._egress)  # type: ignore[arg-type]
         planner = NotebookKnowledgeEvidence(self._scopes(connectors), connectors)
         service.set_external_evidence(planner.search, planner=planner, answerability_audit=lambda _context, trace: states.append(str(trace.get("state"))))
         without = ontology if arm == DOCUMENTS else frozenset()
@@ -305,6 +352,8 @@ class Runner:
         state = states[-1] if states else None
         if error is None and connectors.failures and outcome_of(state, result) == FAILED:
             error = connectors.failures[-1]  # 연결·한도 때문에 확인하지 못한 것은 답의 잘못이 아니다
+        if error is None and (lost := [*connectors.unanswered.values(), *transport.broken]):
+            error = lost[-1]  # 일시 오류로 지식이나 모델 하나를 빼고 답했다. 답이 나왔어도 그 갈래를 잰 것이 아니다
         cited = tuple(getattr(result, "external_citations", ()) or ())
         return ArmRun(arm, FAILED if result is None else outcome_of(state, result), "" if result is None else result.result.answer, tuple(transport.calls),
                       tuple(connectors.tools), frozenset(connectors.documents), transport.question_sent, fresh, state is not None, error, round(time.monotonic() - started, 1),

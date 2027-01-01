@@ -16,7 +16,7 @@ const PACKAGE = { project_id: "p1", project_name: "사업", work_package_id: "w1
 const MODEL = { connection_id: "conn-hidden", model_id: "solar", display_name: "연결", reasoning_levels: ["low"] };
 const aSet = (patch = {}) => ({ set_id: SET, version: 2, name: "세트", package: PACKAGE, case_count: 2, created_at: "2027-01-02T00:00:00+00:00", ...patch });
 const aRun = (patch = {}) => ({ run_id: RUN, set_id: SET, set_version: 2, package: PACKAGE, model: { label: "연결 · solar" }, rounds: 1, state: "done", reason: null, calls: 9, call_limit: 40, created_by: "user-hidden",
-  created_at: "2027-01-02T01:00:00+00:00", started_at: "2027-01-02T01:00:00+00:00", finished_at: "2027-01-02T01:10:00+00:00", name: "세트", total: 2, done: 2, marked: 0, waiting_for_worker: false, ...patch });
+  created_at: "2027-01-02T01:00:00+00:00", started_at: "2027-01-02T01:00:00+00:00", finished_at: "2027-01-02T01:10:00+00:00", name: "세트", total: 2, done: 2, marked: 0, waiting_for_worker: false, pair_seconds: 300, ...patch });
 const round = (status, patch = {}) => ({ round: 1, status, marked: false, reasons: [], retryable: false, ...patch });
 const aCase = (id, status, patch) => ({ case_id: id, group: "가능", question: `질문 ${id}`, status, rounds: [round(status, patch)] });
 const group = (patch = {}) => ({ group: "가능", cases: 2, improved: 0, worse: 0, both_right: 0, same_short: 0, ungraded: 2, not_comparable: 0, unmeasured: 0, seconds: null, verdict: null, excluded: {}, ...patch });
@@ -31,7 +31,8 @@ function fake(patch = {}) {
   const values = { options: { packages: [PACKAGE], models: [MODEL], default_model: { connection_id: "conn-hidden", model_id: "solar" }, problems: [] }, sets: [aSet()], runs: [aRun()], readRun: { ...aRun(), summary: summary() },
     readSet: { ...aSet(), cases: [{ id: "A1", group: "가능", question: "물음", answer: "", condition: "", sources: [] }] }, createSet: aSet(), updateSet: aSet({ version: 3 }), start: aRun(), stop: aRun(), resume: aRun(), retry: aRun(),
     pair: (_run, id) => aPair(id), mark: (_run, id, _round, marks) => aPair(id, { marks }), ...patch };
-  const api = { calls, newRequestId: () => "request-0001" };
+  let made = 0;
+  const api = { calls, newRequestId: () => `request-000${++made}` };
   for (const name of ["options", "sets", "runs", "readRun", "readSet", "createSet", "updateSet", "deleteSet", "start", "stop", "resume", "retry", "deleteRun", "pair", "mark", "changes", "exportRun"]) {
     api[name] = async (...args) => {
       calls.push([name, ...args]);
@@ -129,7 +130,7 @@ test("시작은 예상 시간과 호출 상한을 보이고 한 번 더 확인�
     await view.change("반복", "2");
     await view.click(view.button("비교 시작"));
     assert.ok(!api.calls.some(([name]) => name === "start"));
-    assert.ok(view.text().includes("약 20분"), view.text());        // 지난 실행: 2쌍에 10분 → 4쌍에 20분
+    assert.ok(view.text().includes("약 20분"), view.text());        // 지난 실행: 쌍마다 5분 → 4쌍에 20분
     assert.equal(view.byLabel("모델 호출 상한").value, "80");
     await view.change("모델 호출 상한", "60");
     await view.click(view.button("시작"));
@@ -178,7 +179,7 @@ test("사례 파일은 확인 창을 거쳐 저장하고, 틀린 사례를 짚�
     await view.click(view.button("저장"));
     const [, body, requestId] = api.calls.filter(([name]) => name === "createSet").at(-1);
     assert.deepEqual(body, { name: "새 세트", package: { project_id: "p1", work_package_id: "w1" }, cases: [{ id: "A1", group: "가능", question: "하나" }, { id: "A2", group: "가능", question: "둘" }] });
-    assert.equal(requestId, "request-0001");
+    assert.equal(requestId, "request-0002", "내용을 고쳐 보냈으므로 새 요청이다");
   } finally { await view.close(); }
 });
 
@@ -196,6 +197,121 @@ test("사례를 고치면 읽은 판으로 저장하고, 앞 실행과 견주면
     await view.change("견줄 앞 실행", OLD);
     for (const words of ["모델이나 설정이 다른 실행입니다.", "A1나빠짐나아짐", "질문이나 정답이 바뀌어 견주지 않음", "더한 사례 A3"]) assert.ok(view.text().includes(words), words);
   } finally { await view.close(); }
+});
+
+test("견줄 수 없는 회차는 다른 회차를 판정하기 전에 이유만 보인다", async () => {
+  const view = await mount(fake({ pair: (_run, id) => { const { sides: _sides, ...rest } = aPair(id); return { ...rest, status: "not_comparable", reasons: ["모델이 다름"] }; } }));
+  try {
+    await view.click(view.button("판정하기"));
+    assert.ok(view.text().includes("비교 불가: 모델이 다름. 답은 다른 회차를 판정한 뒤 보임"));
+    assert.equal(view.byLabel("문서만"), undefined);
+  } finally { await view.close(); }
+});
+
+test("판정은 저장됐는데 목록을 못 읽으면 저장됐다고 보이고, 다음 쌍에서도 창은 그대로다", async () => {
+  let down = false;
+  const api = fake({ readRun: () => (down ? failure("X", 503) : { ...aRun(), summary: summary() }) });
+  const view = await mount(api);
+  try {
+    await view.click(view.button("판정하기"));
+    await judge(view);
+    down = true;
+    await view.click(view.button("저장하고 다음"));
+    assert.ok(view.text().includes("저장됨. 목록을 다시 읽지 못했습니다."));
+    assert.ok(!view.text().includes("요청을 처리하지 못했습니다"));
+    down = false;
+    const before = view.byLabel("판정 A1");
+    await view.click(view.button("저장하고 다음"));
+    assert.equal(view.byLabel("판정 A2"), before, "같은 창이라 포커스가 밖으로 나가지 않는다");
+    assert.equal(view.disabled(view.button("저장")), true);
+  } finally { await view.close(); }
+});
+
+test("저장하지 않고 닫으면 한 번 알리고, 다시 누르면 닫는다", async () => {
+  const view = await mount(fake());
+  try {
+    await view.click(view.button("판정하기"));
+    await view.click(view.button("닫기"));
+    assert.equal(view.byLabel("판정 A1"), undefined, "고친 것이 없으면 바로 닫힌다");
+    await view.click(view.button("판정하기"));
+    await view.change("메모", "쓰던 글");
+    await view.click(view.button("닫기"));
+    assert.ok(view.text().includes("저장하지 않은 내용이 있습니다."));
+    await view.change("메모", "더 쓴 글");
+    assert.ok(!view.text().includes("저장하지 않은 내용이 있습니다."), "이어 쓰면 처음부터 다시 묻는다");
+    await view.click(view.button("닫기"));
+    await view.click(view.button("버리고 닫기"));
+    assert.equal(view.byLabel("판정 A1"), undefined);
+    await view.click(view.button("사례 고치기"));
+    await view.change("질문", "고치던 글");
+    await view.click(view.button("취소"));
+    assert.ok(view.byLabel("사례 고치기") && view.button("버리고 닫기"));
+  } finally { await view.close(); }
+});
+
+test("내용을 고쳐 다시 보내면 새 요청이고, 시작한 뒤 목록을 못 읽어도 시작은 성공이다", async () => {
+  let tries = 0;
+  let down = false;
+  const api = fake({ start: () => { tries += 1; if (tries < 3) return failure("COMPARISON_UNAVAILABLE", 503); down = true; return aRun({ run_id: OLD, state: "queued", done: 0 }); }, runs: () => (down ? failure("X", 503) : [aRun()]),
+    readRun: (id) => ({ ...aRun(id === OLD ? { run_id: OLD, state: "queued", done: 0 } : {}), summary: summary({ waiting: 0, cases: [] }) }) });
+  const view = await mount(api);
+  try {
+    await view.click(view.button("비교 시작"));
+    await view.click(view.button("시작"));
+    await view.click(view.button("시작"));
+    await view.change("모델 호출 상한", "30");
+    await view.click(view.button("시작"));
+    assert.deepEqual(api.calls.filter(([name]) => name === "start").map((call) => call[2]), ["request-0001", "request-0001", "request-0002"]);
+    assert.ok(view.text().includes("처리했습니다. 목록을 다시 읽지 못했습니다."));
+    assert.ok(view.text().includes("차례 기다림"), "돌아온 실행이 목록에 먼저 들어간다");
+    assert.equal(view.byLabel("비교 시작 확인"), undefined);
+  } finally { await view.close(); }
+});
+
+test("이어 돌리기는 쓴 수와 상한을 보이고 고른 상한을 보낸다. 모두 썼으면 막는다", async () => {
+  const part = aRun({ state: "failed", reason: "CALL_LIMIT", done: 1, calls: 40 });
+  const api = fake({ runs: [part], readRun: { ...part, summary: summary() } });
+  const view = await mount(api);
+  try {
+    await view.click(view.button("이어 돌리기"));
+    assert.ok(view.text().includes("돌릴 쌍1쌍") && view.text().includes("쓴 호출40회"));
+    assert.equal(view.byLabel("모델 호출 상한").value, "60");
+    await view.change("모델 호출 상한", "40");
+    assert.equal(view.disabled(view.button("이어 돌리기")), true, "쓴 수보다 커야 한다");
+    await view.change("모델 호출 상한", "55");
+    await view.click(view.button("이어 돌리기"));
+    assert.deepEqual(api.calls.find(([name]) => name === "resume"), ["resume", RUN, 55]);
+  } finally { await view.close(); }
+  const full = aRun({ state: "done", done: 2, calls: 5000, call_limit: 5000 });
+  const other = await mount(fake({ runs: [full], readRun: { ...full, summary: summary({ retryable: 1 }) } }));
+  try {
+    await other.click(other.button("재지 못한 것만 다시"));
+    assert.ok(other.text().includes("5000회를 모두 썼습니다"));
+    assert.equal(other.disabled(other.button("다시 돌리기")), true);
+  } finally { await other.close(); }
+});
+
+test("지난 실행을 보고 있어도 도는 실행을 다시 읽고, 못 읽은 것은 다시 시도할 수 있다", async () => {
+  const real = globalThis.setInterval;
+  const ticks = [];
+  let down = true;
+  const api = fake({ runs: [aRun(), aRun({ run_id: OLD, state: "running", done: 1 })], options: () => (down ? failure("REQUEST_TIMEOUT", 504) : { packages: [PACKAGE], models: [MODEL], default_model: MODEL, problems: [] }),
+    readRun: (id) => (id === RUN && down ? failure("X", 503) : { ...aRun({ run_id: id }), summary: summary() }) });
+  globalThis.setInterval = (run, wait) => { if (wait !== 10_000) return real(run, wait); ticks.push(run); return 0; };
+  const view = await mount(api);
+  try {
+    assert.ok(view.text().includes("응답이 늦어 끊었습니다."));
+    assert.ok(view.text().includes("요청을 처리하지 못했습니다."));
+    assert.equal(view.disabled(view.button("비교 시작")), true);
+    down = false;
+    await view.click(view.button("다시 시도"));             // 실행
+    assert.ok(view.text().includes("유형별 결과"));
+    await view.click(view.button("다시 시도"));             // 모델과 업무 패키지
+    ticks.at(-1)();
+    await view.flush();
+    assert.ok(api.calls.some(([name, id]) => name === "readRun" && id === OLD));
+    assert.equal(view.disabled(view.button("비교 시작")), false, "도는 실행이 끝난 것을 알아 시작이 풀린다");
+  } finally { globalThis.setInterval = real; await view.close(); }
 });
 
 test("권한 없음·꺼짐·실패·빈 상태를 짧게 보인다", async () => {
@@ -218,7 +334,7 @@ test("BFF는 답변 비교 경로만 작업공간을 붙여 넘기고 쓰기는 
     return proxy(new Request(at, { method: init.method, body: init.body, headers: { ...init.headers, ...write, cookie: "__Host-daon_session=opaque-session" } }), at.pathname.replace("/bff/api/", "").split("/").map(decodeURIComponent));
   };
   const api = createAnswerComparisonApi({ fetchImpl: send, getSession: async () => ({ workspace_id: "workspace-1" }) });
-  await api.options(); await api.sets(); await api.readSet(SET); await api.deleteSet(SET); await api.runs(); await api.readRun(RUN); await api.stop(RUN); await api.resume(RUN); await api.retry(RUN);
+  await api.options(); await api.sets(); await api.readSet(SET); await api.deleteSet(SET); await api.runs(); await api.readRun(RUN); await api.stop(RUN); await api.resume(RUN, 60); await api.retry(RUN, 60);
   await api.pair(RUN, "A-1", 3); await api.mark(RUN, "A-1", 1, {}, ""); await api.changes(RUN, OLD); await api.exportRun(RUN); await api.deleteRun(RUN);
   await api.start({ set_id: SET }, "request-id-0000000001");
   await api.createSet({ cases: ["가".repeat(300_000)] }, "request-id-0000000002");
