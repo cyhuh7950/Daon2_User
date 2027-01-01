@@ -303,12 +303,22 @@ def _numbered(rows: Iterable[Mapping[str, Any]], start: int) -> list[dict[str, A
     return [{"id": f"F{number}", **{key: row[key] for key in keys}} for number, row in enumerate(rows, start)]
 
 
+def led_by_rfp(facts: Iterable[Mapping[str, Any]]) -> bool:
+    """제안요청서가 있는가. 있으면 단계는 제안요청서를 따른다."""
+    return any(fact["role"] == "rfp" for fact in facts)
+
+
+def is_frame(fact: Mapping[str, Any]) -> bool:
+    """참고 제안서의 짜임(「3단계 구조를 유지한다」)을 말하는 사실. 단계 수는 원문에만 남아 있기도 하다."""
+    return fact["role"] == "reference" and bool(_FRAME.search(fact["text"]) or re.search(r"구조|구성|체계", fact["text"]) and _COUNTED.search(str(fact.get("quote") or "")))
+
+
 def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequence[Mapping[str, Any]], facts: Sequence[Mapping[str, Any]], *,
                  before: Mapping[str, Any] | None = None, written: Collection[str] = ()) -> dict[str, Any]:
     """사실마다 주된 소목차 하나. missed: 모델이 배정하지 않아 낱말로 고른 사실. 사용자의 작성 지시는 모든 소목차가 함께 본다.
     before·written: 앞선 목록과 이미 쓴 소목차. 이미 쓴 소목차에는 거기 쓰인 사실만 두고, 새 사실은 아직 쓰지 않은 소목차에 배정한다."""
     if any(fact["role"] == "rfp" and _RFP_STEPS.search(f"{fact['text']} {fact['quote']}") for fact in facts):  # 단계는 제안요청서의 것 하나다. 참고 제안서의 단계는 하는 일로 남긴다
-        facts = [{**fact, "text": _TWICE_NAMED.sub("", _LABEL.sub("", fact["text"]))} if fact["role"] == "reference" and not _FRAME.search(fact["text"]) and _LABEL.sub("", fact["text"]) else fact for fact in facts]
+        facts = [{**fact, "text": _TWICE_NAMED.sub("", _LABEL.sub("", fact["text"]))} if fact["role"] == "reference" and not is_frame(fact) and _LABEL.sub("", fact["text"]) else fact for fact in facts]
     first: dict[str, str] = {}  # 목차 잎 → 첫 작성 단위
     parts: dict[str, list[str]] = {}
     kept = {(fact["role"], normalize(fact["text"])): key for key in written for fact in (facts_of(before, key) if before else [])}
@@ -322,8 +332,8 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     heads = [unit for unit in units if unit["key"] in parts]
     linked = {str(rid): first[str(unit.get("outline_key") or unit["key"])] for unit in units for rid in unit.get("requirement_ids") or []}
     placed = {fact["id"]: linked[str(fact["requirement_id"])] for fact in facts if str(fact.get("requirement_id")) in linked}
-    led = any(fact["role"] == "rfp" for fact in facts_all)  # 제안요청서가 있으면 단계는 제안요청서를 따른다
-    rows = [fact for fact in facts if fact["kind"] != INSTRUCTION and not (led and fact["role"] == "reference" and _FRAME.search(fact["text"]))]
+    led = led_by_rfp(facts_all)
+    rows = [fact for fact in facts if fact["kind"] != INSTRUCTION and not (led and is_frame(fact))]
     sections = [{"key": unit["key"], "title": unit["title"], "chapter": unit.get("section_title") or "", "purpose": unit.get("purpose") or ""} for unit in heads]
     known = {fact["id"] for fact in rows}
     titles = [normalize(row["title"]) for row in sections]

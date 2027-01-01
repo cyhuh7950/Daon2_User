@@ -133,7 +133,7 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
     said = [fact for fact in facts if fact.get("kind") != "instruction"]
     rules = [str(fact.get("text")) for fact in facts if fact.get("kind") == "instruction"]
     kept = ["가격 정보" if cleaned(name) == "가격과 일정 정보" and any(_PERIOD_VALUE.search(str(fact.get("text"))) for fact in said) else cleaned(name) for name in kept]
-    written = {normalize(title) for title in told if not (_MONEY.search(title) and not re.search(r"방식|방법|기준", title)) and not _DATE.search(title)}
+    written = {normalize(cleaned(title)) for title in told if not (_MONEY.search(title) and not re.search(r"방식|방법|기준", title)) and not _DATE.search(title)}
     items = [name for item in items if (name := _named(item)) and normalize(name) not in written and not _banned(name, rules)]
     rows = merged([item for item in items if not any(normalize(cleaned(item)) == normalize(name) for name in [*kept, "가격과 일정 정보"])])
     if rows or rules:

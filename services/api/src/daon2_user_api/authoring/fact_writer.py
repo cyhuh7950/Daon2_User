@@ -426,8 +426,10 @@ def _premises(made: Any | None, plans: Sequence[str], facts: Sequence[str] = ())
 def _needed(claim: str, facts: Sequence[str]) -> bool:
     """사실에 있는 일을 하려면 있어야 하는 것(「검색」의 「검색 화면」). 사실에 없는 낱말이 하나라도 있으면 아니다."""
     words = [re.sub(r"(?<=[가-힣]{2})(?:[을를이가은는와과의에]|에서|으로)$", "", word) for word in re.findall(r"[가-힣A-Za-z]{2,}", claim)]
-    own = [word for word in words if not _PART.fullmatch(word)]
-    return bool(own) and len(own) < len(words) and all(any(word in text for text in facts) for word in own)
+    own = [word for word in words if word != "실제" and not _PART.fullmatch(word)]
+    parts = [word for word in words if _PART.fullmatch(word)]
+    # 「실제 화면」처럼 이름 없는 것은 새로 지어낸 것이 아니다
+    return bool(parts) and bool(own or "실제" in words) and all(any(word in text for text in facts) for word in own)
 
 
 def groups_of(tasks: Sequence[FactTask]) -> list[list[int]]:

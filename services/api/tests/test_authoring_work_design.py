@@ -82,3 +82,12 @@ def test_a_long_section_takes_more_methods():
 
 def test_a_method_is_told_as_a_thing_to_do():
     assert made(("F1", "b", "검색 결과와 내려받은 CSV 파일의 건수를 나란히 대조하는 방법을 제안한다."))[0]["text"] == GOOD
+
+
+def test_the_frame_of_the_old_proposal_is_not_designed_next_to_the_steps_of_the_rfp():
+    """제안요청서의 네 단계 옆에 참고 제안서의 「3단계 구조를 유지」하는 방법을 쓰면 원문 조건과 어긋난다(실제 결과)."""
+    frame = {"id": "F8", "kind": "method", "text": "구조를 유지한다.", "quote": "Retain the three-phase structure, milestone table and acceptance checklist.", "role": "reference", "ref": "S2"}
+    rfp = {"id": "F9", "kind": "requirement", "text": "재고 검토, 시범 운영, 검증 단계를 거친다.", "quote": "Delivery: inventory review, pilot, validation.", "role": "rfp", "ref": "S1"}
+    method = "단계마다 들어올 파일과 나갈 파일의 이름을 표에 적을 것을 제안한다."
+    assert design(ctx(), Model(("F8", "b", method)), UNITS, [*FACTS, rfp, frame]) == []
+    assert len(design(ctx(), Model(("F8", "b", method)), UNITS, [*FACTS, frame])) == 1

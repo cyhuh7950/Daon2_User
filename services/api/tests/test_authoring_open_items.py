@@ -150,3 +150,7 @@ def test_what_the_body_already_proposes_is_not_open():
     plans = ["납품 책임자와 검토 책임자를 각각 두고, 담당 범위를 산출물 인도와 결과 확인으로 구분할 것을 제안한다.", "사업비는 작업 항목별로 나누어 산정할 계획이다."]
     items = ["검토 책임자와 납품 책임자의 담당 범위 세부 구분", "사업비 산정 항목 구분", "사업비 금액", "조직 구성 인원 수", "CSV 내보내기의 기존 운영 현황"]
     assert settled(ctx(), Model(), items, FACTS, proposed=plans) == ["사업비 금액", "조직 구성 인원 수", "CSV 내보내기의 기존 운영 현황"]
+
+
+def test_a_written_section_is_not_open_even_when_its_title_carries_a_mark():
+    assert settled(ctx(), Model(), ["수행 조직 구성 및 역할", "사업비 금액"], FACTS, told=["[작성 필요] 수행 조직 구성 및 역할"]) == ["사업비 금액", "역할별 담당자와 인원"]

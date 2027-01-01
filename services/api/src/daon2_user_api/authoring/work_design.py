@@ -14,7 +14,7 @@ from ..studio_text_generation import StudioTextGenerator
 from ..studio_v2_generation import GenerationContext
 from ..studio_validation import text_field
 from .diff import normalize
-from .fact_sheet import INSTRUCTION, NOTICE, SAME, _ask_all, _prompt, shared
+from .fact_sheet import INSTRUCTION, NOTICE, SAME, _ask_all, _prompt, is_frame, led_by_rfp, shared
 from .fact_writer import _ALTER, _EFFECT, _PLAN, _WRITING, RETOLD, _core, _proposed
 from .number_check import differs
 from .section_roles import role_of
@@ -43,7 +43,8 @@ def design(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequence[Map
     """방법마다 id·section·facts·text. units: 아직 쓰지 않은 소목차."""
     heads = list({str(unit.get("outline_key") or unit["key"]): unit for unit in reversed(units)}.values())[::-1]  # 나눠 쓰는 소목차는 첫 부분에
     heads = [unit for unit in heads if not _NOT_HERE.search(unit["title"])]
-    works = [fact for fact in facts if fact["kind"] not in (INSTRUCTION, NOTICE, "condition") and fact["role"] != "input"][:MAX_WORKS]
+    led = led_by_rfp(facts)
+    works = [fact for fact in facts if fact["kind"] not in (INSTRUCTION, NOTICE, "condition") and fact["role"] != "input" and not (led and is_frame(fact))][:MAX_WORKS]
     if not heads or not works:
         return []
     data = {"works": [{"id": fact["id"], "text": fact["text"]} for fact in works], "rules": [fact["text"] for fact in facts if fact["kind"] in (INSTRUCTION, "condition")],

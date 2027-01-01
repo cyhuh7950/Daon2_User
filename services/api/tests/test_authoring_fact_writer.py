@@ -488,7 +488,7 @@ def test_a_method_can_rest_on_a_fact_told_elsewhere():
     assert texts(result)[-1] == METHOD["text"] and result["paragraphs"][0]["refs"] == ["S1", "S7"]
 
 
-@pytest.mark.parametrize("claim, kept", [("검색 화면", True), ("검색 결과 목록", True), ("회원 관리 화면", False), ("통계 기능", False)])
+@pytest.mark.parametrize("claim, kept", [("검색 화면", True), ("실제 화면", True), ("검색 결과 목록", True), ("회원 관리 화면", False), ("통계 기능", False)])
 def test_a_part_needed_for_the_stated_work_is_not_a_made_up_thing(claim, kept):
     """「제목으로 검색한다」를 하려면 검색 화면이 있어야 한다. 사실에 없는 업무의 화면은 그대로 막는다."""
     text = f"{claim}에 넣을 항목을 견본으로 먼저 보여 줄 것을 제안한다."
