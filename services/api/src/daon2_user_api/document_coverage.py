@@ -303,8 +303,8 @@ def points_at_same_page(question: str) -> bool:
 
 
 def within_scope(scope: DocumentScope | None, detail: Mapping[str, Any]) -> Mapping[str, Any]:
-    """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다."""
-    return detail if usable(scope, detail) else {**detail, "evidence": [], "outside_scope": True}
+    """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다. 승인이 취소된 것이면 그것도 알린다."""
+    return detail if usable(scope, detail) else {**detail, "evidence": [], "outside_scope": True, "lost_approval": lost_approval(detail)}
 
 
 _PAGE = re.compile(r"(?:제\s*)?(\d{1,4})\s*(?:[~∼〜–-]\s*(\d{1,4})\s*)?(?:쪽|페이지)(?!(?:으로|로)|\s*[은는을를]?\s*(?:짜리|이내|이하|이상|정도|분량|내외|안팎|안으로|까지|부터|말고|빼|제외|이외|외에|보고서|요약본))|\bp\.?\s*(\d{1,4})\b", re.IGNORECASE)

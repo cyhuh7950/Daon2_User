@@ -209,6 +209,62 @@ class JudgedAnswerTests(unittest.TestCase):
             with patch("daon2_user_api.question_answerability.check_package", check):
                 self.assertEqual(planner.answerability(target, Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None).state, state)
 
+    def missing_state(self, listing, count, details, editions=None):
+        """규칙을 읽지 않고 「사실 부족」으로 끝난 판정(규칙을 하나로 못 정함). 상태와 읽은 규칙 수를 돌려준다."""
+        from unittest.mock import patch
+        ids = [f"r{i}" for i in range(1, count + 1)]
+        tools = _Tools(**listing, ruleset_get=details, answerability_check={"rulesets": [
+            {"ruleset_id": one, "package_id": (editions or {}).get(one, "k1"), "package_version": 1} for one in ids]})
+        planner = NotebookKnowledgeEvidence(_Allowing(True), tools)
+        target = planner.with_documents(planner.prepare(CTX))
+
+        def check(call, *_rest):
+            call("answerability_check", {})
+            return Verdict(MISSING, missing=("경과 일수",), judged=count)
+
+        with patch("daon2_user_api.question_answerability.check_package", check):
+            state = planner.answerability(target, Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None).state
+        return state, sum(1 for call in tools.calls if "ruleset_get" in str(call))
+
+    def test_conditions_of_a_rule_that_lost_approval_are_not_asked_back(self):
+        """규칙을 읽지 않고 끝난 되묻기도 확인한다. 승인 문서 목록이 없거나(유일한 문서가 취소됨) 걸린 규칙이 많아도 같다."""
+        stale = {"evidence": [{"document_id": "doc-1", "resolved": False, "source_approved": False}]}
+        fresh = {"evidence": [{"document_id": "doc-1", "resolved": True, "page_no": 1}]}
+        full = {"list_approved_documents": listed(("doc-1", "run-2", cov(run="run-2", excluded=())))}
+        empty = {"list_approved_documents": listed()}
+        for listing in ({}, empty, full):
+            for count, reads in ((1, 1), (9, 1)):  # 걸린 규칙이 많으면 지식 판본마다 하나만 읽는다
+                with self.subTest(listing=str(listing)[:30], count=count):
+                    self.assertEqual(self.missing_state(listing, count, stale), (NO_BASIS, reads))
+                    self.assertEqual(self.missing_state(listing, count, fresh), (MISSING, reads))
+            self.assertEqual(self.missing_state(listing, 9, fresh, {"r9": "k2"}), (MISSING, 2))
+            self.assertEqual(self.missing_state(listing, 1, ConnectorError("UPSTREAM_UNAVAILABLE", status=502))[0], MISSING)
+        partial = {"list_approved_documents": listed(("doc-1", "run-1", cov()))}
+        excluded = {"evidence": [{"document_id": "doc-1", "resolved": True, "page_no": 3}]}
+        self.assertEqual(self.missing_state(partial, 9, excluded)[0], MISSING)  # 대표로 읽은 규칙의 제외 쪽은 다른 규칙과 무관하다
+
+    def test_names_of_concepts_that_lost_approval_are_not_used(self):
+        """규칙은 승인분이어도 조건·결과가 가리키는 개념의 근거가 취소분이면 그 이름을 쓰지 않는다."""
+        from unittest.mock import patch
+        from daon2_user_api.question_answerability import _Unnamed, _target_label
+        from daon2_user_api.question_rule_first import _label
+        concept = {"provenance": "EXPERT_APPROVED", "concept_id": "c1", "node_type": "PROPERTY", "label": "계약자 수"}
+        for evidence, name in (({"resolved": True}, "계약자 수"), ({"resolved": False, "source_approved": False}, None)):
+            planner = NotebookKnowledgeEvidence(_Allowing(True), _Tools(ontology_get_concept={**concept, "evidence": [{"document_id": "doc-1", **evidence}]}))
+            seen = []
+
+            def check(call, *_rest):
+                seen.append(_label(call, "c1"))
+                try:
+                    seen.append(_target_label(call, "c1", {}))
+                except _Unnamed:
+                    seen.append(None)
+                return Verdict(NO_BASIS)
+
+            with patch("daon2_user_api.question_answerability.check_package", check):
+                planner.answerability(planner.with_documents(planner.prepare(CTX)), Extraction(True, ("기간",), False), "기간이 되나요?", lambda *_: None)
+            self.assertEqual(seen, [name, name])
+
 
 if __name__ == "__main__":
     unittest.main()

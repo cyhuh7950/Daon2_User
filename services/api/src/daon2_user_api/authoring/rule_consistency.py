@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
+from ..document_coverage import lost_approval
 from ..knowledge_connector_service import ConnectorError
 from ..mcp_client import McpError
 from ..question_external_evidence import DAON2_APPROVED, ExternalEvidenceError
@@ -294,6 +295,8 @@ def parse_interpretation(data: Any, count: int) -> list[dict[str, str]]:
 # ---- 흐름(설계서 5.1) ----
 LIST_PAGE = 20
 NO_RULES_REASON = "승인 범위에 평가할 규칙이 없습니다"
+LOST_REASON = "승인이 취소된 문서의 규칙"
+LOST_CHECKS = 3  # 승인 취소를 알아보려고 지식 판본마다 읽는 규칙 수의 상한
 THROTTLE_WAIT_SECONDS = 5  # 연결 분당 호출 한도에 걸렸을 때 한 번 기다리는 시간
 MAX_THROTTLE_WAIT_SECONDS = 900  # 점검 1회 전체 누적 대기 상한. 분당 30회에서 규칙 50개를 끝까지 대조할 만큼
 _FAILURES = (McpError, ExternalEvidenceError, ConnectorError, StudioError, ValueError, KeyError, TypeError)
@@ -355,6 +358,7 @@ class _Run:
         self.waited = 0
         self.evaluate_calls = self.traverse_calls = self.model_calls = 0
         self.labels: dict[tuple[str, str], str] = {}
+        self.details: dict[tuple[str, str], Mapping[str, Any]] = {}  # 읽은 규칙. 승인 취소를 볼 때 다시 읽지 않는다
 
     def call(self, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any]) -> Any:
         """Daon2 호출의 단일 경로. 연결 분당 한도(LIMIT_EXCEEDED)에 걸리면 기다렸다 다시 부른다(점검 1회 누적 상한 있음)."""
@@ -367,6 +371,12 @@ class _Run:
             self.progress("Daon2 호출 한도 대기")  # 작업 lease 연장·취소 확인(취소 예외는 그대로 올라간다)
             self.waited += THROTTLE_WAIT_SECONDS
             self.sleep(THROTTLE_WAIT_SECONDS)
+
+    def rule(self, package: Mapping[str, str], ruleset_id: str) -> Mapping[str, Any]:
+        key = (str(package["work_package_id"]), ruleset_id)
+        if key not in self.details:
+            self.details[key] = self.call(package, "ruleset_get", {"ruleset_id": ruleset_id})
+        return self.details[key]
 
     def label(self, package: Mapping[str, str], subject: str) -> str:
         key = (str(package["work_package_id"]), subject)
@@ -419,18 +429,47 @@ def _list_rules(packages: Sequence[Mapping[str, str]], run: _Run) -> tuple[list[
                     rules.append({"key": f"{package['work_package_id']}:{row['ruleset_id']}", "package": package,
                                   "ruleset_id": row["ruleset_id"], "revision": row.get("revision"), "name": row["name"],
                                   "purpose": row.get("purpose") if isinstance(row.get("purpose"), str) else "",
-                                  "package_version": row.get("package_version")})
+                                  "package_id": row.get("package_id"), "package_version": row.get("package_version")})
             cursor = page.get("next_cursor") if isinstance(page.get("next_cursor"), str) else None
             if not cursor:
                 break
     return rules, failed
 
 
+def _lost_approval(rule: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], run: _Run, known: dict[tuple[str, ...], bool]) -> bool:
+    """규칙을 만든 문서의 승인이 취소됐는가. 취소는 지식 판본 단위라 판본마다 규칙 하나만 읽는다.
+
+    근거 위치를 모르는 규칙은 알려 주는 것이 없어 같은 판본의 다른 규칙을 읽는다(최대 LOST_CHECKS개). 읽지 못하면 아니라고 본다."""
+    def edition(item: Mapping[str, Any]) -> tuple[str, ...]:
+        return str(item["package"]["work_package_id"]), str(item["package_id"]), str(item["package_version"])
+
+    key = edition(rule)
+    if key not in known:
+        known[key] = False
+        same = [other for other in rules if edition(other) == key]
+        same.sort(key=lambda item: (key[0], item["ruleset_id"]) not in run.details)  # 이미 읽은 규칙부터
+        for item in same[:LOST_CHECKS]:
+            try:
+                detail = run.rule(item["package"], item["ruleset_id"])
+            except _FAILURES:
+                continue
+            if detail.get("lost_approval") or lost_approval(detail):
+                known[key] = True
+                break
+            evidence = detail.get("evidence")
+            if detail.get("outside_scope") or any(isinstance(row, Mapping) and row.get("resolved") is True for row in (evidence if isinstance(evidence, list) else [])):
+                break
+    return known[key]
+
+
 def published_rules(packages: Sequence[Mapping[str, str]], daon2: Daon2Call, progress: Progress = _no_progress) -> tuple[list[dict[str, Any]], bool]:
     """작성 계획 화면에 보여 줄 승인 규칙(이름·개정)과, 끝까지 읽지 못했는지. 화면을 기다리게 하지 않으려고 호출 한도에 걸리면 기다리지 않는다."""
     run = _Run(daon2, lambda _prompt: {}, progress)
     run.waited = MAX_THROTTLE_WAIT_SECONDS
-    return _list_rules(packages, run)
+    rules, failed = _list_rules(packages, run)
+    known: dict[tuple[str, ...], bool] = {}
+    live = [rule for rule in rules if not _lost_approval(rule, rules, run, known)]
+    return live, failed or (len(live) < len(rules) >= MAX_RULES_LISTED)
 
 
 def _conditions(formal: Any) -> tuple[list[Mapping[str, Any]], list[list[Mapping[str, Any]]]]:
@@ -449,9 +488,11 @@ def _conditions(formal: Any) -> tuple[list[Mapping[str, Any]], list[list[Mapping
 def _check_rule(rule: Mapping[str, Any], section: Mapping[str, Any], run: _Run, state: dict[str, Any], step: str = "") -> str:
     """규칙 하나의 판정. 근거·사례는 state에 쌓아 두어 판정 불가일 때도 읽은 만큼 남긴다."""
     package, ruleset_id = rule["package"], rule["ruleset_id"]
-    detail = run.call(package, "ruleset_get", {"ruleset_id": ruleset_id})
+    detail = run.rule(package, ruleset_id)
     if detail.get("provenance") != DAON2_APPROVED or detail.get("published") is not True:
         raise _Undetermined("승인 표지 없음")
+    if detail.get("lost_approval"):
+        raise _Undetermined(LOST_REASON)
     if detail.get("outside_scope"):
         raise _Undetermined("확인되지 않은 쪽의 규칙")
     evidence = detail.get("evidence")
@@ -568,6 +609,10 @@ def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequen
                 results.append(_row(rule, "undetermined", section, state, undetermined.reason))
             except _FAILURES:
                 results.append(_row(rule, "undetermined", section, state, "호출 실패"))
+    known: dict[tuple[str, ...], bool] = {}
+    for index, rule in enumerate(rules):  # 승인이 취소된 규칙을 초안이 빠뜨린 것처럼 보이지 않는다
+        if results[index]["verdict"] == "no_clause" and results[index]["section_key"] is None and _lost_approval(rule, rules, run, known):
+            results[index] = _row(rule, "undetermined", None, {}, LOST_REASON)
     results.sort(key=lambda row: _VERDICT_ORDER[row["verdict"]])
     summary = {name: sum(1 for row in results if row["verdict"] == name) for name in ("match", "mismatch", "no_clause", "undetermined")}
     seen: dict[str, dict[str, Any]] = {}

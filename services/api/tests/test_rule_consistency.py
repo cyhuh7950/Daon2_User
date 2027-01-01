@@ -697,3 +697,35 @@ def test_fallback_assigns_rule_when_model_says_none():
     model = FakeModel(map_all(section="nope"), answers(("not_stated", ""), ("not_stated", "")))
     run_rule_consistency([PKG1], sections, daon2, model)
     assert model.count("rule_interpretation") == 4
+
+
+def lost_setup(lost):
+    """대응 조항이 없는 규칙만 있는 점검. lost면 근거를 만든 문서의 승인이 취소된 상태다."""
+    row = {"document_id": "d", "resolved": False, "source_approved": False} if lost else {"document_id": "d", "resolved": True}
+    daon2 = FakeDaon2({"wp-a": [{**spec(f"r{i}"), "evidence": [row]} for i in range(1, 4)]})
+    model = FakeModel(mapping=map_all(none=("R1", "R2", "R3")))
+    return daon2, run_rule_consistency([{"work_package_id": "wp-a", "work_package_name": "A"}], SECTIONS, daon2, model)
+
+
+def test_rule_that_lost_approval_is_not_reported_as_a_missing_clause():
+    daon2, result = lost_setup(True)
+    assert result["summary"] == {"match": 0, "mismatch": 0, "no_clause": 0, "undetermined": 3}
+    assert {row["reason"] for row in result["rules"]} == {"승인이 취소된 문서의 규칙"}
+    assert daon2.count("ruleset_get") == 1  # 지식 판본마다 하나만 읽는다
+    daon2, result = lost_setup(False)
+    assert result["summary"]["no_clause"] == 3 and daon2.count("ruleset_get") == 1
+
+
+def test_unreadable_rule_keeps_the_missing_clause_result():
+    daon2 = FakeDaon2({"wp-a": [spec("r1")]})
+    daon2.fail[("ruleset_get", "r1")] = McpError("UPSTREAM", status=502)
+    result = run_rule_consistency([{"work_package_id": "wp-a", "work_package_name": "A"}], SECTIONS, daon2, FakeModel(mapping=map_all(none=("R1",))))
+    assert result["summary"]["no_clause"] == 1
+
+
+def test_published_rules_leave_out_rules_that_lost_approval():
+    from daon2_user_api.authoring.rule_consistency import published_rules
+    lost = [{"document_id": "d", "resolved": False, "source_approved": False}]
+    daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": lost}, {**spec("r2"), "evidence": lost}], "wp-b": [spec("r3")]})
+    rules, incomplete = published_rules([{"work_package_id": "wp-a"}, {"work_package_id": "wp-b"}], daon2)
+    assert ([rule["ruleset_id"] for rule in rules], incomplete) == (["r3"], False)

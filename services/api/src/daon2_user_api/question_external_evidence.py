@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence
 
-from .document_coverage import PARTIAL_MARK, SCHEMA as COVERAGE_SCHEMA, CoverageInvalid, DocumentScope, parse_coverage, usable
+from .document_coverage import PARTIAL_MARK, SCHEMA as COVERAGE_SCHEMA, CoverageInvalid, DocumentScope, lost_approval, parse_coverage, usable
 from .document_index_postgres import IndexedEvidenceChunk
 from .knowledge_connector_service import ConnectorError
 from .knowledge_scope_service import KnowledgeScopeContext, KnowledgeScopeError
@@ -714,36 +714,47 @@ class NotebookKnowledgeEvidence:
             try:
                 initial_rules = (rule_lists or {}).get((package["tenant_id"], package["project_id"], package["work_package_id"]))
                 rules: dict[str, bool] = {}  # 읽은 규칙의 근거가 지금 승인된 쪽에 있는가
-                judged: list[str] = []  # 마지막 판정에 든 규칙
+                judged: dict[str, tuple[str, str]] = {}  # 마지막 판정에 든 규칙과 그 지식 판본
+                lost: set[str] = set()  # 읽은 규칙 가운데 근거 문서의 승인이 취소된 것
 
-                def call(tool: str, arguments: Mapping[str, Any], package: Mapping[str, str] = package, rules: dict[str, bool] = rules, judged: list[str] = judged) -> Mapping[str, Any]:
+                def call(tool: str, arguments: Mapping[str, Any], package: Mapping[str, str] = package, rules: dict[str, bool] = rules,
+                         judged: dict[str, tuple[str, str]] = judged, lost: set[str] = lost) -> Mapping[str, Any]:
                     detail = self.daon2_call(target, package, tool, arguments, waited)
                     if tool == "ruleset_get":
                         rules[str(arguments.get("ruleset_id"))] = usable(target.documents, detail)
+                        if lost_approval(detail):
+                            lost.add(str(arguments.get("ruleset_id")))
+                    if tool == "ontology_get_concept" and lost_approval(detail):
+                        return {**detail, "provenance": OUTSIDE_SCOPE}  # 승인이 취소된 근거에서 나온 이름은 쓰지 않는다
                     if tool == "answerability_check" and isinstance(detail.get("rulesets"), list):
-                        judged[:] = [str(row["ruleset_id"]) for row in detail["rulesets"] if isinstance(row, Mapping) and row.get("ruleset_id")]
+                        judged.clear()
+                        judged.update({str(row["ruleset_id"]): (str(row.get("package_id")), str(row.get("package_version")))
+                                       for row in detail["rulesets"] if isinstance(row, Mapping) and row.get("ruleset_id")})
                     return detail
 
-                verdicts.append(self._within_approved_pages(target, check_package(call, make, extraction, message, ask, budget, initial_rules, target.direct), rules, call, judged))
+                verdicts.append(self._within_approved_pages(target, check_package(call, make, extraction, message, ask, budget, initial_rules, target.direct), rules, call, judged, lost))
             except McpError:
                 raise _connection_rejected() from None  # check_package는 토큰 거절(401)만 올린다
         return combine(verdicts)
 
     @staticmethod
-    def _within_approved_pages(target: EvidenceTarget, verdict: Any, rules: Mapping[str, bool], call: Any, judged: Sequence[str] = ()) -> Any:
+    def _within_approved_pages(target: EvidenceTarget, verdict: Any, rules: Mapping[str, bool], call: Any,
+                               judged: Mapping[str, tuple[str, str]], lost: set[str]) -> Any:
         """판정에 쓴 규칙의 근거가 제외 쪽이거나 더는 승인되지 않은 문서면 그 판정을 쓰지 않는다(승인 규칙 없음과 같이 문서에서 찾는다)."""
         from .question_answerability import ANSWERABLE, MISSING, NO_BASIS, Verdict, failed
 
         if verdict.state not in {ANSWERABLE, MISSING}:
             return verdict
-        if target.documents is None or not target.documents.supported:  # 승인 범위를 모르면 이미 읽은 규칙만 본다
-            used = rules if verdict.state == MISSING else [item.document_id for item in verdict.evidence]
-            return verdict if all(rules.get(one, True) for one in used) else Verdict(NO_BASIS, trace={**verdict.trace, "state": NO_BASIS, "reason": "outside_approved_pages"})
+        limited = target.documents is not None and target.documents.limited  # 승인 범위를 모르면 승인이 취소된 것만 막는다
         criteria = [item for item in verdict.evidence if item.document_version_id.startswith("criterion-")]
-        trusted = not (criteria and target.documents.limited)  # 판단 기준은 근거 쪽을 알려 주지 않는다
+        trusted = not (criteria and limited)  # 판단 기준은 근거 쪽을 알려 주지 않는다
         wanted = [item.document_id for item in verdict.evidence if item not in criteria]
-        if verdict.state == MISSING:  # 되묻는 조건도 제외 쪽의 규칙에서 나온 것이면 묻지 않는다. 걸린 규칙이 많으면(되물을 것을 못 정함) 읽은 것만 본다
-            wanted = list(rules) + (list(judged) if len(set(judged)) <= DIRECT_RULE_CHECKS else [])
+        samples: set[str] = set()
+        if verdict.state == MISSING:  # 되묻는 조건도 제외 쪽이나 승인이 취소된 문서의 규칙에서 나온 것이면 묻지 않는다
+            wanted = [*rules, *judged]
+            if len(judged) > DIRECT_RULE_CHECKS:  # 걸린 규칙이 많으면 지식 판본마다 하나만 읽어 승인 취소만 본다(취소는 판본 단위다)
+                samples = set({edition: one for one, edition in reversed(judged.items())}.values()) - set(rules)
+                wanted = [*rules, *(one for one in judged if one in samples)][:len(rules) + DIRECT_RULE_CHECKS]
         for ruleset_id in dict.fromkeys(wanted):
             if ruleset_id not in rules:
                 try:
@@ -751,10 +762,10 @@ class NotebookKnowledgeEvidence:
                 except (McpError, ConnectorError, ExternalEvidenceError) as error:
                     if getattr(error, "code", "") == REJECTED_CONNECTION:
                         raise
-                    if not target.documents.limited:
-                        continue  # 모두 전체 승인이면 다시 읽지 못한 것 때문에 답을 막지 않는다
+                    if not limited or ruleset_id in samples:
+                        continue  # 모두 전체 승인이거나 대표로 읽는 규칙이면 다시 읽지 못한 것 때문에 답을 막지 않는다
                     return failed("invalid")
-            trusted = trusted and rules[ruleset_id]
+            trusted = trusted and (ruleset_id not in lost if ruleset_id in samples else rules[ruleset_id])
         return verdict if trusted else Verdict(NO_BASIS, trace={**verdict.trace, "state": NO_BASIS, "reason": "outside_approved_pages"})
 
     def daon2_call(self, target: EvidenceTarget, package: Mapping[str, str], tool: str, arguments: Mapping[str, Any], waited: list[int] | None = None) -> Mapping[str, Any]:
