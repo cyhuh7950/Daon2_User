@@ -30,6 +30,8 @@ _STEPS, _STEP_PERIOD = re.compile(r"단계|시범|(?:[^,]{2,20},\s*){2}"), "단�
 _OPEN_RULE = re.compile(r"미결|비워|남겨|남긴|빈칸|미정")
 _CHECKED, _PASS, _HAS_COUNT = re.compile(r"표본|인수\s*시험|샘플"), re.compile(r"합격|불합격|통과|허용|오류율|판정|\d\s*(?:%|퍼센트)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|%)")
 _TEAM, _PEOPLE = re.compile(r"조직|인력|담당|팀\s*(?:배정|구성)|투입|team|staff|assign", re.IGNORECASE), re.compile(r"담당자|인원|인력|이름|성명|투입")
+_ARRANGED = re.compile(r"구분|분담|범위|방법|방식|항목|절차")  # 이 제안이 정할 수 있는 것
+_GIVEN = re.compile(r"금액|단가|견적|인원|인력|이름|성명|실적|현황|기존|현재|합격|개수|수량")
 _NOT_NAMES = {"기존", "없는", "있는", "경우", "경우에만", "쓰지", "않는다", "다룬다", "현재"}
 _SCHEMA = {"type": "object", "required": ["answered", "left_out"], "properties": {
     "answered": {"type": "array", "items": {"type": "object", "required": ["no", "fact"], "properties": {"no": {"type": "integer"}, "fact": {"type": "string"}}}},
@@ -118,8 +120,16 @@ def _answers(item: str, fact: Mapping[str, Any]) -> bool:
     return bool(stems) and all(stem in text for stem in stems)
 
 
-def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], *, kept: Sequence[str] = (), told: Sequence[str] = ()) -> list[str]:
-    """정리한 미결 목록. kept: 사용자가 값을 주지 않은 입력의 이름(지우지 않는다). told: 본문을 쓴 소목차의 제목. 모델이 답하지 못하면 코드로 가린 것까지만 뺀다."""
+def _proposes(plan: str, item: str) -> bool:
+    """미결로 적은 「…의 구분」「…하는 방법」을 본문이 이미 제안했는가. 값(금액·날짜·수·이름)과 현재 상태는 제안으로 답할 수 없다."""
+    if not _ARRANGED.search(item) or _GIVEN.search(item) or _DATE.search(item) or _PERIOD.search(item):
+        return False
+    stems = [word[:max(2, len(word) - 1)] for word in dict.fromkeys(_WORD.findall(item)) if word not in {"세부", "구체적", "구체적인", "관련"}]
+    return len(stems) >= 2 and sum(stem in plan for stem in stems) >= 0.7 * len(stems)
+
+
+def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], *, kept: Sequence[str] = (), told: Sequence[str] = (), proposed: Sequence[str] = ()) -> list[str]:
+    """정리한 미결 목록. kept: 사용자가 값을 주지 않은 입력의 이름(지우지 않는다). told: 본문을 쓴 소목차의 제목. proposed: 본문의 제안 문장. 모델이 답하지 못하면 코드로 가린 것까지만 뺀다."""
     said = [fact for fact in facts if fact.get("kind") != "instruction"]
     rules = [str(fact.get("text")) for fact in facts if fact.get("kind") == "instruction"]
     kept = ["가격 정보" if cleaned(name) == "가격과 일정 정보" and any(_PERIOD_VALUE.search(str(fact.get("text"))) for fact in said) else cleaned(name) for name in kept]
@@ -136,6 +146,7 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
             words = _WORD.findall(name) if isinstance(name, str) and len(name) <= 60 else []
             if words and all(any(word[:max(2, len(word) - 1)] in rule for rule in rules) for word in words) and not any(set(_heads(name)) & set(_heads(row)) for row in [*rows, *kept]):
                 rows.append(cleaned(name))
+    rows = [item for item in rows if not any(_proposes(text, item) for text in proposed)]
     texts = [str(fact.get("text")) for fact in said]
     periods = [value for text in texts for value in _PERIOD_VALUE.findall(text)]
     if len(periods) == 1 and any(_STEPS.search(text) for text in texts) and not any(_DATE.search(row) for row in rows):

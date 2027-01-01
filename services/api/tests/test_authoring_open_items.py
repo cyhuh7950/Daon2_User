@@ -144,3 +144,9 @@ def test_a_team_section_without_names_leaves_the_people_open():
     assert settled(ctx(), Model(), [], lead, told=["team assignments"]) == ["역할별 담당자와 인원"]
     assert settled(ctx(), Model(), ["담당자 이름"], lead, told=["수행 조직 및 역할"]) == ["담당자 이름"]
     assert settled(ctx(), Model(), [], lead, told=["추진 일정"]) == []
+
+
+def test_what_the_body_already_proposes_is_not_open():
+    plans = ["납품 책임자와 검토 책임자를 각각 두고, 담당 범위를 산출물 인도와 결과 확인으로 구분할 것을 제안한다.", "사업비는 작업 항목별로 나누어 산정할 계획이다."]
+    items = ["검토 책임자와 납품 책임자의 담당 범위 세부 구분", "사업비 산정 항목 구분", "사업비 금액", "조직 구성 인원 수", "CSV 내보내기의 기존 운영 현황"]
+    assert settled(ctx(), Model(), items, FACTS, proposed=plans) == ["사업비 금액", "조직 구성 인원 수", "CSV 내보내기의 기존 운영 현황"]

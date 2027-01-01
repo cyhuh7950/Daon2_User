@@ -59,3 +59,26 @@ def test_the_same_method_is_used_once_and_a_section_is_not_flooded():
 
 def test_nothing_is_designed_when_the_model_fails():
     assert made(error=StudioError("STUDIO_PROVIDER_UNAVAILABLE", 503)) == []
+
+
+def test_a_work_named_by_its_text_is_the_same_work():
+    """모델이 번호 대신 할 일의 글을 적어도 방법을 버리지 않는다(실제로 네 문서의 방법 105개가 모두 버려졌다)."""
+    assert made(("2단계는 검색과 CSV 내보내기를 구현한다.", "b", GOOD))[0]["facts"] == ["F1"]
+    assert made(("F1 2단계는 검색과 CSV 내보내기를 구현한다", "b", GOOD))[0]["facts"] == ["F1"]
+    assert made(("없는 일을 한다.", "b", GOOD)) == []
+
+
+def test_every_work_gets_its_first_method_before_any_gets_a_second():
+    texts = ["표제가 비어 있는 줄을 따로 모아 볼 것을 제안한다.", "저자명 띄어쓰기를 한 가지로 맞출 것을 제안한다.", "쉼표가 든 값을 따옴표로 감쌀 것을 제안한다.", "열 이름을 견본 파일에 먼저 적을 것을 제안한다.", "빈 검색어를 넣었을 때 안내 글을 띄울 것을 제안한다."]
+    out = made(*[("F1", "b", text) for text in texts[:4]], ("F2", "b", texts[4]))
+    assert len(out) == 4 and [row["facts"] for row in out].count(["F2"]) == 1
+
+
+def test_a_long_section_takes_more_methods():
+    texts = ["표제가 비어 있는 줄을 따로 모아 볼 것을 제안한다.", "저자명 띄어쓰기를 한 가지로 맞출 것을 제안한다.", "쉼표가 든 값을 따옴표로 감쌀 것을 제안한다.", "열 이름을 견본 파일에 먼저 적을 것을 제안한다.", "빈 검색어를 넣었을 때 안내 글을 띄울 것을 제안한다.", "한글이 깨지는지 두 프로그램에서 열어 볼 것을 제안한다."]
+    units = [{**unit, "target_chars": 864} for unit in UNITS]
+    assert len(design(ctx(), Model(*[("F1", "b", text) for text in texts]), units, FACTS)) == 6
+
+
+def test_a_method_is_told_as_a_thing_to_do():
+    assert made(("F1", "b", "검색 결과와 내려받은 CSV 파일의 건수를 나란히 대조하는 방법을 제안한다."))[0]["text"] == GOOD

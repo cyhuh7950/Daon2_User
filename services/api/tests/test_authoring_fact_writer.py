@@ -544,3 +544,20 @@ def test_a_dictionary_ending_is_written_as_a_sentence():
 @pytest.mark.parametrize("text", ["다른 방법과 달리 표본을 매주 함께 대조하는 방식으로 운영할 것을 제안한다.", "표본을 매주 대조해 어긋난 기록을 더 빠르게 찾도록 할 것을 제안한다.", "대조표를 다루기 쉽도록 손질할 계획이다."])
 def test_a_plan_does_not_compare_with_others_or_promise_an_effect(text):
     assert texts(write(Model([[line(SCAN["text"], "F1"), line(text, kind="plan")]]), facts=[SCAN])) == [SCAN["text"]]
+
+
+@pytest.mark.parametrize("text", ["단계마다 넣는 것, 하는 일, 나오는 것을 함께 정리할 것을 제안한다.", "검토 책임자가 맡은 일을 수행할 것을 제안한다.", "일의 방법과 그 차례를 구체적으로 제시할 것을 제안한다."])
+def test_the_instruction_for_the_section_is_not_its_content(text):
+    """소목차에 준 「맡은 것」을 끝만 바꿔 옮긴 문장은 무엇을 하겠다는 말이 아니다(실제 결과)."""
+    good = "입력한 기록을 원본과 줄마다 대조할 것을 제안한다."
+    made = write(Model([[*FULL[0], line(text, "F1", kind="plan"), line(good, "F1", kind="plan")]]), role="단계마다 넣는 것, 하는 일, 나오는 것")
+    assert text not in texts(made) and good in texts(made)
+
+
+def test_a_value_for_the_whole_is_not_told_as_a_value_for_each():
+    """「8주 안에 납품한다」를 「각 단계는 8주 안에」로 바꾸면 기간이 몇 배가 된다(실제 결과)."""
+    within = fact(1, "8주 안에 납품한다.")
+    made = write(Model([[line("각 단계는 8주 안에 납품하도록 맞춘다.", "F1")]]), facts=[within])
+    assert texts(made) == ["8주 안에 납품한다."]
+    each = fact(1, "각 단계는 2주 안에 마친다.")
+    assert texts(write(Model([[line("각 단계는 2주 안에 마친다.", "F1")]]), facts=[each])) == ["각 단계는 2주 안에 마친다."]

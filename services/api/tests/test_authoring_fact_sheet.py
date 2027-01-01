@@ -294,3 +294,11 @@ def test_the_steps_of_the_old_proposal_become_work_under_the_steps_of_the_rfp():
     texts = lambda rows: [row["text"] for row in assign_facts(ctx(), Model(assign=everything), UNITS, rows)["facts"]]  # noqa: E731
     assert texts([_row(1, "재고 검토, 시범 운영, 검증, 최종 인수인계를 진행한다.", "rfp"), old])[1] == "기존 자료를 검토한다."
     assert texts([_row(1, "제목으로 검색한다.", "rfp"), old])[1] == old["text"] and texts([old]) == [old["text"]]
+
+
+def test_a_fact_about_the_reference_keeps_its_beginning():
+    """「참고 제안서가 다루는 작업은」에서 조사를 남기고 지우면 「가 다루는 작업은」이 된다(실제 결과)."""
+    from daon2_user_api.authoring.fact_sheet import _usable
+    assert _usable("참고 제안서가 다루는 작업은 목록 검색이다.", "Proposed work: catalogue search.") == "다루는 작업은 목록 검색이다."
+    assert _usable("참고 제안서의 작업은 목록 검색이다.", "Proposed work: catalogue search.") == "작업은 목록 검색이다."
+    assert _usable("참고 제안서: 목록을 검색한다.", "Proposed work: catalogue search.") == "목록을 검색한다."

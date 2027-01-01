@@ -59,7 +59,7 @@ from .sheet_outline import add_matrix, promised, template_books
 from .slide_check import confirm_slides, drop_reasons
 from .fact_sheet import INSTRUCTION, assign_facts, build_facts, facts_of, sheet_digest
 from .work_design import design as design_work
-from .fact_writer import SUMMARY_EVERY, groups_of, PARALLEL as FACT_GROUPS, FactTask, settle_plan, write_units
+from .fact_writer import SUMMARY_EVERY, groups_of, PARALLEL as FACT_GROUPS, FactTask, is_plan, settle_plan, write_units
 from .sheet_pages import all_sheets, cover_of, draw, has_sheets, is_matrix, labelled_project, matrix_rows
 from .sheet_story import SHEET_BATCH, Written
 from .sheet_writer import SheetWriter
@@ -2224,7 +2224,8 @@ class AuthoringPipeline:
         if session.get("fact_sheet"):  # 본문이 이미 답한 것을 미결로 적지 않는다(WO-N17)
             used = [fact for unit in session["units"] for fact in unit.get("facts") or []]
             open_items = settled_items(ctx, self._llm, found, [*session["fact_sheet"]["facts"], *used], kept=unresolved_inputs(session["assumptions"]),
-                                       told=[unit["title"] for unit in session["units"] if any(PLACEHOLDER not in p["text"] for p in unit["paragraphs"])])
+                                       told=[unit["title"] for unit in session["units"] if any(PLACEHOLDER not in p["text"] for p in unit["paragraphs"])],
+                                       proposed=[text for unit in session["units"] for p in unit["paragraphs"] for text in split_sentences(p["text"]) if is_plan(text)])
         document = {"template_id": template.template_id, "analysis": template.analysis, "title": template.draft_title,
                     "sections": document_sections, "requirements": session["requirements"], "coverage": coverage,
                     "checks": checks, "assumptions": session["assumptions"], "open_items": open_items, "notice": NOTICES[template.style], "style": template.style}

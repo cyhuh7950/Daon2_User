@@ -52,6 +52,7 @@ RUN = 3  # 한 문장짜리 문단이 이만큼 이어지면 한 문단으로 �
 HEADLESS = "앞말 없이 시작함. 가리키는 것의 이름을 쓸 것"
 RETELLING = "사실을 끝만 바꿔 되풀이함"
 RETOLD = 0.55  # 제안 문장의 글자 묶음이 사실 전체에 이만큼 있으면 새로 하는 일이 없는 문장이다(실제 모델의 결과로 잰 값)
+HANDED = 0.55  # 제안 문장의 글자 묶음이 소목차에 맡긴 글에 이만큼 있으면 지시를 옮긴 것이다
 RESTATED = 0.6  # 제안 문장의 글자 묶음이 사실에 이만큼 있으면 사실을 바꿔 말한 것이다
 KNOWN_WORDS = 0.45  # 사실 문장의 글자 묶음이 댄 사실에 이만큼도 없으면 다른 내용이다
 EMPTY_PLANS = 3  # 쓸 사실이 없는 소목차의 제안 문장 수
@@ -67,6 +68,8 @@ _ABOUT = re.compile(r"(?:참고|기존|이전|지난)\s*(?:제안서|계획)|참
 _BROKEN = re.compile(r"(?<![가-힣])([가-힣]{2,}) \1|(?<![가-힣])(?:같 이|함 께|또 는|위 해)(?![가-힣])")  # 「확인 확인」「같 이」
 _NUMBER = re.compile(r"(?<![A-Za-z0-9])F\d+(?!\d)")
 _POINTS = re.compile(r"^(?:그렇게|이렇게|이때|이를|이는|이에|그\s|이\s*과정|두\s+[가-힣]+(?:은|는|이|가|을|를)\s)")  # 바로 앞 문장이 있어야 뜻이 통한다
+_ORDERED = re.compile(r"맡은 일을 (?:수행|처리|진행)|(?:방법|차례|순서|내용)(?:을|를)\s(?:[가-힣]+(?:으로|게)\s)?제시")  # 소목차에 준 지시를 되뇌는 말
+_EACH = re.compile(r"(?:(?<![가-힣])각\s*[가-힣]+|[가-힣]+마다|[가-힣]+별로)(?:은|는|을|를|에)?\s[^,.]{0,12}\d")  # 하나하나에 매긴 값
 _CUT = re.compile(r"^(?:측면|관점|기간|과정)(?:에서는?|\s*안에)\s")  # 앞이 잘린 문장
 _ALTER = re.compile(r"(?:표본|범위|기간|건수|수량|기준|요구)[^.,]{0,14}(?:다시\s*정|변경|바꾸|바꿔|축소|늘리|줄이)")
 _STEMS = {"만든": "만들", "연": "열", "판": "팔", "안": "알", "산": "살", "건": "걸", "든": "들"}  # ㄹ이 빠지는 풀이말
@@ -273,6 +276,10 @@ def _stem(text: str) -> str | None:
     return f"{text[:-1]}{chr(ord(text[-1]) - 4)}" if word and (ord(text[-1]) - 0xAC00) % 28 == 4 else None
 
 
+def is_plan(text: str) -> bool:
+    return bool(_PLAN.search(text))
+
+
 def _core(text: str) -> str:
     """제안 표현의 끝(「…할 것을 제안한다」)을 뺀 글. 끝말이 같다고 같은 문장으로 보지 않는다."""
     return re.sub(r"\s*(?:할\s*)?것을\s*$", "", _PLAN.sub("", text))
@@ -300,6 +307,8 @@ def _problem(line: _Line, task: FactTask, known: Mapping[str, Mapping[str, Any]]
     if _SOURCE.search(line.text) and not any(fact["role"] == "rfp" for fact in cited):
         return "제안요청서에 없는 내용을 제안요청서의 것처럼 씀"
     if line.kind == "plan":
+        if _ORDERED.search(line.text) or task.role and shared(_core(line.text), task.role) >= HANDED:
+            return "이 소목차에 맡긴 것을 그대로 옮김. 무엇을 어떻게 할지 말할 것"
         if normalize(task.title) in normalize(line.text) or _WRITING.search(line.text):
             return "할 일이 아니라 문서에 무엇을 적겠다는 말"
         if not _PLAN.search(line.text):
@@ -326,6 +335,8 @@ def _problem(line: _Line, task: FactTask, known: Mapping[str, Mapping[str, Any]]
             return "출처가 다른 사실을 한 문장에 섞음"
         if differs(line.text, own):
             return "댄 사실에 없는 숫자나 날짜"
+        if _EACH.search(line.text) and not any(_EACH.search(text) for text in own):
+            return "전체에 대한 값을 하나하나의 값으로 바꿈"
         if len(normalize(line.text)) >= 20 and shared(line.text, " ".join(own)) < KNOWN_WORDS:
             return "댄 사실에 없는 말이 대부분임"
         if not any(fact in rows for rows in (task.facts, task.found, task.answers) for fact in cited):
