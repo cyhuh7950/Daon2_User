@@ -19,7 +19,7 @@ class RuleSetConnectorTests(unittest.TestCase):
 
     def test_snapshot_version_and_revoke_are_enforced(self) -> None:
         connector = RuleSetConnector()
-        connector.publish("rs-1", version=4, expires_at="2026-12-31T00:00:00Z")
+        connector.publish("rs-1", version=4, expires_at="2999-12-31T00:00:00Z")
         result = connector.evaluate("feature-a", binding_mode="forced", ruleset_id="rs-1")
         self.assertEqual(result.version, 4)
         connector.revoke("rs-1")
