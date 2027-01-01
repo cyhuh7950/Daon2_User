@@ -49,7 +49,7 @@ from .question_answering_postgres import (
     PostgresQuestionAnsweringRepository, QuestionContext, QuestionRepositoryError,
     StoredQuestionAnswer, OpenLawQuestionAccessError,
 )
-from .question_timing import FIRST_ANSWER, REWRITE, SEARCH, AnswerTiming, error_code
+from .question_timing import FIRST_ANSWER, REWRITE, SEARCH, AnswerTiming, MeteredTransport, error_code
 from .workspace_model_defaults import (
     ResolvedModel, WorkspaceModelContext, WorkspaceModelUnavailable,
 )
@@ -150,6 +150,7 @@ ANSWER_TIMEOUT_SECONDS = 120.0
 ANSWER_TOTAL_SECONDS = 180.0  # 다시 쓰기까지 합친 시간
 # 자료 찾기부터 답까지 요청 전체의 시간. 앞단의 제한(앱 중계 240초, 화면 300초)보다 먼저 끝나 진짜 이유를 알리게 한다.
 REQUEST_TOTAL_SECONDS = 230.0
+REQUEST_CALLS_KEPT_SECONDS = 1800.0  # 비밀번호 확인이 늦어져도 그 전에 부른 모델 호출을 이 질문에 함께 센다
 _answer_clock = time.monotonic
 
 
@@ -638,13 +639,13 @@ class QuestionAnsweringService:
         # Retained in the constructor until callers are migrated; credentials are
         # resolved exclusively from the selected encrypted connection.
         del credential_resolver
-        self._transport = transport
         self._egress = egress
         self._adapter_registry = adapter_registry or QuestionAdapterRegistry()
         self._concurrent_wait_seconds = max(0.0, concurrent_wait_seconds)
         self._concurrent_poll_seconds = max(0.001, concurrent_poll_seconds)
         self._qa_structured_ollama_workspace_id = qa_structured_ollama_workspace_id
         self._run_cost_sessions = run_cost_sessions
+        self._transport = MeteredTransport(transport)  # 답을 버리거나 실패해도 모든 모델 호출을 센다
         self._customization_provider = None
         self._pre_calls = threading.local()  # 이 질문에서 답변 전 LLM을 실제로 불렀는지(답변 과정 표시용)
         self._external_cache: dict[tuple[str, ...], tuple[float, tuple[ExternalEvidence, ...], set[str]]] = {}
@@ -686,7 +687,7 @@ class QuestionAnsweringService:
         self._timing_audit = audit
 
     def _record_timing(self, context: QuestionContext, run_id: str, timing: AnswerTiming, error: Exception | None = None) -> None:
-        if self._timing_audit is None or not timing.stages:  # 저장된 답을 다시 주는 등 찾거나 쓰지 않은 질문
+        if self._timing_audit is None or not (timing.stages or timing._calls):  # 저장된 답을 다시 주는 등 찾거나 쓰지 않은 질문
             return
         try:
             self._timing_audit(context, timing.record(run_id, "completed" if error is None else error_code(error)))
@@ -1634,13 +1635,23 @@ class QuestionAnsweringService:
     def _note_request_start(self, context: QuestionContext, run_id: str) -> AnswerTiming:
         key, now = (context.tenant_id, context.workspace_id, context.actor_id, run_id), _answer_clock()
         with self._external_lock:
-            # 승인 확인에서 끝난 요청의 기록은 시간이 지나면 지운다.
-            self._request_started = {k: v for k, v in self._request_started.items() if now - v.started < REQUEST_TOTAL_SECONDS}
+            # 승인 확인에서 끝난 요청은 시간이 지나면 지우고, 그때까지 부른 모델 호출을 남긴다.
+            left = [(k[3], v) for k, v in self._request_started.items() if now - v.started >= REQUEST_CALLS_KEPT_SECONDS]
+            self._request_started = {k: v for k, v in self._request_started.items() if now - v.started < REQUEST_CALLS_KEPT_SECONDS}
             earlier = self._request_started.get(key)
             # 비밀번호 확인 때 이미 찾아 둔 근거를 다시 쓰므로, 그때 걸린 검색 시간을 따로 남긴다.
-            timing = AnswerTiming(_answer_clock, None if earlier is None else earlier.seconds(SEARCH))
+            timing = AnswerTiming(_answer_clock, None if earlier is None or now - earlier.started >= REQUEST_TOTAL_SECONDS else earlier.seconds(SEARCH), earlier)
+            timing.context = context
             self._request_started[key] = timing
+        for left_run, old in left:
+            self._record_timing(old.context, left_run, old, QuestionAnsweringError("QUESTION_NOT_CONTINUED"))
         return timing
+
+    @staticmethod
+    def _with_spent(timing: AnswerTiming, generated, cost_session):  # type: ignore[no-untyped-def]
+        """버린 답에 쓴 토큰도 이 질문의 사용량이다. 비용 장부를 쓰는 실행은 그대로 둔다."""
+        spent = timing.answer_usage() if cost_session is None else None
+        return generated if spent is None else replace(generated, usage=spent[0], reported_cost=spent[1])
 
     def _drop_request_start(self, timing: AnswerTiming) -> None:
         """자기 것만 지운다. 같은 실행 번호로 겹친 다른 요청의 시작 시각은 남긴다."""
@@ -2063,6 +2074,7 @@ class QuestionAnsweringService:
                 raise QuestionAnsweringError(
                     raw_code if raw_code.startswith("TEXT_") else "TEXT_GENERATION_FAILED", status=502,
                 ) from None
+            generated = self._with_spent(timing, generated, cost_session)
             recheck()
             return self._repository.persist_completed(
                 context, run_id=run_id, source_id=None, source_version_id=None,
@@ -2245,6 +2257,7 @@ class QuestionAnsweringService:
                     line.endswith(sentence) for _heading, sentence in evidence_lines(texts.get(chunk_id, "")) for line in shown)), False, {})
             else:
                 generated = GroundedTextResult(unanswered, (), True, {})  # 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
+        generated = self._with_spent(timing, generated, cost_session)
         recheck()
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
