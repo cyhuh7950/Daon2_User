@@ -217,7 +217,7 @@ function PlanBasis({ basis }) {
   return <section aria-label={msg("authoring.review.basis")}>
     <h3>{msg("authoring.review.basis")} <InfoTip label={msg("authoring.review.basis")}>{msg("authoring.review.basis.help")}</InfoTip></h3>
     <dl>{Object.entries(rows).map(([key, value]) => <div key={key}><dt>{msg(`authoring.review.basis.${key}`)}</dt>
-      <dd>{typeof value === "string" ? value : value.items.length > 5
+      <dd>{typeof value === "string" ? value : value.items.length > 5 || value.more
         ? <details><summary>{msg(value.more ? "authoring.review.basis.count_more" : "authoring.review.basis.count", { count: value.items.length })}</summary>{list(value.items)}</details>
         : list(value.items)}</dd></div>)}</dl>
   </section>;

@@ -205,6 +205,8 @@ test("점검 규칙이 많으면 개수로 접어 두고, 끝까지 읽지 못�
   const items = Array.from({ length: 50 }, (_, i) => ({ name: `규칙${i + 1}`, revision: 1 }));
   const shown = await basisText({ knowledge: { status: "none", items: [] }, rules: { status: "ready", truncated: true, items }, assumptions: [] });
   assert.ok(shown.규칙.startsWith("50개 이상규칙1 (개정 1)"), shown.규칙);
+  const few = await basisText({ knowledge: { status: "none", items: [] }, rules: { status: "ready", truncated: true, items: items.slice(0, 3) }, assumptions: [] });
+  assert.ok(few.규칙.startsWith("3개 이상규칙1 (개정 1)"), few.규칙);
 });
 
 test("문장까지 확인된 장표 문단은 근거 확인으로, 아닌 문단은 근거에 없는 부분을 도움말로 보인다", async () => {
