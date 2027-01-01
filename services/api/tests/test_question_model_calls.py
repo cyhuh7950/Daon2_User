@@ -110,6 +110,39 @@ class ModelCallTests(unittest.TestCase):
             sent = len(planned.transport.payloads) - 1  # 마지막 하나는 답변이다
             self.assertEqual(records[-1]["model_calls"]["search"]["calls"], sent, gap)
 
+    def test_a_question_left_after_the_approval_check_is_recorded(self):
+        """비밀번호 확인을 그만둔 질문이 부른 호출도, 다음 질문이 올 때 한 번만 남긴다."""
+        for later in ("run-a", "run-b"):
+            clock, records = [1000.0], []
+            planned = external_base.PlannedServiceTests()
+            with mock.patch.object(service_module, "_answer_clock", lambda: clock[0]), mock.patch.object(service_module.time, "monotonic", lambda: clock[0]):
+                service = planned.service()
+                service.set_timing_audit(lambda context, record: records.append((context, record)))
+                for run_id in ("run-a", later):
+                    service.prepare_authorization(CTX, source_id=None, source_version_id=None, question=external_base.QUESTION, context_mode="general_ungrounded", run_id=run_id)
+                    clock[0] += 1900
+            ((context, record),) = records
+            self.assertEqual((context, record["run_id"], record["result"], record["model_calls"]["search"]["calls"]), (CTX, "run-a", "QUESTION_NOT_CONTINUED", 1))
+            _validate_projection(record, "metadata")
+
+    def test_overlapping_approval_checks_share_their_calls(self):
+        first = AnswerTiming(lambda: 1.0)
+        second = AnswerTiming(lambda: 1.0, None, first)
+        transport = MeteredTransport(mock.Mock(post_json=lambda **_: {"usage": tokens(1, 1)}))
+        first.run("search", transport.post_json)
+        second.run("search", transport.post_json)
+        self.assertEqual(second.record("run", "completed")["model_calls"]["search"]["calls"], 2)
+
+    def test_usage_is_saved_under_the_names_the_summary_reads(self):
+        for response, saved in (
+                ({"prompt_eval_count": 120, "eval_count": 15, "usage": {"cost": "0", "currency": "USD"}}, {"prompt_tokens": 120, "completion_tokens": 15}),
+                ({"usage": {"input_tokens": 50, "output_tokens": 9, "total_tokens": 59}}, {"prompt_tokens": 50, "completion_tokens": 9, "total_tokens": 59})):
+            timing = AnswerTiming(lambda: 1.0)
+            timing.run("first_answer", MeteredTransport(mock.Mock(post_json=lambda **_: response)).post_json)
+            usage, cost = timing.answer_usage()
+            self.assertEqual({name: usage.get(name) for name in saved}, saved)
+            self.assertEqual(cost is not None, "cost" in response["usage"])
+
     def test_other_providers_names_are_read(self):
         timing = AnswerTiming(lambda: 1.0)
         for reply in ({"usage": {"input_tokens": 7, "output_tokens": 2}}, {"prompt_eval_count": 7, "eval_count": 2}):

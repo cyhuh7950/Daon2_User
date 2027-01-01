@@ -99,7 +99,8 @@ class AnswerTiming:
         self.stages: dict[str, dict[str, object]] = {}
         self.first_error: dict[str, object] | None = None
         self.approval_search = approval_search
-        self._calls: list[tuple[str, float, dict[str, object] | None]] = [] if earlier is None else list(earlier._calls)  # (단계, 초, 사용량). 응답이 없으면 None
+        self.context: object = None  # 답까지 가지 않은 질문을 나중에 남길 때 쓴다
+        self._calls: list[tuple[str, float, dict[str, object] | None]] = [] if earlier is None else earlier._calls  # (단계, 초, 사용량). 응답이 없으면 None. 같은 질문의 승인 확인이 겹쳐도 빠지지 않게 함께 쓴다
 
     def run(self, stage: str, work: Callable[[], T]) -> T:
         """단계 하나를 재면서 실행한다. 한 단계를 여러 번 실행하면 시간을 더한다."""
@@ -127,7 +128,7 @@ class AnswerTiming:
         usage = None
         if isinstance(response, dict):
             found = response.get("usage")
-            usage = dict(found) if isinstance(found, dict) else {name: response[name] for name in (_ASKED[2], _WROTE[2]) if name in response}
+            usage = {**{name: response[name] for name in (_ASKED[2], _WROTE[2]) if name in response}, **(found if isinstance(found, dict) else {})}
         self._calls.append((stage, seconds, usage))
 
     def _model_calls(self) -> dict[str, dict[str, object]]:
@@ -150,9 +151,11 @@ class AnswerTiming:
             return None
         total: dict[str, int] = {}
         for usage in usages:
-            for name, value in (usage or {}).items():
-                name = {_ASKED[2]: _ASKED[0], _WROTE[2]: _WROTE[0]}.get(name, name)  # 로컬 모델의 이름을 저장해 온 이름으로 맞춘다
-                if type(value) is int:
+            named = {name: value for name, value in (usage or {}).items() if name not in (_ASKED[2], _WROTE[2])}
+            for names in (_ASKED, _WROTE):  # 공급자마다 다른 이름을 운영 집계가 읽는 이름으로도 남긴다
+                named[names[0]] = _count(usage or {}, names)
+            for name, value in named.items():
+                if type(value) is int and name != "cost":  # 비용은 아래에서 따로 더한다
                     total[name] = total.get(name, 0) + value
         costs = [reported_cost_from_usage(usage) for usage in usages]
         if any(cost is None for cost in costs) or len({cost.currency for cost in costs if cost}) != 1:

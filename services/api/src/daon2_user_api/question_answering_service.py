@@ -1635,13 +1635,23 @@ class QuestionAnsweringService:
     def _note_request_start(self, context: QuestionContext, run_id: str) -> AnswerTiming:
         key, now = (context.tenant_id, context.workspace_id, context.actor_id, run_id), _answer_clock()
         with self._external_lock:
-            # 승인 확인에서 끝난 요청의 기록은 시간이 지나면 지운다.
+            # 승인 확인에서 끝난 요청은 시간이 지나면 지우고, 그때까지 부른 모델 호출을 남긴다.
+            left = [(k[3], v) for k, v in self._request_started.items() if now - v.started >= REQUEST_CALLS_KEPT_SECONDS]
             self._request_started = {k: v for k, v in self._request_started.items() if now - v.started < REQUEST_CALLS_KEPT_SECONDS}
             earlier = self._request_started.get(key)
             # 비밀번호 확인 때 이미 찾아 둔 근거를 다시 쓰므로, 그때 걸린 검색 시간을 따로 남긴다.
             timing = AnswerTiming(_answer_clock, None if earlier is None or now - earlier.started >= REQUEST_TOTAL_SECONDS else earlier.seconds(SEARCH), earlier)
+            timing.context = context
             self._request_started[key] = timing
+        for left_run, old in left:
+            self._record_timing(old.context, left_run, old, QuestionAnsweringError("QUESTION_NOT_CONTINUED"))
         return timing
+
+    @staticmethod
+    def _with_spent(timing: AnswerTiming, generated, cost_session):  # type: ignore[no-untyped-def]
+        """버린 답에 쓴 토큰도 이 질문의 사용량이다. 비용 장부를 쓰는 실행은 그대로 둔다."""
+        spent = timing.answer_usage() if cost_session is None else None
+        return generated if spent is None else replace(generated, usage=spent[0], reported_cost=spent[1])
 
     def _drop_request_start(self, timing: AnswerTiming) -> None:
         """자기 것만 지운다. 같은 실행 번호로 겹친 다른 요청의 시작 시각은 남긴다."""
@@ -2064,6 +2074,7 @@ class QuestionAnsweringService:
                 raise QuestionAnsweringError(
                     raw_code if raw_code.startswith("TEXT_") else "TEXT_GENERATION_FAILED", status=502,
                 ) from None
+            generated = self._with_spent(timing, generated, cost_session)
             recheck()
             return self._repository.persist_completed(
                 context, run_id=run_id, source_id=None, source_version_id=None,
@@ -2246,9 +2257,7 @@ class QuestionAnsweringService:
                     line.endswith(sentence) for _heading, sentence in evidence_lines(texts.get(chunk_id, "")) for line in shown)), False, {})
             else:
                 generated = GroundedTextResult(unanswered, (), True, {})  # 근거에 맞는 답을 만들지 못하면 원래 안내로 끝낸다
-        spent = timing.answer_usage() if cost_session is None else None
-        if spent is not None:  # 버린 답에 쓴 토큰도 이 질문의 사용량이다
-            generated = replace(generated, usage=spent[0], reported_cost=spent[1])
+        generated = self._with_spent(timing, generated, cost_session)
         recheck()
         verdict = getattr(external, "verdict", None)
         if verdict is not None:
