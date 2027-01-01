@@ -116,6 +116,16 @@ class ModelSelectionService:
         default = next((item for item in snapshot["defaults"] if item["capability"] == "text_generation"), None)  # type: ignore[union-attr]
         return available, ({"connection_id": default["connection_id"], "model_id": default["model_id"]} if default else None)
 
+    def workspace_models(self, context: ModelSelectionContext) -> tuple[list[dict[str, object]], dict[str, object] | None]:
+        """노트북과 상관없이 이 작업공간에서 쓸 수 있는 모델과 기본 모델. 개인 키로만 쓰는 연결의 모델은 뺀다."""
+        try:
+            with self._store._transaction(self._scope(context, "model_selection.read")) as connection:
+                available, default = self._available(connection, context)
+                shared = {str(row[0]) for row in connection.execute("SELECT connection_id FROM system_provider_connections WHERE access_mode='public'").fetchall()}
+        except CloudDatabaseError:
+            raise ModelSelectionError("MODEL_SELECTION_UNAVAILABLE", 503) from None
+        return [item for item in available if item["connection_id"] in shared], default if default and default["connection_id"] in shared else None
+
     @staticmethod
     def _require_notebook(connection: Any, context: ModelSelectionContext, notebook_id: str) -> None:
         if connection.execute(

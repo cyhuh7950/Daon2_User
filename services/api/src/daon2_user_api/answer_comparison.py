@@ -30,6 +30,7 @@ REASON_LABEL = {
     "CONTEXT_MIXED": "앞선 대화나 재사용한 근거가 섞임",
     "RUN_FAILED": "오류나 시간 초과로 답을 얻지 못함", "ONTOLOGY_CALLED": "「문서만」인데 온톨로지 도구를 부름",
     "ONTOLOGY_NOT_CHECKED": "「온톨로지 포함」인데 답변 가능 여부를 확인하지 않음",
+    "NO_MODEL": "한쪽이 모델 없이 정해진 안내로 답함",
 }
 CONTENT, BASIS, CONDITION = "content", "basis", "condition"
 ITEMS = {
@@ -81,6 +82,8 @@ class ArmRun:
     error: str | None = None
     seconds: float = 0.0
     cited: tuple[str, ...] = ()  # 답이 근거로 단 글. 채점하는 사람이 답과 대조한다
+    sources: tuple[tuple[str, int], ...] = ()  # cited와 같은 차례의 (문서 이름, 쪽)
+    used: tuple[tuple[str, str, bool, int], ...] = ()  # 부른 지식 도구 (연결 종류, 이름, 성공, 결과 개수)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +143,19 @@ def exclusion(first: ArmRun, second: ArmRun, editions: Sequence[Edition | None])
     return (NOT_COMPARABLE if reasons else None), tuple(reasons)
 
 
+def compare_one(case: Case, ask: Callable[[str, str], ArmRun], edition: Callable[[], Edition | None], first: str, last: Edition | None
+                ) -> tuple[Compared, list[Edition | None]]:
+    """한 사례를 두 갈래로 실행한다. first는 먼저 돌 갈래, last는 앞서 읽은 판본이다(없으면 읽는다). 결과와 읽은 판본 셋을 돌려준다."""
+    order = (first, ONTOLOGY if first == DOCUMENTS else DOCUMENTS)
+    seen = [last or edition()]
+    runs = {}
+    for arm in order:
+        runs[arm] = ask(case.question, arm)
+        seen.append(edition())
+    status, reasons = exclusion(runs[order[0]], runs[order[1]], seen)
+    return Compared(case, runs, status or COMPARABLE, reasons), seen
+
+
 def compare(cases: Iterable[Case], ask: Callable[[str, str], ArmRun], edition: Callable[[], Edition | None],
             done: Callable[[Compared], None] = lambda _result: None) -> list[Compared]:
     """사례마다 두 갈래를 실행한다. 먼저 도는 갈래는 번갈아 바꾼다. ask(원문 질문, 갈래)에는 사례 번호도 넘기지 않는다.
@@ -148,15 +164,9 @@ def compare(cases: Iterable[Case], ask: Callable[[str, str], ArmRun], edition: C
     out: list[Compared] = []
     last = edition()
     for index, case in enumerate(cases):
-        order = (DOCUMENTS, ONTOLOGY) if index % 2 == 0 else (ONTOLOGY, DOCUMENTS)
-        seen = [last or edition()]
-        runs = {}
-        for arm in order:
-            runs[arm] = ask(case.question, arm)
-            seen.append(edition())
-        status, reasons = exclusion(runs[order[0]], runs[order[1]], seen)
+        result, seen = compare_one(case, ask, edition, DOCUMENTS if index % 2 == 0 else ONTOLOGY, last)
         last = seen[-1]
-        out.append(Compared(case, runs, status or COMPARABLE, reasons))
+        out.append(result)
         done(out[-1])
     return out
 

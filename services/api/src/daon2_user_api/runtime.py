@@ -337,6 +337,9 @@ def request_timeout_for_path(settings: "RuntimeSettings", path: str, *, method: 
         return 20.0
     if method == 'POST' and re.fullmatch(r"/api/v1/workspaces/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/questions", path):
         return _QUESTION_REQUEST_TIMEOUT_SECONDS
+    # 답변 비교: 지식 서버의 승인 목록을 읽는 길. BFF는 60초를 기다린다.
+    if method == 'GET' and path == '/api/v1/admin/answer-comparison/options' or method in {'POST', 'PUT'} and re.fullmatch(r'/api/v1/admin/answer-comparison/(?:runs|sets(?:/acs-[0-9a-f]{32})?)', path):
+        return 55.0
     return settings.request_timeout_seconds
 
 
@@ -2071,6 +2074,8 @@ def _enum_json(value: object) -> object:
 
 
 _AUTHORING_REVIEW_PATH = re.compile(r"/api/v1/workspaces/[^/]+/notebooks/[^/]+/studio/authoring/sessions/[^/]+/review")
+_COMPARISON_SET_PATH = re.compile(r"/api/v1/admin/answer-comparison/sets(?:/[^/]+)?")  # 사례 파일(1MB까지)을 한 번에 저장한다
+_COMPARISON_SET_MAX_BYTES = 1_200_000
 _AUTHORING_REVIEW_MAX_BYTES = 1024 * 1024  # 요구사항 전체를 한 번에 확정한다.
 
 
@@ -3078,6 +3083,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                 body_limit = (
                     _AUTHORING_REVIEW_MAX_BYTES
                     if request.method == "PUT" and _AUTHORING_REVIEW_PATH.fullmatch(request.url.path)
+                    else _COMPARISON_SET_MAX_BYTES if request.method in ("POST", "PUT") and _COMPARISON_SET_PATH.fullmatch(request.url.path)
                     else dependencies.settings.max_body_bytes
                 )
                 if declared is not None:
@@ -5553,6 +5559,10 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
             transport=getattr(question_answering_service, "_transport", None))
         if question_answering_service is not None and hasattr(question_answering_service, "set_model_selection_reader"):
             question_answering_service.set_model_selection_reader(model_selection_service.read_selection)
+        if os.environ.get("DAON_ANSWER_COMPARISON_ENABLED", "false") == "true" and knowledge_connector_service is not None:
+            from .answer_comparison_routes import register_answer_comparison_routes
+            from .answer_comparison_store import AnswerComparisonStore
+            register_answer_comparison_routes(app, dependencies, AnswerComparisonStore(dependencies.cloud_store), model_selection_service, knowledge_scope_service)
         # 질문 도구(NB2-F1): 노트북·사용자별 저장값을 질문 처리 때 서버가 다시 읽어 적용한다. 지식 연결 목록은 질문 경로와 같은 공용 연결 기준이다.
         from .question_tools import QuestionToolsService, register_question_tools_routes
         question_tools_service = QuestionToolsService(

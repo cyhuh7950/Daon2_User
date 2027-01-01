@@ -31,6 +31,8 @@ services:
     environment:
       # 노트북 채팅에서 선택한 Daon 승인 지식을 사용한다(WO-K4 1단계).
       DAON_NOTEBOOK_EXTERNAL_EVIDENCE_ENABLED: "true"
+      # 시스템 관리자의 답변 비교(WO-N18). api와 작업자가 함께 켜져야 한다.
+      DAON_ANSWER_COMPARISON_ENABLED: "true"
       # 모든 조직이 admin 조직에 등록된 Daon 지식 연결을 함께 쓴다(WO-K4 D4).
       DAON_SHARED_KNOWLEDGE_CONNECTOR_TENANT: admin
       # 개발·WSL QA에서는 인수테스트 전까지 라이선스 없이 모든 기능을 검증한다.
@@ -47,6 +49,8 @@ services:
     environment:
       # 문서 작성도 노트북에서 고른 승인 지식과 공용 연결을 쓴다(WO-K4 3단계).
       DAON_NOTEBOOK_EXTERNAL_EVIDENCE_ENABLED: "true"
+      # 시스템 관리자의 답변 비교(WO-N18). api와 작업자가 함께 켜져야 한다.
+      DAON_ANSWER_COMPARISON_ENABLED: "true"
       DAON_SHARED_KNOWLEDGE_CONNECTOR_TENANT: admin
       DAON_DEVELOPMENT_STAGE: "true"
       DAON_DEV_EGRESS_DESTINATIONS: media-bridge-gateway.sinsan.kr,api.upstage.ai,omniroute.sinsan.kr,tts.supertonic.sinsan.kr,daon2-admin.sinsan.kr,daon2.sinsan.kr
