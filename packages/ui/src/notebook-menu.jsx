@@ -145,7 +145,7 @@ export function NotebookTools({ studio, title = "", counts = {}, onCreateNoteboo
   const [dialog, setDialog] = useState(null);
   const anchorRef = useRef(null);
   const shareRef = useRef(null);
-  const closeDialog = () => { const opener = dialog === "share" ? shareRef.current : anchorRef.current?.querySelector?.("button"); setDialog(null); setTimeout(() => opener?.focus?.(), 0); };
+  const closeDialog = () => { setDialog(null); const opener = dialog === "share" ? shareRef.current : anchorRef.current?.querySelector?.("button"); setTimeout(() => opener?.focus?.(), 0); };
   useEffect(() => {
     if (!menuOpen) return undefined;
     const close = (event) => { if (!anchorRef.current?.contains(event.target)) setMenuOpen(false); };
