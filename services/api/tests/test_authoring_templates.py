@@ -145,6 +145,8 @@ class TermsTests(unittest.TestCase):
         if tool == "ruleset_list":
             return {"provenance": "EXPERT_APPROVED", "rulesets": [
                 {"ruleset_id": "r1", "revision": 1, "name": "수익자 규칙", "purpose": "수익자 지정", "published": True, "package_version": 6}]}
+        if tool == "ruleset_get":
+            return {"provenance": "EXPERT_APPROVED", "published": True, "evidence": [{"document_id": "doc-1", "resolved": True}]}
         raise AssertionError(tool)
 
     def test_rule_from_an_excluded_page_is_not_used_as_a_standard(self):
@@ -202,7 +204,7 @@ class TermsTests(unittest.TestCase):
         check = self.pipeline.ruleset(ctx_for("generate")[0], self.template, sections)
         self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "done"))
         self.assertEqual(check["summary"]["no_clause"], 1)
-        self.assertEqual(calls, [(target, "w1", "ruleset_list")])
+        self.assertEqual(calls, [(target, "w1", "ruleset_list"), (target, "w1", "ruleset_get")])
         self.assertEqual(self.connectors.calls, [])  # 가상 평가 호출 경로는 쓰지 않는다
 
     def test_live_proposal_rule_consistency_runs_with_scope(self):
@@ -226,7 +228,7 @@ class TermsTests(unittest.TestCase):
         sections = [{"key": "scope", "title": "범위", "paragraphs": [{"text": "수행 범위는 다음과 같다."}]}]
         check = self.pipeline.ruleset(ctx_for("generate")[0], template, sections)
         self.assertEqual((check["id"], check["status"]), ("terms_rule_consistency", "done"))
-        self.assertEqual(calls, ["ruleset_list"])
+        self.assertEqual(calls, ["ruleset_list", "ruleset_get"])
         self.assertIn(f"{template.title} 초안", prompts[0].system)
         self.assertNotIn("보험 약관", prompts[0].system)
         self.assertEqual(self.connectors.calls, [])

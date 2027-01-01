@@ -350,6 +350,7 @@ class Verdict:
     unstated: bool = False  # 규칙 조건에 대해 질문이 말한 사실이 하나도 없어 판정하지 못했다(연결·형식 실패는 아니다).
     stated: bool = False  # 조건에 대해 말한 것이 있다(값을 받지 못한 경우 포함)
     direct: bool = False  # 고른 규칙만 바로 판정했다. 다른 규칙이 몇 개 걸리는지는 찾지 않았다.
+    asked: tuple[str, ...] = ()  # 되묻는 조건(missing)을 쓰는 규칙
     unanswered: str = ""  # 문서에서도 답을 찾지 못했을 때 보여 줄 원래 안내(절차 질문, 사실이 모자란 질문)
 
     @property
@@ -933,7 +934,11 @@ def check_package(call: Call, make: Callable[..., ExternalEvidence], extraction:
                 rows = _facts_of(rows, pick.guessed)
             missing = tuple(dict.fromkeys(row["name"] for row in rows if isinstance(row, Mapping) and isinstance(row.get("name"), str) and row["name"]))
             trace["missing_names"] = list(missing)
-            return done(MISSING, missing=missing, judged=len(result["rulesets"]), unjudged=unjudged)
+            asked = tuple(dict.fromkeys(str(source["ruleset_id"]) for row in rows if isinstance(row, Mapping) and isinstance(row.get("required_by"), list)
+                                        for source in row["required_by"] if isinstance(source, Mapping) and source.get("ruleset_id")))
+            if pick.kind == "ambiguous":  # 같은 조건을 쓰는 다른 규칙이 아니라 고른 규칙 때문에 묻는다
+                asked = tuple(rule.ruleset_id for rule in pick.guessed if rule.ruleset_id in asked)
+            return done(MISSING, missing=missing, asked=asked, judged=len(result["rulesets"]), unjudged=unjudged)
         if not result["rulesets"]:
             related = _related_criteria(result["criteria"], message, counted_ask)
             trace.update(criteria_found=len(result["criteria"]), criteria_related=len(related))

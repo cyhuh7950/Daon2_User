@@ -2,7 +2,7 @@
 import unittest
 
 from daon2_user_api.document_coverage import (
-    CANNOT_ANSWER, CoverageInvalid, DocumentScope, asked_pages, only_refusal, page_refusal, parse_coverage, refusal, scope_note, titled, without_absence,
+    CANNOT_ANSWER, CoverageInvalid, DocumentScope, asked_pages, only_refusal, page_refusal, parse_coverage, refusal, scope_note, titled, within_scope, without_absence,
 )
 
 D, V, R = "doc-1", "ver-1", "run-1"
@@ -92,6 +92,17 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse(found.trusts({"evidence": [{"document_id": D}]}))
         self.assertTrue(found.trusts({"evidence": [{"document_id": "doc-2"}]}))
         self.assertFalse(found.trusts({"evidence": [{"resolved": False, "excerpt": "위치를 모르는 근거"}]}))
+
+    def test_evidence_whose_processing_lost_approval_is_never_used(self):
+        """같은 문서의 새 처리분이 전체 승인돼 있어도, 승인이 취소된 옛 처리분에서 나온 규칙·답은 쓰지 않는다(Daon2 계약 5절)."""
+        stale = {"document_id": "doc-2", "document_version": "v1", "resolved": False, "source_approved": False}
+        found = scope(("정상.pdf", {**raw(()), "document_id": "doc-2"}))
+        self.assertFalse(found.trusts({"evidence": [stale]}))
+        self.assertFalse(found.trusts({"evidence": [{"document_id": "doc-2", "page_no": 1}, stale]}))
+        self.assertTrue(found.trusts({"evidence": [{**stale, "source_approved": True}]}))
+        self.assertFalse(DocumentScope().trusts({"evidence": [stale]}))  # 승인 범위를 받지 못했어도 막는다
+        self.assertTrue(within_scope(None, {"evidence": [stale]})["outside_scope"])
+        self.assertEqual(within_scope(None, {"evidence": [{"document_id": "doc-2"}]}), {"evidence": [{"document_id": "doc-2"}]})
 
     def test_without_coverage_support_nothing_changes(self):
         found = DocumentScope()

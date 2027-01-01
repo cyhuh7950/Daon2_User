@@ -58,3 +58,11 @@ test("하단 탭 자리는 작업 화면 아래 여백 한 곳에서만 잡는�
 test("하단 탭이 있는 좁은 화면에서는 왼쪽 아래 상태 점을 탭 위로 올려 'Source' 탭 글자와 겹치지 않는다", () => {
   assert.match(narrow, /body:has\(\.workspace-bottom-tabs\) \.web-shell-runtime \{[^}]*bottom:\s*calc\(\s*6\dpx/u);
 });
+
+test("821~1060px에서는 세 창의 최소 폭이 없어 Studio가 화면 밖으로 잘리지 않는다", () => {
+  const from = sources.polish.indexOf("@media (min-width: 821px) and (max-width: 1060px)");
+  assert.ok(from > sources.polish.indexOf("@media (max-width: 1180px)"), "1180px 규칙 뒤에 와야 덮어쓴다");
+  const columns = sources.polish.slice(from).match(/grid-template-columns:\s*([^;]+);/u)[1];
+  assert.deepEqual(columns.match(/minmax\(0, \d+fr\)/gu)?.length, 3);
+  assert.doesNotMatch(columns, /px/u);
+});

@@ -237,7 +237,7 @@ class FakeDaon2:
             size = min(arguments["limit"], self.page)
             page = rules[offset:offset + size]
             more = offset + size < len(rules)
-            out = {"rulesets": [{**{k: r[k] for k in ("ruleset_id", "revision", "name", "purpose", "published")}, "package_version": 3}
+            out = {"rulesets": [{**{k: r[k] for k in ("ruleset_id", "revision", "name", "purpose", "published")}, "package_id": r.get("package_id", "k"), "package_version": r.get("package_version", 3)}
                                 for r in page], "next_cursor": str(offset + size) if more else None}
             if self.list_provenance:
                 out["provenance"] = self.list_provenance
@@ -697,3 +697,103 @@ def test_fallback_assigns_rule_when_model_says_none():
     model = FakeModel(map_all(section="nope"), answers(("not_stated", ""), ("not_stated", "")))
     run_rule_consistency([PKG1], sections, daon2, model)
     assert model.count("rule_interpretation") == 4
+
+
+def lost_setup(lost):
+    """대응 조항이 없는 규칙만 있는 점검. lost면 근거를 만든 문서의 승인이 취소된 상태다."""
+    row = {"document_id": "d", "resolved": False, "source_approved": False} if lost else {"document_id": "d", "resolved": True}
+    daon2 = FakeDaon2({"wp-a": [{**spec(f"r{i}"), "evidence": [row]} for i in range(1, 4)]})
+    model = FakeModel(mapping=map_all(none=("R1", "R2", "R3")))
+    return daon2, run_rule_consistency([{"work_package_id": "wp-a", "work_package_name": "A"}], SECTIONS, daon2, model)
+
+
+def test_rule_that_lost_approval_is_not_reported_as_a_missing_clause():
+    daon2, result = lost_setup(True)
+    assert result["summary"] == {"match": 0, "mismatch": 0, "no_clause": 0, "undetermined": 3}
+    assert {row["reason"] for row in result["rules"]} == {"승인이 취소된 문서의 규칙"}
+    assert daon2.count("ruleset_get") == 1  # 지식 판본마다 하나만 읽는다
+    daon2, result = lost_setup(False)
+    assert result["summary"]["no_clause"] == 3 and daon2.count("ruleset_get") == 1
+
+
+LOST = [{"document_id": "d", "resolved": False, "source_approved": False}]
+UNKNOWN = [{"evidence_id": "e", "resolved": False}]
+WP = {"work_package_id": "wp-a", "work_package_name": "A"}
+
+
+@pytest.mark.parametrize("split", [{"package_id": "k2"}, {"package_version": 4}])
+def test_lost_approval_is_told_apart_by_knowledge_edition(split):
+    from daon2_user_api.authoring.rule_consistency import published_rules
+    daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": LOST}, {**spec("r2"), **split}]})
+    result = run_rule_consistency([WP], SECTIONS, daon2, FakeModel(mapping=map_all(none=("R1", "R2"))))
+    assert {row["ruleset_id"]: row["verdict"] for row in result["rules"]} == {"r1": "undetermined", "r2": "no_clause"}
+    assert [rule["ruleset_id"] for rule in published_rules([WP], daon2)[0]] == ["r2"]
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_rule_without_located_evidence_does_not_settle_the_edition(unreadable):
+    """실제 점검처럼 within_scope를 거친다. 범위를 읽지 못한 문서가 함께 있어도 같다."""
+    from daon2_user_api.document_coverage import DocumentScope, within_scope
+    scope = DocumentScope()
+    scope.supported = True
+    if unreadable:
+        scope.refuse("다른 문서.pdf", "other")
+    daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": UNKNOWN}, {**spec("r2"), "evidence": LOST}]})
+    call = lambda package, tool, arguments: within_scope(scope, daon2(package, tool, arguments)) if tool == "ruleset_get" else daon2(package, tool, arguments)
+    result = run_rule_consistency([WP], SECTIONS, call, FakeModel(mapping=map_all(none=("R1", "R2"))))
+    assert {row["reason"] for row in result["rules"]} == {"승인이 취소된 문서의 규칙"} and daon2.count("ruleset_get") == 2
+    result = run_rule_consistency([WP], SECTIONS, call, FakeModel(mapping=map_all(none=("R1",))))  # r2는 대응 섹션이 있다
+    assert by_id(result)["r2"]["reason"] == "승인이 취소된 문서의 규칙" and result["summary"]["undetermined"] == 2
+
+
+@pytest.mark.parametrize(("interpretation", "before"), [(answers(("applies", Q_APPLY), ("not_applies", Q_DENY)), "match"),
+                                                        (answers(("not_stated", ""), ("not_stated", "")), "no_clause"),
+                                                        (McpError("LIMIT_EXCEEDED"), "undetermined")])
+def test_rule_with_a_section_is_not_judged_when_its_edition_lost_approval(interpretation, before):
+    """근거 위치를 모르는 규칙은 스스로 취소를 알려 주지 않는다. 같은 판본의 다른 규칙이 알려 준다."""
+    def check(*rules):
+        return by_id(run_rule_consistency([WP], SECTIONS, FakeDaon2({"wp-a": list(rules)}), FakeModel(map_all(none=("R2",)), interpretation)))["r1"]
+
+    first = {**spec("r1"), "evidence": UNKNOWN}
+    assert check(first)["verdict"] == before
+    row = check(first, {**spec("r2"), "evidence": LOST})
+    assert (row["verdict"], row.get("reason"), row["scenarios"], row["evidence"]) == ("undetermined", "승인이 취소된 문서의 규칙", [], []) and row["section_key"]
+
+
+def test_edition_check_reads_few_rules_and_tells_unknown_from_unread():
+    from daon2_user_api.authoring.rule_consistency import published_rules
+    daon2 = FakeDaon2({"wp-a": [{**spec(f"r{i}"), "evidence": UNKNOWN} for i in range(6)]})
+    rules, incomplete = published_rules([WP], daon2)
+    beats = []
+    published_rules([WP], FakeDaon2({"wp-a": [{**spec(f"r{i}"), "package_version": i} for i in range(6)]}), beats.append)
+    assert beats.count("승인 규칙 확인") == 6  # 읽을 때마다 작업을 살려 둔다
+    assert (len(rules), incomplete, daon2.count("ruleset_get")) == (6, False, 3)  # 모두 읽었지만 알려 주는 것이 없다
+    daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": UNKNOWN}, {**spec("r2"), "evidence": LOST}]})
+    daon2.fail[("ruleset_get", "r2")] = McpError("LIMIT_EXCEEDED", status=429)
+    rules, incomplete = published_rules([WP], daon2)
+    assert (len(rules), incomplete) == (2, True)
+
+
+def test_plan_list_says_when_it_was_not_fully_read():
+    from daon2_user_api.authoring.rule_consistency import MAX_RULES_LISTED, published_rules
+    daon2 = FakeDaon2({"wp-a": [spec("r1")]})
+    daon2.fail[("ruleset_get", "r1")] = McpError("LIMIT_EXCEEDED", status=429)
+    rules, incomplete = published_rules([WP], daon2)
+    assert (len(rules), incomplete) == (1, True)  # 승인 여부를 읽지 못했다
+    many = [{**spec(f"r{i}"), **({"evidence": LOST, "package_version": 2} if i else {})} for i in range(MAX_RULES_LISTED + 5)]
+    assert (lambda found: (len(found[0]), found[1]))(published_rules([WP], FakeDaon2({"wp-a": many}))) == (1, True)
+
+
+def test_unreadable_rule_keeps_the_missing_clause_result():
+    daon2 = FakeDaon2({"wp-a": [spec("r1")]})
+    daon2.fail[("ruleset_get", "r1")] = McpError("UPSTREAM", status=502)
+    result = run_rule_consistency([{"work_package_id": "wp-a", "work_package_name": "A"}], SECTIONS, daon2, FakeModel(mapping=map_all(none=("R1",))))
+    assert result["summary"]["no_clause"] == 1
+
+
+def test_published_rules_leave_out_rules_that_lost_approval():
+    from daon2_user_api.authoring.rule_consistency import published_rules
+    lost = [{"document_id": "d", "resolved": False, "source_approved": False}]
+    daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": lost}, {**spec("r2"), "evidence": lost}], "wp-b": [spec("r3")]})
+    rules, incomplete = published_rules([{"work_package_id": "wp-a"}, {"work_package_id": "wp-b"}], daon2)
+    assert ([rule["ruleset_id"] for rule in rules], incomplete) == (["r3"], False)

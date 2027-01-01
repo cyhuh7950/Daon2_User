@@ -246,7 +246,7 @@ class OAuthConnectorServiceTests(unittest.TestCase):
                 calls.append((tool, arguments))
                 return "result"
 
-        view = {"status": "verified", "virtual": False, "endpoint_url": "https://rag.example.com/mcp", "allowed_scopes": scopes,
+        view = {"kind": "daon2_rag", "status": "verified", "virtual": False, "endpoint_url": "https://rag.example.com/mcp", "allowed_scopes": scopes,
                 "token_url": OAUTH["token_url"]}
         self.service._client = lambda *_: (Client(), view)  # noqa: SLF001
         self.service._egress_gate = egress  # noqa: SLF001

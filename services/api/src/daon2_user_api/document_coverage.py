@@ -170,6 +170,8 @@ class DocumentScope:
         게시된 지식은 원본을 다시 처리하거나 쪽을 빼도 저절로 내려가지 않는다. 한 근거라도 제외 쪽이면 전체를 쓰지 않는다.
         쪽을 알 수 없는 근거는 부분 승인 문서가 있을 때만 쓰지 않는다."""
         rows = detail.get("evidence")
+        if lost_approval(detail):
+            return False
         if not self.supported or not isinstance(rows, list):
             return True
         for row in rows:
@@ -185,6 +187,25 @@ class DocumentScope:
             if coverage is not None and (not coverage.allows(page) if type(page) is int else coverage.partial):
                 return False
         return True
+
+
+def lost_approval(detail: Mapping[str, Any]) -> bool:
+    """근거를 만든 문서 처리분이 지금 승인된 것이 아니다(승인 취소·재처리). 같은 문서의 새 처리분이 승인돼 있어도 쓰지 않는다. 항목이 없으면(이전 판) 거짓."""
+    rows = detail.get("evidence")
+    return isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("source_approved") is False for row in rows)
+
+
+def approval_lost(detail: Mapping[str, Any]) -> bool | None:
+    """lost_approval과 같되, 위치를 아는 근거가 하나도 없어 승인 여부를 알려 주지 않으면 None."""
+    if lost_approval(detail):
+        return True
+    rows = detail.get("evidence")
+    return False if isinstance(rows, list) and any(isinstance(row, Mapping) and row.get("resolved", "document_id" in row) is True for row in rows) else None
+
+
+def usable(scope: DocumentScope | None, detail: Mapping[str, Any]) -> bool:
+    """게시된 지식을 근거로 써도 되는가. 승인 문서 목록을 받지 못했어도 승인이 사라진 근거는 쓰지 않는다."""
+    return not lost_approval(detail) if scope is None else scope.trusts(detail)
 
 
 def titled(name: str, coverage: Coverage | None) -> str:
@@ -263,6 +284,24 @@ def only_refusal(answer: str) -> bool:
     return not answer.replace(CANNOT_ANSWER, "").strip(" .\n-")
 
 
+_REFUSED_LABEL = re.compile(rf"(?m)(?:(?<=^)|(?<=[.。] ))[^.。\n]{{0,80}}(?:[:：|]|[은는도]|대해서는)[ \t]*{CANNOT_ANSWER}[.。]?")
+
+
+def without_refused_labels(answer: str, question: str) -> str:
+    """답에서 「120회 지급금: (정해진 안내)」처럼 답하지 않은 항목의 이름을 뺀 글. 이름에 옮겨 적은 질문의 숫자는 주장이 아니다.
+    이름의 모든 말이 질문에 있을 때만 뺀다. 「번호는 60번이며 …」처럼 다른 말이 섞이면 그대로 두어 숫자를 검사한다."""
+    said = re.sub(r"\s+", "", unicodedata.normalize("NFKC", question)).casefold()
+
+    def named(match: re.Match[str]) -> str:
+        label = re.sub(r"에 대해서는", "", match[0].replace(CANNOT_ANSWER, ""))
+        words = [re.sub(r"[은는도]$", "", word) for word in re.findall(r"[\w,.]+", unicodedata.normalize("NFKC", label).casefold())]
+        if re.search(r",(?!\d)|[은는]\s+\w", label.strip()):
+            return match[0]  # 「연체료는 5,000원, 상한은 …」처럼 다른 주장이 함께 있다
+        return CANNOT_ANSWER if all(word.strip(".,") in said for word in words) else match[0]
+
+    return _REFUSED_LABEL.sub(named, answer)
+
+
 _SAME_PAGE = re.compile(r"^(?:그|이|해당|위|방금|앞)\s?(?:쪽|페이지|내용|표|부분|범위)")
 
 
@@ -272,8 +311,8 @@ def points_at_same_page(question: str) -> bool:
 
 
 def within_scope(scope: DocumentScope | None, detail: Mapping[str, Any]) -> Mapping[str, Any]:
-    """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다."""
-    return detail if scope is None or scope.trusts(detail) else {**detail, "evidence": [], "outside_scope": True}
+    """게시된 규칙의 근거가 제외 쪽이면 근거를 빼고 표시한다. 받는 쪽은 그 규칙을 기준으로 쓰지 않는다. 근거를 빼므로 승인 취소 여부를 함께 알린다."""
+    return detail if usable(scope, detail) else {**detail, "evidence": [], "outside_scope": True, "lost_approval": approval_lost(detail)}
 
 
 _PAGE = re.compile(r"(?:제\s*)?(\d{1,4})\s*(?:[~∼〜–-]\s*(\d{1,4})\s*)?(?:쪽|페이지)(?!(?:으로|로)|\s*[은는을를]?\s*(?:짜리|이내|이하|이상|정도|분량|내외|안팎|안으로|까지|부터|말고|빼|제외|이외|외에|보고서|요약본))|\bp\.?\s*(\d{1,4})\b", re.IGNORECASE)

@@ -41,6 +41,23 @@ def test_unsure_choice_without_a_guess_names_no_fact():
     assert answer.endswith(document_notice(())) and "확인하지 못한 사실" not in answer
 
 
+@pytest.mark.parametrize(("choice", "judged", "asked"), [({"sure": False, "rules": ["R1"]}, (helpers.R1, helpers.R2), (helpers.R1,)),
+                                                         ({"sure": False, "rules": []}, (helpers.R1, helpers.R2), ()), (helpers.PICK_R1, (helpers.R1,), (helpers.R1,))])
+def test_verdict_names_the_rules_behind_the_facts_it_asks(monkeypatch, choice, judged, asked):
+    """승인이 취소된 규칙의 조건을 묻지 않으려면, 묻는 조건이 어느 규칙의 것인지 알아야 한다."""
+    from daon2_user_api import question_answerability as module
+    seen, plain = [], module.check_package
+    monkeypatch.setattr(module, "check_package", lambda *args, **options: seen.append(plain(*args, **options)) or seen[-1])
+    found = helpers.checked("missing_facts", *judged)
+    found["missing_facts"] = wide(*[fact for fact in FACTS if set(fact[1]) & set(judged)])["missing_facts"]
+    for fact in found["missing_facts"]:
+        fact["required_by"] = [source for source in fact["required_by"] if source["ruleset_id"] in judged]
+    harness, service, _ = service_with([found], choice=choice)
+    harness.transport.insufficient = True
+    harness.ask(service, question=QUESTION)
+    assert [verdict.asked for verdict in seen if verdict.state == module.MISSING] == [asked]
+
+
 def test_asking_back_after_an_unsure_choice_is_narrowed_too():
     answer, _ = ask({"sure": False, "rules": ["R1"]}, *FACTS, insufficient=True)
     assert answer.startswith(MISSING_PREFIX) and "- 배우자 자격상실 여부" in answer and "전암상태" not in answer

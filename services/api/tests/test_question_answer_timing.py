@@ -51,7 +51,8 @@ class AnswerTimingTests(unittest.TestCase):
         self.assertIsNone(self.error)
         self.assertEqual(record, {
             "run_id": "run-timeout", "result": "completed", "total_seconds": 80.0, "first_error": None,
-            "search": {"seconds": 10.0, "error": None}, "first_answer": {"seconds": 70.0, "calls": 1, "error": None}, "rewrite": None})
+            "search": {"seconds": 10.0, "error": None}, "first_answer": {"seconds": 70.0, "calls": 1, "error": None}, "rewrite": None,
+            "model_calls": {"first_answer": {"calls": 1, "failed": 0, "unmeasured": 1, "seconds": 70.0, "input_count": None, "output_count": None}}})
 
     def test_search_done_for_the_approval_is_kept_apart(self):
         (record,) = self.run_question(search=5, answer=1, approve_first=True)
