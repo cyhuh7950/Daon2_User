@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InfoTip } from "./info-tip.jsx";
+import { DialogSection } from "./dialog-section.jsx";
 
 // 설정 「MCP 연결」(WO-N14). 주소와 인증키를 넣고 연결하거나 끊는다. 노트북에서는 「MCP 선택」으로 쓸 것만 고른다.
 // api는 apps/web/lib/mcp-connections-api.js와 같은 모양이다. 인증키는 보낸 뒤 화면에 남기지 않는다.
@@ -43,7 +44,7 @@ function ConnectDialog({ canShare, onSubmit, onCancel, pending, error }) {
       ...(form.auth_kind === "header" ? { header_name: form.header_name.trim() } : {}) }),
     ...(needsKey ? { credential: form.credential.trim() } : {}), shared: canShare && form.shared,
   });
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="새 MCP 연결">
+  return <DialogSection className="connector-dialog" label="새 MCP 연결" busy={pending} onClose={onCancel}>
     <h3>새 MCP 연결</h3>
     <label>종류<select aria-label="종류" value={form.preset} disabled={pending} onChange={(event) => set({ preset: event.target.value })}>
       <option value="">주소로 연결</option><option value={LAW}>국가법령정보센터</option></select></label>
@@ -64,12 +65,12 @@ function ConnectDialog({ canShare, onSubmit, onCancel, pending, error }) {
       <button type="button" onClick={onCancel} disabled={pending}>취소</button>
       <button type="button" disabled={!valid || pending} onClick={submit}>{pending ? "연결 중…" : "연결"}</button>
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 function KeyDialog({ connection, onSubmit, onCancel, pending, error }) {
   const [credential, setCredential] = useState("");
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="인증키 바꾸기">
+  return <DialogSection className="connector-dialog" label="인증키 바꾸기" busy={pending} onClose={onCancel}>
     <h3>{connection.name} 인증키</h3>
     <label>새 인증키<input type="password" aria-label="새 인증키" autoComplete="new-password" maxLength={8192} value={credential} disabled={pending} onChange={(event) => setCredential(event.target.value)} /></label>
     {error ? <p role="alert" className="inline-alert">{error}</p> : null}
@@ -77,13 +78,13 @@ function KeyDialog({ connection, onSubmit, onCancel, pending, error }) {
       <button type="button" onClick={onCancel} disabled={pending}>취소</button>
       <button type="button" disabled={!credential.trim() || pending} onClick={() => onSubmit(credential.trim())}>저장</button>
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 function ToolsDialog({ connection, onSubmit, onCancel, pending, error }) {
   const [chosen, setChosen] = useState(() => new Set(connection.tools.filter((tool) => tool.enabled).map((tool) => tool.name)));
   const toggle = (name) => setChosen((current) => { const next = new Set(current); if (next.has(name)) next.delete(name); else next.add(name); return next; });
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="쓸 도구">
+  return <DialogSection className="connector-dialog" label="쓸 도구" busy={pending} onClose={onCancel}>
     <h3>{connection.name} 도구<InfoTip label="쓸 도구">조회하는 도구는 처음부터 켜져 있습니다. 내용을 바꾸거나 보낼 수 있는 도구는 꺼 두었습니다.</InfoTip></h3>
     <fieldset className="mcp-tool-list">
       {connection.tools.map((tool) => <div key={tool.name} className="mcp-tool-row">
@@ -96,7 +97,7 @@ function ToolsDialog({ connection, onSubmit, onCancel, pending, error }) {
       <button type="button" onClick={onCancel} disabled={pending}>{connection.mine ? "취소" : "닫기"}</button>
       {connection.mine ? <button type="button" disabled={pending} onClick={() => onSubmit([...chosen])}>저장</button> : null}
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 export function McpConnectionsPane({ api }) {
@@ -180,14 +181,14 @@ export function McpConnectionsPane({ api }) {
     {dialog?.type === "connect" ? <ConnectDialog {...dialogProps} canShare={state.canShare} onSubmit={(input) => void run(() => api.connect(input), (result) => `${result.name}: 연결됨`)} /> : null}
     {dialog?.type === "key" ? <KeyDialog {...dialogProps} connection={target} onSubmit={(key) => void run(() => api.replaceKey(target.connection_id, key), () => `${target.name}: 인증키 저장됨`)} /> : null}
     {dialog?.type === "tools" ? <ToolsDialog {...dialogProps} connection={target} onSubmit={(names) => void run(() => api.setTools(target.connection_id, names), () => `${target.name}: 도구 저장됨`)} /> : null}
-    {dialog?.type === "disconnect" ? <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="MCP 연결 끊기">
+    {dialog?.type === "disconnect" ? <DialogSection className="connector-dialog" label="MCP 연결 끊기" busy={dialog.pending} onClose={close}>
       <p>“{target.name}” 연결을 끊을까요?<InfoTip label="연결 끊기">저장한 인증키도 지웁니다. 이미 받은 답변의 근거와 가져온 소스는 남습니다.</InfoTip></p>
       {dialog.error ? <p role="alert" className="inline-alert">{dialog.error}</p> : null}
       <div className="connector-dialog-actions">
         <button type="button" disabled={dialog.pending} onClick={close}>취소</button>
         <button type="button" disabled={dialog.pending} onClick={() => void run(() => api.disconnect(target.connection_id), () => `${target.name}: 끊음`)}>연결 끊기</button>
       </div>
-    </section> : null}
+    </DialogSection> : null}
   </section>;
 }
 

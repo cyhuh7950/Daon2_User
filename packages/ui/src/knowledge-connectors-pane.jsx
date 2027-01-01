@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InfoTip } from "./info-tip.jsx";
+import { DialogSection } from "./dialog-section.jsx";
 
 // 지식 연결(MCP Connector) 관리 화면(WO-M0 T-M0-09). api는 apps/web/lib/knowledge-connectors-api.js 와 같은 모양을 주입한다.
 // 규칙: 서버 주소·토큰은 화면에 남기지 않는다(등록 후 토큰 입력칸 비움). 기본 주소·예시는 두지 않는다.
@@ -41,7 +42,7 @@ function RegisterDialog({ onSubmit, onCancel, pending, error }) {
   const setScope = (index, patch) => set({ scopes: form.scopes.map((scope, position) => (position === index ? { ...scope, ...patch } : scope)) });
   const oauthMode = form.authMode === "oauth";
   const valid = Boolean(form.kind) && form.name.trim() && form.endpointUrl.trim() && (!oauthMode || OAUTH_FIELDS.every(([key]) => form[key].trim()));
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="지식 연결 등록">
+  return <DialogSection className="connector-dialog" label="지식 연결 등록" busy={pending} onClose={onCancel}>
     <h3>지식 연결 등록</h3>
     <label>종류<select aria-label="종류" value={form.kind} onChange={(event) => set({ kind: event.target.value, tools: [] })}>
       <option value="" disabled>종류를 고르세요</option>
@@ -73,7 +74,7 @@ function RegisterDialog({ onSubmit, onCancel, pending, error }) {
         allowedScopes: form.scopes.filter((scope) => scope.projectId.trim() && scope.workPackageId.trim()).map((scope) => ({ projectId: scope.projectId.trim(), workPackageId: scope.workPackageId.trim() })),
       })}>등록</button>
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 // 호출 한도(F4-02): 비워 두면 서버 기본값을 쓴다.
@@ -87,7 +88,7 @@ const LIMIT_FIELDS = [
 function LimitsDialog({ connector, onSubmit, onCancel, pending, error }) {
   const [values, setValues] = useState(() => Object.fromEntries(LIMIT_FIELDS.map(([key]) => [key, connector.limits?.[key] ?? ""])));
   const submit = () => onSubmit(Object.fromEntries(LIMIT_FIELDS.filter(([key]) => String(values[key]).trim() !== "").map(([key]) => [key, Number(values[key])])));
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="호출 한도">
+  return <DialogSection className="connector-dialog" label="호출 한도" busy={pending} onClose={onCancel}>
     <h3>{connector.name} 호출 한도</h3>
     {LIMIT_FIELDS.map(([key, label, low, high, hint]) => <label key={key}>{label}
       <input type="number" aria-label={label} min={low} max={high} placeholder={hint} value={values[key]}
@@ -97,7 +98,7 @@ function LimitsDialog({ connector, onSubmit, onCancel, pending, error }) {
       <button type="button" onClick={onCancel} disabled={pending}>취소</button>
       <button type="button" disabled={pending} onClick={submit}>저장</button>
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 export function KnowledgeConnectorsPane({ api }) {
@@ -199,12 +200,12 @@ export function KnowledgeConnectorsPane({ api }) {
     </table> : null}
     {dialog?.type === "register" ? <RegisterDialog pending={dialog.pending} error={dialog.error} onCancel={() => setDialog(null)} onSubmit={register} /> : null}
     {dialog?.type === "limits" ? <LimitsDialog connector={dialog.connector} pending={dialog.pending} error={dialog.error} onCancel={() => setDialog(null)} onSubmit={(limits) => void saveLimits(dialog.connector, limits)} /> : null}
-    {dialog?.type === "disconnect" ? <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="지식 연결 해제">
+    {dialog?.type === "disconnect" ? <DialogSection className="connector-dialog" label="지식 연결 해제" busy={dialog.pending} onClose={() => setDialog(null)}>
       <p>“{dialog.connector.name}” 연결을 해제할까요?<InfoTip label="연결 해제">이 연결로 만든 산출물의 저장된 근거 스냅샷은 유지됩니다.</InfoTip></p>
       {dialog.error ? <p role="alert" className="inline-alert">{dialog.error}</p> : null}
       <button type="button" disabled={dialog.pending} onClick={() => setDialog(null)}>취소</button>
       <button type="button" disabled={dialog.pending} onClick={() => void disconnect(dialog.connector)}>해제 확인</button>
-    </section> : null}
+    </DialogSection> : null}
   </section>;
 }
 
