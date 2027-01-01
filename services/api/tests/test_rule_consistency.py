@@ -747,7 +747,8 @@ def test_rule_without_located_evidence_does_not_settle_the_edition(unreadable):
 
 
 @pytest.mark.parametrize(("interpretation", "before"), [(answers(("applies", Q_APPLY), ("not_applies", Q_DENY)), "match"),
-                                                        (answers(("not_stated", ""), ("not_stated", "")), "no_clause")])
+                                                        (answers(("not_stated", ""), ("not_stated", "")), "no_clause"),
+                                                        (McpError("LIMIT_EXCEEDED"), "undetermined")])
 def test_rule_with_a_section_is_not_judged_when_its_edition_lost_approval(interpretation, before):
     """근거 위치를 모르는 규칙은 스스로 취소를 알려 주지 않는다. 같은 판본의 다른 규칙이 알려 준다."""
     def check(*rules):
@@ -763,6 +764,9 @@ def test_edition_check_reads_few_rules_and_tells_unknown_from_unread():
     from daon2_user_api.authoring.rule_consistency import published_rules
     daon2 = FakeDaon2({"wp-a": [{**spec(f"r{i}"), "evidence": UNKNOWN} for i in range(6)]})
     rules, incomplete = published_rules([WP], daon2)
+    beats = []
+    published_rules([WP], FakeDaon2({"wp-a": [{**spec(f"r{i}"), "package_version": i} for i in range(6)]}), beats.append)
+    assert beats.count("승인 규칙 확인") == 6  # 읽을 때마다 작업을 살려 둔다
     assert (len(rules), incomplete, daon2.count("ruleset_get")) == (6, False, 3)  # 모두 읽었지만 알려 주는 것이 없다
     daon2 = FakeDaon2({"wp-a": [{**spec("r1"), "evidence": UNKNOWN}, {**spec("r2"), "evidence": LOST}]})
     daon2.fail[("ruleset_get", "r2")] = McpError("LIMIT_EXCEEDED", status=429)

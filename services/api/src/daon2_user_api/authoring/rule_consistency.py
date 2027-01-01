@@ -450,6 +450,8 @@ def _lost_approval(rule: Mapping[str, Any], rules: Sequence[Mapping[str, Any]], 
         same = [other for other in rules if edition(other) == key]
         read = [item for item in same if (key[0], item["ruleset_id"]) in run.details]
         for item in [*read, *[item for item in same if item not in read][:LOST_CHECKS]]:  # 이미 읽은 규칙부터
+            if item not in read:
+                run.progress("승인 규칙 확인")  # 작업 lease를 연장하고 취소를 확인한다
             try:
                 detail = run.rule(item["package"], item["ruleset_id"])
             except _FAILURES:
@@ -611,8 +613,9 @@ def run_rule_consistency(packages: Sequence[Mapping[str, str]], sections: Sequen
                 results.append(_row(rule, "undetermined", section, state, "호출 실패"))
     known: dict[tuple[str, ...], bool | None] = {}
     for index, rule in enumerate(rules):  # 승인이 취소된 규칙으로 판정하거나, 초안이 빠뜨린 것처럼 보이지 않는다
-        if results[index]["verdict"] != "undetermined" and _lost_approval(rule, rules, run, known):
-            results[index] = _row(rule, "undetermined", by_key.get(results[index]["section_key"]), {}, LOST_REASON)
+        row = results[index]
+        if (row["verdict"] != "undetermined" or row["scenarios"] or row["evidence"]) and _lost_approval(rule, rules, run, known):
+            results[index] = _row(rule, "undetermined", by_key.get(row["section_key"]), {}, LOST_REASON)
     results.sort(key=lambda row: _VERDICT_ORDER[row["verdict"]])
     summary = {name: sum(1 for row in results if row["verdict"] == name) for name in ("match", "mismatch", "no_clause", "undetermined")}
     seen: dict[str, dict[str, Any]] = {}
