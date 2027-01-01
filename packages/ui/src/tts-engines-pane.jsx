@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { InfoTip } from "./info-tip.jsx";
+import { DialogSection } from "./dialog-section.jsx";
 
 // TTS 엔진 관리 화면(WO-F7T). api는 apps/web/lib/tts-engines-api.js 와 같은 모양을 주입한다.
 // 규칙: API 키는 화면에 남기지 않는다(등록·교체 후 입력칸 비움, 목록에는 "키 있음"만). 기본 주소·예시는 두지 않는다.
@@ -47,7 +48,7 @@ function EngineDialog({ engine, onSubmit, onCancel, pending, error }) {
     ? <label>{label}<select aria-label={label} value={form[key]} onChange={(event) => set({ [key]: event.target.value })}>
       {[...new Set([...choices, form[key]])].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
     : <label>{label}<input type="text" aria-label={label} maxLength={40} value={form[key]} onChange={(event) => set({ [key]: event.target.value })} /></label>);
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label={editing ? "TTS 엔진 수정" : "TTS 엔진 등록"}>
+  return <DialogSection className="connector-dialog" label={editing ? "TTS 엔진 수정" : "TTS 엔진 등록"} busy={pending} onClose={onCancel}>
     <h3>{editing ? "TTS 엔진 수정" : "TTS 엔진 등록"}{editing ? null : <InfoTip label="목소리 목록">등록 후 “연결 확인”을 누르면 서버가 알려 주는 목소리 목록이 선택지에 채워집니다.</InfoTip>}</h3>
     <label>식별자<input type="text" aria-label="식별자" maxLength={32} disabled={editing} value={form.slug} onChange={(event) => set({ slug: event.target.value })} /></label>
     <label>이름<input type="text" aria-label="이름" maxLength={60} value={form.label} onChange={(event) => set({ label: event.target.value })} /></label>
@@ -65,7 +66,7 @@ function EngineDialog({ engine, onSubmit, onCancel, pending, error }) {
       <button type="button" onClick={onCancel} disabled={pending}>취소</button>
       <button type="button" disabled={!valid || pending} onClick={() => onSubmit(form)}>{editing ? "저장" : "등록"}</button>
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 export function TtsEnginesPane({ api }) {
@@ -180,12 +181,12 @@ export function TtsEnginesPane({ api }) {
     </table> : null}
     {dialog?.type === "register" ? <EngineDialog pending={dialog.pending} error={dialog.error} onCancel={() => setDialog(null)} onSubmit={(form) => void register(form)} /> : null}
     {dialog?.type === "edit" ? <EngineDialog engine={dialog.engine} pending={dialog.pending} error={dialog.error} onCancel={() => setDialog(null)} onSubmit={(form) => void edit(dialog.engine, form)} /> : null}
-    {dialog?.type === "disconnect" ? <section className="connector-dialog" role="dialog" aria-modal="true" aria-label="TTS 엔진 해제">
+    {dialog?.type === "disconnect" ? <DialogSection className="connector-dialog" label="TTS 엔진 해제" busy={dialog.pending} onClose={() => setDialog(null)}>
       <p>“{dialog.engine.label}” 엔진을 해제할까요? 이미 만든 오디오·동영상 산출물은 유지되고, 새로 만들 때 이 엔진은 쓸 수 없습니다.</p>
       {dialog.error ? <p role="alert" className="inline-alert">{dialog.error}</p> : null}
       <button type="button" disabled={dialog.pending} onClick={() => setDialog(null)}>취소</button>
       <button type="button" disabled={dialog.pending} onClick={() => void run(() => api.disconnect(dialog.engine.engine_id), `${dialog.engine.label} 엔진을 해제했습니다.`)}>해제 확인</button>
-    </section> : null}
+    </DialogSection> : null}
   </section>;
 }
 

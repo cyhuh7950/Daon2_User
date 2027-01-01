@@ -741,7 +741,7 @@ export function AuthoringWizard({ studio, sources = [], outputId = null, onClose
       {!id && <label><input type="checkbox" checked={confirmMaterial} onChange={(event) => setConfirmMaterial(event.target.checked)} /> {msg("authoring.material.confirm")}</label>}
       {!id && (templates === null ? <p role="status">…</p> : <div role="list" aria-label={msg("authoring.templates")}>{templates.map((t) => <div key={t.template_id} role="listitem" className="studio-card">
         <div className="studio-card__main"><span className="studio-card__text"><span className="studio-card__title">{t.title}</span><span className="studio-card__subtitle">{t.description}</span></span></div>
-        <button type="button" className="studio-btn studio-btn--primary" disabled={busy} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
+        <button type="button" className="studio-btn studio-btn--primary" disabled={busy} aria-label={`${t.title} ${msg("authoring.start")}`} onClick={() => start(t.template_id)}>{msg("authoring.start")}</button></div>)}</div>)}
       {id && !session && !error && !loadAlert && <p role="status">…</p>}
       {session && <>
         <StepBar state={session.state} />

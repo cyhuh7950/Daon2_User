@@ -1,4 +1,4 @@
-const FOCUSABLE_SELECTOR = [
+export const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
   "a[href]",
   "input:not([disabled])",

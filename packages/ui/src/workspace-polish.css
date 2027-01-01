@@ -43,7 +43,7 @@
 /* Source 목록: 큰 행, 체크박스, 호버 */
 .adaptive-workspace .source-add-button { min-height: 44px; border-radius: var(--daon-radius-3); }
 .adaptive-workspace .source-list { gap: 4px; }
-.adaptive-workspace .source-list-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 56px; border-radius: var(--daon-radius-4); }
+.adaptive-workspace .source-list-row { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 56px; border-radius: var(--daon-radius-4); }
 .adaptive-workspace .source-list-row:hover { background: var(--workspace-surface-soft); }
 .adaptive-workspace .source-list-row > button:not(.source-action-trigger):not(.source-retry-button) { flex: 1 1 140px; min-width: 0; min-height: 52px; font-size: var(--daon-font-body); }
 .adaptive-workspace .source-action-trigger { flex: none; }
@@ -75,6 +75,8 @@
 @media (min-width: 821px) and (max-width: 1060px) {
   .adaptive-workspace .workspace-panes[data-layout="source-conversation-studio"] { grid-template-columns: minmax(0, 27fr) minmax(0, 37fr) minmax(0, 36fr); }
   .adaptive-workspace .workspace-pane { padding: 12px; }
+  .adaptive-workspace .source-list-row > button:not(.source-action-trigger):not(.source-retry-button) { flex-basis: 100px; }
+  .adaptive-workspace .source-bundles .source-list-row > button:not(.source-action-trigger):not(.source-retry-button) { flex-basis: 80px; }
 }
 @media (max-width: 820px) {
   .adaptive-workspace .workspace-pane { padding: 12px; border-radius: var(--daon-radius-4); }

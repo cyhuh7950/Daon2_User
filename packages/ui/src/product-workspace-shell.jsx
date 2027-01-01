@@ -30,6 +30,7 @@ import "./workspace.css";
 import "./workspace-polish.css";
 import { parseDocxBlock, isDocxBlockContent } from "./shared-docx-block.js";
 import { parseAudioSegment, isAudioSegmentContent, audioSourceSha256 } from "./shared-audio-segment.js";
+import { DialogSection } from "./dialog-section.jsx";
 
 const audioTime = ms => `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
 
@@ -2317,7 +2318,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
         <SafePane id="product-pane-sources" title="Source·지식·권위" description="NotebookLM처럼 파일·웹·Drive·복사 텍스트를 Source로 추가합니다.">
           <button className="source-add-button" type="button" onClick={() => { setSourceAddOpen(true); setSourceAddError(null); }} disabled={!adapter}><span aria-hidden="true">＋</span>Source 추가</button>
           <input className="source-legacy-input" type="file" accept="application/pdf" onChange={uploadSource} aria-hidden="true" tabIndex="-1" />
-          {sourceAddOpen ? <section className="source-action-dialog source-add-dialog" role="dialog" aria-modal="true" aria-label="Source 추가">
+          {sourceAddOpen ? <DialogSection className="source-action-dialog source-add-dialog" label="Source 추가" busy={sourceAddPending} onClose={() => { resetDriveSource(); setSourceAddOpen(false); }}>
             <header><strong>Source 추가</strong><button type="button" onClick={() => { resetDriveSource(); setSourceAddOpen(false); }} disabled={sourceAddPending} aria-label="Source 추가 닫기">×</button></header>
             <nav className="source-add-tabs" aria-label="Source 유형">
               {[['file', '파일 업로드'], ['website', '웹사이트'], ['drive', 'Drive'], ['text', '복사한 텍스트'], ['mcp', 'MCP 선택']].map(([mode, label]) => <button key={mode} type="button" aria-pressed={sourceAddMode === mode} onClick={() => { resetDriveSource(); setSourceAddMode(mode); setSourceAddError(null); }} disabled={sourceAddPending}>{label}</button>)}
@@ -2338,7 +2339,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
             </div> : null}
             {sourceAddPending ? <p className="source-inline-state" role="status">Source 등록·처리 중입니다.</p> : null}
             {sourceAddError ? <div className="inline-alert compact" role="alert">Source를 등록하지 못했습니다.{sourceErrorHint(sourceAddError)} ({sourceAddError})</div> : null}
-          </section> : null}
+          </DialogSection> : null}
           {/* 자료 찾기·빠른 찾기(NB4-U1): 소스 칸 위쪽. 결과 목록은 정해진 높이 안에서만 스크롤한다. */}
           <SourceDiscoveryPanel studio={adapter?.studioV2} notebookId={adapter?.notebookContext?.notebook_id ?? null} onAdded={handleDiscoveryAdded} onResearchStarted={handleResearchStarted} />
           {processing ? <p className="source-inline-state" role="status">처리 중 · 잠시만 기다려 주세요.</p> : null}
@@ -2405,7 +2406,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                 {FAILED_SOURCE_STATES.has(source.sourceState) ? <p className="source-row-failure" role="status">{sourceFailureText(source.safeErrorCode)}</p> : null}
               </li>
             )} />
-          {sourceRetryTarget?<section className="source-action-dialog" role="dialog" aria-modal="true" aria-label="Source 재처리 설정">
+          {sourceRetryTarget?<DialogSection className="source-action-dialog" label="Source 재처리 설정" busy={sourceAddPending} onClose={()=>setSourceRetryTarget(null)}>
             <strong>{sourceRetryTarget.filename??sourceRetryTarget.sourceId}</strong>
             <label>처리 방식 <select aria-label="Source 재처리 Mode" value={sourceRetryMode}
               disabled={sourceAddPending||sourceRetryKeysRef.current.has(`${sourceRetryTarget.sourceId}:${sourceRetryTarget.sourceVersionId}`)}
@@ -2420,7 +2421,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
               ?<p role="status">저장 여부 불확정<InfoTip label="저장 여부 불확정">이전 요청의 저장 여부가 불확정합니다. 같은 설정·요청 키를 유지하며 자동 재전송하지 않습니다.</InfoTip></p>:null}
             <button type="button" disabled={sourceAddPending} onClick={()=>setSourceRetryTarget(null)}>취소</button>
             <button type="button" disabled={sourceAddPending} onClick={()=>void retrySource(sourceRetryTarget,sourceRetryMode)}>설정 확인·재처리</button>
-          </section>:null}
+          </DialogSection>:null}
           {sourceRetrySaved?<p role="status">{sourceRetrySaved}</p>:null}
           {viewState.selectedSource?.websiteSnapshot ? <WebsiteOriginal key={`${workspaceId}:${viewState.selectedSource.sourceVersionId}`} adapter={adapter} source={viewState.selectedSource} /> : null}
           {viewState.selectedSource?.lawSnapshot ? <OpenLawOriginal key={`${workspaceId}:${viewState.selectedSource.sourceVersionId}`} adapter={adapter} source={viewState.selectedSource} /> : null}
@@ -2445,7 +2446,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
           {viewState.status === "loading" ? <div className="pane-empty" role="status"><span className="state-spinner" aria-hidden="true" /><strong>Source를 불러오고 있습니다.<InfoTip label="Source 불러오기">현재 Workspace의 안전한 목록을 확인하는 중입니다.</InfoTip></strong></div> : null}
           {viewState.status === "empty" ? <div className="pane-empty"><span aria-hidden="true">◇</span><strong>Source를 추가해 주세요.<InfoTip label="Source 추가">파일·웹사이트·Drive·복사한 텍스트를 등록하면 질문과 Studio 생성에 사용할 수 있습니다.</InfoTip></strong></div> : null}
           {viewState.status === "error" ? <div className="inline-alert" role="alert"><span>Source를 불러오지 못했습니다.<InfoTip label="Source 불러오기 실패">운영상태에서 연결을 확인해 주세요.</InfoTip></span><button type="button" onClick={() => { setViewState((current) => ({ ...current, status: "loading", safeError: null })); setLoadRevision((current) => current + 1); }}>다시 시도</button></div> : null}
-          {sourceAction ? <section className="source-action-dialog" role="dialog" aria-modal="true" aria-label="Source 작업 확인">
+          {sourceAction ? <DialogSection className="source-action-dialog" label="Source 작업 확인" busy={sourceActionPending} onClose={() => { if (sourceDeletionPasswordRef.current) sourceDeletionPasswordRef.current.value = ""; setSourceAction(null); }}>
             <strong>{sourceAction.filename ?? sourceAction.sourceId}</strong>
             {sourceAction.deletionRequest ? <p role="status">{sourceAction.deletionRequest.data.state === "purged"
               ? "Source 원문과 파생 자료의 실제 정리가 완료되었습니다."
@@ -2475,7 +2476,7 @@ function ProductWorkspaceShellInner({ workspaceId, notebookTitle = null, noteboo
                 if (sourceDeletionPasswordRef.current) sourceDeletionPasswordRef.current.value = "";
                 setSourceAction(null);
               }}>{sourceAction.deletionRequest ? "닫기" : "취소"}</button></div>
-          </section> : null}
+          </DialogSection> : null}
         </SafePane>
         <SafePane id="product-pane-conversation" title="대화·실행" description="ready Source 선택 후 실제 질문과 Citation을 사용합니다.">
           {desktopEditor ? desktopEditor : <div className="conversation-workspace"><div className="conversation-transcript" aria-live="polite" ref={transcriptRef} onScroll={onTranscriptScroll}>

@@ -56,7 +56,10 @@ export function InfoTip({ label, children, className = "" }) {
       <span ref={buttonRef} role="button" tabIndex={0} className="info-tip-button" aria-label={`${label} 도움말`}
         aria-describedby={id} aria-expanded={open}
         onPointerDown={() => { openAtPressRef.current = open; }} onPointerCancel={() => { openAtPressRef.current = null; }} onClick={press}
-        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") toggle(event); }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") toggle(event);
+          else if (event.key === "Escape" && open) event.preventDefault(); // 풍선만 닫고 둘러싼 창은 둔다
+        }}
         onFocus={show} onBlur={() => setOpen(false)}>ⓘ</span>
       <span role="tooltip" id={id} className="info-tip-bubble"
         style={position ? { top: `${position.top}px`, left: `${position.left}px`, maxWidth: `${position.width}px` } : undefined}>{children}</span>

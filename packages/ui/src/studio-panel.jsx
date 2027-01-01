@@ -76,13 +76,13 @@ function Card({ output, now, menuOptions, waiting = false, outlinePending = fals
   const needsReview = outlinePending && (state === "ready" || state === "stale");
   return <li className="studio-card" data-state={state} data-outline={needsReview ? "review" : undefined} data-output-id={output.output_id}
     data-research-step={research?.step} data-focused={focused ? "true" : undefined}>
-    <button type="button" className="studio-card__main" disabled={generating && output.optimistic} onClick={() => onOpen(output)} aria-label={`${msg("studio.card.open")}: ${output.title}`}>
+    <button type="button" className="studio-card__main" disabled={generating && output.optimistic} onClick={() => onOpen(output)} aria-label={`${msg("studio.card.open")}: ${output.title}`} aria-describedby={`studio-card-note-${output.output_id}`}>
       <StudioIcon name={generating ? "spinner" : state === "failed" ? "warning" : type.icon} accent={!generating && state !== "failed" ? output.type_id : false} size={24} />
       <span className="studio-card__text">
         {renaming
           ? null
           : <span className="studio-card__title">{output.title}</span>}
-        <span className="studio-card__subtitle">{subtitle}{needsReview && <span className="studio-chip">{msg("studio.card.outline_needed")}</span>}{state === "stale" && <span className="studio-chip">{msg("studio.card.stale")}</span>}</span>
+        <span className="studio-card__subtitle" id={`studio-card-note-${output.output_id}`}>{subtitle}{needsReview && <span className="studio-chip">{msg("studio.card.outline_needed")}</span>}{state === "stale" && <span className="studio-chip">{msg("studio.card.stale")}</span>}</span>
         {generating && <span className="studio-progress" aria-hidden="true"><span style={{ width: `${progressPercent(output)}%` }} /></span>}
         {focused && <span className="sr-only">{msg("studio.card.focused")}</span>}
       </span>
