@@ -92,6 +92,42 @@ def test_an_answer_made_without_a_failed_call_is_not_measured():
     replies.append("답")
     seen.call(None, "o", "ruleset_list", {"n": "Down"})
     assert not seen.unanswered and len(seen.failures) == 2  # 같은 것을 다시 불러 답을 받았다
+    inner = SimpleNamespace(call=lambda *_args: SimpleNamespace(structured=said, is_error=True))
+    for said, lost in (({}, ["KNOWLEDGE_EVIDENCE_UNAVAILABLE"]), ({"error": {"code": "NOT_READY"}}, []), ({"code": "INTERNAL"}, ["INTERNAL"])):
+        seen = RecordingConnectors(inner, {"rag"})
+        assert seen.call(None, "rag", "search_document_evidence", {}).is_error
+        assert list(seen.unanswered.values()) == lost and len(seen.failures) == 1 and seen.used[0][2] is False
+
+
+@pytest.mark.parametrize("lost", ["model", "knowledge"])
+def test_an_answer_that_hid_a_passing_failure_carries_the_error(monkeypatch, lost):
+    """질문 처리가 실패를 삼키고 답해도 그 갈래의 결과에는 오류가 남는다."""
+    from daon2_user_api import question_answering_service, question_external_evidence
+
+    class Service:
+        _all_history = _external_history = None
+        _external_cache = ()
+
+        def __init__(self, *args):
+            self._transport = args[4]
+
+        def __getattr__(self, _name):
+            return lambda *_args, **_options: None
+
+        def ask(self, *_args, **_options):
+            if lost == "model":
+                self._transport.broken.append("DATABASE_UNAVAILABLE")
+            else:
+                seen[0].unanswered["물음"] = "MCP_TIMEOUT"
+            return SimpleNamespace(result=SimpleNamespace(answer="답"), external_citations=(), insufficient_evidence=False, provider_called=True)
+    seen = []
+    monkeypatch.setattr(question_answering_service, "QuestionAnsweringService", Service)
+    monkeypatch.setattr(question_external_evidence, "NotebookKnowledgeEvidence", lambda _scopes, connectors: seen.append(connectors) or SimpleNamespace(search=None))
+    runner = object.__new__(Runner)
+    vars(runner).update(_gate=OpenGate(), _transport=None, _connectors=None, _resolver=None, _egress=None, _model=None, _last_call=0.0)
+    runner._connections, runner._scopes, runner._context = lambda: (frozenset({"rag"}), frozenset()), lambda _connectors: None, lambda: None
+    made = runner.ask("질문", DOCUMENTS)
+    assert made.answer == "답" and made.error == {"model": "DATABASE_UNAVAILABLE", "knowledge": "MCP_TIMEOUT"}[lost]
 
 
 def test_a_passing_model_failure_is_recorded_even_when_swallowed():

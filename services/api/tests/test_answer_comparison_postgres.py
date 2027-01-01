@@ -101,7 +101,7 @@ def test_a_run_goes_to_the_end_and_is_judged_blind(world):
     assert [name for _q, name in runner.asked[:4]] == [ONTOLOGY, DOCUMENTS, DOCUMENTS, ONTOLOGY] and len(runner.asked) == 12
     done = store.read_run(ctx, run)
     assert (done["state"], done["done"], done["total"], done["calls"], done["summary"]["waiting"]) == ("done", 6, 6, 12, 6)
-    assert done["pair_seconds"] >= 0
+    assert done["pair_seconds"] == 66  # 두 답 3초씩과 쉬는 1분
     hidden = store.pair(ctx, run, "A1", 1)
     text = json.dumps(hidden, ensure_ascii=False)
     assert hidden["revealed"] is False and not any(word in text for word in ("arms", "first_arm", "guessable", "seconds", "outcome", "calls", "tools", "side_arms", "\"rule\"", DOCUMENTS, "규칙"))
@@ -281,6 +281,28 @@ def test_judging_after_seeing_the_arms_is_remembered_across_a_retry(world):
     assert (summary["unblinded"], summary["blind"]) == (1, 1)
 
 
+def test_results_seen_while_stopped_are_remembered_after_going_on(world):
+    """멈춘 동안 요약에 「나아짐」이 나오면 자기가 준 점수로 갈래를 안다. 이어 돌린 뒤의 판정은 가린 판정이 아니다."""
+    store, cloud, ctx, set_id = world
+    run = begin(store, ctx, set_id, rounds=2)
+    queue = AnswerComparisonQueue(cloud, "w1")
+    job = queue.claim()
+    made = {DOCUMENTS: arm(DOCUMENTS), ONTOLOGY: arm(ONTOLOGY)}
+    for row in CASES[:2]:
+        assert queue.save(job, 1, Compared(Case(row["id"], row["group"], row["question"]), made, "comparable"), DOCUMENTS, ED)
+    store.mark(ctx, run, CASES[0]["id"], 1, {"가": {**ALL, "content": "wrong"}, "나": ALL}, "")
+    queue.release_own()
+    store.stop(ctx, run)
+    assert store.read_run(ctx, run)["summary"]["cases"][0]["status"] == "improved"
+    store.resume(ctx, run)
+    work(cloud)
+    for case in (CASES[0]["id"], CASES[1]["id"]):
+        for number in (1, 2):
+            store.mark(ctx, run, case, number, {"가": ALL, "나": ALL}, "")
+    summary = store.read_run(ctx, run)["summary"]
+    assert (summary["unblinded"], summary["blind"]) == (2, 2)  # 판정하지 않았던 둘째 사례는 결과가 나온 적이 없다
+
+
 def test_pressing_save_again_does_not_count_as_a_change(world):
     store, cloud, ctx, set_id = world
     run = begin(store, ctx, set_id)
@@ -296,7 +318,10 @@ def test_the_same_key_with_other_contents_is_refused(world):
     store, cloud, ctx, set_id = world
     assert store.save_set(ctx, name="세트", package=PACKAGE, cases=CASES, key="k" * 16)["set_id"] == set_id
     assert code(lambda: store.save_set(ctx, name="고친 이름", package=PACKAGE, cases=CASES, key="k" * 16)) == "COMPARISON_REQUEST_REUSED"
+    assert store.save_set(ctx, name="세트", package={**PACKAGE, **{name: "바뀐 이름" for name in PACKAGE if name.endswith("name")}}, cases=CASES, key="k" * 16)["set_id"] == set_id
     begin(store, ctx, set_id, limit=30, key="same" * 4)
+    if MODEL["mode"] == "default":  # 그사이 기본 모델이 바뀌어도 같은 요청이다
+        store.start(ctx, key="same" * 4, set_id=set_id, model={**MODEL, "model_id": "새 기본"}, rounds=1, call_limit=30)
     assert code(lambda: begin(store, ctx, set_id, limit=40, key="same" * 4)) == "COMPARISON_REQUEST_REUSED"
     assert code(lambda: begin(store, ctx, set_id, rounds=2, limit=30, key="same" * 4)) == "COMPARISON_REQUEST_REUSED"
 

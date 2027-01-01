@@ -229,8 +229,8 @@ function JudgeDialog({ api, run, pair: target, onSaved, onNext, onClose }) {
     if (next && fresh) onNext(fresh);
     settle();
   });
-  const now = JSON.stringify([SIDES.map((side) => ITEMS.map(([item]) => marks[side]?.[item] ?? "")), note]);
-  const before = JSON.stringify([SIDES.map((side) => ITEMS.map(([item]) => pair?.marks?.[side]?.[item] ?? "")), pair?.note ?? ""]);
+  const now = JSON.stringify([at, SIDES.map((side) => ITEMS.map(([item]) => marks[side]?.[item] ?? "")), note]);
+  const before = JSON.stringify([at, SIDES.map((side) => ITEMS.map(([item]) => pair?.marks?.[side]?.[item] ?? "")), pair?.note ?? ""]);
   const { asking, leave } = useLeave(now, Boolean(pair?.sides) && now !== before, onClose);
   const title = `${target.caseId}${run.rounds > 1 ? ` · ${target.round}회차` : ""}`;
   const choice = (side, item, label) => <fieldset key={item}><legend>{label}</legend>{SCORES.map(([value, text]) => <label key={value}>

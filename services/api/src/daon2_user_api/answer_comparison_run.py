@@ -152,6 +152,15 @@ class RecordingConnectors:
             if _passing(failure):
                 self.unanswered[asked] = self.failures[-1]
             raise
+        if getattr(result, "is_error", False):  # 예외가 아니라 실패라고 적힌 답으로 오기도 한다
+            said = result.structured if isinstance(result.structured, Mapping) else {}
+            inner = said.get("error")
+            code = str((inner.get("code") if isinstance(inner, Mapping) else None) or said.get("code") or "KNOWLEDGE_EVIDENCE_UNAVAILABLE")
+            self.failures.append(code)
+            self.used.append((kind, tool, False, 0))
+            if code not in _SETTLED:
+                self.unanswered[asked] = code
+            return result
         self.unanswered.pop(asked, None)
         self.used.append((kind, tool, True, _count(result.structured)))
         rows = result.structured.get("result") if tool == "search_document_evidence" and isinstance(result.structured, Mapping) else None

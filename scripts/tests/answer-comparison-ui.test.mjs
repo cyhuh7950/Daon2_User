@@ -227,6 +227,23 @@ test("판정은 저장됐는데 목록을 못 읽으면 저장됐다고 보이�
   } finally { await view.close(); }
 });
 
+test("닫기 확인은 다음 쌍으로 넘어가지 않는다", async () => {
+  const view = await mount(fake());
+  try {
+    const right = async () => { for (const side of ["가", "나"]) for (const item of ["내용", "근거", "조건"]) await view.change(`${side} ${item} 맞음`, "on"); };
+    await view.click(view.button("판정하기"));
+    await right();
+    await view.click(view.button("닫기"));
+    assert.ok(view.button("버리고 닫기"));
+    await view.click(view.button("저장하고 다음"));
+    assert.ok(view.byLabel("판정 A2"));
+    await right();
+    assert.ok(!view.text().includes("저장하지 않은 내용이 있습니다."));
+    await view.click(view.button("닫기"));
+    assert.ok(view.byLabel("판정 A2") && view.button("버리고 닫기"));
+  } finally { await view.close(); }
+});
+
 test("저장하지 않고 닫으면 한 번 알리고, 다시 누르면 닫는다", async () => {
   const view = await mount(fake());
   try {
