@@ -22,8 +22,16 @@ export function DialogSection({ as: Box = "section", label, className, busy = fa
     // 뒤쪽 화면의 잠금이 풀린 뒤에 돌려준다. 그사이 다른 칸에 입력하고 있으면 빼앗지 않는다.
     return () => queueMicrotask(() => { if (opener?.isConnected && focusIsNowhere(box)) opener.focus?.(); });
   }, [opener]);
-  // 창 안에서 누른 단추가 사라지면 포커스가 창 밖으로 떨어져 Esc와 Tab이 듣지 않는다. 그때만 상자로 되돌린다.
-  useEffect(() => { if (focusIsNowhere()) ref.current?.focus?.({ preventScroll: true }); });
+  // 창 안에서 누른 단추가 사라지면 포커스가 창 밖으로 떨어져 Esc와 Tab이 듣지 않는다. 마지막에 이 창 안에 있었을 때만 상자로 되돌린다.
+  const lastInside = useRef(true);
+  useEffect(() => {
+    const page = globalThis.document;
+    const note = (event) => { lastInside.current = Boolean(ref.current?.contains(event.target)); };
+    page?.addEventListener?.("focusin", note);
+    page?.addEventListener?.("pointerdown", note);
+    return () => { page?.removeEventListener?.("focusin", note); page?.removeEventListener?.("pointerdown", note); };
+  }, []);
+  useEffect(() => { if (lastInside.current && focusIsNowhere()) ref.current?.focus?.({ preventScroll: true }); });
   const onKeyDown = (event) => {
     const native = event.nativeEvent ?? event;
     if (native.isComposing || native.keyCode === 229) return; // 한글 조합 중의 Esc는 조합을 그만두는 것이다

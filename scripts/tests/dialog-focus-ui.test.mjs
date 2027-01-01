@@ -48,7 +48,13 @@ async function open(props) {
     Object.assign(event, { key }, more);
     await act(async () => { box.dispatchEvent(event); });
   };
-  return { box, opener, elsewhere, render, press, document: dom.document, active: () => dom.document.activeElement,
+  // 시험용 DOM의 focus()는 사건을 내지 않으므로 문서에 직접 알린다.
+  const noteOnDocument = (kind, target) => act(async () => {
+    const event = new MinimalEvent(kind);
+    event.target = target;
+    dom.document.dispatchEvent(event);
+  });
+  return { box, opener, elsewhere, render, press, noteOnDocument, document: dom.document, active: () => dom.document.activeElement,
     unmount: async () => { await act(async () => reactRoot.unmount()); }, restore: () => dom.restore() };
 }
 
@@ -92,6 +98,32 @@ test("누른 단추가 사라져 포커스가 떨어지면 창으로 되돌려 E
     view.document.activeElement = view.document.body;
     await view.render({ busy: true });
     assert.equal(view.active(), view.box);
+  } finally { view.restore(); }
+});
+
+test("다른 곳에서 잃은 포커스는 가져오지 않는다", async () => {
+  const view = await open({ onClose: () => {} });
+  try {
+    for (const kind of ["focusin", "pointerdown"]) {
+      view.elsewhere.focus();
+      await view.noteOnDocument(kind, view.elsewhere);
+      view.document.activeElement = view.document.body;
+      await view.render({ busy: true });
+      assert.equal(view.active(), view.document.body, kind);
+      await view.noteOnDocument(kind, view.box);
+      await view.render({ busy: false });
+      assert.equal(view.active(), view.box, kind);
+    }
+  } finally { view.restore(); }
+});
+
+test("상자에서 뒤로 가면 마지막 칸으로 간다", async () => {
+  const view = await open({ onClose: () => {} });
+  try {
+    const buttons = findElements(view.box, (node) => node.tagName === "BUTTON");
+    Object.assign(view.box, { querySelector: () => buttons[0], querySelectorAll: () => buttons }); // 시험용 DOM에는 선택자 찾기가 없다
+    await view.press("Tab", { shiftKey: true });
+    assert.equal(view.active()?.textContent, "취소");
   } finally { view.restore(); }
 });
 
