@@ -192,9 +192,12 @@ MISSING_ANSWER_RULE = (
 DOCUMENT_AGAIN_RULE = (
     "Answer the question directly from the cited document evidence, as an ordinary document question. "
     "Describe what the evidence says about the subject asked about, together with the conditions, periods and exceptions written for it. "
-    "If the result depends on a fact the user did not say, do not assume it and do not refuse: say what the evidence states for each case. "
-    "If the evidence answers only part of the question, answer that part. "
-    "Return insufficient=true and cited_chunk_ids=[] only if none of the evidence is about the coverage, party or situation asked about. "
+    "Attach an exception or proviso only to the item it is written under: a proviso of a neighbouring numbered item is not an exception to this one. "
+    "A criterion that belongs to one particular coverage or rider is not a general rule: name that coverage when you state it, or leave it out if the question is not about it. "
+    "If the result depends on a fact the user did not say, do not assume it or pick one side: say what the evidence states for each case. "
+    "If the evidence answers only part of the question, answer that part and say what the evidence does not settle. "
+    "Evidence about a different coverage, party or situation that only shares words with the question does not answer it and is not a part of it. "
+    "If no evidence states anything about the exact coverage and situation asked about, return insufficient=true and cited_chunk_ids=[]. "
     "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
 )
 # 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
@@ -252,15 +255,33 @@ _CLOSING_EVIDENCE = re.compile(
     rf"|{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[:：])[ \t]*(?P<items>(?:\n[^\n]*)*)$")
 _EVIDENCE_ITEM = re.compile(r"[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]+.*|[^\n]*\d[ \t]*(?:쪽|조)[^\n]*)")
 
-# M06: 근거 제목 아래에 조건이나 예외를 적으면 그것은 답의 내용이다. 문서 자리를 적었고 조건을 뜻하는 말이 없는 줄만 근거 목록으로 본다. 애매하면 남긴다.
-_EVIDENCE_PLACE = re.compile(r"\d[ \t]*쪽|\d[ \t]*조|약관|별표|문서|자료")
+# M06: 근거 제목 아래에 조건이나 예외를 적으면 그것은 답의 내용이다. 문서 이름·쪽·조항과 그 제목을 빼고 남는 글이 있으면 지우지 않는다. 애매하면 남긴다.
+_CITED_PLACE = re.compile(
+    r"제?[ \t]*\d+(?:[ \t]*-[ \t]*\d+)*[ \t]*조(?:의[ \t]*\d+)?(?:[ \t]*[(\[【](?![ \t]*(?:다만|단[ \t,]))[^()\[\]【】]*[)\]】])?"  # 조항과 괄호에 든 제목
+    r"|제[ \t]*\d+[ \t]*(?:관|장|절|항|호)(?:[ \t]*(?:단서|본문)(?![가-힣]))?|별표[ \t]*\d+(?:-\d+)?"
+    r"|\d+(?:[ \t]*[-~∼][ \t]*\d+)?[ \t]*(?:쪽|페이지|p(?![a-z]))|(?<![a-z])p{1,2}\.?[ \t]*\d+", re.IGNORECASE)
+_PRODUCT_TERM = re.compile(r"\d+[ \t]*세[ \t]*(?:보장|만기|형)|\([^()]*\)(?=[ \t]*[가-힣A-Za-z0-9]*(?:보험|특약|약관))")
+_DOCUMENT_NAME = re.compile(r".*(?:약관|설명서|방법서|요약서|안내서|분류표|증권|별표|문서|자료|규정)")
+_ARTICLE_LABEL = re.compile(r".*(?:보험|특약|조항|사유|범위|기준|정의|관련)")
 _STATES_CONDITION = re.compile(
-    r"경우|다만|단서|단,|예외|제외|이외|외에|외[ \t]|않|없|아니|아님|못|유지|가능|불가|때|면(?=[\s,.:)]|$)|이상|이하|이내|미만|초과|안에|까지|동안|\d[ \t]*(?:개월|세|회|%|만[ \t]*원)")
+    r"경우|다만|단서|단[ \t,]|예외|제외|이외|외에|외[ \t]|않|없|아니|아님|못|안[ \t]|유지|존속|가능|불가|면책|감액|삭감|소멸|경과|지난|후|시(?![가-힣])|때|면(?![가-힣])"
+    r"|이상|이하|이내|내[ \t]|미만|초과|안에|까지|부터|동안|\d[ \t]*(?:일|개월|세|회|%|만[ \t]*원|원)")
 
 
 def _names_only_a_place(line: str) -> bool:
-    return (_EVIDENCE_ITEM.fullmatch(line) is not None and _EVIDENCE_PLACE.search(line) is not None and not _STATES_CONDITION.search(line)
-            and not re.search(r"다[*_ \t]*(?:[(\[][^()\[\]]*[)\]])?[.*_ \t]*$", line))
+    if _EVIDENCE_ITEM.fullmatch(line) is None:
+        return False
+    if _INTERNAL_VALUE.search(line):
+        return True  # 내부 값이 든 줄은 보여 줄 내용이 아니다
+    text = re.sub(r"^[ \t]*(?:[-*•·]|\d{1,2}[.)])[ \t]+|[*_`\"'“”‘’「」『』]", "", line)
+    placed = _CITED_PLACE.search(text) is not None
+    left = _PRODUCT_TERM.sub(" ", _CITED_PLACE.sub(" ", text)).strip(" \t,.;:：/·()[]【】-")
+    if not left:
+        return True
+    if _STATES_CONDITION.search(left):
+        return False
+    left = re.sub(r"[ \t]*\([^()]*\)?$", "", left)  # 「약관 (효력 상실 규정)」의 짧은 설명
+    return _DOCUMENT_NAME.fullmatch(left) is not None or (placed and _ARTICLE_LABEL.fullmatch(left) is not None)
 
 
 # 근거 목록이 지워진 뒤 그 목록을 가리키는 말만 남은 마지막 줄(M09 화면 「이 기준은 다음 증거들에서 동일하게 확인됩니다.」). 다른 내용이 섞인 줄은 맞지 않는다.

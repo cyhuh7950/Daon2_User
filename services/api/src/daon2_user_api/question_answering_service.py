@@ -967,13 +967,19 @@ class QuestionAnsweringService:
                 if isinstance(error, UnsupportedValues):  # 두 답이 고른 근거를 모두 보인다
                     second.confirmed, second.cited = second.confirmed | error.confirmed, tuple(dict.fromkeys((*second.cited, *error.cited)))
                 raise
-            return self._answer_confirmed_parts(context, prepared, generated, trace, recheck, deadline=deadline, timing=timing, again=False) if limited else generated
-        if cost_session is None:
+            if limited:
+                generated = self._answer_confirmed_parts(context, prepared, generated, trace, recheck, deadline=deadline, timing=timing, again=False)
+            if trace is not None and verdict is not None and verdict.reason == DOCUMENT_REASON:
+                trace["discarded"] = {"kind": error_code(error), "again": discarded_because(prepared.request.question, generated, reason=DOCUMENT_REASON) or "answered"}
+            return generated
+        unsettled = cost_session is None and verdict is not None and verdict.reason == DOCUMENT_REASON
+        # 버려질 답의 깨진 낱말을 고치느라 한 번뿐인 다시 답하기를 쓰지 않는다.
+        if cost_session is None and not (unsettled and discarded_because(prepared.request.question, generated, reason=DOCUMENT_REASON)):
             generated = self._rewrite_broken_words(context, prepared, generated, trace, verdict, recheck, deadline=deadline, timing=timing)
         if limited:
             again = cost_session is None and not (trace or {}).get("retried")
             generated = self._answer_confirmed_parts(context, prepared, generated, trace, recheck, deadline=deadline, timing=timing, again=again)
-        if cost_session is None and verdict is not None and verdict.reason == DOCUMENT_REASON:
+        if unsettled:
             generated = self._answer_again_before_asking(context, prepared, generated, trace if trace is not None else {}, recheck, deadline=deadline, timing=timing)
         return generated
 
@@ -985,10 +991,11 @@ class QuestionAnsweringService:
         kind = discarded_because(question, generated, reason=DOCUMENT_REASON)
         if kind is None:
             return generated
-        outcome = "already_retried" if trace.get("retried") else "not_allowed"
+        outcome = "already_retried" if trace.get("retried") else "not_tried"
         try:
             payload = None if trace.get("retried") else replace_system_rule(prepared.provider_payload, MISSING_ANSWER_RULE, DOCUMENT_AGAIN_RULE)
             if payload is not None:
+                outcome = "not_allowed"
                 if recheck is not None:
                     recheck()  # 첫 호출 중에 소스 권한이 풀렸으면 근거를 다시 보내지 않는다
                 again = replace(prepared, provider_payload=payload)
@@ -1000,8 +1007,8 @@ class QuestionAnsweringService:
                     left = discarded_because(question, second, reason=DOCUMENT_REASON)
                     outcome = left or "answered"
                     generated = _with_both_costs(before if left else second, before, second)
-        except Exception:  # noqa: BLE001 — 물을 사실은 이미 안다. 다시 답하기 실패로 질문을 실패시키지 않는다
-            outcome = "error"
+        except Exception as error:  # noqa: BLE001 — 물을 사실은 이미 안다. 다시 답하기 실패로 질문을 실패시키지 않는다
+            outcome = error_code(error)  # 정해진 코드나 오류 종류 이름만 남긴다
         trace["discarded"] = {"kind": kind, "again": outcome}
         return generated
 

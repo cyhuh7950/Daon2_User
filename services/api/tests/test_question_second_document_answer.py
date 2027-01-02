@@ -72,7 +72,7 @@ def test_a_failed_second_call_keeps_the_first_result():
     harness.ask(service, question=QUESTION)
     assert harness.repository.persisted["result"].answer.startswith(MISSING_PREFIX) and len(sent) == 2
     [record] = harness.guard_audits
-    assert record["again"] == "error" and "secret" not in json.dumps(record)
+    assert record["again"] == "RuntimeError" and "secret" not in json.dumps(record)
 
 
 def test_nothing_is_sent_again_without_approval():
@@ -115,23 +115,100 @@ def test_the_audit_record_never_carries_the_answer():
     assert harness.audits[0]["reason"] == DOCUMENT_REASON
 
 
-@pytest.mark.parametrize("items", [
-    "- 사망 이외의 원인으로 주계약의 보험금 지급사유가 발생한 경우에는 특약 효력 유지",
-    "- 사망 외 원인으로 주계약이 소멸: 특약 유지 (601쪽)",
-    "- 약관 제3조: 3개월 안에 신청하면 효력 유지",
-    "- 약관 제3조\n- 심신박약자가 의사능력이 있는 때",
-    "1. 제2-13조 제2항 단서, 만 15세 미만은 제외",
-    "- 주계약 소멸 사유가 사망이 아님",
-])
-def test_a_list_that_carries_a_condition_or_exception_is_kept(items):
+KEPT = """- 사망 이외의 원인으로 주계약의 보험금 지급사유가 발생한 경우에는 특약 효력 유지
+- 사망 외 원인으로 주계약이 소멸: 특약 유지 (601쪽)
+- 약관 제3조: 3개월 안에 신청하면 효력 유지
+- 심신박약자가 의사능력이 있는 때
+1. 제2-13조 제2항 단서, 만 15세 미만은 제외
+- 주계약 소멸 사유가 사망이 아님
+- 자살: 2년 경과 후 지급 (약관 제5조)
+- 약관 제5조: 계약일부터 2년이 지난 뒤 자살은 지급
+- 약관 제7조: 음주운전 면책
+- 약관 제7조: 90일 대기기간 적용
+- 약관 제9조: 1년 내 진단 시 절반 감액
+- 약관 601쪽: 이혼 시 특약 소멸, 신청 시 존속
+- 약관 제5조: 고의 사고는 면책
+- 약관 제5조: 가입 2년 후 자살은 보장
+- 제17조: 청약일부터 30일 내 철회
+- 제3조: 90일 지난 뒤 암 진단부터 보장
+- 약관 제3조: 계약 전 알릴 의무 위반 시 해지
+- 약관 12쪽: 음주운전 사고는 보장 안 됨
+- 제4조: 단 상해로 인한 것은 보장
+- 제4조: 한도는 연간 5천만원
+- 주계약 사망 시 특약 소멸, 601쪽
+- 주계약 사망 시 특약 소멸 약관 601쪽
+- 약관 제3조(다만 신청하면 유지)
+- 약관 제3조: 지급합니다 (12쪽).
+- 약관 제7조: 피보험자의 고의 사고 제외 기준
+- 약관 제4조: 입원 첫날도 보장"""
+DROPPED = """- 상해보험 약관 12쪽
+- 표준약관 제3조
+67쪽, 85쪽
+- 2024년 상해보험 보통약관 601쪽
+1. 별표 2 장해분류표
+- 제2-10조 피보험자 범위 관련 약관 (효력 상실 규정)
+- 제5조(보험금을 지급하지 않는 사유)
+- 보통약관 제5조(보험금을 지급하지 않는 사유) 12쪽
+- 제4조(보상하지 않는 손해)
+- 제26조(보험료 납입이 연체되는 경우 납입최고와 계약의 해지)
+- 제3조(특약이 소멸되는 때)
+- 제8조(만 15세 미만자의 계약)
+- 제2-13조 제2항 단서
+- 무배당 100세보장 암보험 약관 33쪽
+- 80세만기 상해보험 보통약관 제3조
+- 상품설명서
+- 상품설명서 67페이지
+- 상품설명서 p.67
+- 사업방법서
+- 장해분류표
+- 가나생명 e정기보험 상품요약서
+- 보험업감독규정
+- 상해보험 12p
+- 특정암(소액암 제외) 진단특약 약관 20쪽
+- 무배당 상해보험(만15세 이하) 약관 3쪽
+- 효력 상실 규정 (rule_id)
+- "rule_id": "R-1"
+- **약관 제3조**
+- 약관, 제3조 제1항, 12-13쪽
+- 약관 제3조(보험금의 지급사유), 제4조
+- : 효력 상실 규정"""
+
+
+@pytest.mark.parametrize("item", KEPT.split("\n"))
+def test_a_list_that_carries_a_condition_or_exception_is_kept(item):
     """M06: 근거 제목 아래 적은 예외까지 지워져 「다만 예외가 있습니다.」로 끝날 수 있었다."""
-    answer = f"특약도 효력이 없습니다. 다만 예외가 있습니다.\n\n**근거:**\n{items}"
-    assert strip_closing_evidence_list("특약도 없어지나요?", answer) == answer
+    for items in (item, f"- 상해보험 약관 12쪽\n{item}"):
+        answer = f"특약도 효력이 없습니다. 다만 예외가 있습니다.\n\n**근거:**\n{items}"
+        assert strip_closing_evidence_list("특약도 없어지나요?", answer) == answer
 
 
-@pytest.mark.parametrize("items", ["- 상해보험 약관 12쪽\n- 표준약관 제3조", "67쪽, 85쪽", "- 2024년 상해보험 보통약관 601쪽", "1. 별표 2 장해분류표"])
-def test_a_plain_list_of_places_is_still_dropped(items):
-    assert strip_closing_evidence_list("특약도 없어지나요?", f"효력이 없습니다.\n\n**근거:**\n{items}") == "효력이 없습니다."
+@pytest.mark.parametrize("item", DROPPED.split("\n"))
+def test_a_plain_list_of_places_is_still_dropped(item):
+    assert strip_closing_evidence_list("특약도 없어지나요?", f"효력이 없습니다.\n\n**근거:**\n{item}") == "효력이 없습니다."
+
+
+@pytest.mark.parametrize(("first", "kind"), [({"cited": ["ext-unknown"]}, "TEXT_GENERATION_GROUNDING_INVALID"), ({"answer": "9999일 뒤에 효력이 없습니다."}, "TEXT_GENERATION_GROUNDING_INVALID")])
+@pytest.mark.parametrize(("second", "again", "shown"), [({"insufficient": True, "answer": "근거에 없습니다.", "cited": []}, "insufficient", "rule_notice"), ({}, "answered", "second_answer")])
+def test_an_answer_that_failed_the_evidence_check_is_recorded_with_what_the_retry_gave(first, kind, second, again, shown):
+    harness, service, sent = answering(first, second)
+    harness.ask(service, question=QUESTION)
+    assert len(sent) == 2 and harness.guard_audits == [{"kind": kind, "run_id": "run-a", "replaced_with": shown, "again": again}]
+
+
+def test_a_broken_word_in_a_discarded_answer_does_not_use_up_the_second_try(monkeypatch):
+    from daon2_user_api import question_answering_service as module
+    monkeypatch.setattr(module, "has_broken_word", lambda text, _known: "깨진" in text)
+    harness, service, sent = answering({"insufficient": True, "answer": "깨진 말입니다.", "cited": []}, {})
+    harness.ask(service, question=QUESTION)
+    assert harness.repository.persisted["result"].answer.startswith(GOOD) and len(sent) == 2
+    assert in_payload(DOCUMENT_AGAIN_RULE) in sent[1]
+
+
+def test_the_second_instruction_keeps_the_safeguards_of_the_first():
+    """M03·M04·N06: 옆 항목의 단서, 다른 보장의 기준, 말만 비슷한 다른 대상으로 답하지 않게 한 문장은 두 번째에도 있다."""
+    for sentence in ("a proviso of a neighbouring numbered item is not an exception to this one", "A criterion that belongs to one particular coverage or rider is not a general rule"):
+        assert sentence in MISSING_ANSWER_RULE and sentence in DOCUMENT_AGAIN_RULE
+    assert "only shares words with the question does not answer it" in DOCUMENT_AGAIN_RULE
 
 
 def test_the_comparison_record_keeps_why_an_answer_was_discarded():
