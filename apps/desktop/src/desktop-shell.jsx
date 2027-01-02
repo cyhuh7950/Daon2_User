@@ -45,6 +45,8 @@ const WEB_SETTINGS = Object.freeze({
   "user-management": ["/admin", "사용자 관리"],
   "organization-admin": ["/organization-admin", "조직 관리"],
   "tts-engines": ["/settings/tts-engines", "음성 엔진"],
+  "knowledge-connectors": ["/settings/knowledge-connectors", "지식 연결"],
+  "answer-comparison": ["/settings/answer-comparison", "답변 비교"],
 });
 
 const WEB_ROUTES = Object.freeze({

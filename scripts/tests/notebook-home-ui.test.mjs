@@ -32,6 +32,8 @@ test("Notebook Home 공통 설정 메뉴는 화면·라이선스·사용자 설�
   assert.match(workspace, /screen:\s*"\/settings\/screen"/u);
   assert.match(workspace, /license:\s*"\/settings\/license"/u);
   assert.match(workspace, /manual:\s*"\/settings\/manual"/u);
+  assert.match(workspace, /"knowledge-connectors":\s*"\/settings\/knowledge-connectors"/u);
+  assert.match(workspace, /"answer-comparison":\s*"\/settings\/answer-comparison"/u);
   assert.match(licensePane, /getWorkspaceLicense/u);
   assert.match(licensePane, /applyCurrentOrganizationLicenseWithStepUp/u);
   assert.match(licensePane, /file\.size > 0/u);
