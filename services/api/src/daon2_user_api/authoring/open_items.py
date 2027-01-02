@@ -34,9 +34,9 @@ _TEAM, _PEOPLE = re.compile(r"조직|인력|담당|팀\s*(?:배정|구성)|투�
 _HOW = re.compile(r"방식|방법|방안|절차|형식|양식|기준")  # 값이 아니라 어떻게 할지를 묻는다
 _LATER = re.compile(r"(?:협의|논의|합의|확정|결정)(?:할|해|하여)|(?<![가-힣])정(?:할\s*(?:것|계획|예정)|한\s*(?:뒤|후)|하고)|(?<![가-힣])물(?:을|어)\s|(?:추후|나중에|착수\s*후)[^.]*(?<![가-힣])정(?:한|할|하|해)|(?:발주|추후|착수\s*후)[^.]*확인할")  # 나중에 정하자는 제안은 답이 아니다
 _COMMON = {"전체", "대상", "수행", "추진", "완료", "납품", "용역", "계약", "프로젝트", "구축", "개발", "이행", "예정", "총"}  # 무엇의 값인지 가리지 못하는 낱말
-_WHOLE_COST = _COMMON | {"산정", "내역", "총액", "제시", "제안사"}  # 이 말이 붙어도 전체 가격을 묻는다
+_WHOLE_COST = _COMMON | {"산정", "내역", "총액", "산출", "제시", "적용", "제안사"}  # 이 말이 붙어도 전체 가격을 묻는다
 _CLAUSE = re.compile(r"(?<=[가-힣])(?:고|며|되)[,\s]+|(?<=[다요])\.\s*")
-_PARTS = re.compile(r"(?<=[가-힣])[와과]\s+|\s*(?:,|·|/|및)\s*")
+_PARTS = re.compile(r"(?<=[가-힣])[와과]\s+|\s*(?:,|·|/|및|\()\s*")
 _ARRANGED = re.compile(r"구분|분담|범위|방법|방식|항목|절차")  # 이 제안이 정할 수 있는 것
 _GIVEN = re.compile(r"금액|단가|견적|인원|인력|이름|성명|실적|현황|기존|현재|합격|개수|수량|연락처")
 _NOT_NAMES = {"기존", "없는", "있는", "경우", "경우에만", "쓰지", "않는다", "다룬다", "현재"}
@@ -114,8 +114,9 @@ def _same_ask(one: str, other: str) -> bool:
 
 def _cost(item: str) -> str:
     """돈을 묻는 항목이 무엇의 값을 묻는가. 전체 가격이면 money, 일부면 그 이름까지(「하자보수 비용」). 「제안사 정보와 가격」은 전체 가격이다."""
-    part = next(part for part in _PARTS.split(item) if _MONEY.search(part))
-    return " ".join(["money", *(word for word in _WORD.findall(part) if word not in _FILLER | _WHOLE_COST and not _MONEY.search(word))])
+    part = next((part for part in _PARTS.split(item) if _MONEY.search(part)), item)
+    before = part[:_MONEY.search(part).start()]  # 값의 이름은 앞에 붙는다. 뒤는 「…은 미결로 남긴다」 같은 말이다
+    return " ".join(["money", *(word for word in _WORD.findall(before) if word not in _FILLER | _WHOLE_COST)])
 
 
 def finished_text(text: str) -> str:

@@ -317,11 +317,11 @@ def test_a_step_count_inside_a_name_is_kept():
 
 @pytest.mark.parametrize("text, frame", [
     ("장애 대응 체계는 3단계로 구성한다.", False), ("보안 점검 계획은 3단계로 구성한다.", False), ("권한을 3단계 체계로 나눈다.", False), ("로그인 화면에 2단계 구성의 인증을 둔다.", False),
-    ("3단계 구조를 유지한다.", True), ("사업 수행 체계는 3단계로 구성한다.", True), ("전체 사업은 3단계 구조로 진행한다.", True), ("검토, 시범, 인계의 3단계 구조를 유지한다.", True)])
+    ("3단계 구조를 유지한다.", True), ("사업 수행 체계는 3단계로 구성한다.", True), ("전체 사업은 3단계 구조로 진행한다.", True), ("세 단계 구조와 주요 단계표, 인수 점검표를 유지한다.", True), ("제안 작업은 3단계 구조, 일정표, 인수 점검표를 유지한다.", True), ("장애 대응을 세 단계 체계로 나눈다.", False), ("검토, 시범, 인계의 3단계 구조를 유지한다.", True)])
 def test_only_the_shape_of_the_whole_proposal_is_a_frame(text, frame):
     from daon2_user_api.authoring.fact_sheet import is_frame
 
-    assert is_frame({"role": "reference", "text": text, "quote": text}) is frame
+    assert is_frame({"role": "reference", "text": text, "quote": text.replace("세 단계", "3단계")}) is frame
 
 
 @pytest.mark.parametrize("section", [["a"], {"key": "a"}, 3, None])
