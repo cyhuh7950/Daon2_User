@@ -193,6 +193,9 @@ def test_docx_length_check_warns_beyond_10_percent():
     # 단위 최소 글자(150자)보다 작은 목표로는 판정하지 않는다
     tiny = docx_length_check(document(150), {"o2": 1}, labels, scale=0.045)
     assert tiny["summary"]["issues"] == 0
+    # WO-N17: 사실 목록으로 쓰는 문서는 소목차마다 350자까지 쓴다. 점검도 같은 분량으로 본다
+    assert docx_length_check(document(350), {"o2": 1}, labels, scale=0.045, floor=350)["summary"]["issues"] == 0
+    assert docx_length_check(document(700), {"o2": 1}, labels, scale=0.045, floor=350)["summary"]["issues"] == 2
 
 
 def test_docx_outline_pipeline_completes_100_page_outline():

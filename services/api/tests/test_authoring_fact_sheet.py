@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from daon2_user_api.authoring.fact_sheet import assign_facts, build_facts, facts_of
 from daon2_user_api.studio_context_builder import Passage
 from daon2_user_api.studio_workspace import StudioError
@@ -252,3 +254,87 @@ def test_a_step_number_lost_in_translation_is_put_back():
     assert [f["text"] for f in facts] == ["1단계는 기존 자료를 검토한다.", "2단계는 검색과 CSV 내보내기를 구현한다."]
     single = build_facts(ctx(), Model({"Phase one": rows[:1]}), [("reference", [passage("S2", source)])])
     assert [f["text"] for f in single] == ["1단계는 기존 자료를 검토한다."]
+
+
+def _row(number, text, role, **more):
+    return {"id": f"F{number}", "kind": "requirement", "text": text, "quote": text, "ref": "S1", "role": role, "mandatory": role == "rfp", "requirement_id": None, **more}
+
+
+def test_the_frame_of_the_old_proposal_does_not_compete_with_the_rfp():
+    """RFP의 단계 옆에 참고 제안서의 「3단계 구조를 유지한다」를 쓰면 원문 조건과 어긋난다. RFP가 없으면 그대로 쓴다."""
+    frame = _row(2, "3단계 구조를 유지한다.", "reference")
+    everything = lambda body: {"sections": [{"key": "a", "facts": [row["id"] for row in body["facts"]]}]}  # noqa: E731
+    with_rfp = assign_facts(ctx(), Model(assign=everything), UNITS, [_row(1, "검토, 시범, 검증, 인계를 진행한다.", "rfp"), frame])
+    assert "F2" not in [one for ids in with_rfp["assigned"].values() for one in ids] and with_rfp["missed"] == []
+    alone = assign_facts(ctx(), Model(assign=everything), UNITS, [frame])
+    assert alone["assigned"]["a"] == ["F2"]
+
+
+def test_a_background_section_is_answered_by_the_purpose_the_user_gave():
+    units = [{**UNITS[0], "title": "사업 배경"}, UNITS[1]]
+    goal = _row(2, "이 제안의 목적은 검색 개선이다.", "input", kind="background")
+    sheet = assign_facts(ctx(), Model(assign=lambda body: {"sections": [{"key": "b", "facts": [row["id"] for row in body["facts"]]}]}), units, [_row(1, "제목으로 검색한다.", "reference"), goal])
+    assert sheet["answers"]["a"] == ["F2"]
+
+
+def test_a_step_is_not_named_twice():
+    source = "Phase one: review existing data; phase two: implement search and CSV export."
+    rows = [fact("schedule", "첫 단계에서 기존 자료를 검토한다."), fact("method", "둘째 단계에서는 검색과 CSV 내보내기를 구현한다.")]
+    facts = build_facts(ctx(), Model({"Phase one": rows}), [("reference", [passage("S2", source)])])
+    assert [f["text"] for f in facts] == ["1단계는 기존 자료를 검토한다.", "2단계는 검색과 CSV 내보내기를 구현한다."]
+
+
+def test_an_export_is_told_in_plain_korean():
+    facts = build_facts(ctx(), Model({"Export": [fact("requirement", "목록 CSV를 내보내기 한다.")]}), [("rfp", [passage("S1", "Export the catalogue CSV.")])])
+    assert facts[0]["text"] == "목록 CSV를 내보낸다."
+
+
+def test_the_steps_of_the_old_proposal_become_work_under_the_steps_of_the_rfp():
+    """RFP의 네 단계와 참고 제안서의 「1·2·3단계」가 나란히 놓이면 단계가 둘이 된다. 하는 일은 남기고 이름표만 뗀다."""
+    everything = lambda body: {"sections": [{"key": "a", "facts": [row["id"] for row in body["facts"]]}]}  # noqa: E731
+    old = _row(2, "1단계에서는 기존 자료를 검토한다.", "reference")
+    texts = lambda rows: [row["text"] for row in assign_facts(ctx(), Model(assign=everything), UNITS, rows)["facts"]]  # noqa: E731
+    assert texts([_row(1, "재고 검토, 시범 운영, 검증, 최종 인수인계를 진행한다.", "rfp"), old])[1] == "기존 자료를 검토한다."
+    assert texts([_row(1, "제목으로 검색한다.", "rfp"), old])[1] == old["text"] and texts([old]) == [old["text"]]
+
+
+def test_a_fact_about_the_reference_keeps_its_beginning():
+    """「참고 제안서가 다루는 작업은」에서 조사를 남기고 지우면 「가 다루는 작업은」이 된다(실제 결과)."""
+    from daon2_user_api.authoring.fact_sheet import _usable
+    assert _usable("참고 제안서가 다루는 작업은 목록 검색이다.", "Proposed work: catalogue search.") == "다루는 작업은 목록 검색이다."
+    assert _usable("참고 제안서의 작업은 목록 검색이다.", "Proposed work: catalogue search.") == "작업은 목록 검색이다."
+    assert _usable("참고 제안서: 목록을 검색한다.", "Proposed work: catalogue search.") == "목록을 검색한다."
+
+
+def test_a_step_count_inside_a_name_is_kept():
+    from daon2_user_api.authoring.fact_sheet import _LABEL, _TWICE_NAMED, is_frame
+
+    assert _LABEL.sub("", "2단계 인증을 적용한다.") == "2단계 인증을 적용한다." and _LABEL.sub("", "2단계는 검색을 만든다.") == _LABEL.sub("", "2단계: 검색을 만든다.") == "검색을 만든다."
+    assert _TWICE_NAMED.sub("", "두 단계 승인을 거친다.") == "두 단계 승인을 거친다." and _TWICE_NAMED.sub("", "두 번째 단계에서 승인한다.") == "승인한다."
+    assert not is_frame({"role": "reference", "text": "장애 대응은 3단계로 구성한다.", "quote": ""})
+    assert is_frame({"role": "reference", "text": "사업은 3단계로 구성한다.", "quote": "사업은 3단계로 나눈다"})
+
+
+@pytest.mark.parametrize("text, frame", [
+    ("장애 대응 체계는 3단계로 구성한다.", False), ("보안 점검 계획은 3단계로 구성한다.", False), ("권한을 3단계 체계로 나눈다.", False), ("로그인 화면에 2단계 구성의 인증을 둔다.", False),
+    ("3단계 구조를 유지한다.", True), ("사업 수행 체계는 3단계로 구성한다.", True), ("전체 사업은 3단계 구조로 진행한다.", True), ("세 단계 구조와 주요 단계표, 인수 점검표를 유지한다.", True), ("제안 작업은 3단계 구조, 일정표, 인수 점검표를 유지한다.", True), ("장애 대응을 세 단계 체계로 나눈다.", False), ("검토, 시범, 인계의 3단계 구조를 유지한다.", True)])
+def test_only_the_shape_of_the_whole_proposal_is_a_frame(text, frame):
+    from daon2_user_api.authoring.fact_sheet import is_frame
+
+    assert is_frame({"role": "reference", "text": text, "quote": text.replace("세 단계", "3단계")}) is frame
+
+
+@pytest.mark.parametrize("section", [["a"], {"key": "a"}, 3, None])
+def test_an_assignment_of_the_wrong_shape_does_not_stop_the_work(section):
+    fact = _row(1, "제목으로 검색한다.", "rfp")
+    made = assign_facts(ctx(), Model(assign=lambda body: {"sections": [{"key": section, "facts": ["F1"]}]}), UNITS, [fact])
+    assert made["missed"] == ["F1"]
+
+
+@pytest.mark.parametrize("text, frame", [
+    ("품질을 위해 3단계 구조를 유지한다.", True), ("고객 요구에 맞춰 3단계 구조로 진행한다.", True), ("위험을 줄이기 위해 사업을 3단계 구조로 진행한다.", True),
+    ("일관성을 위해 전체 사업을 3단계로 구성한다.", True), ("사업 기간에 3단계 구조를 유지한다.", True), ("사업 추진 절차는 3단계로 구성한다.", True), ("보안을 위해 권한을 3단계 체계로 나눈다.", False)])
+def test_a_reason_before_the_frame_does_not_hide_it(text, frame):
+    from daon2_user_api.authoring.fact_sheet import is_frame
+
+    assert is_frame({"role": "reference", "text": text, "quote": text}) is frame

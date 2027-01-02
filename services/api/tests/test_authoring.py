@@ -270,7 +270,8 @@ class ExportTests(unittest.TestCase):
             if name.endswith((".xml", ".rels")):
                 ElementTree.fromstring(archive.read(name))
         text = archive.read("word/document.xml").decode()
-        for needle in ("AI 작성 초안, 전문가 검토 필요", "목차", "1. 사업의 이해", "부록 A. 요구사항 대응표", "부록 B. 근거 목록", "부록 C. 가정과 미결 항목", "[작성 필요]"):
+        for needle in ("AI 작성 초안, 전문가 검토 필요", "목차", "1. 사업의 이해", "부록 A. 요구사항 대응표", "부록 B. 근거 목록", "부록 C. 가정과 미결 항목", "가격과 일정 정보"):
+            self.assertNotIn("[작성 필요]", text)
             self.assertIn(needle, text, needle)
 
     def test_export_appendix_lists_style_match(self):

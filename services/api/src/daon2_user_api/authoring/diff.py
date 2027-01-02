@@ -24,6 +24,12 @@ def normalize(text: str) -> str:
     return _NOISE.sub("", text).lower()
 
 
+def rows_of(data: Any, name: str) -> list[Any]:
+    """모델 답에서 목록 하나. 모양이 다르면 빈 목록이다. 한 칸이 틀렸다고 작업 전체가 멈추지 않는다."""
+    rows = data.get(name) if isinstance(data, Mapping) else None
+    return rows if isinstance(rows, list) else []
+
+
 def split_sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENT.split(text) if s and s.strip()]
 

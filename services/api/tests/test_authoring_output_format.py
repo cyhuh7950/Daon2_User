@@ -287,7 +287,7 @@ def test_open_items_use_korean_names_for_saved_documents_too():
     from daon2_user_api.authoring.export import result_document
     doc = {"sections": [], "open_items": ["price_schedule: [작성 필요]", "제안사 소개 보완"],
            "assumptions": [{"key": "price_schedule", "reason": "user_skipped", "default": "[작성 필요]"}]}
-    assert result_document(doc)["open_items"] == ["제안사 소개 보완", "가격과 일정 정보: [작성 필요]"]
+    assert result_document(doc)["open_items"] == ["제안사 소개 보완", "가격과 일정 정보"]
 
 
 def test_every_template_input_has_a_korean_name():
