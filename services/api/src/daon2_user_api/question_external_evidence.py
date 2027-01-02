@@ -313,6 +313,21 @@ def append_system_rule(payload: Mapping[str, Any], rule: str) -> dict[str, Any]:
     return out
 
 
+def replace_system_rule(payload: Mapping[str, Any], old: str, new: str) -> dict[str, Any] | None:
+    """append_system_rule로 붙인 지시 하나만 바꾼다. 그 지시가 없으면 None."""
+    out = copy.deepcopy(dict(payload))
+    if isinstance(out.get("system"), str):
+        if old not in out["system"]:
+            return None
+        out["system"] = out["system"].replace(old, new, 1)
+        return out
+    for item in _chat_items(out):
+        if item.get("role") == "system" and isinstance(item.get("content"), str) and old in item["content"]:
+            item["content"] = item["content"].replace(old, new, 1)
+            return out
+    return None
+
+
 def system_text(payload: Mapping[str, Any]) -> str:
     """요청의 지시문 글(맞춤설정 포함)."""
     return "\n".join([str(payload.get("system") or ""), *(

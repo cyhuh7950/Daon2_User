@@ -188,6 +188,18 @@ MISSING_ANSWER_RULE = (
     "If the evidence is about a different coverage, party or situation, or does not state the outcome, return insufficient=true and cited_chunk_ids=[]. "
     "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
 )
+# M02: 위 지시로 쓴 답이 버려지면 되묻기 전에 MISSING_ANSWER_RULE 대신 넣어 같은 근거로 한 번 더 답한다. 문서만 볼 때처럼 바로 답하게 하되 모르는 사실을 지어내지는 않게 한다.
+DOCUMENT_AGAIN_RULE = (
+    "Answer the question directly from the cited document evidence, as an ordinary document question. "
+    "Describe what the evidence says about the subject asked about, together with the conditions, periods and exceptions written for it. "
+    "Attach an exception or proviso only to the item it is written under: a proviso of a neighbouring numbered item is not an exception to this one. "
+    "A criterion that belongs to one particular coverage or rider is not a general rule: name that coverage when you state it, or leave it out if the question is not about it. "
+    "If the result depends on a fact the user did not say, do not assume it or pick one side: say what the evidence states for each case. "
+    "If the evidence answers only part of the question, answer that part and say what the evidence does not settle. "
+    "Evidence about a different coverage, party or situation that only shares words with the question does not answer it and is not a part of it. "
+    "If no evidence states anything about the exact coverage and situation asked about, return insufficient=true and cited_chunk_ids=[]. "
+    "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
+)
 # 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
 # merge_evidence가 근거 앞에 「[문서명 N쪽]」을 붙이므로 숫자 검사는 이 잘못 짝짓기를 막지 못한다. 이 지시가 유일한 방어다.
 DOCUMENT_SOURCE_RULE = (
@@ -243,6 +255,47 @@ _CLOSING_EVIDENCE = re.compile(
     rf"|{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[:：])[ \t]*(?P<items>(?:\n[^\n]*)*)$")
 _EVIDENCE_ITEM = re.compile(r"[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]+.*|[^\n]*\d[ \t]*(?:쪽|조)[^\n]*)")
 
+# M06: 근거 제목 아래에 조건이나 예외를 적으면 그것은 답의 내용이다. 조건을 뜻하는 말을 찾지 않고, 남은 낱말이 모두 문서를 가리키는 말일 때만 지운다. 애매하면 남긴다.
+_ARTICLE_TITLE = re.compile(r"[ \t]*[(\[【]([^()\[\]【】]*)[)\]】]")
+_CITED_ARTICLE = re.compile(r"제?[ \t]*\d+(?:[ \t]*-[ \t]*\d+)*[ \t]*조(?:의[ \t]*\d+)?(?![가-힣]{2})")
+_CITED_PLACE = re.compile(
+    r"제[ \t]*\d+[ \t]*(?:관|장|절|항|호)|별표[ \t]*\d+(?:-\d+)?"
+    r"|\d+(?:[ \t]*[-~∼,·][ \t]*\d+)*[ \t]*(?:쪽|페이지|p(?![a-z]))|(?<![a-z])p{1,2}\.?[ \t]*\d+", re.IGNORECASE)
+# 조항 번호 뒤 괄호는 조항 제목 모양일 때만 자리로 본다: 「보험금을 지급하지 않는 사유」, 「특약의 소멸」. 나이 말고 숫자가 있거나 결과·조건을 말하면 내용이다.
+_TITLE_SHAPE = re.compile(r"(?:[가-힣·,]+[ \t]+)*[가-힣·,]*(?:사유|손해|경우|때|계약|범위|의무|정의|목적|방법|절차|서류|기준|환급금)|(?:[가-힣·,]+[ \t]+)*[가-힣]+의[ \t]+[가-힣]+(?:[ \t]*등)?")
+_STATES_OUTCOME = re.compile(
+    r"다만|(?<![가-힣])단(?![가-힣])|하면|되면|[가-힣](?<![되하않있없니])(?:은|는|만|도)[ \t]|(?<![가-힣])(?:시|후|안|내)(?![가-힣])|예외|존속|유지|면책|배제|제외|가능|불가|거절|감액|삭감|미적용|지속")
+# 상품 이름에 든 괄호와 나이: 「상해보험(만15세 이하)」, 「100세보장」
+_PRODUCT_TERM = re.compile(
+    r"\d+[ \t]*세[ \t]*(?:보장|만기|형)|\((?![ \t]*(?:다만|단[ \t,]))(?:무|무배당|갱신형?|비갱신형?|만?[ \t]?\d+[ \t]?세[ \t]?(?:이하|이상|미만)|\d+종|[ⅠⅡⅢIVX]+)\)(?=[ \t]*[가-힣A-Za-z0-9]*(?:보험|특약|약관))")
+_DOCUMENT_WORD = re.compile(
+    r"[가-힣A-Za-z0-9]*(?:약관|보험|특약|설명서|방법서|요약서|안내서|분류표|증권|별표|문서|자료|감독규정)(?:\.[a-z]{3,4})?"
+    r"|[가-힣A-Za-z]+(?:생명|화재|해상|손해보험)|(?:상|보험업|민|근로기준|의료)법|무배당|표준|보통|특별|\(무\)|20\d\d년(?:도|판)?|\d{1,2}월|단서|본문|와|과|및|의|상단|하단|표|각주", re.IGNORECASE)
+_SHORT_LABEL = re.compile(r"(?:[가-힣]+(?<![은는이가도만을를에서로며])[ \t]+){1,3}(?:규정|조항|관련)")
+
+
+def _names_only_a_place(line: str) -> bool:
+    if len(line) > 300 or _EVIDENCE_ITEM.fullmatch(line) is None:
+        return False
+    if _INTERNAL_VALUE.search(line):  # 내부 값은 빼고 본다. 내용이 남으면 줄을 두어 answer_guard가 그 답을 버리고 다시 답하게 한다
+        line = _INTERNAL_VALUE.sub(" ", re.sub(r"[(\"'`]*[A-Za-z_]+_ids?[\"'`]*[ \t]*(?:[:=][ \t]*[\"'`]?[A-Za-z0-9_.-]+[\"'`]?)?\)?", " ", line))
+    text = re.sub(r"^[ \t]*(?:[-*•·]|\d{1,2}[.)])[ \t]+|[*_`\"'“”‘’「」『』]", "", line)
+    left, at = "", 0
+    for found in _CITED_ARTICLE.finditer(text):
+        left, at = left + text[at:found.start()] + " ", found.end()
+        title = _ARTICLE_TITLE.match(text, at)
+        if title:
+            named = re.sub(r"만?[ \t]*\d+[ \t]*세[ \t]*", "", title[1]).strip()
+            if not _TITLE_SHAPE.fullmatch(named) or _STATES_OUTCOME.search(named):
+                return False
+            at = title.end()
+    left = _PRODUCT_TERM.sub(" ", _CITED_PLACE.sub(" ", left + text[at:])).strip(" \t,.;:：/·-")
+    if re.search(r"[:：;→]", left):
+        return False  # 「대상: 결과」 꼴은 내용이다
+    left = re.sub(r"[ \t]*\(([^()]*)\)$", lambda found: "" if _SHORT_LABEL.fullmatch(found[1].strip()) and not _STATES_OUTCOME.search(found[1]) else found[0], left)  # 「약관 (효력 상실 규정)」의 짧은 설명
+    left = _SHORT_LABEL.sub(lambda found: found[0] if _STATES_OUTCOME.search(found[0]) else " ", left)
+    return all(_DOCUMENT_WORD.fullmatch(word) for word in re.split(r"[ \t,/·-]+", left) if word)
+
 
 # 근거 목록이 지워진 뒤 그 목록을 가리키는 말만 남은 마지막 줄(M09 화면 「이 기준은 다음 증거들에서 동일하게 확인됩니다.」). 다른 내용이 섞인 줄은 맞지 않는다.
 _LIST_WORD = r"(?:증거|근거|자료|출처|문서)들?"
@@ -252,7 +305,7 @@ _POINTS_AT_LIST = re.compile(
 
 
 def strip_closing_evidence_list(question: str, answer: str) -> str:
-    """문서 대답 끝의 근거 제목과 목록을 지운다. 목록이 문장으로 내용을 말하거나, 근거를 물었거나, 그것이 답의 전부이면 그대로 둔다."""
+    """문서 대답 끝의 근거 제목과 목록을 지운다. 목록이 문장으로 내용을 말하거나, 조건·예외를 적었거나, 근거를 물었거나, 그것이 답의 전부이면 그대로 둔다."""
     if re.search(r"근거|출처|인용", question):
         return answer
     pointing = _POINTS_AT_LIST.search(answer)
@@ -262,7 +315,7 @@ def strip_closing_evidence_list(question: str, answer: str) -> str:
     if not found or not answer[:found.start()].strip():
         return answer
     items = [line for line in found["items"].split("\n") if line.strip()]
-    if all(_EVIDENCE_ITEM.fullmatch(line) and not re.search(r"다[*_ \t]*(?:[(\[][^()\[\]]*[)\]])?[.*_ \t]*$", line) for line in items):
+    if all(_names_only_a_place(line) for line in items):
         return answer[:found.start()].rstrip()
     return answer
 
@@ -282,6 +335,22 @@ def answer_guard(answer: str, *, searched: bool) -> str | None:
     if searched and _YES_NO_OPENER.match(answer):
         return "yes_no_opener"
     return None
+
+
+def shown_document_answer(question: str, answer: str, *, reason: str | None) -> str:
+    """문서로 답한 글을 화면에 내보낼 모양으로 다듬는다."""
+    answer = strip_closing_evidence_list(question, strip_dangling_citation_key(answer))
+    # 규칙이 정하지 않은 예/아니오는 보이지 않되, 근거로 말한 문장까지 버려 다시 묻지 않는다(A05).
+    return without_yes_no(answer) if reason == DOCUMENT_REASON else answer
+
+
+def discarded_because(question: str, generated, *, reason: str | None) -> str | None:  # type: ignore[no-untyped-def]
+    """문서로 답한 결과를 보여 주지 않는 까닭. 보여 줄 수 있으면 None. 답 글은 담지 않는다."""
+    if generated.insufficient:
+        return "insufficient"
+    if generated.repaired:
+        return "repaired"
+    return answer_guard(shown_document_answer(question, generated.answer, reason=reason), searched=True)
 
 
 FAILED_HINTS = {
