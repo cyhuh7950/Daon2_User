@@ -5474,7 +5474,7 @@ def create_app(dependencies: RuntimeDependencies) -> FastAPI:
                     trace_id=context.trace_id, policy_version=context.policy_version, metadata=trace))
 
             def _answer_guard_audit(context, record):  # type: ignore[no-untyped-def]
-                # 답 글 안전장치가 걸린 경우만. 걸린 종류·실행 번호·바꾼 답 종류만 남긴다(WO-N13 설계 13절).
+                # 답 글 안전장치가 걸렸거나 사실 부족 질문의 문서 답을 버린 경우만. 까닭·실행 번호·바꾼 답 종류·다시 답한 결과만 남긴다(WO-N13 설계 13절).
                 dependencies.audit_store.append(AuditEventDraft(
                     event_id="ag-" + secrets.token_hex(16), occurred_at=datetime.now(timezone.utc), actor_id=context.actor_id, actor_type=ActorType.USER,
                     tenant_id=context.tenant_id, workspace_id=context.workspace_id, action="question.answer_guard", target_type="notebook",

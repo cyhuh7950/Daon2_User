@@ -84,6 +84,7 @@ class ArmRun:
     cited: tuple[str, ...] = ()  # 답이 근거로 단 글. 채점하는 사람이 답과 대조한다
     sources: tuple[tuple[str, int], ...] = ()  # cited와 같은 차례의 (문서 이름, 쪽)
     used: tuple[tuple[str, str, bool, int], ...] = ()  # 부른 지식 도구 (연결 종류, 이름, 성공, 결과 개수)
+    discarded: tuple[Mapping[str, str], ...] = ()  # 쓴 답을 버린 까닭(종류와 다시 답한 결과). 답 글은 담지 않는다
 
 
 @dataclass(frozen=True, slots=True)

@@ -188,6 +188,15 @@ MISSING_ANSWER_RULE = (
     "If the evidence is about a different coverage, party or situation, or does not state the outcome, return insufficient=true and cited_chunk_ids=[]. "
     "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
 )
+# M02: 위 지시로 쓴 답이 버려지면 되묻기 전에 MISSING_ANSWER_RULE 대신 넣어 같은 근거로 한 번 더 답한다. 문서만 볼 때처럼 바로 답하게 하되 모르는 사실을 지어내지는 않게 한다.
+DOCUMENT_AGAIN_RULE = (
+    "Answer the question directly from the cited document evidence, as an ordinary document question. "
+    "Describe what the evidence says about the subject asked about, together with the conditions, periods and exceptions written for it. "
+    "If the result depends on a fact the user did not say, do not assume it and do not refuse: say what the evidence states for each case. "
+    "If the evidence answers only part of the question, answer that part. "
+    "Return insufficient=true and cited_chunk_ids=[] only if none of the evidence is about the coverage, party or situation asked about. "
+    "Do not start the answer with yes or no (네/예/아니요/아니오, 됩니다/안 됩니다)."
+)
 # 45절: 승인 근거 없음 뒤 문서로 답할 때만 더한다. 본문에 「한화생명 … 82쪽」처럼 문서 이름·쪽수를 잘못 짝지었다(근거 칩은 맞음).
 # merge_evidence가 근거 앞에 「[문서명 N쪽]」을 붙이므로 숫자 검사는 이 잘못 짝짓기를 막지 못한다. 이 지시가 유일한 방어다.
 DOCUMENT_SOURCE_RULE = (
@@ -243,6 +252,16 @@ _CLOSING_EVIDENCE = re.compile(
     rf"|{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[:：])[ \t]*(?P<items>(?:\n[^\n]*)*)$")
 _EVIDENCE_ITEM = re.compile(r"[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]+.*|[^\n]*\d[ \t]*(?:쪽|조)[^\n]*)")
 
+# M06: 근거 제목 아래에 조건이나 예외를 적으면 그것은 답의 내용이다. 문서 자리를 적었고 조건을 뜻하는 말이 없는 줄만 근거 목록으로 본다. 애매하면 남긴다.
+_EVIDENCE_PLACE = re.compile(r"\d[ \t]*쪽|\d[ \t]*조|약관|별표|문서|자료")
+_STATES_CONDITION = re.compile(
+    r"경우|다만|단서|단,|예외|제외|이외|외에|외[ \t]|않|없|아니|아님|못|유지|가능|불가|때|면(?=[\s,.:)]|$)|이상|이하|이내|미만|초과|안에|까지|동안|\d[ \t]*(?:개월|세|회|%|만[ \t]*원)")
+
+
+def _names_only_a_place(line: str) -> bool:
+    return (_EVIDENCE_ITEM.fullmatch(line) is not None and _EVIDENCE_PLACE.search(line) is not None and not _STATES_CONDITION.search(line)
+            and not re.search(r"다[*_ \t]*(?:[(\[][^()\[\]]*[)\]])?[.*_ \t]*$", line))
+
 
 # 근거 목록이 지워진 뒤 그 목록을 가리키는 말만 남은 마지막 줄(M09 화면 「이 기준은 다음 증거들에서 동일하게 확인됩니다.」). 다른 내용이 섞인 줄은 맞지 않는다.
 _LIST_WORD = r"(?:증거|근거|자료|출처|문서)들?"
@@ -252,7 +271,7 @@ _POINTS_AT_LIST = re.compile(
 
 
 def strip_closing_evidence_list(question: str, answer: str) -> str:
-    """문서 대답 끝의 근거 제목과 목록을 지운다. 목록이 문장으로 내용을 말하거나, 근거를 물었거나, 그것이 답의 전부이면 그대로 둔다."""
+    """문서 대답 끝의 근거 제목과 목록을 지운다. 목록이 문장으로 내용을 말하거나, 조건·예외를 적었거나, 근거를 물었거나, 그것이 답의 전부이면 그대로 둔다."""
     if re.search(r"근거|출처|인용", question):
         return answer
     pointing = _POINTS_AT_LIST.search(answer)
@@ -262,7 +281,7 @@ def strip_closing_evidence_list(question: str, answer: str) -> str:
     if not found or not answer[:found.start()].strip():
         return answer
     items = [line for line in found["items"].split("\n") if line.strip()]
-    if all(_EVIDENCE_ITEM.fullmatch(line) and not re.search(r"다[*_ \t]*(?:[(\[][^()\[\]]*[)\]])?[.*_ \t]*$", line) for line in items):
+    if all(_names_only_a_place(line) for line in items):
         return answer[:found.start()].rstrip()
     return answer
 
@@ -282,6 +301,22 @@ def answer_guard(answer: str, *, searched: bool) -> str | None:
     if searched and _YES_NO_OPENER.match(answer):
         return "yes_no_opener"
     return None
+
+
+def shown_document_answer(question: str, answer: str, *, reason: str | None) -> str:
+    """문서로 답한 글을 화면에 내보낼 모양으로 다듬는다."""
+    answer = strip_closing_evidence_list(question, strip_dangling_citation_key(answer))
+    # 규칙이 정하지 않은 예/아니오는 보이지 않되, 근거로 말한 문장까지 버려 다시 묻지 않는다(A05).
+    return without_yes_no(answer) if reason == DOCUMENT_REASON else answer
+
+
+def discarded_because(question: str, generated, *, reason: str | None) -> str | None:  # type: ignore[no-untyped-def]
+    """문서로 답한 결과를 보여 주지 않는 까닭. 보여 줄 수 있으면 None. 답 글은 담지 않는다."""
+    if generated.insufficient:
+        return "insufficient"
+    if generated.repaired:
+        return "repaired"
+    return answer_guard(shown_document_answer(question, generated.answer, reason=reason), searched=True)
 
 
 FAILED_HINTS = {

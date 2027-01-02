@@ -22,11 +22,11 @@ from .mcp_connections import McpConnectionError
 from .question_mcp import related
 from .document_processing import DocumentProcessingContext
 from .question_answerability import (
-    ANSWERABLE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXCLUDED_PAGE_REASON, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, strip_closing_evidence_list, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer, without_yes_no,
+    ANSWERABLE, DOCUMENT_AGAIN_RULE, DOCUMENT_REASON, DOCUMENT_SOURCE_RULE, EXCLUDED_PAGE_REASON, EXTRACT_SYSTEM, FAILED, GUARD_FAILED_NOTICE, JUDGED_ANSWER_RULE, MISSING, MISSING_ANSWER_RULE, NO_BASIS, NO_BASIS_ANSWER_RULE, NO_BASIS_NOTICE, PROCEDURE_ANSWER_RULE, PROCEDURE_REASON, Extraction, Verdict, answer_guard, discarded_because, shown_document_answer, strip_dangling_citation_key, GatedEvidence, PreCallNotAllowed, extraction_prompt, failed, parse_extraction, is_procedure_question, pending_questions, reply_rows, standalone_question, withdrawal_period_answer,
 )
 from .question_parts import PART_RULE, confirmed_part_answer, covered_parts, evidence_lines, quoted_evidence
 from .question_external_evidence import (
-    ANSWER_FORMAT_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, answer_retry_rule, append_system_rule, build_plan_prompt, run_planned, system_text,
+    ANSWER_FORMAT_RULE, PLAN_OUTPUT_TOKENS, PRIORITY_RULE, ExternalEvidence, ExternalEvidenceError, MCP_ORIGIN, MCP_RULE, answer_retry_rule, append_system_rule, build_plan_prompt, replace_system_rule, run_planned, system_text,
     default_requests, evidence_shares, merge_evidence, parse_plan, rewrite_plan_payload, FACTS_SYSTEM, build_facts_prompt, parse_facts,
 )
 from .question_authoring_guide import PROPOSAL_GUIDE, is_proposal_request
@@ -952,7 +952,10 @@ class QuestionAnsweringService:
             if (not uses_knowledge or cost_session is not None
                     or str(error) not in {"TEXT_GENERATION_GROUNDING_INVALID", "TEXT_GENERATION_RESPONSE_INVALID"}):
                 raise
-            retry = replace(prepared, provider_payload=append_system_rule(prepared.provider_payload, answer_retry_rule(error)))
+            # 사실 부족으로 멈춘 질문에서 빈 답·맞지 않는 인용이 오면 같은 엄격한 지시로 또 묻지 않고 문서만 볼 때처럼 묻는다. 값이 근거와 다른 답은 지시를 그대로 두고 값만 고치게 한다.
+            swapped = (replace_system_rule(prepared.provider_payload, MISSING_ANSWER_RULE, DOCUMENT_AGAIN_RULE)
+                       if verdict is not None and verdict.reason == DOCUMENT_REASON and not isinstance(error, UnsupportedValues) else None)
+            retry = replace(prepared, provider_payload=append_system_rule(swapped or prepared.provider_payload, answer_retry_rule(error)))
             authorize = getattr(self._egress, "authorize_plan", None)
             if not callable(authorize) or not authorize(context, prepared.selection, canonical_json_bytes(retry.provider_payload)):
                 raise
@@ -970,6 +973,36 @@ class QuestionAnsweringService:
         if limited:
             again = cost_session is None and not (trace or {}).get("retried")
             generated = self._answer_confirmed_parts(context, prepared, generated, trace, recheck, deadline=deadline, timing=timing, again=again)
+        if cost_session is None and verdict is not None and verdict.reason == DOCUMENT_REASON:
+            generated = self._answer_again_before_asking(context, prepared, generated, trace if trace is not None else {}, recheck, deadline=deadline, timing=timing)
+        return generated
+
+    def _answer_again_before_asking(self, context, prepared, generated, trace, recheck, *, deadline: float, timing: AnswerTiming):  # type: ignore[no-untyped-def]
+        """규칙이 사실 부족으로 멈춰 문서로 쓴 답이 버려질 것이면, 되묻기 전에 같은 근거로 1회만 더 답한다(M02).
+
+        문서만 볼 때처럼 답하게 지시만 바꾼다. 새 답도 같은 검사를 통과할 때만 쓰고, 아니면 첫 결과대로 되묻는다."""
+        question = prepared.request.question
+        kind = discarded_because(question, generated, reason=DOCUMENT_REASON)
+        if kind is None:
+            return generated
+        outcome = "already_retried" if trace.get("retried") else "not_allowed"
+        try:
+            payload = None if trace.get("retried") else replace_system_rule(prepared.provider_payload, MISSING_ANSWER_RULE, DOCUMENT_AGAIN_RULE)
+            if payload is not None:
+                if recheck is not None:
+                    recheck()  # 첫 호출 중에 소스 권한이 풀렸으면 근거를 다시 보내지 않는다
+                again = replace(prepared, provider_payload=payload)
+                authorize = getattr(self._egress, "authorize_plan", None)
+                if callable(authorize) and authorize(context, prepared.selection, canonical_json_bytes(payload)):
+                    trace["retried"] = True
+                    before, generated = generated, replace(generated, reported_cost=None)  # 두 번째 호출이 실패하면 전체 비용을 알 수 없다
+                    second = timing.run(REWRITE, lambda: self._generate_with_run_cost(_within_answer_time(again, deadline), general=False, session=None))
+                    left = discarded_because(question, second, reason=DOCUMENT_REASON)
+                    outcome = left or "answered"
+                    generated = _with_both_costs(before if left else second, before, second)
+        except Exception:  # noqa: BLE001 — 물을 사실은 이미 안다. 다시 답하기 실패로 질문을 실패시키지 않는다
+            outcome = "error"
+        trace["discarded"] = {"kind": kind, "again": outcome}
         return generated
 
     def _answer_confirmed_parts(self, context, prepared, generated, trace, recheck, *, deadline: float, timing: AnswerTiming, again: bool):  # type: ignore[no-untyped-def]
@@ -2214,6 +2247,8 @@ class QuestionAnsweringService:
             if getattr(error, "timed_out", False) and not asks:
                 raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
+            if asks:
+                generate_trace["discarded"] = {"kind": error_code(error), "again": "already_retried" if generate_trace.get("retried") else "not_tried"}
             code = (
                 "TEXT_PROVIDER_UNAVAILABLE"
                 if raw_code.startswith("UNDERSTANDING_PROVIDER_")
@@ -2264,11 +2299,10 @@ class QuestionAnsweringService:
             answer = strip_dangling_citation_key(generated.answer)
             if verdict.searched:
                 # 문서로 답할 때: 답 끝의 근거 목록을 지우고(근거는 따로 보인다), 묻지 않은 대상의 제목 아래 근거는 인용에서 뺀다.
-                answer = strip_closing_evidence_list(question, answer)
+                answer = shown_document_answer(question, answer, reason=verdict.reason)
                 generated = replace(generated, cited_chunk_ids=on_subject_citations(
                     question, answer, generated.cited_chunk_ids, {item.chunk_id: item.text for item in evidence}))
-            # 규칙이 정하지 않은 예/아니오는 보이지 않되, 근거로 말한 문장까지 버려 다시 묻지 않는다(A05).
-            generated = replace(generated, answer=without_yes_no(answer) if verdict.reason == DOCUMENT_REASON else answer)
+            generated = replace(generated, answer=answer)
         elif getattr(external, "mcp_used", False):
             generated = replace(generated, answer=name_leaked_ids(drop_leaked_fields(generated.answer)) or generated.answer)
         no_basis = verdict is not None and verdict.searched and (generated.insufficient or generated.repaired)
@@ -2276,12 +2310,17 @@ class QuestionAnsweringService:
         if guard:
             # 걸린 종류와 실행 번호만 남긴다. 답 글·값은 남기지 않는다(판정 감사 기록은 답을 만들기 전에 써서 로그로 남긴다).
             logging.getLogger(__name__).warning("answer_guard kind=%s run_id=%s", guard, run_id)
-        if guard and self._answer_guard_audit is not None:
+        # 사실 부족으로 멈춘 질문의 문서 답을 버렸으면, 모델이 근거 부족이라 했는지 검사에 걸렸는지와 다시 답한 결과도 남긴다(M02·M06은 기록이 없어 까닭을 확정하지 못했다).
+        discarded = generate_trace.get("discarded")
+        if discarded:
+            logging.getLogger(__name__).warning("document_answer_discarded kind=%s again=%s run_id=%s", discarded["kind"], discarded["again"], run_id)
+        if (guard or discarded) and self._answer_guard_audit is not None:
             # 「승인 근거 없음」이 AI 판단인지 안전장치인지 DB로 구별하게 따로 남긴다. 답 글·값은 남기지 않는다.
             # 진단 기록이라 저장이 실패해도 이미 비용을 낸 답(바꾼 답)은 저장한다.
             try:
-                self._answer_guard_audit(context, {"kind": guard, "run_id": run_id,
-                                                   "replaced_with": "rule_notice" if verdict.unanswered else "no_basis" if verdict.searched else "guard_failed"})
+                self._answer_guard_audit(context, {"kind": discarded["kind"] if discarded else guard, "run_id": run_id,
+                                                   "replaced_with": "second_answer" if discarded and discarded["again"] == "answered" else "rule_notice" if verdict.unanswered else "no_basis" if verdict.searched else "guard_failed",
+                                                   **({"again": discarded["again"]} if discarded else {})})
             except Exception:  # noqa: BLE001
                 logging.getLogger(__name__).warning("answer_guard_audit_failed run_id=%s", run_id)
         if no_basis or (guard and verdict.searched):

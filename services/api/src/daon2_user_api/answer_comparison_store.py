@@ -102,7 +102,8 @@ def arm_record(run: ArmRun) -> dict[str, Any]:
         cited.append({"title": title[:300], "page": page, "text": kept, "cut": len(kept) < len(text), "rule": _is_rule(title)})
     return {"outcome": run.outcome, "answer": run.answer[:TEXT_ALL], "cited": cited, "seconds": run.seconds, "error": run.error,
             "calls": [{**asdict(call), "settings": [list(pair) for pair in call.settings]} for call in run.calls],
-            "tools": [{"kind": kind, "tool": tool, "ok": ok, "count": count} for kind, tool, ok, count in run.used]}
+            "tools": [{"kind": kind, "tool": tool, "ok": ok, "count": count} for kind, tool, ok, count in run.used],
+            "discarded": [dict(item) for item in run.discarded]}
 
 
 def _is_rule(title: str) -> bool:

@@ -340,9 +340,11 @@ class Runner:
         if arm == ONTOLOGY:
             self._rest()
         states: list[str] = []
+        discarded: list[dict[str, str]] = []
         service = QuestionAnsweringService(WatchedResolver(self._resolver, transport.broken), _NoStore(), None, None, transport, self._egress)  # type: ignore[arg-type]
         planner = NotebookKnowledgeEvidence(self._scopes(connectors), connectors)
-        service.set_external_evidence(planner.search, planner=planner, answerability_audit=lambda _context, trace: states.append(str(trace.get("state"))))
+        service.set_external_evidence(planner.search, planner=planner, answerability_audit=lambda _context, trace: states.append(str(trace.get("state"))),
+                                      answer_guard_audit=lambda _context, record: discarded.append({name: str(value) for name, value in record.items() if name != "run_id"}))
         without = ontology if arm == DOCUMENTS else frozenset()
         if self._model is not None:
             service.set_model_selection_reader(lambda *_args: dict(self._model or {}))
@@ -366,7 +368,7 @@ class Runner:
         cited = tuple(getattr(result, "external_citations", ()) or ())
         return ArmRun(arm, FAILED if result is None else outcome_of(state, result), "" if result is None else result.result.answer, tuple(transport.calls),
                       tuple(connectors.tools), frozenset(connectors.documents), transport.question_sent, fresh, state is not None, error, round(time.monotonic() - started, 1),
-                      tuple(item.chunk.text for item in cited), tuple((str(item.document_name or ""), int(item.page)) for item in cited), tuple(connectors.used))
+                      tuple(item.chunk.text for item in cited), tuple((str(item.document_name or ""), int(item.page)) for item in cited), tuple(connectors.used), tuple(discarded))
 
     def edition(self) -> Edition | None:
         """업무 패키지마다 승인 문서의 판본, 게시 규칙의 개정, 온톨로지 스냅샷을 끝까지 읽는다. 하나라도 읽지 못하면 None."""
