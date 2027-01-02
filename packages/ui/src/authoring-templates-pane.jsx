@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { InfoTip } from "./info-tip.jsx";
 import { msg } from "./studio-messages.ko.js";
 import { SAMPLE_TEMPLATE } from "./authoring-template-sample.js";
+import { DialogSection } from "./dialog-section.jsx";
 
 // 조직 작성 템플릿 관리 화면(WO-A3 S5-05). api는 apps/web/lib/authoring-templates-api.js 와 같은 모양을 주입한다.
 
@@ -38,7 +39,7 @@ function EditorDialog({ initial, editing, pending, error, onSubmit, onCancel }) 
     if (file) setText(await file.text());
   };
   const label = editing ? msg("authtpl.dialog.edit") : msg("authtpl.dialog.new");
-  return <section className="connector-dialog" role="dialog" aria-modal="true" aria-label={label}>
+  return <DialogSection className="connector-dialog" label={label} busy={pending} onClose={onCancel}>
     <h3>{label}</h3>
     <label>{msg("authtpl.field.title")}<input type="text" aria-label={msg("authtpl.field.title")} maxLength={120} value={parsed?.title ?? ""} disabled={!parsed} onChange={(event) => patch("title", event.target.value)} /></label>
     <label>{msg("authtpl.field.description")}<input type="text" aria-label={msg("authtpl.field.description")} maxLength={500} value={parsed?.description ?? ""} disabled={!parsed} onChange={(event) => patch("description", event.target.value)} /></label>
@@ -51,7 +52,7 @@ function EditorDialog({ initial, editing, pending, error, onSubmit, onCancel }) 
       <button type="button" onClick={onCancel} disabled={pending}>{msg("authtpl.cancel")}</button>
       <button type="button" disabled={pending} onClick={submit}>{msg("authtpl.save")}</button>
     </div>
-  </section>;
+  </DialogSection>;
 }
 
 function defaultDownload(filename, text) {

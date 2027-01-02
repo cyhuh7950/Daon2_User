@@ -8,6 +8,7 @@ import pytest
 from daon2_user_api.cloud_storage import PostgresCloudStore
 from daon2_user_api.mcp_connections import McpConnectionContext, McpConnectionError, McpConnectionService, PostgresMcpConnectionStore
 from daon2_user_api.provider_credentials import ProviderCredentialCipher
+from daon2_user_api.schema_revisions import SUPPORTED
 from mcp_general_server import GeneralMcpServer
 
 DSN = os.environ.get("DAON_STUDIO_TEST_APP_DSN", "")
@@ -65,7 +66,7 @@ def test_server_is_ready_after_the_migration():
     store = PostgresCloudStore(DSN, min_size=1, max_size=1, notification_inbox_enabled=True)
     try:
         state = store.readiness()
-        assert state.ready and state.schema_revision == "0099", state
+        assert state.ready and state.schema_revision == SUPPORTED[-1], state
     finally:
         store.close()
 

@@ -76,7 +76,11 @@ test("공유는 Workspace 구성원 범위를 안내하고 노트북 링크를 �
     await view.click(buttonByText(dialog, "링크 복사"));
     assert.deepEqual(copied, ["https://daon.example/notebooks/nb-1"]);
     assert.ok(dialog.textContent.includes("복사했습니다"));
+    let focused = 0;
+    buttonByText(view.container, "공유").focus = () => { focused += 1; };
     await view.click(buttonByText(dialog, "닫기"));
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(focused, 1, "닫으면 공유 단추로 돌아온다");
     assert.equal(findElements(view.container, (n) => n.getAttribute?.("role") === "dialog").length, 0);
   } finally {
     await view.close();

@@ -1,9 +1,10 @@
-const FOCUSABLE_SELECTOR = [
+export const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
   "a[href]",
   "input:not([disabled])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  "summary",
   "[tabindex]:not([tabindex='-1'])"
 ].join(",");
 

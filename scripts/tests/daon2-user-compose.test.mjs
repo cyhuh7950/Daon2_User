@@ -46,6 +46,19 @@ test("추가 접속 주소 목록은 API와 web에 같은 값으로 전달되고
   }
 });
 
+test("답변 비교는 API와 작업자에만 켜지며 기본은 꺼짐이고, 작업자도 관리자 목록을 받는다(WO-N18)", async () => {
+  const document = parse(await readFile(composeUrl, "utf8"));
+  const flag = "DAON_ANSWER_COMPARISON_ENABLED";
+  for (const [name, service] of Object.entries(document.services)) {
+    if (["api", "studio-v2-worker"].includes(name)) {
+      assert.equal(service.environment[flag], "${DAON_ANSWER_COMPARISON_ENABLED-false}", name);
+      assert.equal(service.environment.DAON_SYSTEM_ADMIN_USER_IDS, document.services.api.environment.DAON_SYSTEM_ADMIN_USER_IDS, name);
+    } else assert.equal(Object.hasOwn(service.environment || {}, flag), false, name);
+  }
+  const ysna = parse(await readFile(new URL("compose.ysna.yaml", composeUrl), "utf8"));
+  assert.deepEqual(Object.entries(ysna.services).filter(([, service]) => service.environment?.[flag] === "true").map(([name]) => name).sort(), ["api", "studio-v2-worker"]);
+});
+
 test("S39 적용 flag는 API에만 전달하며 미설정 false·명시 true 계약을 보존한다", async () => {
   const document = parse(await readFile(composeUrl, "utf8"));
   const flag = "DAON_ORGANIZATION_ADMIN_V2_ENABLED";

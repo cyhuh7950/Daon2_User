@@ -5,6 +5,7 @@ import { focusInitialModalControl, setBackgroundInert, trapModalTab } from "./wo
 import "./notebook-home.css";
 import { InfoTip } from "./info-tip.jsx";
 import { StudioIcon } from "./studio-icon.js";
+import { DialogSection } from "./dialog-section.jsx";
 
 const STATUS_LABEL = Object.freeze({ empty: "비어 있음", active: "작업 중", attention: "확인 필요" });
 const SAFE_CREATE_ERRORS = new Set([
@@ -90,7 +91,7 @@ function CreateDialog({ onClose, onCreate }) {
 function DeleteDialog({ notebook, onClose, onDelete }) {
   const [title, setTitle] = useState(""); const [error, setError] = useState(null); const [pending, setPending] = useState(false);
   const submit = async (event) => { event.preventDefault(); if (title !== notebook.title || pending) return; setPending(true); setError(null); try { await onDelete(notebook, title); onClose(); } catch (e) { setError(SAFE_DELETE_ERRORS.has(e?.message) ? e.message : "NOTEBOOK_DELETE_FAILED"); setPending(false); } };
-  return <div className="notebook-dialog-backdrop"><form className="notebook-dialog" role="dialog" aria-modal="true" onSubmit={submit}><div className="notebook-dialog-heading"><h2>노트북 삭제<InfoTip label="노트북 삭제">올린 자료와 동기화한 자료도 서버에서 함께 지워집니다. 다른 노트북에서도 쓰는 자료와 PC의 원본 파일은 남습니다.</InfoTip></h2><button type="button" aria-label="닫기" onClick={onClose}>×</button></div><p>삭제할 노트북: <strong>{notebook.title}</strong></p><label>삭제를 확인하려면 제목을 입력하세요<input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></label>{error && <p className="notebook-dialog-error" role="alert">{error}</p>}<div className="notebook-dialog-actions"><button type="button" onClick={onClose}>취소</button><button className="primary" disabled={title !== notebook.title || pending} type="submit">{pending ? "삭제 중…" : "영구 삭제"}</button></div></form></div>;
+  return <div className="notebook-dialog-backdrop"><DialogSection as="form" className="notebook-dialog" label="노트북 삭제" busy={pending} onClose={onClose} onSubmit={submit}><div className="notebook-dialog-heading"><h2>노트북 삭제<InfoTip label="노트북 삭제">올린 자료와 동기화한 자료도 서버에서 함께 지워집니다. 다른 노트북에서도 쓰는 자료와 PC의 원본 파일은 남습니다.</InfoTip></h2><button type="button" aria-label="닫기" onClick={onClose}>×</button></div><p>삭제할 노트북: <strong>{notebook.title}</strong></p><label>삭제를 확인하려면 제목을 입력하세요<input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></label>{error && <p className="notebook-dialog-error" role="alert">{error}</p>}<div className="notebook-dialog-actions"><button type="button" onClick={onClose}>취소</button><button className="primary" disabled={title !== notebook.title || pending} type="submit">{pending ? "삭제 중…" : "영구 삭제"}</button></div></DialogSection></div>;
 }
 
 function NotebookCard({ notebook, viewMode, onOpenNotebook, onRequestDelete }) {
@@ -116,7 +117,7 @@ function NotebookCard({ notebook, viewMode, onOpenNotebook, onRequestDelete }) {
     </button>
     <div ref={actionsRef} className="notebook-card-actions" onBlur={({ relatedTarget }) => { if (relatedTarget && !actionsRef.current?.contains(relatedTarget)) setMenu(false); }}>
       <button ref={menuButtonRef} type="button" className="notebook-card-menu-button" aria-label={`${safeText(notebook.title)} 메뉴`} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}><StudioIcon name="more_vertical" size={18} /></button>
-      {menu && <div className="notebook-card-menu" role="menu"><button role="menuitem" type="button" onClick={() => { setMenu(false); onRequestDelete?.(notebook); }}>노트북 삭제</button></div>}
+      {menu && <div className="notebook-card-menu" role="menu"><button role="menuitem" type="button" onClick={() => { menuButtonRef.current?.focus?.(); setMenu(false); onRequestDelete?.(notebook); }}>노트북 삭제</button></div>}
     </div>
   </div>;
 }
@@ -178,7 +179,7 @@ export function NotebookHome({ state = "ready", notebooks = [], errorCode = null
       <div className="notebook-home-tools">
         <label className="notebook-search" htmlFor="notebook-search"><span aria-hidden="true"><StudioIcon name="search" size={16} /></span><input id="notebook-search" type="search" placeholder="Notebook 제목 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         <label className="sr-only" htmlFor="notebook-sort">정렬</label><select id="notebook-sort" value={sortMode} onChange={(event) => setSortMode(event.target.value)}><option value="updated">최근 수정</option><option value="title">제목</option></select>
-        <div className="notebook-view-toggle" role="group" aria-label="보기 방식"><button className={viewMode === "grid" ? "selected" : ""} aria-pressed={viewMode === "grid"} type="button" onClick={() => setViewMode("grid")}>▦</button><button className={viewMode === "list" ? "selected" : ""} aria-pressed={viewMode === "list"} type="button" onClick={() => setViewMode("list")}>☷</button></div>
+        <div className="notebook-view-toggle" role="group" aria-label="보기 방식"><button className={viewMode === "grid" ? "selected" : ""} aria-pressed={viewMode === "grid"} aria-label="바둑판 보기" title="바둑판 보기" type="button" onClick={() => setViewMode("grid")}>▦</button><button className={viewMode === "list" ? "selected" : ""} aria-pressed={viewMode === "list"} aria-label="목록 보기" title="목록 보기" type="button" onClick={() => setViewMode("list")}>☷</button></div>
       </div>
       {state === "loading" && <div id="notebook-home-loading" className="notebook-state" role="status"><span className="notebook-spinner" />Notebook을 불러오는 중입니다.</div>}
       {state === "error" && <div id="notebook-home-error" className="notebook-state notebook-error" role="alert"><strong>Notebook을 불러오지 못했습니다.</strong><span>{safeText(errorCode) || "NOTEBOOK_UNAVAILABLE"}</span><button type="button" onClick={onReload}>다시 시도</button></div>}
