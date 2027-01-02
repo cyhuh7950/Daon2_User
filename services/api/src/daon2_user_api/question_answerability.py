@@ -261,10 +261,10 @@ _CITED_ARTICLE = re.compile(r"제?[ \t]*\d+(?:[ \t]*-[ \t]*\d+)*[ \t]*조(?:의[
 _CITED_PLACE = re.compile(
     r"제[ \t]*\d+[ \t]*(?:관|장|절|항|호)|별표[ \t]*\d+(?:-\d+)?"
     r"|\d+(?:[ \t]*[-~∼,·][ \t]*\d+)*[ \t]*(?:쪽|페이지|p(?![a-z]))|(?<![a-z])p{1,2}\.?[ \t]*\d+", re.IGNORECASE)
-# 조항 제목이 아니라 내용을 말하는 괄호: 「다만·단」으로 시작하거나, 「특약은 …」처럼 대상을 말하거나, 결과로 끝난다. 「지급하지 않는 사유」의 「는」은 꾸미는 말이다.
-_BRACKET_STATES = re.compile(
-    r"^[ \t]*(?:다만|단[ \t,])|[가-힣](?<![되하않있없니])(?:은|는|만|도)[ \t]|[ \t]시[ \t]"
-    r"|(?:됨|음|함|다|면책|유지|배제|제외|가능|불가|안[ \t]*됨|해당)[ \t.]*$")
+# 조항 번호 뒤 괄호는 조항 제목 모양일 때만 자리로 본다: 「보험금을 지급하지 않는 사유」, 「특약의 소멸」. 나이 말고 숫자가 있거나 결과·조건을 말하면 내용이다.
+_TITLE_SHAPE = re.compile(r"(?:[가-힣·,]+[ \t]+)*[가-힣·,]*(?:사유|손해|경우|때|계약|범위|의무|정의|목적|방법|절차|서류|기준|환급금)|(?:[가-힣·,]+[ \t]+)*[가-힣]+의[ \t]+[가-힣]+(?:[ \t]*등)?")
+_STATES_OUTCOME = re.compile(
+    r"다만|(?<![가-힣])단(?![가-힣])|하면|되면|[가-힣](?<![되하않있없니])(?:은|는|만|도)[ \t]|(?<![가-힣])(?:시|후|안|내)(?![가-힣])|예외|존속|유지|면책|배제|제외|가능|불가|거절|감액|삭감|미적용|지속")
 # 상품 이름에 든 괄호와 나이: 「상해보험(만15세 이하)」, 「100세보장」
 _PRODUCT_TERM = re.compile(
     r"\d+[ \t]*세[ \t]*(?:보장|만기|형)|\((?![ \t]*(?:다만|단[ \t,]))(?:무|무배당|갱신형?|비갱신형?|만?[ \t]?\d+[ \t]?세[ \t]?(?:이하|이상|미만)|\d+종|[ⅠⅡⅢIVX]+)\)(?=[ \t]*[가-힣A-Za-z0-9]*(?:보험|특약|약관))")
@@ -277,22 +277,23 @@ _SHORT_LABEL = re.compile(r"(?:[가-힣]+(?<![은는이가도만을를에서로�
 def _names_only_a_place(line: str) -> bool:
     if len(line) > 300 or _EVIDENCE_ITEM.fullmatch(line) is None:
         return False
-    if _INTERNAL_VALUE.search(line):
-        return True  # 내부 값이 든 줄은 보여 줄 내용이 아니다
+    if _INTERNAL_VALUE.search(line):  # 내부 값은 빼고 본다. 내용이 남으면 줄을 두어 answer_guard가 그 답을 버리고 다시 답하게 한다
+        line = _INTERNAL_VALUE.sub(" ", re.sub(r"[(\"'`]*[A-Za-z_]+_ids?[\"'`]*[ \t]*(?:[:=][ \t]*[\"'`]?[A-Za-z0-9_.-]+[\"'`]?)?\)?", " ", line))
     text = re.sub(r"^[ \t]*(?:[-*•·]|\d{1,2}[.)])[ \t]+|[*_`\"'“”‘’「」『』]", "", line)
     left, at = "", 0
     for found in _CITED_ARTICLE.finditer(text):
         left, at = left + text[at:found.start()] + " ", found.end()
         title = _ARTICLE_TITLE.match(text, at)
         if title:
-            if _BRACKET_STATES.search(title[1]):
+            named = re.sub(r"만?[ \t]*\d+[ \t]*세[ \t]*", "", title[1]).strip()
+            if not _TITLE_SHAPE.fullmatch(named) or _STATES_OUTCOME.search(named):
                 return False
             at = title.end()
     left = _PRODUCT_TERM.sub(" ", _CITED_PLACE.sub(" ", left + text[at:])).strip(" \t,.;:：/·-")
     if re.search(r"[:：;→]", left):
         return False  # 「대상: 결과」 꼴은 내용이다
-    left = re.sub(r"[ \t]*\(([^()]*)\)$", lambda found: "" if _SHORT_LABEL.fullmatch(found[1].strip()) else found[0], left)  # 「약관 (효력 상실 규정)」의 짧은 설명
-    left = _SHORT_LABEL.sub(" ", left)
+    left = re.sub(r"[ \t]*\(([^()]*)\)$", lambda found: "" if _SHORT_LABEL.fullmatch(found[1].strip()) and not _STATES_OUTCOME.search(found[1]) else found[0], left)  # 「약관 (효력 상실 규정)」의 짧은 설명
+    left = _SHORT_LABEL.sub(lambda found: found[0] if _STATES_OUTCOME.search(found[0]) else " ", left)
     return all(_DOCUMENT_WORD.fullmatch(word) for word in re.split(r"[ \t,/·-]+", left) if word)
 
 
