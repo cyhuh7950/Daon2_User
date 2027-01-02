@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from daon2_user_api.authoring.fact_sheet import assign_facts, build_facts, facts_of
 from daon2_user_api.studio_context_builder import Passage
 from daon2_user_api.studio_workspace import StudioError
@@ -311,3 +313,19 @@ def test_a_step_count_inside_a_name_is_kept():
     assert _TWICE_NAMED.sub("", "두 단계 승인을 거친다.") == "두 단계 승인을 거친다." and _TWICE_NAMED.sub("", "두 번째 단계에서 승인한다.") == "승인한다."
     assert not is_frame({"role": "reference", "text": "장애 대응은 3단계로 구성한다.", "quote": ""})
     assert is_frame({"role": "reference", "text": "사업은 3단계로 구성한다.", "quote": "사업은 3단계로 나눈다"})
+
+
+@pytest.mark.parametrize("text, frame", [
+    ("장애 대응 체계는 3단계로 구성한다.", False), ("보안 점검 계획은 3단계로 구성한다.", False), ("권한을 3단계 체계로 나눈다.", False), ("로그인 화면에 2단계 구성의 인증을 둔다.", False),
+    ("3단계 구조를 유지한다.", True), ("사업 수행 체계는 3단계로 구성한다.", True), ("전체 사업은 3단계 구조로 진행한다.", True), ("검토, 시범, 인계의 3단계 구조를 유지한다.", True)])
+def test_only_the_shape_of_the_whole_proposal_is_a_frame(text, frame):
+    from daon2_user_api.authoring.fact_sheet import is_frame
+
+    assert is_frame({"role": "reference", "text": text, "quote": text}) is frame
+
+
+@pytest.mark.parametrize("section", [["a"], {"key": "a"}, 3, None])
+def test_an_assignment_of_the_wrong_shape_does_not_stop_the_work(section):
+    fact = _row(1, "제목으로 검색한다.", "rfp")
+    made = assign_facts(ctx(), Model(assign=lambda body: {"sections": [{"key": section, "facts": ["F1"]}]}), UNITS, [fact])
+    assert made["missed"] == ["F1"]

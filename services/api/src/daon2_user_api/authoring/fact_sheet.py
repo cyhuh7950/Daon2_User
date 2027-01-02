@@ -48,6 +48,7 @@ _LABEL = re.compile(r"^\s*(?:제\s*)?\d+\s*단계(?:(?:에서는|에서|에는|�
 _RFP_STEPS = re.compile(r"단계|시범|\bphase|\bpilot|\bstage", re.IGNORECASE)
 _FRAME = re.compile(r"\d+\s*단계\s*(?:구조|구성|체계)")  # 참고 제안서의 짜임을 말하는 글
 _WHOLE = re.compile(r"제안|사업|수행|추진|계획|과업|프로젝트|일정|단계|구조|구성|체계")
+_ANY = re.compile(r"전체|기존|이전|참고|예시|해당|명확한|동일한|같은")
 _WHY = re.compile(r"배경|목적|필요성|background|purpose", re.IGNORECASE)
 FOREIGN = re.compile(r"(?<![A-Za-z])[A-Za-z]*[a-z]{3,}[A-Za-z]*(?![A-Za-z])")
 _WORD = re.compile(r"[A-Za-z가-힣]{2,}|\d+")
@@ -311,9 +312,9 @@ def led_by_rfp(facts: Iterable[Mapping[str, Any]]) -> bool:
 
 def is_frame(fact: Mapping[str, Any]) -> bool:
     """참고 제안서의 짜임(「3단계 구조를 유지한다」)을 말하는 사실. 단계 수는 원문에만 남아 있기도 하다."""
-    topic = re.match(r"(.{1,40}?)(?:은|는|이|가)\s", fact["text"])
-    if topic and not _WHOLE.search(topic[1]):  # 「장애 대응은 3단계로 구성한다」는 하는 일이다
-        return False
+    topic, count = re.match(r"(.{1,40}?)(?:은|는|이|가|을|를|에|에서)\s", fact["text"]), re.search(r"\d+\s*단계", fact["text"])
+    if topic and (not count or topic.end() <= count.start()) and any(not _WHOLE.search(word) and not _ANY.fullmatch(word) for word in _WORD.findall(topic[1])):
+        return False  # 「장애 대응 체계는 3단계로 구성한다」「권한을 3단계 체계로 나눈다」는 하는 일이다
     return fact["role"] == "reference" and bool(_FRAME.search(fact["text"]) or re.search(r"구조|구성|체계", fact["text"]) and _COUNTED.search(str(fact.get("quote") or "")))
 
 
@@ -345,7 +346,7 @@ def assign_facts(ctx: GenerationContext, llm: StudioTextGenerator, units: Sequen
     def section_of(value: Any) -> str | None:
         """모델은 소목차 번호 자리에 제목을 적기도 한다(실제 모델). 하나뿐인 제목이면 그 소목차로 본다."""
         mark = normalize(value) if isinstance(value, str) else ""
-        return value if value in parts else sections[titles.index(mark)]["key"] if titles.count(mark) == 1 else None
+        return value if isinstance(value, str) and value in parts else sections[titles.index(mark)]["key"] if titles.count(mark) == 1 else None
 
     for _ in range(3):  # 답하지 않은 사실만 다시 묻는다
         left = [fact for fact in rows if fact["id"] not in placed]

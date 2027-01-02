@@ -204,3 +204,47 @@ def test_an_answer_of_the_wrong_shape_loses_nothing(data):
     model = Model()
     model.data = data
     assert settled(ctx(), model, ["사업 기간"], FACTS[:2]) == ["사업 기간"]
+
+
+# 병합 전 독립 검토에서 나온 것(2027-01-02)
+PRICE = "가격과 일정 정보: [작성 필요]"
+
+
+@pytest.mark.parametrize("items, kept, shown", [
+    (["사업비 금액", "하자보수 비용"], [], ["사업비 금액", "하자보수 비용"]),
+    (["총사업비", "서버 임차 단가"], [], ["총사업비", "서버 임차 단가"]),
+    (["비용", "하자보수 비용"], [], ["비용", "하자보수 비용"]),
+    (["사업비 금액", "라이선스 비용"], [PRICE], ["라이선스 비용", "가격과 일정 정보"]),
+    (["사업비", "총 사업비 산정 내역"], [], ["총 사업비 산정 내역"])])
+def test_the_cost_of_one_thing_is_not_the_whole_price(items, kept, shown):
+    assert settled(ctx(), Model(), items, FACTS[:1], kept=kept) == shown
+
+
+@pytest.mark.parametrize("title", ["사업 기간", "추진 일정", "납품 기한", "하자보수 기간", "책임자 연락처"])
+def test_a_section_title_does_not_answer_a_period_or_a_contact(title):
+    assert settled(ctx(), Model(), [title], FACTS[:1], told=[title]) == [title]
+
+
+def test_a_period_section_answers_when_the_source_tells_the_period():
+    assert settled(ctx(), Model(), ["사업 기간", "하자보수 기간", "일정 관리 방안"], FACTS[:2], told=["사업 기간", "하자보수 기간", "일정 관리 방안"]) == ["하자보수 기간"]
+
+
+@pytest.mark.parametrize("plan", ["데이터 이관 범위는 발주처가 정한 뒤 기록할 것을 제안한다.", "데이터 이관 범위를 착수 회의에서 정하고 기록할 것을 제안한다.", "데이터 이관 범위를 목록으로 만들어 담당자에게 물을 것을 제안한다."])
+def test_a_proposal_to_ask_or_decide_first_is_not_an_answer(plan):
+    assert settled(ctx(), Model(), ["데이터 이관 범위"], FACTS[:1], proposed=[plan]) == ["데이터 이관 범위"]
+
+
+def test_a_fact_that_puts_the_decision_off_is_not_an_answer():
+    later = {"id": "F5", "kind": "condition", "text": "서버 사양은 추후 정한다.", "quote": ""}
+    assert settled(ctx(), Model([(0, "F5")]), ["서버 사양"], [FACTS[0], later]) == ["서버 사양"]
+
+
+def test_a_number_without_a_source_is_not_answered_by_its_own_sentence():
+    text = "검색 항목 [확인 필요]개를 대조할 것을 제안한다."
+    assert settled(ctx(), Model(), [f"근거에 없는 숫자: {text}"], FACTS[:1], proposed=[text])
+
+
+def test_the_finished_body_is_kept_when_the_last_look_is_over_the_quota():
+    assert settled(ctx(), Model(error=StudioError("STUDIO_QUOTA_EXCEEDED", 429)), ["서버 사양"], FACTS[:1]) == ["서버 사양"]
+    with pytest.raises(StudioError):
+        settled(ctx(), Model(error=StudioError("STUDIO_CANCELLED", 409)), ["서버 사양"], FACTS[:1])

@@ -32,11 +32,13 @@ _OPEN_RULE = re.compile(r"미결|비워|남겨|남긴|빈칸|미정")
 _CHECKED, _PASS, _HAS_COUNT = re.compile(r"표본|인수\s*시험|샘플"), re.compile(r"합격|불합격|통과|허용|오류율|판정|\d\s*(?:%|퍼센트)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|%)")
 _TEAM, _PEOPLE = re.compile(r"조직|인력|담당|팀\s*(?:배정|구성)|투입|team|staff|assign", re.IGNORECASE), re.compile(r"담당자|인원|인력|이름|성명|투입")
 _HOW = re.compile(r"방식|방법|방안|절차|형식|양식|기준")  # 값이 아니라 어떻게 할지를 묻는다
-_LATER = re.compile(r"(?:협의|논의|합의|확정|결정)(?:할|해|하여)|(?<![가-힣])정할\s*(?:것|계획|예정)|(?:발주|추후|착수\s*후)[^.]*확인할")  # 나중에 정하자는 제안은 답이 아니다
+_LATER = re.compile(r"(?:협의|논의|합의|확정|결정)(?:할|해|하여)|(?<![가-힣])정(?:할\s*(?:것|계획|예정)|한\s*(?:뒤|후)|하고)|(?<![가-힣])물(?:을|어)\s|(?:추후|나중에|착수\s*후)[^.]*(?<![가-힣])정(?:한|할|하|해)|(?:발주|추후|착수\s*후)[^.]*확인할")  # 나중에 정하자는 제안은 답이 아니다
 _COMMON = {"전체", "대상", "수행", "추진", "완료", "납품", "용역", "계약", "프로젝트", "구축", "개발", "이행", "예정", "총"}  # 무엇의 값인지 가리지 못하는 낱말
+_WHOLE_COST = _COMMON | {"산정", "내역", "총액", "제시", "제안사"}  # 이 말이 붙어도 전체 가격을 묻는다
 _CLAUSE = re.compile(r"(?<=[가-힣])(?:고|며|되)[,\s]+|(?<=[다요])\.\s*")
+_PARTS = re.compile(r"(?<=[가-힣])[와과]\s+|\s*(?:,|·|/|및)\s*")
 _ARRANGED = re.compile(r"구분|분담|범위|방법|방식|항목|절차")  # 이 제안이 정할 수 있는 것
-_GIVEN = re.compile(r"금액|단가|견적|인원|인력|이름|성명|실적|현황|기존|현재|합격|개수|수량")
+_GIVEN = re.compile(r"금액|단가|견적|인원|인력|이름|성명|실적|현황|기존|현재|합격|개수|수량|연락처")
 _NOT_NAMES = {"기존", "없는", "있는", "경우", "경우에만", "쓰지", "않는다", "다룬다", "현재"}
 _SCHEMA = {"type": "object", "required": ["answered", "left_out"], "properties": {
     "answered": {"type": "array", "items": {"type": "object", "required": ["no", "fact"], "properties": {"no": {"type": "integer"}, "fact": {"type": "string"}}}},
@@ -75,8 +77,10 @@ def _reserved(item: str, rules: Sequence[str]) -> bool:
     return bool(stems) and any(_OPEN_RULE.search(part) and all(stem in part for stem in stems) for rule in rules for part in _CLAUSE.split(rule))
 
 
-def _by_title(title: str) -> bool:
-    """이 이름의 소목차를 쓴 것이 같은 이름의 미결에 대한 답이 되는가. 금액·날짜·인원·실적 같은 값은 제목만으로 답했다고 볼 수 없다."""
+def _by_title(title: str, facts: Sequence[Mapping[str, Any]]) -> bool:
+    """이 이름의 소목차를 쓴 것이 같은 이름의 미결에 대한 답이 되는가. 금액·날짜·인원·실적 같은 값은 제목만으로 답했다고 볼 수 없다. 기간은 그 기간을 말한 사실이 있어야 한다."""
+    if _PERIOD.search(title) and not _HOW.search(title) and not any(_answers(title, fact) for fact in facts):
+        return False
     return not _DATE.search(title) and "합격" not in title and (not (_MONEY.search(title) or _GIVEN.search(title)) or bool(_HOW.search(title)))
 
 
@@ -103,8 +107,15 @@ def _distinct(rows: Sequence[str], kept: Sequence[str]) -> list[str]:
 
 
 def _same_ask(one: str, other: str) -> bool:
-    """「사업비 금액」과 「견적 제출 방식」은 낱말이 겹쳐도 다른 것을 묻는다."""
-    return bool(_HOW.search(one)) == bool(_HOW.search(other))
+    """「사업비 금액」과 「견적 제출 방식」, 「사업비 금액」과 「하자보수 비용」은 낱말이 겹쳐도 다른 것을 묻는다."""
+    costs = [_cost(item) for item in (one, other) if _MONEY.search(item)]
+    return bool(_HOW.search(one)) == bool(_HOW.search(other)) and not (len(costs) == 2 and "money" in costs and costs[0] != costs[1])
+
+
+def _cost(item: str) -> str:
+    """돈을 묻는 항목이 무엇의 값을 묻는가. 전체 가격이면 money, 일부면 그 이름까지(「하자보수 비용」). 「제안사 정보와 가격」은 전체 가격이다."""
+    part = next(part for part in _PARTS.split(item) if _MONEY.search(part))
+    return " ".join(["money", *(word for word in _WORD.findall(part) if word not in _FILLER | _WHOLE_COST and not _MONEY.search(word))])
 
 
 def finished_text(text: str) -> str:
@@ -136,7 +147,7 @@ def _answers(item: str, fact: Mapping[str, Any]) -> bool:
     if kinds:
         about = [word[:max(2, len(word) - 1)] for word in _WORD.findall(item) if word not in _FILLER | _COMMON and not any(ask.search(word) for ask in (_PERIOD, _COUNT, _MONEY))]
         return all(stem in text for stem in about) and all(value.search(text) for _, value in kinds) and not (_PERIOD.search(item) and _DATE.search(item))
-    if _DATE.search(item):
+    if _DATE.search(item) or _LATER.search(text):
         return False
     words = [word for word in _WORD.findall(item) if word not in _FILLER]
     stems = [word[:max(2, len(word) - 1)] for word in words]
@@ -145,7 +156,7 @@ def _answers(item: str, fact: Mapping[str, Any]) -> bool:
 
 def _proposes(plan: str, item: str) -> bool:
     """미결로 적은 「…의 구분」「…하는 방법」을 본문이 이미 제안했는가. 값(금액·날짜·수·이름)과 현재 상태는 제안으로 답할 수 없다."""
-    if not _ARRANGED.search(item) or _GIVEN.search(item) or _DATE.search(item) or _PERIOD.search(item):
+    if item.startswith("근거에 없는") or not _ARRANGED.search(item) or _GIVEN.search(item) or _DATE.search(item) or _PERIOD.search(item):
         return False
     if _LATER.search(plan):
         return False
@@ -158,7 +169,7 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
     said = [fact for fact in facts if fact.get("kind") != "instruction"]
     rules = [str(fact.get("text")) for fact in facts if fact.get("kind") == "instruction"]
     kept = ["가격 정보" if cleaned(name) == "가격과 일정 정보" and any(_PERIOD_VALUE.search(str(fact.get("text"))) for fact in said) else cleaned(name) for name in kept]
-    written = {normalize(cleaned(title)) for title in told if _by_title(title)}
+    written = {normalize(cleaned(title)) for title in told if _by_title(title, said)}
     items = [name for item in items if (name := _named(item)) and (_reserved(name, rules) or normalize(name) not in written and not _banned(name, rules))]
     rows = merged([item for item in items if not any(normalize(cleaned(item)) == normalize(name) for name in [*kept, "가격과 일정 정보"])])
     if rows or rules:
@@ -177,15 +188,15 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
     if len(periods) == 1 and any(_STEPS.search(text) for text in texts) and not any(_DATE.search(row) for row in rows):
         rows.append(_STEP_PERIOD)  # 전체 기간만 정해져 있다. 단계마다의 기간은 본문이 짐작하지 않으므로 미결로 밝힌다
     rows = _distinct([*rows, *_gaps(said, told, [*rows, *kept])], kept)
-    if any(_MONEY.search(row) for row in rows):  # 「제안사 정보와 가격」과 「가격과 일정 정보」가 나란히 있으면 가격이 두 번이다
+    if any(_MONEY.search(row) and _cost(row) == "money" for row in rows):  # 「제안사 정보와 가격」과 「가격과 일정 정보」가 나란히 있으면 가격이 두 번이다
         kept = ["일정 정보" if name == "가격과 일정 정보" else name for name in kept]
     return merged([*rows, *kept])
 
 
 def _heads(item: str) -> list[str]:
-    """견줄 낱말. 돈을 묻는 말은 하나로 본다(「사업비 금액」과 「가격 정보」)."""
+    """견줄 낱말. 전체 가격을 묻는 말은 하나로 본다(「사업비 금액」과 「가격 정보」)."""
     words = (re.sub(r"(?<=[가-힣]{2})[와과의]$", "", word) for word in _WORD.findall(item))
-    return [*(["money"] if _MONEY.search(item) else []), *(word for word in words if word not in _FILLER and not _MONEY.search(word))]
+    return [*([_cost(item)] if _MONEY.search(item) else []), *(word for word in words if word not in _FILLER and not _MONEY.search(word))]
 
 
 def _asked(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], rules: Sequence[str]) -> Mapping[str, Any]:
@@ -198,7 +209,7 @@ def _asked(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str
         data = llm.generate(ctx.context, prompt, cancel_check=ctx.cancel_check).data
         return data if isinstance(data, Mapping) else {}
     except StudioError as error:
-        if error.code in ("STUDIO_CANCELLED", "STUDIO_QUOTA_EXCEEDED"):
+        if error.code == "STUDIO_CANCELLED":  # 본문은 이미 다 썼다. 한도를 넘었으면 코드로 가린 것까지만 쓴다
             raise
     except (ValueError, KeyError, TypeError):
         pass
