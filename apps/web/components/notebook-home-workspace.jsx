@@ -192,6 +192,8 @@ export function NotebookHomeWorkspace({
       "organization-policy": "/settings/organization",
       "user-management": "/admin",
       "tts-engines": "/settings/tts-engines",
+      "knowledge-connectors": "/settings/knowledge-connectors",
+      "answer-comparison": "/settings/answer-comparison",
       "mcp-connections": "/settings/mcp-connections",
       "organization-join": "/organization/join",
       "organization-admin": "/organization-admin",

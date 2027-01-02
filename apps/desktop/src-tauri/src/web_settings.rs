@@ -10,6 +10,8 @@ const ALLOWED_PATHS: &[&str] = &[
     "/admin",
     "/organization-admin",
     "/settings/tts-engines",
+    "/settings/knowledge-connectors",
+    "/settings/answer-comparison",
     "/settings/mcp-connections",
     "/settings/account",
     "/operations",

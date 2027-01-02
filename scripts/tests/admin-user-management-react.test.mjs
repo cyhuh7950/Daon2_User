@@ -635,6 +635,7 @@ test("Notebook 설정은 system admin에게만 사용자 관리·조직 관리�
       await view.act(async () => { buttonByText(view.container, "설정").dispatchEvent(new MinimalEvent("click")); });
       assert.equal(Boolean(buttonByText(view.container, "사용자 관리")), expected);
       assert.equal(Boolean(buttonByText(view.container, "조직 관리")), expected);
+      for (const label of ["음성 엔진", "지식 연결", "답변 비교"]) assert.equal(Boolean(buttonByText(view.container, label)), expected, label);
       assert.equal(Boolean(buttonByText(view.container, "조직 가입")), true);
       assert.doesNotMatch(view.container.textContent, /조직 관리자/u);
     } finally { await view.cleanup(); }

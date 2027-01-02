@@ -15,22 +15,22 @@
         "markdown": {
           "filename": "daon-user-manual.md",
           "href": "/manual/daon-user-manual.md",
-          "bytes": 167844,
-          "sha256": "3f945c5ff8310683a05caba334ab5ce79657ee425c66935a09d8983c19352d0f",
+          "bytes": 167882,
+          "sha256": "13bb8f3111f66be350e17e2c0336d2eac63a24b7dc94fca3466ba3b67019645a",
           "mime": "text/markdown; charset=utf-8"
         },
         "docx": {
           "filename": "daon-user-manual.docx",
           "href": "/manual/daon-user-manual.docx",
-          "bytes": 2552128,
-          "sha256": "ce63fddae41a31597f605855b065d58440743a8d6142bbf1d09c3eaf454984b3",
+          "bytes": 2552112,
+          "sha256": "0c83befb4361355bb33790f462d151a6723e5611a7ff686d19f953690d2e3f0e",
           "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         },
         "pdf": {
           "filename": "daon-user-manual.pdf",
           "href": "/manual/daon-user-manual.pdf",
-          "bytes": 3917714,
-          "sha256": "1b6145477e70a993d04726ae3a33318ed82d2c399ba69f52262fa2a68b919153",
+          "bytes": 3918344,
+          "sha256": "3d35b470211dd0243972d119e87591322cc4d2588a8b9ab6d0fbd826c07eb5a4",
           "mime": "application/pdf"
         }
       }
