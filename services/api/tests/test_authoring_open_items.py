@@ -251,3 +251,20 @@ def test_the_finished_body_is_kept_when_the_last_look_is_over_the_quota():
     assert settled(ctx(), Model(error=StudioError("STUDIO_QUOTA_EXCEEDED", 429)), ["서버 사양"], FACTS[:1]) == ["서버 사양"]
     with pytest.raises(StudioError):
         settled(ctx(), Model(error=StudioError("STUDIO_CANCELLED", 409)), ["서버 사양"], FACTS[:1])
+
+
+@pytest.mark.parametrize("item, told", [("사업 기간", "하자보수는 납품 뒤 12개월 제공한다."), ("납품 기한", "교육은 2일 동안 한다."), ("추진 일정", "2027년 기록을 전산화한다."), ("사업 기간", "기록은 5년 보관한다.")])
+def test_the_period_of_another_work_does_not_answer_the_whole_period(item, told):
+    other = {"id": "F5", "kind": "condition", "text": told, "quote": ""}
+    assert settled(ctx(), Model([(0, "F5")]), [item], [FACTS[0], other], told=[item]) == [item]
+    assert settled(ctx(), Model(), [item], [*FACTS[:2], other], told=[item]) == []
+
+
+def test_a_fact_that_will_be_agreed_is_not_an_answer():
+    later = {"id": "F5", "kind": "condition", "text": "서버 사양은 발주처와 협의한다.", "quote": ""}
+    assert settled(ctx(), Model([(0, "F5")]), ["서버 사양"], [FACTS[0], later]) == ["서버 사양"]
+
+
+@pytest.mark.parametrize("name", ["예상 사업비", "추정 가격", "최종 금액", "입찰 가격", "공급 가격", "소요 예산", "부가세 포함 금액"])
+def test_another_name_of_the_whole_price_is_listed_once(name):
+    assert settled(ctx(), Model(), [name], FACTS[:1], kept=[PRICE]) == ["가격과 일정 정보"]

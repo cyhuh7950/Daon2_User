@@ -329,3 +329,12 @@ def test_an_assignment_of_the_wrong_shape_does_not_stop_the_work(section):
     fact = _row(1, "제목으로 검색한다.", "rfp")
     made = assign_facts(ctx(), Model(assign=lambda body: {"sections": [{"key": section, "facts": ["F1"]}]}), UNITS, [fact])
     assert made["missed"] == ["F1"]
+
+
+@pytest.mark.parametrize("text, frame", [
+    ("품질을 위해 3단계 구조를 유지한다.", True), ("고객 요구에 맞춰 3단계 구조로 진행한다.", True), ("위험을 줄이기 위해 사업을 3단계 구조로 진행한다.", True),
+    ("일관성을 위해 전체 사업을 3단계로 구성한다.", True), ("사업 기간에 3단계 구조를 유지한다.", True), ("사업 추진 절차는 3단계로 구성한다.", True), ("보안을 위해 권한을 3단계 체계로 나눈다.", False)])
+def test_a_reason_before_the_frame_does_not_hide_it(text, frame):
+    from daon2_user_api.authoring.fact_sheet import is_frame
+
+    assert is_frame({"role": "reference", "text": text, "quote": text}) is frame

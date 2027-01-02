@@ -32,10 +32,12 @@ _OPEN_RULE = re.compile(r"미결|비워|남겨|남긴|빈칸|미정")
 _CHECKED, _PASS, _HAS_COUNT = re.compile(r"표본|인수\s*시험|샘플"), re.compile(r"합격|불합격|통과|허용|오류율|판정|\d\s*(?:%|퍼센트)"), re.compile(r"\d+\s*(?:건|개|명|권|종|부|%)")
 _TEAM, _PEOPLE = re.compile(r"조직|인력|담당|팀\s*(?:배정|구성)|투입|team|staff|assign", re.IGNORECASE), re.compile(r"담당자|인원|인력|이름|성명|투입")
 _HOW = re.compile(r"방식|방법|방안|절차|형식|양식|기준")  # 값이 아니라 어떻게 할지를 묻는다
-_LATER = re.compile(r"(?:협의|논의|합의|확정|결정)(?:할|해|하여)|(?<![가-힣])정(?:할\s*(?:것|계획|예정)|한\s*(?:뒤|후)|하고)|(?<![가-힣])물(?:을|어)\s|(?:추후|나중에|착수\s*후)[^.]*(?<![가-힣])정(?:한|할|하|해)|(?:발주|추후|착수\s*후)[^.]*확인할")  # 나중에 정하자는 제안은 답이 아니다
+_LATER = re.compile(r"(?:협의|논의|합의|확정|결정)(?:할|해|하여|한다)|(?<![가-힣])정(?:할\s*(?:것|계획|예정)|한\s*(?:뒤|후)|하고)|(?<![가-힣])물(?:을|어)\s|(?:추후|나중에|착수\s*후)[^.]*(?<![가-힣])정(?:한|할|하|해)|(?:발주|추후|착수\s*후)[^.]*확인할")  # 나중에 정하자는 제안은 답이 아니다
 _COMMON = {"전체", "대상", "수행", "추진", "완료", "납품", "용역", "계약", "프로젝트", "구축", "개발", "이행", "예정", "총"}  # 무엇의 값인지 가리지 못하는 낱말
-_WHOLE_COST = _COMMON | {"산정", "내역", "총액", "산출", "제시", "적용", "제안사"}  # 이 말이 붙어도 전체 가격을 묻는다
+_PRICE_KIND = {"예상", "추정", "최종", "입찰", "공급", "소요", "부가세", "포함"}  # 가격의 이름일 뿐 무엇의 값인지 말하지 않는다
+_WHOLE_COST = _COMMON | _PRICE_KIND | {"산정", "내역", "총액", "산출", "제시", "적용", "제안사"}  # 이 말이 붙어도 전체 가격을 묻는다
 _CLAUSE = re.compile(r"(?<=[가-힣])(?:고|며|되)[,\s]+|(?<=[다요])\.\s*")
+_WHOLE_WORK, _OTHER_WORK = re.compile(r"사업|납품|완료|마친|마치|인계|인도|수행|추진|진행|전체|용역|계약|프로젝트|구축|개발|이행"), re.compile(r"하자|유지\s*보수|보증|보관|보존|교육")
 _PARTS = re.compile(r"(?<=[가-힣])[와과]\s+|\s*(?:,|·|/|및|\()\s*")
 _ARRANGED = re.compile(r"구분|분담|범위|방법|방식|항목|절차")  # 이 제안이 정할 수 있는 것
 _GIVEN = re.compile(r"금액|단가|견적|인원|인력|이름|성명|실적|현황|기존|현재|합격|개수|수량|연락처")
@@ -147,6 +149,8 @@ def _answers(item: str, fact: Mapping[str, Any]) -> bool:
     kinds = [(ask, value) for ask, value in ((_PERIOD, _PERIOD_VALUE), (_COUNT, _COUNT_VALUE), (_MONEY, _MONEY_VALUE)) if ask.search(item)]
     if kinds:
         about = [word[:max(2, len(word) - 1)] for word in _WORD.findall(item) if word not in _FILLER | _COMMON and not any(ask.search(word) for ask in (_PERIOD, _COUNT, _MONEY))]
+        if _PERIOD.search(item) and not about and (not _WHOLE_WORK.search(text) or _OTHER_WORK.search(str(fact.get("text")))):  # 「사업 기간」을 묻는데 하자보수나 보관 기간을 말한다
+            return False
         return all(stem in text for stem in about) and all(value.search(text) for _, value in kinds) and not (_PERIOD.search(item) and _DATE.search(item))
     if _DATE.search(item) or _LATER.search(text):
         return False
@@ -197,7 +201,7 @@ def settled(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[st
 def _heads(item: str) -> list[str]:
     """견줄 낱말. 전체 가격을 묻는 말은 하나로 본다(「사업비 금액」과 「가격 정보」)."""
     words = (re.sub(r"(?<=[가-힣]{2})[와과의]$", "", word) for word in _WORD.findall(item))
-    return [*([_cost(item)] if _MONEY.search(item) else []), *(word for word in words if word not in _FILLER and not _MONEY.search(word))]
+    return [*([_cost(item)] if _MONEY.search(item) else []), *(word for word in words if word not in _FILLER and not _MONEY.search(word) and not (word in _PRICE_KIND and _MONEY.search(item)))]
 
 
 def _asked(ctx: GenerationContext, llm: StudioTextGenerator, items: Sequence[str], facts: Sequence[Mapping[str, Any]], rules: Sequence[str]) -> Mapping[str, Any]:
