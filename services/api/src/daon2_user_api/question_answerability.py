@@ -255,33 +255,45 @@ _CLOSING_EVIDENCE = re.compile(
     rf"|{_EVIDENCE_LEAD}{_EVIDENCE_NAME}[ \t]*[:：])[ \t]*(?P<items>(?:\n[^\n]*)*)$")
 _EVIDENCE_ITEM = re.compile(r"[ \t]*(?:(?:[-*•·]|\d{1,2}[.)])[ \t]+.*|[^\n]*\d[ \t]*(?:쪽|조)[^\n]*)")
 
-# M06: 근거 제목 아래에 조건이나 예외를 적으면 그것은 답의 내용이다. 문서 이름·쪽·조항과 그 제목을 빼고 남는 글이 있으면 지우지 않는다. 애매하면 남긴다.
+# M06: 근거 제목 아래에 조건이나 예외를 적으면 그것은 답의 내용이다. 조건을 뜻하는 말을 찾지 않고, 남은 낱말이 모두 문서를 가리키는 말일 때만 지운다. 애매하면 남긴다.
+_ARTICLE_TITLE = re.compile(r"[ \t]*[(\[【]([^()\[\]【】]*)[)\]】]")
+_CITED_ARTICLE = re.compile(r"제?[ \t]*\d+(?:[ \t]*-[ \t]*\d+)*[ \t]*조(?:의[ \t]*\d+)?(?![가-힣]{2})")
 _CITED_PLACE = re.compile(
-    r"제?[ \t]*\d+(?:[ \t]*-[ \t]*\d+)*[ \t]*조(?:의[ \t]*\d+)?(?:[ \t]*[(\[【](?![ \t]*(?:다만|단[ \t,]))[^()\[\]【】]*[)\]】])?"  # 조항과 괄호에 든 제목
-    r"|제[ \t]*\d+[ \t]*(?:관|장|절|항|호)(?:[ \t]*(?:단서|본문)(?![가-힣]))?|별표[ \t]*\d+(?:-\d+)?"
-    r"|\d+(?:[ \t]*[-~∼][ \t]*\d+)?[ \t]*(?:쪽|페이지|p(?![a-z]))|(?<![a-z])p{1,2}\.?[ \t]*\d+", re.IGNORECASE)
-_PRODUCT_TERM = re.compile(r"\d+[ \t]*세[ \t]*(?:보장|만기|형)|\([^()]*\)(?=[ \t]*[가-힣A-Za-z0-9]*(?:보험|특약|약관))")
-_DOCUMENT_NAME = re.compile(r".*(?:약관|설명서|방법서|요약서|안내서|분류표|증권|별표|문서|자료|규정)")
-_ARTICLE_LABEL = re.compile(r".*(?:보험|특약|조항|사유|범위|기준|정의|관련)")
-_STATES_CONDITION = re.compile(
-    r"경우|다만|단서|단[ \t,]|예외|제외|이외|외에|외[ \t]|않|없|아니|아님|못|안[ \t]|유지|존속|가능|불가|면책|감액|삭감|소멸|경과|지난|후|시(?![가-힣])|때|면(?![가-힣])"
-    r"|이상|이하|이내|내[ \t]|미만|초과|안에|까지|부터|동안|\d[ \t]*(?:일|개월|세|회|%|만[ \t]*원|원)")
+    r"제[ \t]*\d+[ \t]*(?:관|장|절|항|호)|별표[ \t]*\d+(?:-\d+)?"
+    r"|\d+(?:[ \t]*[-~∼,·][ \t]*\d+)*[ \t]*(?:쪽|페이지|p(?![a-z]))|(?<![a-z])p{1,2}\.?[ \t]*\d+", re.IGNORECASE)
+# 조항 제목이 아니라 내용을 말하는 괄호: 「다만·단」으로 시작하거나, 「특약은 …」처럼 대상을 말하거나, 결과로 끝난다. 「지급하지 않는 사유」의 「는」은 꾸미는 말이다.
+_BRACKET_STATES = re.compile(
+    r"^[ \t]*(?:다만|단[ \t,])|[가-힣](?<![되하않있없니])(?:은|는|만|도)[ \t]|[ \t]시[ \t]"
+    r"|(?:됨|음|함|다|면책|유지|배제|제외|가능|불가|안[ \t]*됨|해당)[ \t.]*$")
+# 상품 이름에 든 괄호와 나이: 「상해보험(만15세 이하)」, 「100세보장」
+_PRODUCT_TERM = re.compile(
+    r"\d+[ \t]*세[ \t]*(?:보장|만기|형)|\((?![ \t]*(?:다만|단[ \t,]))(?:무|무배당|갱신형?|비갱신형?|만?[ \t]?\d+[ \t]?세[ \t]?(?:이하|이상|미만)|\d+종|[ⅠⅡⅢIVX]+)\)(?=[ \t]*[가-힣A-Za-z0-9]*(?:보험|특약|약관))")
+_DOCUMENT_WORD = re.compile(
+    r"[가-힣A-Za-z0-9]*(?:약관|보험|특약|설명서|방법서|요약서|안내서|분류표|증권|별표|문서|자료|감독규정)(?:\.[a-z]{3,4})?"
+    r"|[가-힣A-Za-z]+(?:생명|화재|해상|손해보험)|(?:상|보험업|민|근로기준|의료)법|무배당|표준|보통|특별|\(무\)|20\d\d년(?:도|판)?|\d{1,2}월|단서|본문|와|과|및|의|상단|하단|표|각주", re.IGNORECASE)
+_SHORT_LABEL = re.compile(r"(?:[가-힣]+(?<![은는이가도만을를에서로며])[ \t]+){1,3}(?:규정|조항|관련)")
 
 
 def _names_only_a_place(line: str) -> bool:
-    if _EVIDENCE_ITEM.fullmatch(line) is None:
+    if len(line) > 300 or _EVIDENCE_ITEM.fullmatch(line) is None:
         return False
     if _INTERNAL_VALUE.search(line):
         return True  # 내부 값이 든 줄은 보여 줄 내용이 아니다
     text = re.sub(r"^[ \t]*(?:[-*•·]|\d{1,2}[.)])[ \t]+|[*_`\"'“”‘’「」『』]", "", line)
-    placed = _CITED_PLACE.search(text) is not None
-    left = _PRODUCT_TERM.sub(" ", _CITED_PLACE.sub(" ", text)).strip(" \t,.;:：/·()[]【】-")
-    if not left:
-        return True
-    if _STATES_CONDITION.search(left):
-        return False
-    left = re.sub(r"[ \t]*\([^()]*\)?$", "", left)  # 「약관 (효력 상실 규정)」의 짧은 설명
-    return _DOCUMENT_NAME.fullmatch(left) is not None or (placed and _ARTICLE_LABEL.fullmatch(left) is not None)
+    left, at = "", 0
+    for found in _CITED_ARTICLE.finditer(text):
+        left, at = left + text[at:found.start()] + " ", found.end()
+        title = _ARTICLE_TITLE.match(text, at)
+        if title:
+            if _BRACKET_STATES.search(title[1]):
+                return False
+            at = title.end()
+    left = _PRODUCT_TERM.sub(" ", _CITED_PLACE.sub(" ", left + text[at:])).strip(" \t,.;:：/·-")
+    if re.search(r"[:：;→]", left):
+        return False  # 「대상: 결과」 꼴은 내용이다
+    left = re.sub(r"[ \t]*\(([^()]*)\)$", lambda found: "" if _SHORT_LABEL.fullmatch(found[1].strip()) else found[0], left)  # 「약관 (효력 상실 규정)」의 짧은 설명
+    left = _SHORT_LABEL.sub(" ", left)
+    return all(_DOCUMENT_WORD.fullmatch(word) for word in re.split(r"[ \t,/·-]+", left) if word)
 
 
 # 근거 목록이 지워진 뒤 그 목록을 가리키는 말만 남은 마지막 줄(M09 화면 「이 기준은 다음 증거들에서 동일하게 확인됩니다.」). 다른 내용이 섞인 줄은 맞지 않는다.

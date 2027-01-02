@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from daon2_user_api.document_understanding_adapter import DocumentUnderstandingError
 from daon2_user_api.question_answerability import DOCUMENT_AGAIN_RULE, DOCUMENT_REASON, MISSING_ANSWER_RULE, MISSING_PREFIX, document_notice, strip_closing_evidence_list
 from test_question_procedure import LOCAL, missing, service_with
 
@@ -89,7 +90,7 @@ def test_an_answer_that_failed_the_evidence_check_twice_is_not_tried_a_third_tim
     harness.ask(service, question=QUESTION)
     assert harness.repository.persisted["result"].answer.startswith(MISSING_PREFIX) and len(sent) == 2
     [record] = harness.guard_audits
-    assert record["kind"].startswith("TEXT_GENERATION_") and (record["replaced_with"], record["again"]) == ("rule_notice", "already_retried")
+    assert record["kind"].startswith("TEXT_GENERATION_") and (record["replaced_with"], record["again"]) == ("rule_notice", "TEXT_GENERATION_GROUNDING_INVALID")
 
 
 @pytest.mark.parametrize("first", [{"insufficient": True, "answer": "", "cited": []}, {"cited": ["ext-unknown"]}])
@@ -106,6 +107,13 @@ def test_an_answer_with_wrong_values_is_retried_under_the_same_rule():
     harness.ask(service, question=QUESTION)
     assert harness.repository.persisted["result"].answer.startswith(GOOD) and len(sent) == 2
     assert in_payload(MISSING_ANSWER_RULE) in sent[1]
+
+
+def test_the_record_keeps_the_first_cause_when_the_retry_fails_for_another_reason():
+    harness, service, sent = answering({"cited": ["ext-unknown"]}, DocumentUnderstandingError("UNDERSTANDING_PROVIDER_UNAVAILABLE"))
+    harness.ask(service, question=QUESTION)
+    assert len(sent) == 2 and harness.repository.persisted["result"].answer.startswith(MISSING_PREFIX)
+    assert harness.guard_audits == [{"kind": "TEXT_GENERATION_GROUNDING_INVALID", "run_id": "run-a", "replaced_with": "rule_notice", "again": "UNDERSTANDING_PROVIDER_UNAVAILABLE"}]
 
 
 def test_the_audit_record_never_carries_the_answer():
@@ -140,7 +148,25 @@ KEPT = """- 사망 이외의 원인으로 주계약의 보험금 지급사유가
 - 약관 제3조(다만 신청하면 유지)
 - 약관 제3조: 지급합니다 (12쪽).
 - 약관 제7조: 피보험자의 고의 사고 제외 기준
-- 약관 제4조: 입원 첫날도 보장"""
+- 약관 제4조: 입원 첫날도 보장
+- 주계약이 해지되더라도 특약은 살아 있음: 약관 22쪽
+- 주계약 해지와 무관하게 특약 효력 보유: 약관 22쪽
+- 배우자 특약은 이혼과 동시에 종료, 특약 약관 22쪽
+- 고의 사고, 음주운전, 무면허운전: 보통약관 12쪽
+- 부활 기한 3년 - 보통약관 27쪽
+- 자기부담금 20퍼센트: 실손의료보험 표준약관 17쪽
+- 음주운전은 보험금 지급 거절 사유 (제5조)
+- 사망보험금 수익자는 법정상속인: 약관 제11조
+- 계약 해지(단, 특약은 유지) 특약 약관 22쪽
+- 주계약 해지(특약은 유지) 특약 약관 22쪽
+- 고의 사고(지급 제외) 보험약관 22쪽
+- 제5조(2년 이내 자살은 면책)
+- 제12조(주계약 해지 시 특약도 해지됨)
+- 보험약관 22쪽(특약만 따로 살아 있음)
+- 보험약관 22쪽 (음주운전 배제)
+- 배우자 자격상실, 약관 12쪽
+- 주택화재: 약관 12쪽
+- 3조 원 한도"""
 DROPPED = """- 상해보험 약관 12쪽
 - 표준약관 제3조
 67쪽, 85쪽
@@ -164,14 +190,23 @@ DROPPED = """- 상해보험 약관 12쪽
 - 가나생명 e정기보험 상품요약서
 - 보험업감독규정
 - 상해보험 12p
-- 특정암(소액암 제외) 진단특약 약관 20쪽
 - 무배당 상해보험(만15세 이하) 약관 3쪽
 - 효력 상실 규정 (rule_id)
 - "rule_id": "R-1"
 - **약관 제3조**
 - 약관, 제3조 제1항, 12-13쪽
 - 약관 제3조(보험금의 지급사유), 제4조
-- : 효력 상실 규정"""
+- : 효력 상실 규정
+- 약관 제5조와 제6조
+- 약관 제5조, 제6조 및 제7조
+- 약관 41, 43쪽
+- 약관 12쪽 상단
+- 약관 12쪽의 표
+- 약관 12쪽 제3조 본문
+- 가나생명 약관.pdf 12쪽
+- 상법 제731조
+- 무배당 후유장해특약 약관 3쪽
+- 상해보험 (무) 약관 3쪽"""
 
 
 @pytest.mark.parametrize("item", KEPT.split("\n"))

@@ -952,6 +952,8 @@ class QuestionAnsweringService:
             if (not uses_knowledge or cost_session is not None
                     or str(error) not in {"TEXT_GENERATION_GROUNDING_INVALID", "TEXT_GENERATION_RESPONSE_INVALID"}):
                 raise
+            if trace is not None:
+                trace["first_error"] = error_code(error)
             # 사실 부족으로 멈춘 질문에서 빈 답·맞지 않는 인용이 오면 같은 엄격한 지시로 또 묻지 않고 문서만 볼 때처럼 묻는다. 값이 근거와 다른 답은 지시를 그대로 두고 값만 고치게 한다.
             swapped = (replace_system_rule(prepared.provider_payload, MISSING_ANSWER_RULE, DOCUMENT_AGAIN_RULE)
                        if verdict is not None and verdict.reason == DOCUMENT_REASON and not isinstance(error, UnsupportedValues) else None)
@@ -2255,7 +2257,7 @@ class QuestionAnsweringService:
                 raise QuestionAnsweringError("TEXT_GENERATION_TIMEOUT", status=504, retryable=True) from None
             raw_code = error.code if isinstance(error, DocumentUnderstandingError) else str(error)
             if asks:
-                generate_trace["discarded"] = {"kind": error_code(error), "again": "already_retried" if generate_trace.get("retried") else "not_tried"}
+                generate_trace["discarded"] = {"kind": generate_trace.get("first_error") or error_code(error), "again": error_code(error) if generate_trace.get("retried") else "not_tried"}
             code = (
                 "TEXT_PROVIDER_UNAVAILABLE"
                 if raw_code.startswith("UNDERSTANDING_PROVIDER_")
