@@ -88,6 +88,23 @@ def reveal_times(n_items: int, sentence_spans: Sequence[tuple[int, int]], scene_
     return times
 
 
+def _subtitle_lines(text: str, max_width: float) -> tuple[list[str], bool]:
+    """자막 두 줄. 띄어쓰기에서만 줄을 바꾸고, 띠보다 넓은 낱말 하나만 글자 단위로 나눈다. 두 줄을 넘으면 말줄임과 True."""
+    font = _font(SUBTITLE_SIZE)
+    lines: list[str] = []
+    for word in text.split():
+        joined = f"{lines[-1]} {word}" if lines else word
+        if font.getlength(joined) <= max_width:
+            lines[-1:] = [joined]
+        elif font.getlength(word) <= max_width:
+            lines.append(word)
+        else:
+            lines[-1:] = wrap(joined, SUBTITLE_SIZE, max_width, len(joined))[0]  # 앞 줄의 빈자리부터 채운다
+    if len(lines) <= 2:
+        return lines, False
+    return [lines[0], wrap(" ".join(lines[1:]), SUBTITLE_SIZE, max_width, 1)[0][0]], True
+
+
 def overlay_subtitle(png: bytes, text: str) -> bytes:
     """그림 아래쪽 띠(높이 120px, 반투명 어두운 바탕)에 흰 글자 32px 자막을 얹는다. 두 줄까지, 넘치면 말줄임."""
     from PIL import Image, ImageDraw
@@ -97,7 +114,7 @@ def overlay_subtitle(png: bytes, text: str) -> bytes:
     draw = ImageDraw.Draw(band)
     top = height - BAND_HEIGHT
     draw.rectangle([0, top, width, height], fill=(0, 0, 0, BAND_ALPHA))
-    lines, _ = wrap(text, SUBTITLE_SIZE, width - 2 * SUBTITLE_MARGIN, 2)
+    lines, _ = _subtitle_lines(text, width - 2 * SUBTITLE_MARGIN)
     font = _font(SUBTITLE_SIZE)
     line_height = round(SUBTITLE_SIZE * 1.3)
     y = top + (BAND_HEIGHT - line_height * len(lines)) / 2 + line_height / 2
@@ -210,7 +227,7 @@ def burn_cues(cues: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _fits(text: str) -> bool:
-    return not wrap(text, SUBTITLE_SIZE, SUBTITLE_WIDTH, 2)[1]
+    return not _subtitle_lines(text, SUBTITLE_WIDTH)[1]
 
 
 def _subtitle_chunks(text: str) -> list[str]:

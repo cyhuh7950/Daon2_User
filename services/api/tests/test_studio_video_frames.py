@@ -187,6 +187,42 @@ def test_long_whole_scene_cue_is_burned_in_timed_chunks(monkeypatch):
         assert abs(d - 30000 * n / sum(lengths)) <= 50
 
 
+@pytest.mark.parametrize("text", [
+    "지급이 늦어지면 우편으로 그 사실을 알리고, 청구 결과는 인편으로 배달해 전달합니다.",
+    "보험금 처리는 한 번의 단선으로 끝나는 일이 아니라, 접수·심사와 통지가 이어지는 흐름입니다.",
+    "회사는 약관에서 정한 사고에 보험금을 지급하고, 계약자와 회사는 계약 사항을 지킵니다.",
+])
+def test_subtitle_lines_break_only_at_spaces(text):
+    lines, over = F._subtitle_lines(text, F.SUBTITLE_WIDTH)
+    assert len(lines) == 2 and not over
+    assert " ".join(lines) == text  # 낱말 가운데에서 끊지 않고 마침표만 다음 줄로 떨어지지 않는다
+    assert all(F._font(F.SUBTITLE_SIZE).getlength(line) <= F.SUBTITLE_WIDTH for line in lines)
+
+
+def test_overlay_draws_the_lines_broken_at_spaces(monkeypatch):
+    from PIL import ImageDraw
+    drawn: list[str] = []
+    real = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda self, xy, text, *a, **k: (drawn.append(text), real(self, xy, text, *a, **k))[1])
+    overlay_subtitle(_png((255, 255, 255)), "지급이 늦어지면 우편으로 그 사실을 알리고, 청구 결과는 인편으로 배달해 전달합니다.")
+    assert drawn == ["지급이 늦어지면 우편으로 그 사실을 알리고, 청구 결과는 인편으로 배달해", "전달합니다."]
+
+
+def test_subtitle_word_wider_than_the_band_is_still_split():
+    lines, over = F._subtitle_lines("앞 " + "가" * 50 + " 뒤", F.SUBTITLE_WIDTH)
+    assert "".join(lines).replace(" ", "") == "앞" + "가" * 50 + "뒤" and not over
+    assert all(F._font(F.SUBTITLE_SIZE).getlength(line) <= F.SUBTITLE_WIDTH for line in lines)
+    lines, over = F._subtitle_lines("가" * 200, F.SUBTITLE_WIDTH)
+    assert len(lines) == 2 and over and lines[-1].endswith("…")
+
+
+def test_subtitle_chunks_fit_two_lines_when_words_stay_whole():
+    sentence = ("약관에서정한사고에대해서만 보험금을지급한다는원칙을 먼저확인해두시는편이좋습니다 " * 4).strip()
+    pieces = F._subtitle_chunks(sentence)
+    assert " ".join(pieces) == sentence
+    assert all(not F._subtitle_lines(p, F.SUBTITLE_WIDTH)[1] for p in pieces)
+
+
 def test_subtitle_chunks_split_one_long_sentence_at_spaces():
     sentence = "쉼표만 있고 마침표가 없는 아주 긴 한 문장이 자막 띠 두 줄을 여러 번 넘도록 길게 이어지는 경우에도, " * 3
     sentence = sentence.strip()
